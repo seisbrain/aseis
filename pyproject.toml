@@ -19,7 +19,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://pypi.org/project/seis/"
+Homepage = "https://pypi.org/project/aseis/"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/seis"]
