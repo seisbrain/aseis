@@ -1,0 +1,473 @@
+"""
+Conversions between ObsPy and obsplus pydantic catalogs, the ids the tables
+give objects without one, and events that cannot be used: the caller's
+objects are never changed, and one bad event never aborts the catalog.
+"""
+
+from __future__ import annotations
+
+import copy
+import io
+import pathlib
+import re
+import subprocess
+import sys
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+from _rich import rich_catalog
+from obsplus.events import schema as sc
+from obspy import UTCDateTime, read_events
+from obspy.core import event as ev
+
+from aseis.core import events as E
+from aseis.core import tables as T
+from aseis.core import warnings as aw
+
+T0 = UTCDateTime("2024-05-01T12:00:00.123456")
+CORE = pathlib.Path(T.__file__).parent
+
+
+def _picks(n: int, location=None) -> list:
+    return [
+        ev.Pick(
+            time=T0 + 1 + i,
+            waveform_id=ev.WaveformStreamID("XX", f"S{i}", location, "HHZ"),
+            phase_hint="P",
+        )
+        for i in range(n)
+    ]
+
+
+def _awkward_catalog() -> ev.Catalog:
+    """
+    Valid QuakeML that obsplus's own conversion trips on: None location
+    codes, a pick and arrivals without a publicID, an origin without time.
+    """
+    picks = _picks(3)
+    picks[0].resource_id = None
+    origin = ev.Origin(time=T0, latitude=1.0, longitude=2.0)
+    origin.arrivals = [
+        ev.Arrival(pick_id=p.resource_id, phase="P", force_resource_id=False)
+        for p in picks[1:]
+    ]
+    first = ev.Event(
+        resource_id=ev.ResourceIdentifier("smi:local/awkward/0"),
+        picks=picks,
+        origins=[origin],
+        station_magnitudes=[
+            ev.StationMagnitude(
+                mag=1.0, waveform_id=ev.WaveformStreamID("XX", "S0", None, None)
+            )
+        ],
+    )
+    untimed = ev.Event(
+        resource_id=ev.ResourceIdentifier("smi:local/awkward/1"),
+        origins=[ev.Origin(latitude=1.0, longitude=2.0)],
+        picks=_picks(3),
+    )
+    plain = ev.Event(
+        resource_id=ev.ResourceIdentifier("smi:local/awkward/2"),
+        origins=[ev.Origin(time=T0, latitude=3.0, longitude=4.0)],
+        picks=_picks(3, "00"),
+    )
+    return ev.Catalog(events=[first, untimed, plain])
+
+
+def _attribute_names(obj, out=None, path="") -> dict:
+    """The attribute names of every ObsPy object within ``obj``, by path."""
+    out = {} if out is None else out
+    if isinstance(obj, list):
+        for i, x in enumerate(obj):
+            _attribute_names(x, out, f"{path}[{i}]")
+    elif hasattr(obj, "__dict__") and not isinstance(obj, UTCDateTime):
+        out[path] = sorted(obj.__dict__)
+        for name, value in obj.__dict__.items():
+            if name not in ("_object_id", "_parent_key"):
+                _attribute_names(value, out, f"{path}.{name}")
+    return out
+
+
+def _new_origin(t: T.EventTables, eid: str) -> dict:
+    origins = T.new_rows(
+        "origins",
+        "test",
+        event_id=[eid],
+        time=[np.datetime64("2024-05-01T12:00:05", "ns")],
+        latitude=1.5,
+    )
+    pick = t.picks.loc[t.picks["event_id"] == eid, "resource_id"].iloc[0]
+    arrivals = T.new_rows(
+        "arrivals",
+        "test",
+        origin_id=origins["resource_id"].to_numpy(),
+        pick_id=[pick],
+        phase="P",
+    )
+    return {"origins": origins, "arrivals": arrivals}
+
+
+class TestInputUnchanged:
+    def test_obspy_to_pydantic(self):
+        cat = _awkward_catalog()
+        before, names = copy.deepcopy(cat), _attribute_names(cat)
+        t = T.to_tables(cat)
+        for results in ({}, _new_origin(t, "smi:local/awkward/2")):
+            with pytest.warns(aw.EventSkippedWarning, match="smi:local/awkward/1"):
+                out = T.output_results(cat, t, results, output="pydantic")
+            assert [e.resource_id.id for e in out.events] == [
+                "smi:local/awkward/0",
+                "smi:local/awkward/2",
+            ]
+        assert cat == before and _attribute_names(cat) == names
+        first = out.events[0]
+        assert first.picks[0].waveform_id.location_code is None
+        assert first.picks[0].resource_id.id == "smi:local/awkward/0/pick/0"
+        origin = first.origins[0]
+        assert [a.resource_id.id for a in origin.arrivals] == [
+            f"{origin.resource_id.id}/arrival/{j}" for j in range(2)
+        ]
+
+    def test_pydantic_to_obspy(self):
+        cat = rich_catalog(3)
+        for e in cat.events:
+            e.picks[0].waveform_id.location_code = None
+            e.picks[1].waveform_id.channel_code = None
+        before = cat.model_dump()
+        names = [(type(x), sorted(x.__dict__)) for x in _models(cat)]
+        t = T.to_tables(cat)
+        eid = t.events["event_id"].iloc[1]
+        out = T.output_results(cat, t, _new_origin(t, eid), output="obspy")
+        assert cat.model_dump() == before
+        assert [(type(x), sorted(x.__dict__)) for x in _models(cat)] == names
+        assert out.events[0].picks[0].waveform_id.location_code is None
+        assert len(out.events[1].origins) == len(cat.events[1].origins) + 1
+
+
+def _models(model) -> list:
+    """Every pydantic model within ``model``."""
+    out = [model]
+    for value in model.__dict__.values():
+        for x in value if isinstance(value, list) else [value]:
+            if hasattr(x, "model_fields"):
+                out += _models(x)
+    return out
+
+
+class TestNeverAbort:
+    def test_untouched_bad_events_pass_through(self):
+        cat = _awkward_catalog()
+        bad = cat.events[2]
+        bad.picks.append(bad.picks[0])  # a repeated id: left out of the tables
+        with pytest.warns(aw.EventSkippedWarning, match="smi:local/awkward/2"):
+            t = T.to_tables(cat)
+        assert "smi:local/awkward/2" not in set(t.events["event_id"])
+        out = T.output_results(cat, t, _new_origin(t, "smi:local/awkward/1"))
+        assert out.events[2] is bad
+        assert len(out.events[1].origins) == 2
+
+    def test_repeated_magnitude_id_skips_its_event_only(self, synthetic):
+        cat = synthetic.catalog.copy()
+        bad = cat.events[2]
+        mag = ev.Magnitude(mag=1.0)
+        bad.magnitudes = [mag, mag]  # no program reads magnitudes
+        with pytest.warns(aw.EventSkippedWarning, match=re.escape(bad.resource_id.id)):
+            t = T.to_tables(cat)
+        assert len(t.events) == len(cat) - 1
+        with pytest.warns(aw.EventSkippedWarning):
+            picks = E.pick_table(cat)
+        assert 2 not in set(picks["event_index"])
+        assert set(picks["event_index"]) == set(range(len(cat))) - {2}
+
+    def test_skipped_events_are_not_also_out_of_range(self):
+        far = UTCDateTime(2500, 1, 1)
+        events = [
+            ev.Event(
+                resource_id=ev.ResourceIdentifier(f"smi:e/{i}"),
+                origins=[
+                    ev.Origin(
+                        time=far if i == 1 else T0,
+                        creation_info=ev.CreationInfo(creation_time=far),
+                    )
+                ],
+            )
+            for i in range(2)
+        ]
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            T.to_tables(ev.Catalog(events=events))
+        by_kind = {type(w.message): str(w.message) for w in record}
+        assert "smi:e/1" in by_kind[aw.EventSkippedWarning]
+        out_of_range = by_kind[aw.TimeOutOfRangeWarning]
+        assert "smi:e/0" in out_of_range and "smi:e/1" not in out_of_range
+        assert all(w.filename == __file__ for w in record)
+
+    def test_constructor_warnings_point_at_the_caller(self):
+        origins = pd.DataFrame(
+            {"event_id": ["a"], "time": [0.0], "creation_time": ["2500-01-01"]}
+        )
+        with pytest.warns(aw.TimeOutOfRangeWarning) as record:
+            T.EventTables(origins=origins)
+        assert record[0].filename == __file__
+
+
+class TestGeneratedIds:
+    """Ids the tables give objects without one reach the output objects."""
+
+    @pytest.mark.parametrize("inplace", [False, True])
+    def test_pick_without_id(self, inplace):
+        cat = _awkward_catalog()
+        source_pick = cat.events[0].picks[0]
+        t = T.to_tables(cat)
+        pid = t.picks["resource_id"].iloc[0]
+        assert pid == "smi:local/awkward/0/pick/0"
+        origins = T.new_rows(
+            "origins", "p", event_id=["smi:local/awkward/0"], time=[0.0]
+        )
+        arrivals = T.new_rows(
+            "arrivals",
+            "p",
+            origin_id=origins["resource_id"].to_numpy(),
+            pick_id=[pid],
+            phase="P",
+        )
+        out = T.output_results(
+            cat,
+            t,
+            {"origins": origins, "arrivals": arrivals},
+            output="obspy",
+            inplace=inplace,
+        )
+        event = out.events[0]
+        assert event.picks[0].resource_id.id == pid
+        arrival = event.origins[-1].arrivals[0]
+        assert arrival.pick_id.get_referred_object() is event.picks[0]
+        if inplace:
+            assert event.picks[0] is source_pick and source_pick.resource_id.id == pid
+        else:
+            assert event.picks[0] is not source_pick
+            assert source_pick.resource_id is None
+
+    def test_origin_without_id(self):
+        picks = _picks(3)
+        origin = ev.Origin(time=T0, force_resource_id=False)
+        origin.arrivals = [
+            ev.Arrival(pick_id=p.resource_id, phase="P", force_resource_id=False)
+            for p in picks
+        ]
+        event = ev.Event(
+            resource_id=ev.ResourceIdentifier("smi:x/e"), picks=picks, origins=[origin]
+        )
+        t = T.to_tables(event)
+        oid = t.origins["resource_id"].iloc[0]
+        assert oid == "smi:x/e/origin/0"
+        assert t.arrivals["origin_id"].tolist() == [oid] * 3
+        assert t.arrivals["resource_id"].tolist() == [
+            f"{oid}/arrival/{j}" for j in range(3)
+        ]
+        out = T.output_results(event, t, _new_origin(t, "smi:x/e"), output="obspy")
+        assert out.origins[0].resource_id.id == oid
+        assert [a.resource_id.id for a in out.origins[0].arrivals] == [
+            f"{oid}/arrival/{j}" for j in range(3)
+        ]
+        assert origin.resource_id is None
+        assert all(a.resource_id is None for a in origin.arrivals)
+
+
+class TestQuakeML:
+    def test_converted_output_writes_and_reads(self, tmp_path):
+        cat = rich_catalog(3)
+        t = T.to_tables(cat)
+        eid = t.events["event_id"].iloc[0]
+        out = T.output_results(cat, t, _new_origin(t, eid), output="obspy")
+        path = tmp_path / "out.xml"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # ("smi:x/..." ids are not URIs)
+            out.write(str(path), "QUAKEML")
+            back = read_events(str(path))
+        a, b = T.to_tables(out), T.to_tables(back)
+        for name in ("events", "origins", "picks", "arrivals", "magnitudes"):
+            x, y = getattr(a, name), getattr(b, name)
+            assert len(x) == len(y) >= 3, name
+            assert x["resource_id" if name != "events" else "event_id"].tolist() == (
+                y["resource_id" if name != "events" else "event_id"].tolist()
+            )
+        assert back.events[0].origins[-1].arrivals[0].pick_id.id == (
+            out.events[0].origins[-1].arrivals[0].pick_id.id
+        )
+
+    def test_awkward_catalog_round_trip(self):
+        cat = _awkward_catalog()
+        t = T.to_tables(cat)
+        out = T.output_results(cat, t, _new_origin(t, "smi:local/awkward/0"))
+        buf = io.BytesIO()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out.write(buf, "QUAKEML")
+            buf.seek(0)
+            back = read_events(buf)
+        assert len(back) == 3 and back.events[0].picks[0].resource_id.id == (
+            "smi:local/awkward/0/pick/0"
+        )
+
+
+class TestStreams:
+    def test_copies_share_a_stream(self, synthetic):
+        cat = synthetic.catalog + synthetic.catalog.copy()
+        t = T.to_tables(cat)
+        n = len(synthetic.catalog)
+        streams = T.stream_ids(t.events)
+        assert t.events["event_id"].iloc[n].endswith("#2")
+        np.testing.assert_array_equal(streams[:n], streams[n:])
+        assert len(set(streams[:n])) == n
+
+
+class TestIdStrings:
+    def test_no_str_of_ids_in_core(self):
+        """Ids become text through ``id_string`` (``str`` of an obsplus id is
+        its repr)."""
+        pattern = re.compile(r"\bstr\([^()]*(resource_id|_id\b|\brid\b)")
+        hits = [
+            f"{path.name}:{i}: {line.strip()}"
+            for path in [*CORE.glob("*.py"), CORE.parent / "testing.py"]
+            for i, line in enumerate(path.read_text().splitlines(), 1)
+            if pattern.search(line) and "def id_string" not in line
+        ]
+        assert hits == ["_keys.py:29: return str(resource_id.id)"]
+
+    def test_id_string(self):
+        from aseis.core._keys import id_string
+
+        assert id_string(None) == "" and id_string("smi:x") == "smi:x"
+        assert id_string(ev.ResourceIdentifier("smi:x")) == "smi:x"
+        assert id_string(sc.ResourceIdentifier(id="smi:x")) == "smi:x"
+
+
+def test_reading_tables_imports_no_obsplus():
+    """Importing aseis and reading tables imports neither obsplus nor
+    pydantic (obsplus's import pulls in matplotlib and sets a pandas
+    option)."""
+    code = (
+        "import sys, pandas as pd\n"
+        "from aseis.core import tables, select\n"
+        "picks = pd.DataFrame({'event_id': ['a'], 'time': [0.0]})\n"
+        "t = tables.to_tables({'picks': picks})\n"
+        "select.phase_picks(t)\n"
+        "print(sorted(m for m in ('obsplus', 'pydantic') if m in sys.modules))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == "[]"
+
+
+class TestUntimedOrigins:
+    def test_tables_to_pydantic_leave_the_event_out(self):
+        origins = pd.DataFrame(
+            {"event_id": ["a", "b"], "time": [0.0, np.nan], "latitude": [1.0, 2.0]}
+        )
+        t = T.to_tables({"origins": origins})
+        with pytest.warns(aw.EventSkippedWarning, match="b"):
+            cat = T.from_tables(t, "pydantic")
+        assert [e.resource_id.id for e in cat.events] == ["a"]
+        assert len(T.from_tables(t, "obspy").events) == 2
+
+    def test_single_event_to_pydantic_raises(self):
+        event = _awkward_catalog().events[1]
+        t = T.to_tables(event)
+        with pytest.raises(ValueError, match="use output='obspy' or 'tables'"):
+            T.output_results(event, t, {}, output="pydantic")
+
+
+class TestOddObjects:
+    def test_attribute_missing_from_an_object(self):
+        picks = _picks(3)
+        del picks[1].__dict__["onset"]  # (made without ObsPy's __init__)
+        t = T.to_tables(ev.Event(picks=picks))
+        assert t.picks["onset"].tolist() == ["", "", ""]
+
+    def test_numpy_scalars_and_text_subclasses(self):
+        class Text(str):
+            pass
+
+        origin = ev.Origin(time=T0, latitude=np.float64(1.5), depth=np.float32(2.0))
+        origin.region = Text("somewhere")
+        event = ev.Event(origins=[origin], picks=_picks(3))
+        t = T.to_tables(event)
+        out = T.output_results(event, t, {}, output="pydantic")
+        got = out.origins[0]
+        assert type(got.latitude) is float and got.latitude == 1.5
+        assert got.depth == 2.0 and got.region == "somewhere"
+
+    def test_objects_column_of_the_wrong_class(self):
+        events = pd.DataFrame(
+            {"event_id": ["a"], "station_magnitudes": [(sc.Comment(text="x"),)]}
+        )
+        with pytest.raises(ValueError, match=r"station_magnitudes holds \['Comment'\]"):
+            T.to_tables({"events": events})
+        event = ev.Event(station_magnitudes=[ev.Comment(text="x")])
+        with pytest.raises(TypeError, match="station_magnitudes holds Comment"):
+            T.to_tables(event)
+
+
+class TestCounterpartFindings:
+    """Generated ids of copies, preferred ids of copied lists, numpy values."""
+
+    def test_copy_ids_follow_the_tables_across_kinds(self):
+        event = ev.Event(resource_id=ev.ResourceIdentifier("smi:x/e"), picks=_picks(3))
+        event.picks[0].resource_id = None
+        cat = ev.Catalog(events=[event, event.copy()])
+        t = T.to_tables(cat)
+        assert t.picks["resource_id"].iloc[3] == "smi:x/e#2/pick/0"
+        parts = [_new_origin(t, e) for e in ("smi:x/e", "smi:x/e#2")]
+        results = {
+            n: pd.concat([p[n] for p in parts], ignore_index=True)
+            for n in ("origins", "arrivals")
+        }
+        out = T.output_results(cat, t, results, output="pydantic")
+        for e in out.events:
+            pick_ids = {p.resource_id.id for p in e.picks}
+            assert e.origins[-1].arrivals[0].pick_id.id in pick_ids
+        assert out.events[1].resource_id.id == "smi:x/e"
+        assert out.events[1].picks[0].resource_id.id == "smi:x/e#2/pick/0"
+
+    def test_preferred_origin_follows_its_copy(self):
+        picks = _picks(3)
+        origin = ev.Origin(time=T0)
+        origin.arrivals = [
+            ev.Arrival(pick_id=p.resource_id, phase="P", force_resource_id=False)
+            for p in picks
+        ]
+        event = ev.Event(
+            resource_id=ev.ResourceIdentifier("smi:x/e"),
+            picks=picks,
+            origins=[origin],
+            preferred_origin_id=origin.resource_id,
+        )
+        t = T.to_tables(event)
+        rows = T.new_rows("focal_mechanisms", "p", event_id=["smi:x/e"])
+        out = T.output_results(event, t, {"focal_mechanisms": rows}, output="obspy")
+        assert out.preferred_origin() is out.origins[0] is not origin
+        assert out.origins[0].arrivals[0].resource_id is not None
+        assert event.preferred_origin() is origin
+        assert origin.arrivals[0].resource_id is None
+
+    @pytest.mark.parametrize("output", ["pydantic", "obspy"])
+    def test_numpy_values_in_quantity_errors(self, output):
+        picks = _picks(3)
+        picks[0].time_errors = ev.QuantityError(uncertainty=np.std([0.1, 0.2]))
+        assert type(picks[0].time_errors.uncertainty) is np.float64
+        cat = ev.Catalog(events=[ev.Event(picks=picks, origins=[ev.Origin(time=T0)])])
+        source = cat if output == "pydantic" else T.from_tables(T.to_tables(cat))
+        source.events[0].picks[0].time_errors.uncertainty = np.float64(0.05)
+        out = T.output_results(source, T.to_tables(source), {}, output=output)
+        value = out.events[0].picks[0].time_errors.uncertainty
+        assert value == 0.05 and type(value) is float
+
+    def test_stream_ids_of_any_ids(self):
+        rid = sc.ResourceIdentifier(id="smi:x/e")
+        ids = [rid, ev.ResourceIdentifier("smi:x/e"), "smi:x/e", None, "a"]
+        assert T.stream_ids(ids).tolist() == [T.stream_id(x) for x in ids]
+        assert T.stream_ids([None]).tolist() == [T.stream_id("")]

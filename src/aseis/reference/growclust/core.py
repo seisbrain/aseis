@@ -16,6 +16,7 @@ from aseis.core.programs import ProgramError, run_program
 from aseis.core.relative import (
     check_differential_times,
     event_numbers,
+    growclust_rxcor,
     max_station_distance,
     station_codes,
 )
@@ -81,8 +82,10 @@ def write_inputs(
 ) -> tuple[dict[str, int], float, float]:
     """
     Write the event list, station list, cross-correlation data and velocity
-    model. Returns the event numbers by resource id, and the maximum event
-    depth and station distance (km) used to size the travel-time tables.
+    model. Returns the event numbers by event id (as
+    :func:`aseis.core.relative.event_numbers` gives them), and the maximum
+    event depth and station distance (km) used to size the travel-time
+    tables.
     """
     numbers = event_numbers(catalog)
     dt = check_differential_times(differential_times)
@@ -107,7 +110,7 @@ def write_inputs(
 
     depths = []
     with open(os.path.join(workdir, "evlist.txt"), "w") as fh:
-        for event in catalog:
+        for event, number in zip(catalog, numbers.values(), strict=True):
             origin = reference_origin(event)
             if origin is None or origin.latitude is None or origin.time is None:
                 continue
@@ -119,7 +122,7 @@ def write_inputs(
                 f"{t.year} {t.month} {t.day} {t.hour} {t.minute} {sec:.4f} "
                 f"{origin.latitude:.6f} {origin.longitude:.6f} {depth:.4f} "
                 f"{_magnitude(event):.2f} 0.0 0.0 0.0 "
-                f"{numbers[str(event.resource_id)]}\n"
+                f"{number}\n"
             )
     coords = {}
     with open(os.path.join(workdir, "stlist.txt"), "w") as fh:
@@ -131,13 +134,16 @@ def write_inputs(
             )
 
     dt = dt[dt["event_id_1"].isin(numbers) & dt["event_id_2"].isin(numbers)]
+    # GrowClust's rxcor (which min_cc selects on) is the correlation
+    # coefficient: cc, or 1.0 where unknown (growclust_rxcor), never weight.
+    dt = dt.assign(rxcor=growclust_rxcor(dt))
     with open(os.path.join(workdir, "xcordata.txt"), "w") as fh:
         for (e1, e2), group in dt.groupby(["event_id_1", "event_id_2"], sort=False):
             fh.write(f"# {numbers[e1]} {numbers[e2]} 0.0\n")
             for row in group.itertuples(index=False):
                 fh.write(
                     f"{codes[(row.network, row.station)]} {row.dt:.5f} "
-                    f"{row.weight:.4f} {row.phase}\n"
+                    f"{row.rxcor:.4f} {row.phase}\n"
                 )
 
     bottom = max(
@@ -229,9 +235,11 @@ def relocate(
         station elevation during relocation, so the top of the velocity model
         is placed at that datum.
     differential_times
-        Table with columns event_id_1, event_id_2 (event resource ids),
-        network, station, phase (P/S), dt (travel time 1 minus travel time 2,
-        s) and weight (the cross-correlation coefficient). See
+        Table with columns event_id_1, event_id_2 (event ids as
+        :func:`aseis.core.relative.event_numbers` names them), network,
+        station, phase (P/S), dt (travel time 1 minus travel time 2, s),
+        weight, and optionally cc, the cross-correlation coefficient that
+        GrowClust reads as rxcor (1.0 where missing or NaN). See
         :func:`aseis.core.relative.catalog_differential_times`.
     velocity_model
         Layered model used to compute travel-time tables.

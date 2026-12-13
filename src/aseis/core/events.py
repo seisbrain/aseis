@@ -1,16 +1,21 @@
 """
-ObsPy-object helpers of the reference wrappers: a pick table and result
-objects, all made on the event-table path (:mod:`aseis.core.tables`,
-:mod:`aseis.core.select`), so there is one rule for each.
+ObsPy-object helpers of the reference wrappers: a pick table, read on the
+event-table path (:mod:`aseis.core.tables`, :mod:`aseis.core.select`) so
+there is one rule for each, and result objects made directly (ObsPy
+constructors, with the ids, method and creation info of
+:func:`aseis.core.tables.new_rows`).
 """
 
 from __future__ import annotations
+
+import math
 
 import numpy as np
 import pandas as pd
 from obspy import UTCDateTime
 from obspy.core.event import (
     Arrival,
+    Comment,
     CreationInfo,
     Event,
     Origin,
@@ -20,7 +25,8 @@ from obspy.core.event import (
 
 import aseis
 from aseis.core import _objects, select, tables
-from aseis.core.times import to_datetime64, to_utcdatetimes
+from aseis.core._keys import id_string
+from aseis.core.times import to_utcdatetimes
 
 PICK_COLUMNS = [
     "event_index",
@@ -60,21 +66,16 @@ def pick_table(catalog, phases=("P", "S")) -> pd.DataFrame:
 
     ``phase`` is P or S; ``phase_hint`` is the pick's hint, or the phase of
     the reference origin's arrival that uses the pick. Missing text is None.
+
+    Rows come in catalog order: ``event_index`` never decreases, and every
+    row has an event (no -1). Within an event, picks keep their order.
+    Events that :func:`aseis.core.tables.to_tables` leaves out (with a
+    warning) have no rows.
     """
-    events = tables._events_of(catalog)
-    t = tables.to_tables(catalog)
-    picks = select.phase_picks(t, phases)
+    events = tables.events_of(catalog)
+    picks = select.phase_picks(tables._read(catalog, brief=True), phases)
     index = pd.Index(_objects.event_keys(events)).get_indexer(picks["event_id"])
-    ids = np.array([str(e.resource_id) for e in events], dtype=object)
-    hint = picks["phase_hint"].to_numpy(dtype=object)
-    blank = hint == ""
-    if blank.any():
-        arrivals = t.arrivals
-        pos = tables._keys(arrivals, "event_id", "resource_id").get_indexer(
-            tables._keys(picks, "event_id", "arrival_id")
-        )
-        hint = hint.copy()
-        hint[blank] = arrivals["phase"].to_numpy(dtype=object)[pos[blank]]
+    ids = np.array([id_string(e.resource_id) for e in events], dtype=object)
     return pd.DataFrame(
         {
             "event_index": index,
@@ -85,7 +86,7 @@ def pick_table(catalog, phases=("P", "S")) -> pd.DataFrame:
             "location": picks["location"].to_numpy(dtype=object),
             "channel": picks["channel"].to_numpy(dtype=object),
             "phase": picks["phase"].to_numpy(dtype=object),
-            "phase_hint": _none(hint),
+            "phase_hint": _none(picks["phase_hint"].tolist()),
             "time": to_utcdatetimes(picks["time"].to_numpy()),
             "polarity": _none(picks["polarity"].tolist()),
             "onset": _none(picks["onset"].tolist()),
@@ -110,14 +111,6 @@ def creation_info(program: str) -> CreationInfo:
     )
 
 
-def _build(table: str, program: str, **columns):
-    rows = tables.new_rows(table, program, event_id="-", **columns)
-    k = _objects.ObsPyKit()
-    if table == "origins":
-        return _objects.build_origins(rows, {}, k)[0]
-    return _objects.build_arrivals(rows, k)[0]
-
-
 def make_origin(
     program: str,
     *,
@@ -126,36 +119,46 @@ def make_origin(
     longitude: float,
     depth_km: float,
     comments: list[str] | None = None,
-    **columns,
+    **kwargs,
 ) -> Origin:
     """
-    A new ObsPy origin made as :func:`aseis.core.tables.new_rows` makes
-    origins rows; ``columns`` are further origins columns
-    (:data:`aseis.core.schema.ORIGIN_SCHEMA`).
+    A new ObsPy origin with the id, method and creation info of
+    :func:`aseis.core.tables.new_rows`; ``kwargs`` are further ``Origin``
+    arguments (e.g. ``quality=OriginQuality(...)``, ``depth_type=...``;
+    the id, method and creation info too).
     """
-    texts = np.empty(1, dtype=object)
-    texts[0] = tuple(comments or ())
-    return _build(
-        "origins",
-        program,
-        time=to_datetime64([time]),
+    kwargs.setdefault("resource_id", new_id(program, "origin"))
+    kwargs.setdefault(
+        "method_id", ResourceIdentifier(f"smi:local/aseis/method/{program}")
+    )
+    kwargs.setdefault("creation_info", creation_info(program))
+    origin = Origin(
+        time=time,
         latitude=latitude,
         longitude=longitude,
         depth=depth_km * 1000.0,
-        comments=texts,
-        **columns,
+        **kwargs,
     )
+    for text in comments or []:
+        origin.comments.append(Comment(text=text))
+    return origin
 
 
-def make_arrival(program: str, pick_id: str, phase: str, **columns) -> Arrival:
+def make_arrival(program: str, pick_id: str, phase: str, **kwargs) -> Arrival:
     """
-    A new ObsPy arrival referencing a pick, made as arrivals rows are;
-    ``columns`` are arrivals columns, None and NaN meaning missing.
+    A new ObsPy arrival referencing a pick, with the id and creation info
+    of :func:`aseis.core.tables.new_rows`; ``kwargs`` are further
+    ``Arrival`` arguments (the id and creation info too), None and NaN
+    meaning missing.
     """
-    columns = {k: (np.nan if v is None else v) for k, v in columns.items()}
-    return _build(
-        "arrivals", program, origin_id="-", pick_id=str(pick_id), phase=phase, **columns
-    )
+    clean = {
+        k: v
+        for k, v in kwargs.items()
+        if v is not None and not (isinstance(v, float) and math.isnan(v))
+    }
+    clean.setdefault("resource_id", new_id(program, "arrival"))
+    clean.setdefault("creation_info", creation_info(program))
+    return Arrival(pick_id=ResourceIdentifier(id_string(pick_id)), phase=phase, **clean)
 
 
 def attach_origin(event: Event, origin: Origin, preferred: bool = True) -> None:
@@ -173,12 +176,14 @@ def origin_quality(
     arrivals; ``pick_stations`` maps pick ids to (network, station).
     """
     used = [a for a in origin.arrivals if (a.time_weight is None or a.time_weight > 0)]
-    stations = {pick_stations.get(str(a.pick_id)) for a in used} - {None}
+    stations = {pick_stations.get(id_string(a.pick_id)) for a in used} - {None}
     kwargs.setdefault("used_phase_count", len(used))
     kwargs.setdefault("associated_phase_count", len(origin.arrivals))
     kwargs.setdefault("used_station_count", len(stations))
     kwargs.setdefault(
         "associated_station_count",
-        len({pick_stations.get(str(a.pick_id)) for a in origin.arrivals} - {None}),
+        len(
+            {pick_stations.get(id_string(a.pick_id)) for a in origin.arrivals} - {None}
+        ),
     )
     return OriginQuality(**kwargs)

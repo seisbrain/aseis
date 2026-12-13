@@ -19,6 +19,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from aseis.core._keys import isin, keys
 from aseis.core.stations import StationsLike, channel_table, first_channels
 from aseis.core.times import seconds_since
 
@@ -66,12 +67,13 @@ def polarity_codes(polarity) -> np.ndarray:
 
 def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataFrame:
     """
-    The picks of the given phases, with a ``phase`` column (P or S). A pick
-    without a phase hint takes the phase of an arrival of its event's
-    reference origin that uses it; with ``arrivals`` the arrival's
-    ``time_weight`` and ``arrival_id`` are joined too (NaN and "" without).
-    Picks without a station code are dropped. Where ``uncertainty`` is
-    missing, it is the mean of ``lower_uncertainty`` and
+    The picks of the given phases, with a ``phase`` column (P or S, by
+    :func:`phase_kind`). A pick without a phase hint takes the phase of an
+    arrival of its event's reference origin (:func:`preferred_origins`)
+    that uses it, written into its ``phase_hint``; with ``arrivals`` that
+    arrival's ``time_weight`` and ``arrival_id`` are joined too (NaN and
+    "" without one). Picks without a station code are dropped. Where
+    ``uncertainty`` is missing, it is the mean of ``lower_uncertainty`` and
     ``upper_uncertainty`` (a missing one counting as 0) when either is
     given.
     """
@@ -81,35 +83,17 @@ def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataF
     arrival_id = np.full(len(picks), "", dtype=object)
     if len(tables.arrivals):
         ref = preferred_origins(tables)
-        # (event, origin) pairs: origin ids may repeat across events.
-        ref_keys = pd.MultiIndex.from_arrays(
-            [
-                ref["event_id"].to_numpy(dtype=object),
-                ref["resource_id"].to_numpy(dtype=object),
-            ]
-        )
-        arrivals_of = pd.MultiIndex.from_arrays(
-            [
-                tables.arrivals["event_id"].to_numpy(dtype=object),
-                tables.arrivals["origin_id"].to_numpy(dtype=object),
-            ]
-        )
-        arr = tables.arrivals[arrivals_of.isin(ref_keys)]
+        # (event, origin) keys: origin ids may repeat across events.
+        arr = tables.arrivals[
+            isin(
+                keys(tables.arrivals, "event_id", "origin_id"),
+                keys(ref, "event_id", "resource_id"),
+            )
+        ]
         # Arrivals name picks of their own event only.
         arr = arr.drop_duplicates(["event_id", "pick_id"], keep="last")
-        keys = pd.MultiIndex.from_arrays(
-            [
-                arr["event_id"].to_numpy(dtype=object),
-                arr["pick_id"].to_numpy(dtype=object),
-            ]
-        )
-        pos = keys.get_indexer(
-            pd.MultiIndex.from_arrays(
-                [
-                    picks["event_id"].to_numpy(dtype=object),
-                    picks["resource_id"].to_numpy(dtype=object),
-                ]
-            )
+        pos = pd.Index(keys(arr, "event_id", "pick_id")).get_indexer(
+            keys(picks, "event_id", "resource_id")
         )
         hit = pos >= 0
         missing = hit & (hint == "")
@@ -128,6 +112,7 @@ def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataF
     if fill.any():
         mean = 0.5 * (np.nan_to_num(lo) + np.nan_to_num(hi))
         out["uncertainty"] = np.where(fill, mean, unc)
+    out["phase_hint"] = pd.array(hint[keep].astype(str), dtype="str")
     out["phase"] = pd.array(kind[keep].astype(str), dtype="str")
     if arrivals:
         out["time_weight"] = weight[keep]
@@ -167,13 +152,11 @@ def join_stations(
         raise ValueError(f"how must be 'inner' or 'left', not {how!r}")
     chan = channel_table(stations)
     coords = ["latitude", "longitude", "elevation", "depth"]
-    nslc = ["network", "station", "location", "channel"]
-    by_chan = pd.MultiIndex.from_frame(chan[nslc].astype(object))
-    pos = by_chan.get_indexer(pd.MultiIndex.from_frame(rows[nslc].astype(object)))
+    nslc = ("network", "station", "location", "channel")
+    pos = pd.Index(keys(chan, *nslc)).get_indexer(keys(rows, *nslc))
     first = first_channels(chan)
-    by_sta = pd.MultiIndex.from_frame(first[["network", "station"]].astype(object))
-    pos_sta = by_sta.get_indexer(
-        pd.MultiIndex.from_frame(rows[["network", "station"]].astype(object))
+    pos_sta = pd.Index(keys(first, "network", "station")).get_indexer(
+        keys(rows, "network", "station")
     )
     out = rows.copy()
     for col in coords:

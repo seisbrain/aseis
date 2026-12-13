@@ -5,10 +5,12 @@ from __future__ import annotations
 import copy
 import hashlib
 import itertools
+import typing
 import warnings
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 from _rich import lost_fields, rich_catalog
 from obsplus.events import schema as sc
@@ -59,18 +61,24 @@ def _ci(d, k):
 
 
 def _comments(k):
-    return [ev.Comment(text=f"note {k}"), ev.Comment(text="second")]
+    return [
+        ev.Comment(text=f"note {k}"),
+        ev.Comment(text="second"),
+        ev.Comment(text="3"),
+    ]
 
 
 def full_event(k: int) -> ev.Event:
     """
     An ObsPy event with a value in every column of every table, the values
-    of a row all distinct, so that a swapped or misread column fails.
+    of a row all distinct, so that a swapped or misread column fails, and
+    three items in every list, so that a list cut short fails.
     """
     d = _Distinct(k)
     rid = f"smi:local/test/event/{k}"
     picks, arrivals, amplitudes = [], [], []
-    for j, (phase, pol) in enumerate((("P", "positive"), ("S", "negative"))):
+    phases = (("P", "positive"), ("S", "negative"), ("P", "undecidable"))
+    for j, (phase, pol) in enumerate(phases):
         pick = ev.Pick(
             resource_id=ev.ResourceIdentifier(f"{rid}/pick/{j}"),
             time=T0 + 10 * k + j + 0.5,
@@ -107,7 +115,7 @@ def full_event(k: int) -> ev.Event:
                 time_residual=d.f(),
                 horizontal_slowness_residual=d.f(),
                 backazimuth_residual=d.f(),
-                time_weight=0.0 if j else 1.0,
+                time_weight=(1.0, 0.0, 0.5)[j],
                 horizontal_slowness_weight=d.f(),
                 backazimuth_weight=d.f(),
                 earth_model_id=d.rid("model"),
@@ -195,57 +203,74 @@ def full_event(k: int) -> ev.Event:
             evaluation_status="reviewed",
             creation_info=_ci(d, j),
             comments=_comments(j),
-            composite_times=[ev.CompositeTime(year=2000 + j, second=d.f())],
+            composite_times=[
+                ev.CompositeTime(year=2000 + j, second=d.f()) for _ in range(3)
+            ],
             arrivals=arrivals if j == 0 else [],
         )
-        for j in range(2)
+        for j in range(3)
     ]
-    mechanism = ev.FocalMechanism(
-        resource_id=ev.ResourceIdentifier(f"{rid}/fm"),
-        triggering_origin_id=origins[0].resource_id,
-        nodal_planes=ev.NodalPlanes(
-            nodal_plane_1=ev.NodalPlane(strike=d.f(), dip=d.f(), rake=d.f()),
-            nodal_plane_2=ev.NodalPlane(strike=d.f(), dip=d.f(), rake=d.f()),
-            preferred_plane=1,
-        ),
-        principal_axes=ev.PrincipalAxes(
-            t_axis=ev.Axis(azimuth=d.f(), plunge=d.f(), length=d.f()),
-            p_axis=ev.Axis(azimuth=d.f(), plunge=d.f(), length=d.f()),
-            n_axis=ev.Axis(azimuth=d.f(), plunge=d.f(), length=d.f()),
-        ),
-        azimuthal_gap=d.f(),
-        station_polarity_count=d.i(),
-        misfit=d.f(),
-        station_distribution_ratio=d.f(),
-        method_id=d.rid("hash"),
-        evaluation_mode="automatic",
-        evaluation_status="final",
-        moment_tensor=ev.MomentTensor(
-            resource_id=d.rid("mt"), scalar_moment=d.f(), double_couple=d.f()
-        ),
-        waveform_id=[ev.WaveformStreamID("XX", "S0", "", "HHZ")],
-        creation_info=_ci(d, 0),
-        comments=_comments(0),
-    )
-    magnitude = ev.Magnitude(
-        resource_id=ev.ResourceIdentifier(f"{rid}/magnitude"),
-        mag=d.f(),
-        mag_errors=d.err(),
-        magnitude_type="ML",
-        origin_id=origins[0].resource_id,
-        method_id=d.rid("ml"),
-        station_count=d.i(),
-        azimuthal_gap=d.f(),
-        evaluation_mode="manual",
-        evaluation_status="final",
-        station_magnitude_contributions=[
-            ev.StationMagnitudeContribution(
-                station_magnitude_id=d.rid("sm"), residual=d.f(), weight=d.f()
-            )
-        ],
-        creation_info=_ci(d, 0),
-        comments=_comments(0),
-    )
+    station_magnitudes = [
+        ev.StationMagnitude(
+            resource_id=d.rid("sm"), mag=d.f(), station_magnitude_type="ML"
+        )
+        for _ in range(3)
+    ]
+    mechanisms = [
+        ev.FocalMechanism(
+            resource_id=ev.ResourceIdentifier(f"{rid}/fm/{m}"),
+            triggering_origin_id=origins[0].resource_id,
+            nodal_planes=ev.NodalPlanes(
+                nodal_plane_1=ev.NodalPlane(strike=d.f(), dip=d.f(), rake=d.f()),
+                nodal_plane_2=ev.NodalPlane(strike=d.f(), dip=d.f(), rake=d.f()),
+                preferred_plane=1,
+            ),
+            principal_axes=ev.PrincipalAxes(
+                t_axis=ev.Axis(azimuth=d.f(), plunge=d.f(), length=d.f()),
+                p_axis=ev.Axis(azimuth=d.f(), plunge=d.f(), length=d.f()),
+                n_axis=ev.Axis(azimuth=d.f(), plunge=d.f(), length=d.f()),
+            ),
+            azimuthal_gap=d.f(),
+            station_polarity_count=d.i(),
+            misfit=d.f(),
+            station_distribution_ratio=d.f(),
+            method_id=d.rid("hash"),
+            evaluation_mode="automatic",
+            evaluation_status="final",
+            moment_tensor=ev.MomentTensor(
+                resource_id=d.rid("mt"), scalar_moment=d.f(), double_couple=d.f()
+            ),
+            waveform_id=[
+                ev.WaveformStreamID("XX", f"S{i}", "", "HHZ") for i in range(3)
+            ],
+            creation_info=_ci(d, 0),
+            comments=_comments(0),
+        )
+        for m in range(3)
+    ]
+    magnitudes = [
+        ev.Magnitude(
+            resource_id=ev.ResourceIdentifier(f"{rid}/magnitude/{m}"),
+            mag=d.f(),
+            mag_errors=d.err(),
+            magnitude_type="ML",
+            origin_id=origins[0].resource_id,
+            method_id=d.rid("ml"),
+            station_count=d.i(),
+            azimuthal_gap=d.f(),
+            evaluation_mode="manual",
+            evaluation_status="final",
+            station_magnitude_contributions=[
+                ev.StationMagnitudeContribution(
+                    station_magnitude_id=sm.resource_id, residual=d.f(), weight=d.f()
+                )
+                for sm in station_magnitudes
+            ],
+            creation_info=_ci(d, 0),
+            comments=_comments(0),
+        )
+        for m in range(3)
+    ]
     return ev.Event(
         resource_id=ev.ResourceIdentifier(rid),
         event_type="earthquake",
@@ -253,22 +278,19 @@ def full_event(k: int) -> ev.Event:
         event_descriptions=[
             ev.EventDescription(text=f"event {k}", type="region name"),
             ev.EventDescription(text="near town", type="nearest cities"),
+            ev.EventDescription(text="quarry", type="Flinn-Engdahl region"),
         ],
-        station_magnitudes=[
-            ev.StationMagnitude(
-                resource_id=d.rid("sm"), mag=d.f(), station_magnitude_type="ML"
-            )
-        ],
+        station_magnitudes=station_magnitudes,
         creation_info=_ci(d, k),
         comments=_comments(k),
         picks=picks,
         amplitudes=amplitudes,
         origins=origins,
-        magnitudes=[magnitude],
-        focal_mechanisms=[mechanism],
+        magnitudes=magnitudes,
+        focal_mechanisms=mechanisms,
         preferred_origin_id=origins[0].resource_id,
-        preferred_magnitude_id=magnitude.resource_id,
-        preferred_focal_mechanism_id=mechanism.resource_id,
+        preferred_magnitude_id=magnitudes[0].resource_id,
+        preferred_focal_mechanism_id=mechanisms[0].resource_id,
     )
 
 
@@ -310,6 +332,8 @@ class TestSchema:
                     "objects": "object",
                 }[kind]
                 assert str(dtype) == expected, (name, col, dtype)
+                if kind == "str":  # what the bindings read without a copy
+                    assert df[col].array._pa_array.type == pa.large_string()
 
     def test_every_column_has_values(self, full_tables):
         """The fixture fills every column, so the fidelity tests cover all."""
@@ -327,28 +351,345 @@ class TestSchema:
         df = schema.empty_table("picks")
         assert len(df) == 0 and list(df.columns) == list(schema.PICK_SCHEMA)
 
-    def test_enums_from_obsplus(self):
-        assert "positive" in schema.ENUMS["polarity"]
-        assert "manual" in schema.ENUMS["evaluation_mode"]
+    def test_enums_match_obsplus(self):
+        # ENUMS is copied so that reading tables never imports obsplus.
+        literals = {
+            "polarity": sc.PickPolarity,
+            "onset": sc.PickOnset,
+            "evaluation_mode": sc.EvaluationMode,
+            "evaluation_status": sc.EvaluationStatus,
+            "event_type": sc.EventType,
+            "event_type_certainty": sc.EventTypeCertainty,
+            "event_description_type": sc.EventDescriptionType,
+            "origin_type": sc.OriginType,
+            "preferred_description": sc.OriginUncertaintyDescription,
+            "depth_type": sc.OriginDepthType,
+            "category": sc.AmplitudeCategory,
+            "unit": sc.AmplitudeUnit,
+        }
+        assert dict(schema.ENUMS) == {
+            column: typing.get_args(lit) for column, lit in literals.items()
+        }
+
+
+def _errors(column: str, attr: str) -> dict:
+    prefix = f"{column}_" if column else ""
+    return {
+        f"{prefix}{part}": f"{attr}.{part}"
+        for part in ("uncertainty", "lower_uncertainty", "upper_uncertainty")
+    } | {f"{prefix}confidence_level": f"{attr}.confidence_level"}
+
+
+_CREATION_PATHS = {
+    "creation_time": "creation_info.creation_time",
+    "author": "creation_info.author",
+    "author_uri": "creation_info.author_uri",
+    "agency_id": "creation_info.agency_id",
+    "agency_uri": "creation_info.agency_uri",
+    "version": "creation_info.version",
+    "comments": "comments",
+}
+
+#: Each table's column and the attribute path of the ObsPy object of a row
+#: that holds its value, written here independently of the reader (``^``:
+#: the object's event; ``$``: the origin of an arrival). Object lists are
+#: compared by one attribute of each item (after ``|``).
+COLUMN_PATHS = {
+    "events": {
+        "event_id": "^resource_id",
+        "source_id": "^resource_id",
+        "event_type": "event_type",
+        "event_type_certainty": "event_type_certainty",
+        "event_description": "event_descriptions.0.text",
+        "event_description_type": "event_descriptions.0.type",
+        "other_event_descriptions": "event_descriptions.1:|text",
+        "station_magnitudes": "station_magnitudes|mag",
+        "preferred_origin_id": "preferred_origin_id",
+        "preferred_magnitude_id": "preferred_magnitude_id",
+        "preferred_focal_mechanism_id": "preferred_focal_mechanism_id",
+        **_CREATION_PATHS,
+    },
+    "origins": {
+        "event_id": "^resource_id",
+        "resource_id": "resource_id",
+        "preferred": "@preferred_origin_id",
+        "time": "time",
+        "latitude": "latitude",
+        "longitude": "longitude",
+        "depth": "depth",
+        **_errors("time", "time_errors"),
+        **_errors("latitude", "latitude_errors"),
+        **_errors("longitude", "longitude_errors"),
+        **_errors("depth", "depth_errors"),
+        "depth_type": "depth_type",
+        "time_fixed": "time_fixed",
+        "epicenter_fixed": "epicenter_fixed",
+        "reference_system_id": "reference_system_id",
+        "method_id": "method_id",
+        "earth_model_id": "earth_model_id",
+        "origin_type": "origin_type",
+        "region": "region",
+        "evaluation_mode": "evaluation_mode",
+        "evaluation_status": "evaluation_status",
+        **{
+            name: f"quality.{name}"
+            for name in (
+                "associated_phase_count",
+                "used_phase_count",
+                "associated_station_count",
+                "used_station_count",
+                "depth_phase_count",
+                "standard_error",
+                "azimuthal_gap",
+                "secondary_azimuthal_gap",
+                "ground_truth_level",
+                "minimum_distance",
+                "maximum_distance",
+                "median_distance",
+            )
+        },
+        **{
+            name: f"origin_uncertainty.{name}"
+            for name in (
+                "horizontal_uncertainty",
+                "min_horizontal_uncertainty",
+                "max_horizontal_uncertainty",
+                "azimuth_max_horizontal_uncertainty",
+                "preferred_description",
+                "confidence_level",
+            )
+        },
+        **{
+            name: f"origin_uncertainty.confidence_ellipsoid.{name}"
+            for name in (
+                "semi_major_axis_length",
+                "semi_minor_axis_length",
+                "semi_intermediate_axis_length",
+                "major_axis_plunge",
+                "major_axis_azimuth",
+                "major_axis_rotation",
+            )
+        },
+        "composite_times": "composite_times|second",
+        **_CREATION_PATHS,
+    },
+    "picks": {
+        "event_id": "^resource_id",
+        "resource_id": "resource_id",
+        "time": "time",
+        "network": "waveform_id.network_code",
+        "station": "waveform_id.station_code",
+        "location": "waveform_id.location_code",
+        "channel": "waveform_id.channel_code",
+        "waveform_resource_uri": "waveform_id.resource_uri",
+        "phase_hint": "phase_hint",
+        "polarity": "polarity",
+        "onset": "onset",
+        "evaluation_mode": "evaluation_mode",
+        "evaluation_status": "evaluation_status",
+        **_errors("", "time_errors"),
+        "backazimuth": "backazimuth",
+        **_errors("backazimuth", "backazimuth_errors"),
+        "horizontal_slowness": "horizontal_slowness",
+        **_errors("horizontal_slowness", "horizontal_slowness_errors"),
+        "slowness_method_id": "slowness_method_id",
+        "method_id": "method_id",
+        "filter_id": "filter_id",
+        **_CREATION_PATHS,
+    },
+    "arrivals": {
+        "event_id": "^resource_id",
+        "origin_id": "$resource_id",
+        "resource_id": "resource_id",
+        "pick_id": "pick_id",
+        "phase": "phase",
+        "time_correction": "time_correction",
+        "azimuth": "azimuth",
+        "distance": "distance",
+        "takeoff_angle": "takeoff_angle",
+        **_errors("takeoff_angle", "takeoff_angle_errors"),
+        "time_residual": "time_residual",
+        "horizontal_slowness_residual": "horizontal_slowness_residual",
+        "backazimuth_residual": "backazimuth_residual",
+        "time_weight": "time_weight",
+        "horizontal_slowness_weight": "horizontal_slowness_weight",
+        "backazimuth_weight": "backazimuth_weight",
+        "earth_model_id": "earth_model_id",
+        **_CREATION_PATHS,
+    },
+    "amplitudes": {
+        "event_id": "^resource_id",
+        "resource_id": "resource_id",
+        "generic_amplitude": "generic_amplitude",
+        **_errors("", "generic_amplitude_errors"),
+        "type": "type",
+        "category": "category",
+        "unit": "unit",
+        "period": "period",
+        **_errors("period", "period_errors"),
+        "snr": "snr",
+        "reference": "time_window.reference",
+        "time_begin": "time_window.begin",
+        "time_end": "time_window.end",
+        "scaling_time": "scaling_time",
+        **_errors("scaling_time", "scaling_time_errors"),
+        "pick_id": "pick_id",
+        "network": "waveform_id.network_code",
+        "station": "waveform_id.station_code",
+        "location": "waveform_id.location_code",
+        "channel": "waveform_id.channel_code",
+        "waveform_resource_uri": "waveform_id.resource_uri",
+        "magnitude_hint": "magnitude_hint",
+        "method_id": "method_id",
+        "filter_id": "filter_id",
+        "evaluation_mode": "evaluation_mode",
+        "evaluation_status": "evaluation_status",
+        **_CREATION_PATHS,
+    },
+    "focal_mechanisms": {
+        "event_id": "^resource_id",
+        "resource_id": "resource_id",
+        "preferred": "@preferred_focal_mechanism_id",
+        "triggering_origin_id": "triggering_origin_id",
+        **{
+            f"{name}_{i}": f"nodal_planes.nodal_plane_{i}.{name}"
+            for i in (1, 2)
+            for name in ("strike", "dip", "rake")
+        },
+        "preferred_plane": "nodal_planes.preferred_plane",
+        **{
+            f"{axis}_{name}": f"principal_axes.{axis}_axis.{name}"
+            for axis in "tpn"
+            for name in ("azimuth", "plunge", "length")
+        },
+        "azimuthal_gap": "azimuthal_gap",
+        "station_polarity_count": "station_polarity_count",
+        "misfit": "misfit",
+        "station_distribution_ratio": "station_distribution_ratio",
+        "method_id": "method_id",
+        "evaluation_mode": "evaluation_mode",
+        "evaluation_status": "evaluation_status",
+        "moment_tensor": "moment_tensor|scalar_moment",
+        "waveform_ids": "waveform_id|station_code",
+        **_CREATION_PATHS,
+    },
+    "magnitudes": {
+        "event_id": "^resource_id",
+        "resource_id": "resource_id",
+        "preferred": "@preferred_magnitude_id",
+        "mag": "mag",
+        **_errors("mag", "mag_errors"),
+        "magnitude_type": "magnitude_type",
+        "origin_id": "origin_id",
+        "method_id": "method_id",
+        "station_count": "station_count",
+        "azimuthal_gap": "azimuthal_gap",
+        "evaluation_mode": "evaluation_mode",
+        "evaluation_status": "evaluation_status",
+        "station_magnitude_contributions": "station_magnitude_contributions|weight",
+        **_CREATION_PATHS,
+    },
+}
+
+
+def _rows(event, table):
+    """(object, its event, its origin) of each row of a table, in order."""
+    if table == "events":
+        return [(event, event, None)]
+    if table == "arrivals":
+        return [(a, event, o) for o in event.origins for a in o.arrivals]
+    return [(x, event, None) for x in getattr(event, table)]
+
+
+def _follow(obj, path: str):
+    for part in path.split("."):
+        if ":" in part:
+            obj = obj[int(part.rstrip(":")) :]
+        elif part.isdigit():
+            obj = obj[int(part)]
+        else:
+            obj = getattr(obj, part)
+    return obj
+
+
+def _expected(obj, event, origin, path: str):
+    if path.startswith("@"):  # whether the event prefers the object
+        return getattr(event, path[1:]) == obj.resource_id
+    if path.startswith("^"):
+        obj, path = event, path[1:]
+    elif path.startswith("$"):
+        obj, path = origin, path[1:]
+    if "|" in path:
+        path, item = path.split("|")
+        value = _follow(obj, path)
+        value = value if isinstance(value, list) else [value]
+        return [getattr(x, item) for x in value]
+    value = _follow(obj, path)
+    if path == "comments":
+        return tuple(c.text for c in value)
+    if isinstance(value, ev.ResourceIdentifier):
+        return value.id
+    if isinstance(value, UTCDateTime):
+        return value.ns
+    return "" if value is None else value
+
+
+def _actual(cell, path: str):
+    if "|" in path:
+        _, item = path.split("|")
+        return [getattr(x, item) for x in cell]
+    if isinstance(cell, pd.Timestamp):
+        return cell.value
+    return cell
+
+
+class TestColumns:
+    """Every column holds the attribute it names (not merely round-trips)."""
+
+    def test_paths_cover_the_schema(self):
+        for name, paths in COLUMN_PATHS.items():
+            assert list(paths) == list(schema.SCHEMAS[name]), name
+
+    @pytest.mark.parametrize("table", list(COLUMN_PATHS))
+    def test_every_column_is_its_attribute(self, full, full_tables, table):
+        df = getattr(full_tables, table)
+        rows = [r for event in full for r in _rows(event, table)]
+        assert len(df) == len(rows) >= 3
+        for column, path in COLUMN_PATHS[table].items():
+            got = [_actual(c, path) for c in df[column]]
+            want = [_expected(*r, path) for r in rows]
+            assert got == want, (table, column)
+
+    def test_brief_read_matches_the_full_one(self, full, full_tables):
+        # pick_table's shortcut: pick columns it does not use are blank.
+        brief = T._read(full, brief=True)
+        used = [
+            "event_id",
+            "resource_id",
+            "time",
+            "network",
+            "station",
+            "location",
+            "channel",
+            "waveform_resource_uri",
+            "phase_hint",
+            "polarity",
+            "onset",
+            "uncertainty",
+            "lower_uncertainty",
+            "upper_uncertainty",
+            "confidence_level",
+        ]
+        pd.testing.assert_frame_equal(brief.picks[used], full_tables.picks[used])
+        assert list(brief.picks.columns) == list(schema.PICK_SCHEMA)
+        for name in schema.TABLES:
+            if name != "picks":
+                pd.testing.assert_frame_equal(
+                    getattr(brief, name), getattr(full_tables, name)
+                )
 
 
 class TestRoundTrip:
-    def test_obspy_values(self, full_tables):
-        t = full_tables
-        assert len(t.events) == 3 and len(t.picks) == 6 and len(t.arrivals) == 6
-        pick = t.picks.iloc[0]
-        assert pick["time"].value == (T0 + 0.5).ns
-        assert pick["network"] == "XX" and pick["location"] == "00"
-        assert pick["comments"] == ("note 0", "second")
-        origin = t.origins.iloc[0]
-        assert origin["preferred"] and not t.origins.iloc[1]["preferred"]
-        source = full_event(0).origins[0]
-        assert origin["standard_error"] == source.quality.standard_error
-        assert origin["used_phase_count"] == source.quality.used_phase_count
-        assert origin["depth_confidence_level"] == source.depth_errors.confidence_level
-        assert t.origins["time_fixed"].tolist() == [False, True] * 3
-        assert t.arrivals["origin_id"].iloc[0] == origin["resource_id"]
-
     @pytest.mark.parametrize("output", ["pydantic", "obspy"])
     def test_round_trip_every_column(self, full_tables, output):
         obj = T.from_tables(full_tables, output)
@@ -487,7 +828,7 @@ class TestMappingInput:
                 "picks": obsplus.picks_to_df(full),
             }
         t = T.to_tables(frames)
-        assert len(t.picks) == 6 and len(t.origins) == 3
+        assert len(t.picks) == 9 and len(t.origins) == 3
         mine = T.to_tables(full).picks
         np.testing.assert_array_equal(
             t.picks.sort_values("resource_id")["time"].to_numpy(),
@@ -538,9 +879,14 @@ class TestMappingInput:
             T.to_tables({"picks": pd.DataFrame({"time": [0.0]})})
 
     def test_duplicate_ids(self):
-        picks = pd.DataFrame({"event_id": ["e", "e"], "resource_id": ["p", "p"]})
-        with pytest.raises(ValueError, match=r"ambiguous: events \['e'\], ids \['p'\]"):
-            T.to_tables({"picks": picks})
+        picks = pd.DataFrame(
+            {"event_id": ["e", "e", "f"], "resource_id": ["p", "p", "p"]}
+        )
+        with pytest.warns(
+            aw.EventSkippedWarning, match=r"repeated within the event \(picks\)\): e$"
+        ):
+            t = T.to_tables({"picks": picks})
+        assert t.picks["event_id"].tolist() == ["f"]
         with pytest.raises(ValueError, match="repeated event ids"):
             T.to_tables({"events": pd.DataFrame({"event_id": ["e", "e"]})})
         # Across events an id may repeat (picks shared by events).
@@ -548,14 +894,14 @@ class TestMappingInput:
         assert len(T.to_tables({"picks": shared}).picks) == 2
 
     def test_arrival_links(self, full_tables):
-        arrivals = full_tables.arrivals.assign(origin_id="nope")
-        with pytest.raises(
-            ValueError, match=r"not origins of their event: origins \['nope'\]"
-        ):
-            T.to_tables({"origins": full_tables.origins, "arrivals": arrivals})
-        arrivals = full_tables.arrivals.assign(event_id="other")
-        with pytest.raises(ValueError, match=r"in events \['other'\]"):
-            T.to_tables({"origins": full_tables.origins, "arrivals": arrivals})
+        e0 = full_tables.events["event_id"][0]
+        bad = full_tables.arrivals["event_id"] == e0
+        arrivals = full_tables.arrivals.assign(
+            origin_id=full_tables.arrivals["origin_id"].where(~bad, "nope")
+        )
+        with pytest.warns(aw.EventSkippedWarning, match="not the event's"):
+            t = T.to_tables({"origins": full_tables.origins, "arrivals": arrivals})
+        assert e0 not in set(t.origins["event_id"]) and len(t.arrivals)
 
     def test_comments_and_bools(self):
         events = pd.DataFrame(
@@ -576,7 +922,7 @@ class TestMappingInput:
         assert not t.origins["preferred"].any()
 
     def test_repr_and_copy(self, full_tables):
-        assert "picks=6" in repr(full_tables)
+        assert "picks=9" in repr(full_tables)
         c = full_tables.copy()
         assert c is not full_tables and c.picks is full_tables.picks
 
@@ -587,7 +933,9 @@ class TestMappingInput:
 
 class TestOutput:
     def test_check_output(self, full):
-        assert T.check_output(None) == T.DEFAULT_OUTPUT == "pydantic"
+        assert T.check_output(None) == "pydantic"
+        assert T.check_output(None, source=full) == "obspy"
+        assert T.check_output(None, source={}) == "tables"
         with pytest.raises(ValueError, match="output must be one of"):
             T.check_output("json")
         with pytest.raises(ValueError, match="inplace=True"):
@@ -671,12 +1019,12 @@ class TestResults:
             == full_tables.events["preferred_magnitude_id"].tolist()
         )
         # The input is unchanged.
-        assert len(full_tables.origins) == 6
+        assert len(full_tables.origins) == 9
 
     def test_attach_inplace(self, full_tables):
         t = full_tables.copy()
         out = T.attach(t, _results(t), inplace=True)
-        assert out is t and len(t.origins) == 9
+        assert out is t and len(t.origins) == 12
 
     def test_attach_errors(self, full_tables):
         with pytest.raises(ValueError, match="unknown tables"):
@@ -705,7 +1053,7 @@ class TestResults:
             # Attached to copies of the input events: unchanged objects are shared.
             assert out.events[0] is not full.events[0]
             assert out.events[0].picks[0] is full.events[0].picks[0]
-            assert len(full.events[0].origins) == 2
+            assert len(full.events[0].origins) == 3
             new_origin = out.events[0].preferred_origin()
             assert new_origin.arrivals[0].pick_id.get_referred_object() is not None
 
@@ -714,7 +1062,7 @@ class TestResults:
         results = _results(full_tables)
         out = T.output_results(source, full_tables, results)
         assert out.events[0].picks[0] is source.events[0].picks[0]
-        assert len(source.events[0].origins) == 2 and len(out.events[0].origins) == 3
+        assert len(source.events[0].origins) == 3 and len(out.events[0].origins) == 4
         assert (
             out.events[0].preferred_origin_id.id == results["origins"]["resource_id"][0]
         )
@@ -728,12 +1076,12 @@ class TestResults:
         out = T.output_results(
             source, full_tables, _results(full_tables), output="pydantic", inplace=True
         )
-        assert out is source and len(source.events[0].origins) == 3
+        assert out is source and len(source.events[0].origins) == 4
         cat = T.from_tables(full_tables, "obspy")
         out = T.output_results(
             cat, T.to_tables(cat), _results(full_tables), output="obspy", inplace=True
         )
-        assert out is cat and len(cat.events[0].origins) == 3
+        assert out is cat and len(cat.events[0].origins) == 4
         assert str(cat.events[0].preferred_origin_id).startswith(
             "smi:local/aseis/test/"
         )
@@ -745,13 +1093,13 @@ class TestResults:
         t = T.to_tables(event)
         results = {k: v.iloc[:1] for k, v in _results(full_tables).items()}
         out = T.output_results(event, t, results, output="obspy")
-        assert isinstance(out, ev.Event) and len(out.origins) == 3
+        assert isinstance(out, ev.Event) and len(out.origins) == 4
 
     def test_output_results_other_kind(self, full, full_tables):
         out = T.output_results(
             full, full_tables, _results(full_tables), output="pydantic"
         )
-        assert isinstance(out, sc.Catalog) and len(out.events[0].origins) == 3
+        assert isinstance(out, sc.Catalog) and len(out.events[0].origins) == 4
 
     def test_arrivals_need_origins(self, full, full_tables):
         arrivals = T.new_rows(
@@ -769,7 +1117,7 @@ class TestResults:
             T.output_results(full, full_tables, results, output="obspy")
         # Built from tables, they join their origins.
         out = T.output_results(full_tables, full_tables, results, output="pydantic")
-        assert len(out.events[0].origins[0].arrivals) == 3
+        assert len(out.events[0].origins[0].arrivals) == 4
 
 
 class TestStreamIds:
@@ -842,8 +1190,8 @@ class TestKits:
         )
 
 
-class TestReviewRegressions:
-    """Cases from the counterpart review of the result attachment."""
+class TestAttachEdgeCases:
+    """Results without ids, repeated ids, and links across events."""
 
     @pytest.mark.parametrize("output", ["pydantic", "obspy", "tables"])
     def test_results_without_ids(self, full_tables, output):
@@ -865,7 +1213,7 @@ class TestReviewRegressions:
 
     def test_duplicate_pick_result(self, full, full_tables):
         dup = full_tables.picks.iloc[:1]
-        with pytest.raises(ValueError, match="ambiguous: events"):
+        with pytest.raises(ValueError, match="new picks repeat resource ids"):
             T.output_results(full, full_tables, {"picks": dup}, output="obspy")
 
     def test_preferred_is_per_event(self):
@@ -899,6 +1247,9 @@ def _events_lost(a, b) -> set:
 EVENT_LOSSES = {f for f in schema.UNREPRESENTED if not f.startswith("Catalog.")}
 
 
+# obsplus's model_validate of an ObsPy catalog sets seed_string on its
+# waveform ids (the comparison's doing, not the tables').
+@pytest.mark.filterwarnings('ignore:Setting attribute "seed_string":UserWarning')
 class TestFidelity:
     """Nothing the obsplus pydantic schema holds is lost, except UNREPRESENTED."""
 
@@ -946,6 +1297,9 @@ def _one_origin(t: T.EventTables, event_ids=None, **columns) -> dict:
     return {"origins": origins, "arrivals": arrivals}
 
 
+# obsplus's model_validate of an ObsPy catalog sets seed_string on its
+# waveform ids (the comparison's doing, not the tables').
+@pytest.mark.filterwarnings('ignore:Setting attribute "seed_string":UserWarning')
 class TestCrossKind:
     """Cross-kind output converts the input faithfully, then attaches."""
 
@@ -954,7 +1308,7 @@ class TestCrossKind:
         t = T.to_tables(cat)
         results = _one_origin(t, t.events["event_id"][:1])
         out = T.output_results(cat, t, results, output="obspy")
-        assert isinstance(out, ev.Catalog) and len(cat.events[0].origins) == 1
+        assert isinstance(out, ev.Catalog) and len(cat.events[0].origins) == 3
         back = sc.Catalog.model_validate(out)
         # Untouched events (with moment tensors, station magnitudes, ...)
         # are exactly obsplus's own conversion.
@@ -964,7 +1318,7 @@ class TestCrossKind:
         assert back.events[1].station_magnitudes
         # The changed event keeps everything and gains the origin.
         assert lost_fields(own.events[0], back.events[0]) >= {"Event.origins"}
-        assert back.events[0].origins[:1] == own.events[0].origins
+        assert back.events[0].origins[:3] == own.events[0].origins
         assert (
             back.events[0].preferred_origin_id.id
             == results["origins"]["resource_id"].iloc[0]
@@ -976,9 +1330,9 @@ class TestCrossKind:
         out = T.output_results(full, full_tables, results, output="pydantic")
         own = sc.Catalog.model_validate(full)
         assert out.events[1:] == own.events[1:]
-        assert out.events[0].origins[:2] == own.events[0].origins
-        assert len(out.events[0].origins) == 3
-        assert len(full.events[0].origins) == 2
+        assert out.events[0].origins[:3] == own.events[0].origins
+        assert len(out.events[0].origins) == 4
+        assert len(full.events[0].origins) == 3
 
     @pytest.mark.parametrize("output", ["pydantic", "obspy", "tables"])
     @pytest.mark.parametrize("kind", ["pydantic", "obspy"])
@@ -989,10 +1343,10 @@ class TestCrossKind:
         t = T.to_tables(event)
         out = T.output_results(event, t, _one_origin(t), output=output)
         if output == "tables":
-            assert isinstance(out, T.EventTables) and len(out.origins) == 3
+            assert isinstance(out, T.EventTables) and len(out.origins) == 4
         else:
             cls = sc.Event if output == "pydantic" else ev.Event
-            assert isinstance(out, cls) and len(out.origins) == 3
+            assert isinstance(out, cls) and len(out.origins) == 4
 
 
 class TestRepeatedIds:
@@ -1013,7 +1367,7 @@ class TestRepeatedIds:
         first = str(cat.events[0].resource_id.id)
         assert keys[0] == first and keys[3] == f"{first}#2"
         out = T.output_results(doubled, t, _one_origin(t), output=output)
-        assert [len(e.origins) for e in out.events] == [3] * 6
+        assert [len(e.origins) for e in out.events] == [4] * 6
         # Each copy's new origin references its own copy's pick.
         if output == "obspy":
             for e in out.events:
@@ -1048,18 +1402,19 @@ class TestRepeatedIds:
         for arrival in event.origins[0].arrivals:
             arrival.resource_id = None
         t = T.to_tables(event)
-        ids = t.arrivals.loc[
-            t.arrivals["origin_id"] == str(event.origins[0].resource_id), "resource_id"
-        ]
-        assert ids.str.startswith("smi:local/aseis/arrival/").all() and ids.is_unique
+        origin_id = event.origins[0].resource_id.id
+        ids = t.arrivals.loc[t.arrivals["origin_id"] == origin_id, "resource_id"]
+        assert ids.tolist() == [f"{origin_id}/arrival/{i}" for i in range(len(ids))]
         out = T.output_results(event, t, _one_origin(t), output="obspy")
-        assert len(out.origins) == 3
+        assert len(out.origins) == 4
 
-    def test_ambiguous_ids_name_the_events(self, full):
-        event = copy.deepcopy(full.events[0])
-        event.picks.append(copy.deepcopy(event.picks[0]))
-        with pytest.raises(ValueError, match=str(event.resource_id)):
-            T.to_tables(event)
+    def test_ambiguous_ids_skip_the_event(self, full):
+        cat = copy.deepcopy(full)
+        bad = cat.events[0]
+        bad.picks.append(bad.picks[0])
+        with pytest.warns(aw.EventSkippedWarning, match=bad.resource_id.id):
+            t = T.to_tables(cat)
+        assert t.events["event_id"].tolist() == [e.resource_id.id for e in cat[1:]]
 
     def test_ambiguous_shared_origin(self):
         origins = pd.DataFrame(
@@ -1070,8 +1425,8 @@ class TestRepeatedIds:
             T.to_tables({"origins": origins, "arrivals": arrivals})
 
     def test_references_bind_to_own_objects(self, full):
-        # Another live catalog with the same ids (codex F2): the new arrival
-        # resolves to the output's own pick, not the other catalog's.
+        # Another live catalog with the same ids: the new arrival resolves
+        # to the output's own pick, not the other catalog's.
         source = copy.deepcopy(full)
         other = copy.deepcopy(full)
         t = T.to_tables(source)
@@ -1089,7 +1444,7 @@ class TestResultFields:
         results = _one_origin(t)
         T.output_results(cat, t, results, output="pydantic", inplace=True)
         dumped = cat.events[0].model_dump(exclude_unset=True)
-        assert len(dumped["origins"]) == 3
+        assert len(dumped["origins"]) == 4
         assert (
             dumped["preferred_origin_id"]["id"]
             == results["origins"]["resource_id"].iloc[0]
@@ -1157,9 +1512,10 @@ class TestResultFields:
 
     def test_pydantic_origin_needs_time(self, full_tables):
         rows = T.new_rows("origins", "p", event_id=full_tables.events["event_id"][:1])
-        rid = rows["resource_id"].iloc[0]
-        with pytest.raises(ValueError, match=f"Origin '{rid}' has no time"):
-            T.output_results(full_tables, full_tables, {"origins": rows})
+        with pytest.raises(ValueError, match="new origins without a time"):
+            T.output_results(
+                full_tables, full_tables, {"origins": rows}, output="pydantic"
+            )
         # ObsPy and the tables take it.
         out = T.output_results(
             full_tables, full_tables, {"origins": rows}, output="obspy"
@@ -1249,8 +1605,8 @@ def test_waveform_resource_uri_only():
         assert getattr(uri, "id", uri) == "smi:local/stream/1"
 
 
-class TestCounterpartReview:
-    """Cases from the counterpart review of the adversarial-review response."""
+class TestRepeatedIdsAndReferences:
+    """Ids shared across events, nested references, events without an id."""
 
     @pytest.mark.parametrize("output", ["pydantic", "obspy"])
     def test_arrivals_stay_with_their_event(self, output):
@@ -1304,11 +1660,9 @@ class TestCounterpartReview:
         eid = t.events["event_id"].iloc[0]
         results = _one_origin(t)
         results["events"] = T.new_rows("events", "p", event_id=[eid], comments="hi")
-        if output == "pydantic":  # obsplus cannot hold it
-            with pytest.raises(ValueError, match="resource_id"):
-                T.output_results(source, t, results, output=output)
-            return
         out = T.output_results(source, t, results, output=output)
+        # The changed copy carries its id of the tables; the source has none.
+        assert out.resource_id.id == eid and source.resource_id is None
         assert len(out.origins) == 1 and out.comments[-1].text == "hi"
         assert str(out.comments[-1].resource_id.id) == f"{eid}/comment/0"
 
@@ -1328,3 +1682,46 @@ class TestCounterpartReview:
         assert rows["moment_tensor"].tolist() == [(mt,)] * 2
         with pytest.raises(ValueError, match="different lengths"):
             T.new_rows("events", "p", event_id=["e"], comments=["x", "y"])
+
+    def test_contributions_bind_to_own_station_magnitudes(self, full):
+        source = copy.deepcopy(full)
+        other = copy.deepcopy(full)  # a live catalog with the same ids
+        t = T.to_tables(source)
+        eid = t.events["event_id"].iloc[0]
+        ids = [sm.resource_id.id for sm in source.events[0].station_magnitudes]
+        contributions = tuple(
+            sc.StationMagnitudeContribution(
+                station_magnitude_id=sc.ResourceIdentifier(id=i), weight=1.0
+            )
+            for i in ids
+        )
+        rows = T.new_rows(
+            "magnitudes",
+            "p",
+            event_id=[eid],
+            mag=2.0,
+            station_magnitude_contributions=[contributions],
+        )
+        out = T.output_results(source, t, {"magnitudes": rows}, output="obspy")
+        event = out.events[0]
+        got = event.magnitudes[-1].station_magnitude_contributions
+        assert len(got) == 3
+        for c, own, twin in zip(
+            got,
+            event.station_magnitudes,
+            other.events[0].station_magnitudes,
+            strict=True,
+        ):
+            assert c.station_magnitude_id.get_referred_object() is own
+            assert c.station_magnitude_id.get_referred_object() is not twin
+
+    def test_attach_checks_arrival_links(self, full_tables):
+        t = full_tables
+        e0, e1 = t.events["event_id"].iloc[:2]
+        foreign = t.origins.loc[t.origins["event_id"] == e1, "resource_id"].iloc[0]
+        for origin_id in ("smi:local/nope", foreign):
+            arrivals = T.new_rows(
+                "arrivals", "p", event_id=[e0], origin_id=[origin_id], pick_id=["x"]
+            )
+            with pytest.raises(ValueError, match="not origins of their event"):
+                T.attach(t, {"arrivals": arrivals})

@@ -31,8 +31,8 @@ def _value(ann, counter, path):
         return _value(args[0], counter, path)
     if origin is typing.Literal:
         return args[next(counter) % len(args)]
-    if origin is list:
-        return [_value(args[0], counter, path)]
+    if origin is list:  # three items: a list cut short fails
+        return [_value(args[0], counter, path) for _ in range(3)]
     n = next(counter)
     if isinstance(ann, type) and issubclass(ann, pydantic.BaseModel):
         if ann is sc.ResourceIdentifier:

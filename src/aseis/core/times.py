@@ -14,7 +14,10 @@ about 104 days).
 
 Units are never assumed: pandas 3 gives ``datetime64[us]`` for ``datetime``
 objects and for strings without sub-microsecond digits, and numpy arrays
-may have any unit; every input is converted to nanoseconds explicitly.
+may have other units; every input is converted to nanoseconds explicitly.
+The units accepted are weeks to nanoseconds (and the generic unit of
+``np.datetime64("NaT")``); calendar units (years, months) and units finer
+than a nanosecond raise ``ValueError``.
 """
 
 from __future__ import annotations
@@ -35,8 +38,7 @@ MAX_SECONDS = 9_223_372_036.0
 
 _RANGE = "times must lie between 1677-09-21 and 2262-04-11 (datetime64[ns])"
 
-# Nanoseconds per unit of the linear datetime64 units, and the divisors of
-# the units finer than a nanosecond.
+# Nanoseconds per unit of the accepted datetime64 units.
 _NS_PER = {
     "W": 604_800 * 10**9,
     "D": 86_400 * 10**9,
@@ -47,18 +49,15 @@ _NS_PER = {
     "us": 10**3,
     "ns": 1,
 }
-_SUB_NS = {"ps": 10**3, "fs": 10**6, "as": 10**9}
 
 
 def _missing(value) -> bool:
     """Whether a scalar is a missing value (None, NaN, NaT, pd.NA)."""
-    if value is None or value is pd.NA or value is pd.NaT:
+    if value is None:
         return True
-    if isinstance(value, float | np.floating):
-        return value != value
-    if isinstance(value, np.datetime64):
-        return bool(np.isnat(value))
-    return False
+    if type(value) is str or type(value) is UTCDateTime:  # the common cases
+        return False
+    return np.ndim(value) == 0 and bool(pd.isna(value))
 
 
 def _scalar_ns(value) -> int | None:
@@ -109,32 +108,22 @@ def _scalar_ns(value) -> int | None:
 def _datetime_ns(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """
     Nanoseconds (int64, ``_NAT`` for NaT and out of range) and the
-    out-of-range mask of a ``datetime64`` array of any unit. The range is
-    checked in the array's own unit before scaling, as numpy casts wrap
-    silently in some versions.
+    out-of-range mask of a ``datetime64`` array. The range is checked in
+    the array's own unit before scaling, as numpy casts wrap silently in
+    some versions.
     """
     unit, count = np.datetime_data(arr.dtype)
     ints = arr.view(np.int64).ravel()
     missing = ints == _NAT
-    if unit in ("Y", "M"):  # calendar units: whole days first
-        bad = ~missing & (np.abs(np.where(missing, 0, ints)) > 10**6 // count)
-        days = np.where(missing | bad, np.int64(_NAT), ints).view(arr.dtype)
-        days = days.astype("datetime64[D]").view(np.int64)
-        ns, bad_days = _scaled(days, _NS_PER["D"], days == _NAT)
-        bad |= bad_days
-    elif unit in _SUB_NS:
-        # Finer than 1 ns: floored to whole nanoseconds.
-        div = _SUB_NS[unit]
-        if count % div == 0:
-            ns, bad = _scaled(ints, count // div, missing)
-        else:
-            ns, bad = _scaled(ints, count, missing)
-            ns = np.where(ns == _NAT, _NAT, ns // div)
-    elif unit == "generic":  # holds only NaT
+    if unit == "generic":  # holds only NaT (np.datetime64("NaT"))
         ns, bad = np.full(ints.shape, _NAT), np.zeros(ints.shape, dtype=bool)
-    else:
+    elif unit in _NS_PER:
         ns, bad = _scaled(ints, _NS_PER[unit] * count, missing)
-    ns = np.where(bad, _NAT, ns)
+    else:
+        raise ValueError(
+            f"datetime64[{unit}] times are not supported; use a unit from weeks "
+            "to nanoseconds (e.g. datetime64[ns])"
+        )
     return ns.reshape(arr.shape), bad.reshape(arr.shape)
 
 
@@ -147,21 +136,19 @@ def _scaled(ints, factor: int, missing) -> tuple[np.ndarray, np.ndarray]:
     return ns.astype(np.int64), bad
 
 
-def to_datetime64(values, *, out_of_range: str = "raise") -> np.ndarray:
+def to_datetime64(values) -> np.ndarray:
     """
     Times as a ``datetime64[ns]`` array (UTC, NaT for missing values).
 
     ``values`` is any sequence, Series, Index or array of: ``datetime64``
-    of any unit, timezone-aware or naive datetimes (naive means UTC),
-    ``UTCDateTime``, ``pd.Timestamp``, numbers (seconds since 1970),
+    (weeks to nanoseconds), timezone-aware or naive datetimes (naive means
+    UTC), ``UTCDateTime``, ``pd.Timestamp``, numbers (seconds since 1970),
     strings (ISO 8601), or None/NaN/NaT/``pd.NA``. A scalar gives a 0-d
-    array. Times outside the range of ``datetime64[ns]`` raise
-    ``ValueError``, or become NaT with ``out_of_range="nat"``.
+    array. Times outside the range of ``datetime64[ns]`` (infinities
+    included) raise ``ValueError``; :func:`checked_ns` masks them instead.
     """
-    if out_of_range not in ("raise", "nat"):
-        raise ValueError(f"out_of_range must be 'raise' or 'nat', not {out_of_range!r}")
     ns, bad = checked_ns(values)
-    if out_of_range == "raise" and bad.any():
+    if bad.any():
         raise ValueError(_RANGE)
     return ns.view("datetime64[ns]")
 
@@ -179,17 +166,18 @@ def checked_ns(values) -> tuple[np.ndarray, np.ndarray]:
         if arr.dtype.kind == "M":
             return _datetime_ns(arr)
         if arr.dtype.kind in "fiu":
-            finite = (
-                np.isfinite(arr) if arr.dtype.kind == "f" else np.ones(arr.shape, bool)
+            # NaN is missing; infinities are out of range like other times.
+            given = (
+                ~np.isnan(arr) if arr.dtype.kind == "f" else np.ones(arr.shape, bool)
             )
-            seconds = np.where(finite, arr, 0).astype(np.float64)
-            bad = finite & (np.abs(seconds) >= MAX_SECONDS)
-            ok = finite & ~bad
+            seconds = np.where(given, arr, 0).astype(np.float64)
+            bad = given & ~(np.abs(seconds) < MAX_SECONDS)
+            ok = given & ~bad
             ns = np.full(arr.shape, _NAT, dtype=np.int64)
             ns[ok] = np.round(seconds[ok] * 1e9).astype(np.int64)
             return ns, bad
         if arr.ndim == 0:
-            ns, bad = _from_ints([_scalar_ns(arr[()])])
+            ns, bad = from_ints([_scalar_ns(arr[()])])
             return ns.reshape(()), bad.reshape(())
         shape = arr.shape
         values = arr.ravel().tolist()
@@ -207,12 +195,15 @@ def checked_ns(values) -> tuple[np.ndarray, np.ndarray]:
         else:
             ns, bad = _datetime_ns(parsed.dt.tz_localize(None).to_numpy())
             return ns.reshape(shape), bad.reshape(shape)
-    ns, bad = _from_ints([_scalar_ns(v) for v in values])
+    ns, bad = from_ints([_scalar_ns(v) for v in values])
     return ns.reshape(shape), bad.reshape(shape)
 
 
-def _from_ints(values: list) -> tuple[np.ndarray, np.ndarray]:
-    """Python ints (None for missing) as int64 ns and the out-of-range mask."""
+def from_ints(values: list) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Python ints of nanoseconds (None for missing; any size) as int64 ns
+    and the out-of-range mask.
+    """
     bad = np.array(
         [v is not None and not (_NAT < v <= _MAX_NS) for v in values], dtype=bool
     )
@@ -231,10 +222,16 @@ def _pandas_times(values: pd.Series | pd.Index):
         import pyarrow as pa
         import pyarrow.compute as pc
 
-        # Arrow timestamps hold UTC integers whatever their zone; nulls are
-        # filled in Arrow so the integers never pass through float64.
+        # Arrow timestamps hold UTC integers whatever their zone, dates
+        # days (date32) or milliseconds (date64); nulls are filled in Arrow
+        # so the integers never pass through float64.
         arr = values.array._pa_array.combine_chunks()
-        unit = arr.type.unit
+        if pa.types.is_date32(arr.type):
+            arr, unit = arr.cast(pa.int32()), "D"
+        elif pa.types.is_date64(arr.type):
+            unit = "ms"
+        else:
+            unit = arr.type.unit
         ints = pc.fill_null(arr.cast(pa.int64()), _NAT).to_numpy()
         return ints.view(f"datetime64[{unit}]")
     if isinstance(dtype, pd.DatetimeTZDtype):
@@ -265,6 +262,23 @@ def epoch_seconds(times):
     return out[()] if out.ndim == 0 else out
 
 
+def _add_ns(a: np.ndarray, b: np.ndarray, sign: int) -> tuple:
+    """
+    ``a + sign * b`` of int64 ns arrays without wrapping: the int64 sums,
+    the mask of the pairs where either is missing, and the mask of the
+    pairs whose exact sum lies outside int64 (the sum there is garbage).
+    """
+    missing = (a == _NAT) | (b == _NAT)
+    a, b = np.where(missing, 0, a), np.where(missing, 0, b)
+    with np.errstate(over="ignore"):
+        total = a + b if sign > 0 else a - b
+    # An overflow flips the sign away from that of a (b's sign agreeing
+    # with the operation's direction).
+    same = (b >= 0) if sign > 0 else (b < 0)
+    wrapped = ((a >= 0) == same) & ((total >= 0) != (a >= 0))
+    return total, missing, wrapped
+
+
 def seconds_since(times, reference) -> np.ndarray:
     """
     ``times - reference`` in float seconds, formed exactly in integer
@@ -276,14 +290,9 @@ def seconds_since(times, reference) -> np.ndarray:
     shape = t.shape
     t = t.reshape(-1)
     r = np.broadcast_to(epoch_ns(reference), shape).reshape(-1)
-    missing = (t == _NAT) | (r == _NAT)
-    t, r = np.where(missing, 0, t), np.where(missing, 0, r)
-    with np.errstate(over="ignore"):
-        diff = t - r
-    # Differences beyond int64 (about 292 years) wrap: take those in float.
-    wrapped = (t >= 0) != (r >= 0)
-    wrapped &= (diff >= 0) != (t >= 0)
+    diff, missing, wrapped = _add_ns(t, r, -1)
     out = diff.astype(np.float64) / 1e9
+    # Differences beyond int64 (about 292 years) are formed in float.
     out[wrapped] = t[wrapped] / 1e9 - r[wrapped] / 1e9
     out[missing] = np.nan
     return out[0] if shape == () else out.reshape(shape)
@@ -300,22 +309,24 @@ def from_seconds(seconds, reference=None) -> np.ndarray:
     if reference is None:
         return out
     r = np.broadcast_to(epoch_ns(reference), s.shape)
-    ns = out.view(np.int64)
-    missing = (ns == _NAT) | (r == _NAT)
-    a, b = np.where(missing, 0, ns), np.where(missing, 0, r)
-    with np.errstate(over="ignore"):
-        total = a + b
-    wrapped = ((a >= 0) == (b >= 0)) & ((total >= 0) != (a >= 0))
+    total, missing, wrapped = _add_ns(out.view(np.int64), r, 1)
     if np.any(wrapped & ~missing) or np.any(total[~missing] == _NAT):
         raise ValueError(_RANGE)
-    total = np.where(missing, _NAT, total)
-    return total.astype(np.int64).view("datetime64[ns]")
+    return np.where(missing, _NAT, total).astype(np.int64).view("datetime64[ns]")
 
 
 def to_utcdatetimes(times) -> list:
     """ObsPy ``UTCDateTime`` objects of times (exact to the ns); None for NaT."""
     ns = epoch_ns(times).ravel().tolist()
     return [None if n == _NAT else UTCDateTime(ns=n) for n in ns]
+
+
+def pydatetime(ns: int) -> _dt.datetime:
+    """
+    The naive UTC ``datetime`` of integer nanoseconds since 1970, rounded
+    to the nearest microsecond as :func:`to_pydatetimes` rounds.
+    """
+    return _EPOCH + _dt.timedelta(microseconds=ns // 1000 + (ns % 1000 >= 500))
 
 
 def to_pydatetimes(times) -> list:

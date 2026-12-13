@@ -3,17 +3,16 @@
 //!
 //! The binding pattern (AGENTS.md, "Bindings and zero copy"):
 //!
-//! * Inputs: take ``PyReadonlyArray`` arguments and read them with [`view`]
-//!   (or [`view_opt`], [`view2`], [`view3`]), which refuses unaligned
-//!   arrays and strides that are not whole items instead of misreading
-//!   them. Use [`array_arg`] for an argument taken as ``PyAny`` to get a
+//! * Inputs: take ``PyReadonlyArray`` arguments of any dimension and read
+//!   them with [`view`] (or [`view_opt`]), which refuses unaligned arrays
+//!   and strides that are not whole items instead of misreading them. Use [`array_arg`] for an argument taken as ``PyAny`` to get a
 //!   ``ValueError`` (not ``TypeError``) for a wrong dtype or dimension.
 //! * Arrow (the PyCapsule interface, ``__arrow_c_array__`` or
-//!   ``__arrow_c_stream__``, imported with ``pyo3-arrow``): text columns
-//!   with [`ArrowStrings`] (``&str`` slices into the Arrow buffers, no
-//!   per-string copy) and numeric columns with [`numeric_column`], which
-//!   takes numpy arrays as before and Arrow arrays of one chunk without
-//!   nulls without a copy.
+//!   ``__arrow_c_stream__``, imported through the C data interface): text
+//!   columns with [`ArrowStrings`] (``&str`` slices into the Arrow buffers,
+//!   no per-string copy, UTF-8 checked) and numeric columns with
+//!   [`numeric_column`], which reads numpy arrays, and Arrow arrays of one
+//!   chunk without nulls, without a copy.
 //! * Zero-copy proof: build an [`Addresses`] from the hidden
 //!   ``_debug_input_addresses`` flag, read inputs through
 //!   [`Addresses::view`], [`Addresses::numeric`] or [`Addresses::strings`],
@@ -27,29 +26,31 @@
 //!   ``pd.array(a, dtype="str")`` wraps them without a copy too).
 //! * Errors: [`value_error`] turns any ``Display`` error into
 //!   ``ValueError``.
+//! * Tests: ``aseis._aseis.common._testing`` holds the private test windows
+//!   onto these helpers and onto ``aseis_core::time``; no program uses it.
 
 use std::collections::HashMap;
 use std::fmt::Display;
 
 use arrow_array::cast::AsArray;
+use arrow_array::ffi::from_ffi;
+use arrow_array::ffi_stream::{ArrayStreamReader, FFI_ArrowArrayStream};
 use arrow_array::types::{Float64Type, Int64Type};
-use arrow_array::{Array, ArrayRef, ArrowPrimitiveType, LargeStringArray};
+use arrow_array::{Array, ArrayRef, ArrowPrimitiveType, LargeStringArray, make_array};
 use arrow_buffer::{ArrowNativeType, ScalarBuffer};
 use arrow_data::ffi::FFI_ArrowArray;
 use arrow_schema::DataType;
 use arrow_schema::ffi::FFI_ArrowSchema;
 use aseis_core::{geom, limits, time};
-use ndarray::{ArrayView, ArrayView1, ArrayView2, ArrayView3, Dimension, Ix1};
+use ndarray::{ArrayView, ArrayView1, Dimension, Ix1};
 use numpy::ndarray::{Array as NdArray, Array2};
 use numpy::{
     Element, IntoPyArray, PyArray1, PyArray2, PyArrayDescrMethods, PyReadonlyArray,
-    PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArrayDyn, PyUntypedArray,
-    PyUntypedArrayMethods,
+    PyReadonlyArray1, PyReadonlyArrayDyn, PyUntypedArray, PyUntypedArrayMethods,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyCapsule, PyDict};
-use pyo3_arrow::input::AnyArray;
+use pyo3::types::{PyCapsule, PyCapsuleMethods, PyDict};
 use rayon::prelude::*;
 
 /// Rows of the element-wise functions of this module (outputs are
@@ -84,22 +85,6 @@ pub(crate) fn view_opt<'a, T: Element, D: Dimension>(
     name: &str,
 ) -> PyResult<Option<ArrayView<'a, T, D>>> {
     array.as_ref().map(|a| view(a, name)).transpose()
-}
-
-/// [`view`] of a two-dimensional array.
-pub(crate) fn view2<'a, T: Element>(
-    array: &'a PyReadonlyArray2<'_, T>,
-    name: &str,
-) -> PyResult<ArrayView2<'a, T>> {
-    view(array, name)
-}
-
-/// [`view`] of a three-dimensional array.
-pub(crate) fn view3<'a, T: Element>(
-    array: &'a PyReadonlyArray3<'_, T>,
-    name: &str,
-) -> PyResult<ArrayView3<'a, T>> {
-    view(array, name)
 }
 
 /// A numpy array argument given as ``PyAny``, with ``ValueError`` naming
@@ -187,23 +172,60 @@ impl<T: ArrowNumeric> NumericColumn<'_, T> {
     }
 }
 
+/// The C data interface struct in a capsule named `name`.
+fn capsule_ptr<T>(capsule: &Bound<'_, PyAny>, name: &std::ffi::CStr) -> PyResult<*mut T> {
+    let capsule = capsule.cast::<PyCapsule>()?;
+    Ok(capsule.pointer_checked(Some(name))?.as_ptr().cast())
+}
+
 /// The chunks of an Arrow array (``__arrow_c_array__``) or stream
 /// (``__arrow_c_stream__``, e.g. a pandas Series or a pyarrow
-/// ChunkedArray), imported through the C Data Interface without copying
-/// any buffer; ``None`` for an object that is neither.
+/// ChunkedArray), imported through the C data interface without copying
+/// any buffer and validated in full (offsets, and UTF-8 of text, so text
+/// can be read as ``&str``); ``None`` for an object that is neither.
 pub(crate) fn arrow_chunks(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<Vec<ArrayRef>>> {
-    if !(obj.hasattr("__arrow_c_array__")? || obj.hasattr("__arrow_c_stream__")?) {
+    let unreadable = |e: &dyn Display| {
+        PyValueError::new_err(format!("{name} is not a readable Arrow array: {e}"))
+    };
+    let chunks = if obj.hasattr("__arrow_c_array__")? {
+        // The capsules stay alive until the import is done: their
+        // destructors release whatever has not been moved out.
+        let (schema, array): (Bound<'_, PyAny>, Bound<'_, PyAny>) = obj
+            .call_method0("__arrow_c_array__")
+            .and_then(|pair| pair.extract())
+            .map_err(|e| unreadable(&e))?;
+        let schema_ptr =
+            capsule_ptr::<FFI_ArrowSchema>(&schema, c"arrow_schema").map_err(|e| unreadable(&e))?;
+        let array_ptr =
+            capsule_ptr::<FFI_ArrowArray>(&array, c"arrow_array").map_err(|e| unreadable(&e))?;
+        // SAFETY: the capsules (alive here) hold C data interface structs,
+        // as their checked names say; `from_raw` moves the array out and
+        // marks the capsule's struct released, so nothing is freed twice.
+        let data = unsafe { from_ffi(FFI_ArrowArray::from_raw(array_ptr), &*schema_ptr) }
+            .map_err(|e| unreadable(&e))?;
+        vec![make_array(data)]
+    } else if obj.hasattr("__arrow_c_stream__")? {
+        let capsule = obj
+            .call_method0("__arrow_c_stream__")
+            .map_err(|e| unreadable(&e))?;
+        let stream = capsule_ptr::<FFI_ArrowArrayStream>(&capsule, c"arrow_array_stream")
+            .map_err(|e| unreadable(&e))?;
+        // SAFETY: as above, for the stream struct of the live capsule.
+        let reader = unsafe { ArrayStreamReader::from_raw(stream) }.map_err(|e| unreadable(&e))?;
+        reader
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| unreadable(&e))?
+    } else {
         return Ok(None);
+    };
+    for c in &chunks {
+        c.to_data().validate_full().map_err(|e| unreadable(&e))?;
     }
-    let any = obj
-        .extract::<AnyArray>()
-        .map_err(|e| PyValueError::new_err(format!("{name} is not a readable Arrow array: {e}")))?;
-    let (chunks, _) = any.into_chunked_array()?.into_inner();
     Ok(Some(chunks))
 }
 
-/// A numeric column from a numpy array (the default path, as before) or an
-/// Arrow array or stream with zero copy.
+/// A numeric column from a numpy array (the default path) or an Arrow
+/// array or stream with zero copy.
 ///
 /// An Arrow input must have the Arrow type of `T` (float64 or int64) and,
 /// to be read without a copy, a single chunk without nulls. Several
@@ -604,166 +626,6 @@ fn auxiliary_plane<'py>(
     Ok((a.into_pyarray(py), b.into_pyarray(py), c.into_pyarray(py)))
 }
 
-/// Private test window onto ``aseis_core::time`` (the programs call it from
-/// Rust; Python callers use ``aseis.core.times``).
-///
-/// Civil date and time of epoch times (``time`` in seconds since
-/// 1970-01-01, UTC, proleptic Gregorian, no leap seconds).
-///
-/// Returns a dict of int64 ``year``, ``month``, ``day``, ``hour``,
-/// ``minute`` and float64 ``second`` columns. ``round_seconds=d`` rounds
-/// the seconds to ``d`` decimals and carries a 60 into the minute (HypoDD's
-/// output rule); ``round_epoch=d`` rounds the time itself first (GrowClust's
-/// output rule); give at most one, 0 to 9. Times beyond +-1e15 s are
-/// clamped; NaN gives 1970-01-01 00:00 and a NaN second. ``time`` is a
-/// float64 numpy array or Arrow array (one chunk); Arrow nulls are read as
-/// NaN (a copy).
-#[pyfunction]
-#[pyo3(signature = (time, *, round_seconds=None, round_epoch=None, _debug_input_addresses=false))]
-fn _civil_times<'py>(
-    py: Python<'py>,
-    time: &Bound<'py, PyAny>,
-    round_seconds: Option<u32>,
-    round_epoch: Option<u32>,
-    _debug_input_addresses: bool,
-) -> PyResult<Bound<'py, PyDict>> {
-    let rule: fn(f64, u32) -> time::CivilTime = match (round_seconds, round_epoch) {
-        (Some(_), Some(_)) => {
-            return Err(PyValueError::new_err(
-                "give round_seconds or round_epoch, not both",
-            ));
-        }
-        (Some(d), None) | (None, Some(d)) if d > 9 => {
-            return Err(PyValueError::new_err(format!(
-                "decimals must be 0 to 9, got {d}"
-            )));
-        }
-        (Some(_), None) => time::CivilTime::from_epoch_round_seconds,
-        (None, Some(_)) => time::CivilTime::from_epoch_round_epoch,
-        (None, None) => |t, _| time::CivilTime::from_epoch(t),
-    };
-    let decimals = round_seconds.or(round_epoch).unwrap_or(0);
-    let mut addresses = Addresses::new(_debug_input_addresses);
-    let time = addresses.numeric::<f64>(time, "time", Nulls::Nan)?;
-    let t = time.view("time")?;
-    limit("the number of times", t.len(), MAX_ROWS)?;
-    let c: Vec<time::CivilTime> = py.detach(|| {
-        t.as_slice().map_or_else(
-            || t.iter().map(|&x| rule(x, decimals)).collect(),
-            |s| s.par_iter().map(|&x| rule(x, decimals)).collect(),
-        )
-    });
-    let out = Columns::new(py);
-    out.put("year", c.iter().map(|c| c.year).collect())?
-        .put("month", c.iter().map(|c| c.month).collect())?
-        .put("day", c.iter().map(|c| c.day).collect())?
-        .put("hour", c.iter().map(|c| c.hour).collect())?
-        .put("minute", c.iter().map(|c| c.minute).collect())?
-        .put("second", c.iter().map(|c| c.second).collect())?;
-    let out = out.into_dict();
-    addresses.attach(&out)?;
-    Ok(out)
-}
-
-/// Private test window onto ``aseis_core::time::epoch_seconds`` (not
-/// ``aseis.core.times.epoch_seconds``, which converts datetimes).
-///
-/// Epoch seconds of civil times (int64 ``year``, ``month``, ``day``,
-/// ``hour``, ``minute`` and float64 ``second`` arrays of one length).
-/// Out-of-range fields carry over (month 13, minute 60, second 61.5, ...).
-#[pyfunction]
-fn _epoch_seconds<'py>(
-    py: Python<'py>,
-    year: PyReadonlyArray1<'py, i64>,
-    month: PyReadonlyArray1<'py, i64>,
-    day: PyReadonlyArray1<'py, i64>,
-    hour: PyReadonlyArray1<'py, i64>,
-    minute: PyReadonlyArray1<'py, i64>,
-    second: PyReadonlyArray1<'py, f64>,
-) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let (y, mo, d) = (
-        view(&year, "year")?,
-        view(&month, "month")?,
-        view(&day, "day")?,
-    );
-    let (h, mi, s) = (
-        view(&hour, "hour")?,
-        view(&minute, "minute")?,
-        view(&second, "second")?,
-    );
-    let n = same_len(
-        &[
-            ("year", y.len()),
-            ("month", mo.len()),
-            ("day", d.len()),
-            ("hour", h.len()),
-            ("minute", mi.len()),
-            ("second", s.len()),
-        ],
-        MAX_ROWS,
-    )?;
-    let out: Vec<f64> = py.detach(|| {
-        (0..n)
-            .into_par_iter()
-            .map(|i| time::epoch_seconds(y[i], mo[i], d[i], h[i], mi[i], s[i]))
-            .collect()
-    });
-    Ok(out.into_pyarray(py))
-}
-
-/// Private test window onto [`offsets`].
-///
-/// Number of events of ``offsets`` (int64 numpy or Arrow array without
-/// nulls, the rows of event ``i`` being
-/// ``offsets[i]:offsets[i + 1]``) over ``n_rows`` rows, checked as every
-/// binding checks offsets: ``ValueError`` unless they start at 0, never
-/// decrease, end at ``n_rows`` and describe at most ``max_events`` events.
-#[pyfunction]
-fn _check_offsets(offsets: &Bound<'_, PyAny>, n_rows: i64, max_events: i64) -> PyResult<usize> {
-    let o = numeric_column::<i64>(offsets, "offsets", Nulls::Reject)?;
-    let (n_rows, max_events) = (count("n_rows", n_rows)?, count("max_events", max_events)?);
-    self::offsets(o.view("offsets")?, n_rows, max_events)
-}
-
-/// Integer codes of a text column (an Arrow string array or stream, e.g.
-/// a pandas ``str`` Series): ``codes`` (int64, -1 for nulls) numbering the
-/// distinct values in order of first appearance, and ``uniques`` (pyarrow
-/// ``large_string``). The strings are read in place, without a per-string
-/// copy. A test window onto [`ArrowStrings`] and [`Columns::put_str`].
-#[pyfunction]
-#[pyo3(signature = (values, *, _debug_input_addresses=false))]
-fn _factorize_strings<'py>(
-    py: Python<'py>,
-    values: &Bound<'py, PyAny>,
-    _debug_input_addresses: bool,
-) -> PyResult<Bound<'py, PyDict>> {
-    let mut addresses = Addresses::new(_debug_input_addresses);
-    let column = addresses.strings(values, "values")?;
-    limit("the number of values", column.len(), MAX_ROWS)?;
-    let (codes, uniques) = py.detach(|| {
-        let mut seen: HashMap<&str, i64> = HashMap::new();
-        let mut uniques: Vec<&str> = Vec::new();
-        let codes: Vec<i64> = column
-            .iter()
-            .map(|v| match v {
-                None => -1,
-                Some(s) => *seen.entry(s).or_insert_with(|| {
-                    uniques.push(s);
-                    uniques.len() as i64 - 1
-                }),
-            })
-            .collect();
-        (codes, uniques)
-    });
-    let out = Columns::new(py);
-    out.put("codes", codes)?.put_str("uniques", &uniques)?;
-    let out = out.into_dict();
-    out.set_item("n_chunks", column.n_chunks())?;
-    out.set_item("null_count", column.null_count())?;
-    addresses.attach(&out)?;
-    Ok(out)
-}
-
 /// Data address of the first element of a borrowed float64, int64 or bool
 /// array of any dimension, after the alignment and stride checks of every
 /// binding, for tests that check inputs are not copied.
@@ -786,52 +648,225 @@ fn _data_address(array: &Bound<'_, PyAny>) -> PyResult<usize> {
     ))
 }
 
-/// Test hook for the shared helpers: reads a float64 array of one to
-/// three dimensions through [`view`]/[`view2`]/[`view3`] and returns its
-/// data address, and builds result columns with [`Columns`] (a float
-/// vector, a 2D array and a text column).
-#[pyfunction]
-fn _helpers_selftest<'py>(
-    py: Python<'py>,
-    array: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyDict>> {
-    let ndim = array
-        .cast::<PyUntypedArray>()
-        .map_err(|_| PyValueError::new_err("array must be a numpy array"))?
-        .ndim();
-    let address = match ndim {
-        1 => view(&array_arg::<f64, Ix1>(array, "array")?, "array")?.as_ptr(),
-        2 => view2(&array.extract::<PyReadonlyArray2<'_, f64>>()?, "array")?.as_ptr(),
-        3 => view3(&array.extract::<PyReadonlyArray3<'_, f64>>()?, "array")?.as_ptr(),
-        _ => {
-            let a = array.extract::<PyReadonlyArrayDyn<'_, f64>>()?;
-            view(&a, "array")?.as_ptr()
-        }
-    } as usize;
-    let none: Option<PyReadonlyArray1<'_, f64>> = None;
-    assert!(view_opt(&none, "none")?.is_none());
-    let mut a = Addresses::new(true);
-    assert!(a.view_opt(&none, "none")?.is_none());
-    let out = Columns::new(py);
-    out.put("address", vec![address as u64])?
-        .put("values", vec![1.0f64, 2.0])?
-        .put_array("matrix", Array2::<f64>::eye(2))?
-        .put_str("text", &["A", "BC"])?
-        .put_str("empty", &[] as &[&str])?;
-    let out = out.into_dict();
-    a.attach(&out)?;
-    Ok(out)
+/// Private test windows (``aseis._aseis.common._testing``) onto the
+/// helpers above and onto ``aseis_core::time``, which the programs call
+/// from Rust; Python code uses ``aseis.core.times``.
+mod testing {
+    use super::*;
+
+    /// Private test window onto ``aseis_core::time`` (the programs call it from
+    /// Rust; Python callers use ``aseis.core.times``).
+    ///
+    /// Civil date and time of epoch times (``time`` in seconds since
+    /// 1970-01-01, UTC, proleptic Gregorian, no leap seconds).
+    ///
+    /// Returns a dict of int64 ``year``, ``month``, ``day``, ``hour``,
+    /// ``minute`` and float64 ``second`` columns. ``round_seconds=d`` rounds
+    /// the seconds to ``d`` decimals and carries a 60 into the minute (HypoDD's
+    /// output rule); ``round_epoch=d`` rounds the time itself first (GrowClust's
+    /// output rule); give at most one, 0 to 9. Times beyond +-1e15 s are
+    /// clamped; NaN gives 1970-01-01 00:00 and a NaN second. ``time`` is a
+    /// float64 numpy array or Arrow array (one chunk); Arrow nulls are read as
+    /// NaN (a copy).
+    #[pyfunction]
+    #[pyo3(signature = (time, *, round_seconds=None, round_epoch=None, _debug_input_addresses=false))]
+    fn _civil_times<'py>(
+        py: Python<'py>,
+        time: &Bound<'py, PyAny>,
+        round_seconds: Option<u32>,
+        round_epoch: Option<u32>,
+        _debug_input_addresses: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let rule: fn(f64, u32) -> time::CivilTime = match (round_seconds, round_epoch) {
+            (Some(_), Some(_)) => {
+                return Err(PyValueError::new_err(
+                    "give round_seconds or round_epoch, not both",
+                ));
+            }
+            (Some(d), None) | (None, Some(d)) if d > 9 => {
+                return Err(PyValueError::new_err(format!(
+                    "decimals must be 0 to 9, got {d}"
+                )));
+            }
+            (Some(_), None) => time::CivilTime::from_epoch_round_seconds,
+            (None, Some(_)) => time::CivilTime::from_epoch_round_epoch,
+            (None, None) => |t, _| time::CivilTime::from_epoch(t),
+        };
+        let decimals = round_seconds.or(round_epoch).unwrap_or(0);
+        let mut addresses = Addresses::new(_debug_input_addresses);
+        let time = addresses.numeric::<f64>(time, "time", Nulls::Nan)?;
+        let t = time.view("time")?;
+        limit("the number of times", t.len(), MAX_ROWS)?;
+        let c: Vec<time::CivilTime> = py.detach(|| {
+            t.as_slice().map_or_else(
+                || t.iter().map(|&x| rule(x, decimals)).collect(),
+                |s| s.par_iter().map(|&x| rule(x, decimals)).collect(),
+            )
+        });
+        let out = Columns::new(py);
+        out.put("year", c.iter().map(|c| c.year).collect())?
+            .put("month", c.iter().map(|c| c.month).collect())?
+            .put("day", c.iter().map(|c| c.day).collect())?
+            .put("hour", c.iter().map(|c| c.hour).collect())?
+            .put("minute", c.iter().map(|c| c.minute).collect())?
+            .put("second", c.iter().map(|c| c.second).collect())?;
+        let out = out.into_dict();
+        addresses.attach(&out)?;
+        Ok(out)
+    }
+
+    /// Private test window onto ``aseis_core::time::epoch_seconds`` (not
+    /// ``aseis.core.times.epoch_seconds``, which converts datetimes).
+    ///
+    /// Epoch seconds of civil times (int64 ``year``, ``month``, ``day``,
+    /// ``hour``, ``minute`` and float64 ``second`` arrays of one length).
+    /// Out-of-range fields carry over (month 13, minute 60, second 61.5, ...).
+    #[pyfunction]
+    fn _epoch_seconds<'py>(
+        py: Python<'py>,
+        year: PyReadonlyArray1<'py, i64>,
+        month: PyReadonlyArray1<'py, i64>,
+        day: PyReadonlyArray1<'py, i64>,
+        hour: PyReadonlyArray1<'py, i64>,
+        minute: PyReadonlyArray1<'py, i64>,
+        second: PyReadonlyArray1<'py, f64>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let (y, mo, d) = (
+            view(&year, "year")?,
+            view(&month, "month")?,
+            view(&day, "day")?,
+        );
+        let (h, mi, s) = (
+            view(&hour, "hour")?,
+            view(&minute, "minute")?,
+            view(&second, "second")?,
+        );
+        let n = same_len(
+            &[
+                ("year", y.len()),
+                ("month", mo.len()),
+                ("day", d.len()),
+                ("hour", h.len()),
+                ("minute", mi.len()),
+                ("second", s.len()),
+            ],
+            MAX_ROWS,
+        )?;
+        let out: Vec<f64> = py.detach(|| {
+            (0..n)
+                .into_par_iter()
+                .map(|i| time::epoch_seconds(y[i], mo[i], d[i], h[i], mi[i], s[i]))
+                .collect()
+        });
+        Ok(out.into_pyarray(py))
+    }
+
+    /// Private test window onto [`offsets`].
+    ///
+    /// Number of events of ``offsets`` (int64 numpy or Arrow array without
+    /// nulls, the rows of event ``i`` being
+    /// ``offsets[i]:offsets[i + 1]``) over ``n_rows`` rows, checked as every
+    /// binding checks offsets: ``ValueError`` unless they start at 0, never
+    /// decrease, end at ``n_rows`` and describe at most ``max_events`` events.
+    #[pyfunction]
+    fn _check_offsets(offsets: &Bound<'_, PyAny>, n_rows: i64, max_events: i64) -> PyResult<usize> {
+        let o = numeric_column::<i64>(offsets, "offsets", Nulls::Reject)?;
+        let (n_rows, max_events) = (count("n_rows", n_rows)?, count("max_events", max_events)?);
+        self::offsets(o.view("offsets")?, n_rows, max_events)
+    }
+
+    /// Integer codes of a text column (an Arrow string array or stream, e.g.
+    /// a pandas ``str`` Series): ``codes`` (int64, -1 for nulls) numbering the
+    /// distinct values in order of first appearance, and ``uniques`` (pyarrow
+    /// ``large_string``). The strings are read in place, without a per-string
+    /// copy. A test window onto [`ArrowStrings`] and [`Columns::put_str`].
+    #[pyfunction]
+    #[pyo3(signature = (values, *, _debug_input_addresses=false))]
+    fn _factorize_strings<'py>(
+        py: Python<'py>,
+        values: &Bound<'py, PyAny>,
+        _debug_input_addresses: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let mut addresses = Addresses::new(_debug_input_addresses);
+        let column = addresses.strings(values, "values")?;
+        limit("the number of values", column.len(), MAX_ROWS)?;
+        let (codes, uniques) = py.detach(|| {
+            let mut seen: HashMap<&str, i64> = HashMap::new();
+            let mut uniques: Vec<&str> = Vec::new();
+            let codes: Vec<i64> = column
+                .iter()
+                .map(|v| match v {
+                    None => -1,
+                    Some(s) => *seen.entry(s).or_insert_with(|| {
+                        uniques.push(s);
+                        uniques.len() as i64 - 1
+                    }),
+                })
+                .collect();
+            (codes, uniques)
+        });
+        let out = Columns::new(py);
+        out.put("codes", codes)?.put_str("uniques", &uniques)?;
+        let out = out.into_dict();
+        out.set_item("n_chunks", column.n_chunks())?;
+        out.set_item("null_count", column.null_count())?;
+        addresses.attach(&out)?;
+        Ok(out)
+    }
+
+    /// Test hook for the shared helpers: reads a float64 array of any
+    /// dimension through [`view`] and returns its data address, and builds result columns with [`Columns`] (a float
+    /// vector, a 2D array and a text column).
+    #[pyfunction]
+    fn _helpers_selftest<'py>(
+        py: Python<'py>,
+        array: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let ndim = array
+            .cast::<PyUntypedArray>()
+            .map_err(|_| PyValueError::new_err("array must be a numpy array"))?
+            .ndim();
+        let address = if ndim == 1 {
+            view(&array_arg::<f64, Ix1>(array, "array")?, "array")?.as_ptr()
+        } else {
+            view(&array.extract::<PyReadonlyArrayDyn<'_, f64>>()?, "array")?.as_ptr()
+        } as usize;
+        let none: Option<PyReadonlyArray1<'_, f64>> = None;
+        assert!(view_opt(&none, "none")?.is_none());
+        let mut a = Addresses::new(true);
+        assert!(a.view_opt(&none, "none")?.is_none());
+        let out = Columns::new(py);
+        out.put("address", vec![address as u64])?
+            .put("values", vec![1.0f64, 2.0])?
+            .put_array("matrix", Array2::<f64>::eye(2))?
+            .put_str("text", &["A", "BC"])?
+            .put_str("empty", &[] as &[&str])?;
+        let out = out.into_dict();
+        a.attach(&out)?;
+        Ok(out)
+    }
+
+    pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(_civil_times, m)?)?;
+        m.add_function(wrap_pyfunction!(_epoch_seconds, m)?)?;
+        m.add_function(wrap_pyfunction!(_check_offsets, m)?)?;
+        m.add_function(wrap_pyfunction!(_factorize_strings, m)?)?;
+        m.add_function(wrap_pyfunction!(_helpers_selftest, m)?)?;
+        Ok(())
+    }
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sdr_to_vectors, m)?)?;
     m.add_function(wrap_pyfunction!(auxiliary_plane, m)?)?;
-    m.add_function(wrap_pyfunction!(_civil_times, m)?)?;
-    m.add_function(wrap_pyfunction!(_epoch_seconds, m)?)?;
-    m.add_function(wrap_pyfunction!(_check_offsets, m)?)?;
-    m.add_function(wrap_pyfunction!(_factorize_strings, m)?)?;
     m.add_function(wrap_pyfunction!(_data_address, m)?)?;
-    m.add_function(wrap_pyfunction!(_helpers_selftest, m)?)?;
     m.add("MAX_ROWS", MAX_ROWS)?;
+    let py = m.py();
+    let tests = PyModule::new(py, "_testing")?;
+    testing::register(&tests)?;
+    m.add_submodule(&tests)?;
+    py.import("sys")?
+        .getattr("modules")?
+        .set_item("aseis._aseis.common._testing", &tests)?;
     Ok(())
 }

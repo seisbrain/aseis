@@ -1,15 +1,13 @@
 """
-Tests of the core helpers that the reference wrappers and the first ports
-use: ObsPy pick tables and result objects, differential times, velocity
-models, travel times, program lookup, Fortran fields, working directories.
+Tests of the core helpers of the programs' Python APIs: ObsPy pick tables
+and result objects, differential times, velocity models, travel times.
 """
 
 from __future__ import annotations
 
 import itertools
 import math
-import os
-import stat
+import time
 
 import numpy as np
 import pandas as pd
@@ -18,7 +16,8 @@ from obspy import UTCDateTime
 from obspy.core import event as ev
 
 import aseis
-from aseis.core import events, fortran, programs, relative, traveltime, workdir
+from aseis.core import events, programs, relative, traveltime
+from aseis.core import warnings as aw
 from aseis.core.velocity import VelocityModel
 
 
@@ -140,7 +139,9 @@ class TestRelative:
         )
         out = relative.check_differential_times(dt)
         assert out["phase"].tolist() == ["P"] and out["event_id_1"].tolist() == ["1"]
-        assert list(out.columns) == relative.DT_COLUMNS and out["cc"].isna().all()
+        assert list(out.columns) == relative.DT_ALL_COLUMNS and out["cc"].isna().all()
+        spaced = relative.check_differential_times(dt.assign(phase=" s"))
+        assert spaced["phase"].tolist() == ["S"]  # the one P/S rule
         kept = relative.check_differential_times(dt.assign(cc=0.8))
         assert kept["cc"].tolist() == [0.8] and kept["weight"].tolist() == [1.0]
         with pytest.raises(ValueError, match="missing columns"):
@@ -151,7 +152,7 @@ class TestRelative:
     def test_catalog_differential_times(self, synthetic):
         cat = synthetic.catalog
         dt = relative.catalog_differential_times(cat, max_separation_km=1000.0)
-        assert list(dt.columns) == relative.DT_COLUMNS
+        assert list(dt.columns) == relative.DT_ALL_COLUMNS
         n_pairs = len(cat.events) * (len(cat.events) - 1) // 2
         assert len(dt) == n_pairs * 12
         row = dt.iloc[0]
@@ -170,7 +171,7 @@ class TestRelative:
         fewer = relative.catalog_differential_times(no_origin, 1000.0)
         assert len(fewer) == (n_pairs - (len(cat.events) - 1)) * 12
         one = relative.catalog_differential_times(cat.events[0], 1000.0)
-        assert list(one.columns) == list(relative.DT_COLUMNS) and len(one) == 0
+        assert list(one.columns) == relative.DT_ALL_COLUMNS and len(one) == 0
 
     def test_catalog_differential_times_brute_force(self):
         from aseis.testing import make_synthetic_dataset
@@ -272,65 +273,6 @@ class TestTravelTime:
         assert t == pytest.approx(math.hypot(100.0, 2.0) / 6.0, rel=1e-6)
 
 
-class TestPrograms:
-    def test_lookup(self, tmp_path, monkeypatch):
-        exe = tmp_path / "growclust"
-        exe.write_text("#!/bin/sh\necho out; echo err >&2; exit ${1:-0}\n")
-        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
-        monkeypatch.setenv(programs.BIN_DIR_ENV, str(tmp_path))
-        assert programs.bin_dirs()[0] == tmp_path
-        assert programs.program_path("growclust") == exe
-        assert programs.available_programs()["growclust"] == exe
-        proc = programs.run_program("growclust", cwd=tmp_path)
-        assert proc.stdout.strip() == "out"
-        with pytest.raises(programs.ProgramError, match="exit code 3") as info:
-            programs.run_program("growclust", ["3"], cwd=tmp_path)
-        assert info.value.returncode == 3 and "err" in str(info.value)
-        assert (
-            programs.run_program(
-                "growclust", ["3"], cwd=tmp_path, check=False
-            ).returncode
-            == 3
-        )
-
-    def test_missing(self, tmp_path, monkeypatch):
-        monkeypatch.setenv(programs.BIN_DIR_ENV, str(tmp_path))
-        with pytest.raises(programs.ProgramNotFoundError, match="not bundled"):
-            programs.program_path("hypoDD")
-        with pytest.raises(programs.ProgramNotFoundError, match="was not found"):
-            programs.program_path("hash_aseis")
-        assert programs.package_bin_dir().name == "bin"
-
-    def test_executable_name(self, monkeypatch):
-        assert programs._executable_name("x") == ("x.exe" if os.name == "nt" else "x")
-
-
-class TestFortran:
-    def test_fields(self):
-        assert fortran.implied(1.25, 5, 2) == "  125"
-        assert fortran.implied(None, 3, 1) == "   "
-        assert fortran.implied(math.nan, 3, 1) == "   "
-        with pytest.raises(ValueError, match="does not fit"):
-            fortran.implied(1000.0, 3, 1)
-        line = "  125 1.5   abc  xy"
-        assert fortran.read_field(line, 1, 5, 2) == 1.25
-        assert fortran.read_field(line, 6, 9) == 1.5
-        assert math.isnan(fortran.read_field(line, 10, 11))
-        assert math.isnan(fortran.read_field(line, 12, 14))
-        assert fortran.read_text(line, 17, 19) == "xy"
-
-
-class TestWorkdir:
-    def test_temporary_and_kept(self, tmp_path):
-        with workdir.working_directory() as tmp:
-            assert tmp.is_dir()
-        assert not tmp.exists()
-        kept = tmp_path / "a" / "b"
-        with workdir.working_directory(kept) as path:
-            assert path == kept and kept.is_dir()
-        assert kept.is_dir()
-
-
 def _brute_force_dt(cat, max_km):
     """The old pair loop, with the documented hypocentre distance."""
     from aseis.core import geo
@@ -370,3 +312,233 @@ def _travel(event, origin):
         w = weights.get(str(p.resource_id))
         out.setdefault(key, (p.time - origin.time, 1.0 if w is None else w))
     return out
+
+
+class TestPickTableGuarantees:
+    def test_rows_in_catalog_order(self, synthetic):
+        # Hypoinverse relies on it: event_index never decreases and is never
+        # -1, also with repeated event ids and an event left out.
+        cat = synthetic.catalog.copy()
+        bad = cat.events[1]
+        bad.picks.append(bad.picks[0])  # a repeated id: the event is left out
+        doubled = cat + cat.copy()
+        with pytest.warns(aw.EventSkippedWarning):
+            table = events.pick_table(doubled)
+        index = table["event_index"].to_numpy()
+        assert (index >= 0).all() and (np.diff(index) >= 0).all()
+        assert set(index) == set(range(len(doubled))) - {1, 5}
+        for i, rows in table.groupby("event_index"):
+            ids = [p.resource_id.id for p in doubled[i].picks]
+            assert rows["pick_id"].tolist() == [
+                p for p in ids if p in set(rows["pick_id"])
+            ]
+
+    def test_copied_origin_uses_preferred_arrivals(self):
+        # A relocated origin made with Origin.copy() repeats every arrival id
+        # of the first origin; the preferred origin's arrivals count.
+        t0 = UTCDateTime(2024, 1, 1)
+        picks = [
+            ev.Pick(time=t0 + i, waveform_id=ev.WaveformStreamID("XX", f"S{i}"))
+            for i in range(3)
+        ]
+        first = ev.Origin(
+            time=t0,
+            arrivals=[
+                ev.Arrival(pick_id=p.resource_id, phase="P", time_weight=0.25)
+                for p in picks
+            ],
+        )
+        second = first.copy()
+        second.resource_id = ev.ResourceIdentifier("smi:local/relocated")
+        for arrival in second.arrivals:
+            arrival.phase, arrival.time_weight = "S", 0.75
+        for preferred, phase, weight in ((second, "S", 0.75), (first, "P", 0.25)):
+            event = ev.Event(
+                picks=picks,
+                origins=[first, second],
+                preferred_origin_id=preferred.resource_id,
+            )
+            table = events.pick_table(event)
+            assert table["phase"].tolist() == [phase] * 3
+            assert table["time_weight"].tolist() == [weight] * 3
+
+
+class TestMakeObjects:
+    def test_obspy_arguments(self):
+        quality = ev.OriginQuality(standard_error=0.1)
+        origin = events.make_origin(
+            "p",
+            time=UTCDateTime(0),
+            latitude=1.0,
+            longitude=2.0,
+            depth_km=3.0,
+            quality=quality,
+            depth_type="from location",
+        )
+        assert origin.quality is quality and origin.depth_type == "from location"
+        assert origin.method_id.id == "smi:local/aseis/method/p"
+        rid = ev.ResourceIdentifier("smi:x/o")
+        assert (
+            events.make_origin(
+                "p",
+                time=UTCDateTime(0),
+                latitude=0,
+                longitude=0,
+                depth_km=0,
+                resource_id=rid,
+            ).resource_id
+            is rid
+        )
+        arrival = events.make_arrival(
+            "p",
+            "smi:x/pick",
+            "P",
+            time_weight=0.5,
+            time_residual=math.nan,
+            azimuth=None,
+        )
+        assert arrival.time_weight == 0.5 and arrival.time_residual is None
+        assert arrival.azimuth is None and arrival.pick_id.id == "smi:x/pick"
+
+    def test_speed(self):
+        """
+        CPU time per call against building the same ObsPy object directly,
+        in the same process (so machine load cancels): measured 1.0 times
+        (41 and 60 us); building through the tables took 4 to 5 times.
+        """
+
+        def per_call(f, n=300):
+            best = math.inf
+            for _ in range(3):
+                start = time.process_time()
+                for _ in range(n):
+                    f()
+                best = min(best, (time.process_time() - start) / n)
+            return best
+
+        def info():
+            return ev.CreationInfo(author="a", creation_time=UTCDateTime(), version="0")
+
+        arrival = per_call(
+            lambda: events.make_arrival("p", "smi:x/pick", "P", time_weight=1.0)
+        )
+        bare_arrival = per_call(
+            lambda: ev.Arrival(
+                resource_id=ev.ResourceIdentifier(),
+                pick_id=ev.ResourceIdentifier("smi:x/pick"),
+                phase="P",
+                time_weight=1.0,
+                creation_info=info(),
+            )
+        )
+        origin = per_call(
+            lambda: events.make_origin(
+                "p", time=UTCDateTime(0), latitude=1.0, longitude=2.0, depth_km=3.0
+            )
+        )
+        bare_origin = per_call(
+            lambda: ev.Origin(
+                resource_id=ev.ResourceIdentifier(),
+                time=UTCDateTime(0),
+                latitude=1.0,
+                longitude=2.0,
+                depth=3000.0,
+                method_id=ev.ResourceIdentifier("smi:x"),
+                creation_info=info(),
+            )
+        )
+        assert arrival < 2 * bare_arrival, (arrival, bare_arrival)
+        assert origin < 2 * bare_origin, (origin, bare_origin)
+
+
+def _ph2dt_weights(tmp_path, weights: list[list[float]]) -> dict:
+    """
+    The dt.ct weight that HypoDD's ph2dt (run as a black box) writes for
+    each station of two events whose P picks have the given weights.
+    """
+    stations = [f"ST{k}" for k in range(len(weights[0]))]
+    (tmp_path / "station.dat").write_text(
+        "".join(f"{s} {35 + 0.01 * k} -117.0\n" for k, s in enumerate(stations))
+    )
+    lines = []
+    for e, ws in enumerate(weights, start=1):
+        lines.append(f"# 2020 1 1 0 0 {10 * e}.0 35.0 -117.0 5.0 1.0 0 0 0 {e}")
+        lines += [
+            f"{s} {1 + 0.1 * k + 0.01 * e:.4f} {w} P"
+            for k, (s, w) in enumerate(zip(stations, ws, strict=True))
+        ]
+    (tmp_path / "phase.dat").write_text("\n".join(lines) + "\n")
+    (tmp_path / "ph2dt.inp").write_text("station.dat\nphase.dat\n0 500 10 10 1 1 100\n")
+    programs.run_program("ph2dt", ["ph2dt.inp"], cwd=tmp_path)
+    out = {}
+    for line in (tmp_path / "dt.ct").read_text().splitlines():
+        parts = line.split()
+        if parts and parts[0] != "#":
+            out[parts[0]] = float(parts[3])
+    return out
+
+
+class TestDifferentialTimeWeights:
+    WEIGHTS = ([1.0, 0.5, 1.0, 0.8, 0.3, 0.0], [1.0, 0.5, 0.5, 0.2, 0.6, 1.0])
+
+    def _catalog(self):
+        t0 = UTCDateTime(2020, 1, 1)
+        out = []
+        for e, ws in enumerate(self.WEIGHTS, start=1):
+            origin = ev.Origin(
+                time=t0 + 10 * e, latitude=35.0, longitude=-117.0, depth=5000.0
+            )
+            picks = []
+            for k, w in enumerate(ws):
+                pick = ev.Pick(
+                    time=origin.time + 1 + 0.1 * k + 0.01 * e,
+                    waveform_id=ev.WaveformStreamID("XX", f"ST{k}"),
+                    phase_hint="P",
+                )
+                picks.append(pick)
+                origin.arrivals.append(
+                    ev.Arrival(pick_id=pick.resource_id, phase="P", time_weight=w)
+                )
+            out.append(ev.Event(picks=picks, origins=[origin]))
+        return ev.Catalog(events=out)
+
+    def test_mean_of_pick_weights(self):
+        dt = relative.catalog_differential_times(self._catalog())
+        expected = [0.5 * (a + b) for a, b in zip(*self.WEIGHTS, strict=True)]
+        assert dt["weight"].tolist() == pytest.approx(expected)
+        assert dt["cc"].isna().all()
+
+    def test_agrees_with_ph2dt(self, tmp_path):
+        try:
+            programs.program_path("ph2dt")
+        except programs.ProgramNotFoundError:
+            pytest.skip("ph2dt reference binary not built")
+        theirs = _ph2dt_weights(tmp_path, self.WEIGHTS)
+        dt = relative.catalog_differential_times(self._catalog())
+        ours = dict(zip(dt["station"], dt["weight"], strict=True))
+        assert ours.keys() == theirs.keys()
+        for station, weight in theirs.items():
+            assert ours[station] == pytest.approx(weight, abs=5e-5), station
+
+
+class TestGrowClustInputs:
+    def test_rxcor(self):
+        dt = pd.DataFrame({"cc": [0.9, np.nan, 0.4], "weight": [0.1, 0.2, 0.3]})
+        assert relative.growclust_rxcor(dt).tolist() == [0.9, 1.0, 0.4]
+
+    def test_cc_is_optional(self):
+        dt = pd.DataFrame(
+            {"event_id_1": ["a"], "event_id_2": ["b"], "network": ["XX"]}
+            | {"station": ["A"], "phase": ["P"], "dt": [0.5], "weight": [1.0]}
+        )
+        out = relative.check_differential_times(dt)
+        assert list(out.columns) == relative.DT_ALL_COLUMNS and out["cc"].isna().all()
+
+    def test_event_numbers_name_copies(self, synthetic):
+        cat = synthetic.catalog + synthetic.catalog.copy()
+        numbers = relative.event_numbers(cat)
+        first = cat[0].resource_id.id
+        n = len(synthetic.catalog)
+        assert numbers[first] == 1 and numbers[f"{first}#2"] == n + 1
+        dt = relative.catalog_differential_times(cat)
+        assert set(dt["event_id_1"]) | set(dt["event_id_2"]) <= set(numbers)

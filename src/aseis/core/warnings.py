@@ -63,17 +63,25 @@ class TimeOutOfRangeWarning(AseisWarning):
 
 
 def warning_message(
-    what: str, items: Iterable, *, noun: str = "event(s)", limit: int = MAX_LISTED
+    what: str,
+    items: Iterable,
+    *,
+    noun: str = "event(s)",
+    limit: int = MAX_LISTED,
+    count: int | None = None,
 ) -> str:
     """
     The text of an aggregated warning: ``"<n> <noun> <what>: a, b, c and
     <m> more"``. Items are listed once each, in order of first appearance;
-    at most ``limit`` are named.
+    at most ``limit`` are named. ``n`` is ``count`` when given (e.g. the
+    number of picks when the items are their stations), else the number
+    of distinct items.
     """
     unique = list(dict.fromkeys(str(i) for i in items))
     listed = ", ".join(unique[:limit])
     more = f" and {len(unique) - limit} more" if len(unique) > limit else ""
-    return f"{len(unique)} {noun} {what}: {listed}{more}"
+    n = len(unique) if count is None else count
+    return f"{n} {noun} {what}: {listed}{more}"
 
 
 def warn_events(
@@ -83,12 +91,13 @@ def warn_events(
     *,
     noun: str = "event(s)",
     limit: int = MAX_LISTED,
+    count: int | None = None,
     stacklevel: int = 2,
 ) -> bool:
     """
     Emit one warning of ``category`` about ``items`` (event ids, or other
-    things named by ``noun``), unless there are none. Returns whether a
-    warning was emitted.
+    things named by ``noun``; ``count`` as in :func:`warning_message`),
+    unless there are none. Returns whether a warning was emitted.
 
     The warning points at the first caller outside the aseis package,
     however deep the call: ``stacklevel`` counts only frames outside it
@@ -98,7 +107,7 @@ def warn_events(
     if not items:
         return False
     _warnings.warn(
-        warning_message(what, items, noun=noun, limit=limit),
+        warning_message(what, items, noun=noun, limit=limit, count=count),
         category,
         stacklevel=stacklevel,
         skip_file_prefixes=(_PACKAGE,),

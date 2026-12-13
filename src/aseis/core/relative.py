@@ -8,24 +8,31 @@ import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
 
-from aseis.core import geo, select, tables
+from aseis.core import _objects, geo, select, tables
+from aseis.core._keys import isin
+from aseis.core.checks import require_columns
 
-#: Columns of a differential time table. dt is the travel time at event 1
-#: minus the travel time at event 2 (the HypoDD dt.cc convention); weight is
-#: the observation's quality weight (0 to 1) and cc its cross-correlation
-#: coefficient (NaN for catalog differential times). A program that selects
-#: by correlation (e.g. GrowClust's ``min_cc``) reads ``cc``, never
-#: ``weight``.
-DT_COLUMNS = [
-    "event_id_1",
-    "event_id_2",
-    "network",
-    "station",
-    "phase",
-    "dt",
-    "weight",
-    "cc",
-]
+#: Required columns of a differential time table. dt is the travel time at
+#: event 1 minus the travel time at event 2 (the HypoDD dt.cc convention);
+#: weight is the observation's quality weight (0 to 1).
+DT_COLUMNS = ["event_id_1", "event_id_2", "network", "station", "phase", "dt", "weight"]
+
+#: The columns of the differential time tables made here: :data:`DT_COLUMNS`
+#: and the optional ``cc``, the cross-correlation coefficient (NaN when
+#: unknown, e.g. for catalog differential times). GrowClust's rxcor, which
+#: ``min_cc`` selects on, is ``cc`` where finite and 1.0 where NaN
+#: (:func:`growclust_rxcor`); ``weight`` is never read as a correlation.
+DT_ALL_COLUMNS = [*DT_COLUMNS, "cc"]
+
+
+def growclust_rxcor(dt: pd.DataFrame) -> np.ndarray:
+    """
+    GrowClust's rxcor of each differential time: ``cc`` where finite, 1.0
+    where NaN (a catalog differential time counts as fully correlated, as
+    the catalog weight 1.0 did).
+    """
+    cc = dt["cc"].to_numpy(dtype=np.float64)
+    return np.where(np.isfinite(cc), cc, 1.0)
 
 
 def station_codes(keys, max_length: int) -> dict[tuple[str, str], str]:
@@ -59,19 +66,18 @@ def station_codes(keys, max_length: int) -> dict[tuple[str, str], str]:
 
 def check_differential_times(dt: pd.DataFrame) -> pd.DataFrame:
     """
-    Validate a differential time table and normalize its types; a table
-    without ``cc`` gets NaN.
+    Validate a differential time table and normalize it to
+    :data:`DT_ALL_COLUMNS`: ids as text, ``phase`` P or S
+    (:func:`aseis.core.select.phase_kind`), ``cc`` NaN when not given.
     """
+    require_columns(dt, DT_COLUMNS, "differential times")
     if "cc" not in dt.columns:
         dt = dt.assign(cc=np.nan)
-    missing = set(DT_COLUMNS) - set(dt.columns)
-    if missing:
-        raise ValueError(f"differential times are missing columns {sorted(missing)}")
-    out = dt[DT_COLUMNS].copy()
+    out = dt[DT_ALL_COLUMNS].copy()
     out["event_id_1"] = out["event_id_1"].astype(str)
     out["event_id_2"] = out["event_id_2"].astype(str)
-    out["phase"] = out["phase"].astype(str).str[:1].str.upper()
-    if not out["phase"].isin(["P", "S"]).all():
+    out["phase"] = select.phase_kind(out["phase"])
+    if (out["phase"] == "").any():
         raise ValueError("differential time phases must be P or S")
     return out
 
@@ -100,7 +106,9 @@ def catalog_differential_times(
     before the conversion to float) of the P and S phases picked at the
     same station by both events are returned; the first pick of a station
     and phase in an event counts. ``weight`` is the mean of the two picks'
-    arrival ``time_weight`` (a missing one counting as 1) and ``cc`` is NaN.
+    weights, as HypoDD's ph2dt writes it (checked against the binary), a
+    pick's weight being its arrival's ``time_weight`` (1 when missing);
+    ``cc`` is NaN.
     Pairs with fewer than ``min_links`` observations are dropped. Rows are
     ordered by the events' order, then network, station and phase. This is
     the catalog counterpart of waveform cross-correlation differential
@@ -108,11 +116,11 @@ def catalog_differential_times(
     """
     t = tables.to_tables(catalog)
     origins = _located(t)
-    empty = pd.DataFrame({c: [] for c in DT_COLUMNS})
+    empty = pd.DataFrame({c: [] for c in DT_ALL_COLUMNS})
     if len(origins) < 2:
         return empty
     picks = select.phase_picks(t)
-    picks = picks[picks["event_id"].isin(origins.index)]
+    picks = picks[isin(picks["event_id"], set(origins.index))]
     travel = select.relative_seconds(picks, origins)
     obs = pd.DataFrame(
         {
@@ -153,13 +161,20 @@ def catalog_differential_times(
             "weight": 0.5 * (links["weight"] + links["weight_2"]).to_numpy(),
             "cc": np.full(len(links), np.nan),
         },
-        columns=DT_COLUMNS,
+        columns=DT_ALL_COLUMNS,
     )
 
 
 def event_numbers(catalog) -> dict[str, int]:
-    """Map event resource ids to 1-based event numbers (catalog order)."""
-    return {str(ev.resource_id): i + 1 for i, ev in enumerate(catalog.events)}
+    """
+    1-based event numbers (catalog order) by event id of the tables: the
+    resource id, ``x#2`` for the second event with id ``x`` (as the
+    differential time tables name events), ``smi:local/aseis/event/<i>``
+    for an event without one. ``catalog`` is an ObsPy or pydantic catalog
+    or event.
+    """
+    keys = _objects.event_keys(tables.events_of(catalog))
+    return {key: i + 1 for i, key in enumerate(keys)}
 
 
 def max_station_distance(catalog, coords: dict) -> float:
@@ -184,10 +199,12 @@ def max_station_distance(catalog, coords: dict) -> float:
 
 
 __all__ = [
+    "DT_ALL_COLUMNS",
     "DT_COLUMNS",
     "catalog_differential_times",
     "check_differential_times",
     "event_numbers",
+    "growclust_rxcor",
     "max_station_distance",
     "station_codes",
 ]

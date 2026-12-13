@@ -18,14 +18,13 @@ aseis-hash = { path = "../aseis-hash" }
 aseis-hypodd = { path = "../aseis-hypodd" }
 aseis-hypoinverse = { path = "../aseis-hypoinverse" }
 aseis-nonlinloc = { path = "../aseis-nonlinloc" }
-arrow-array = "60.1"
+arrow-array = { version = "60.1", features = ["ffi"] }
 arrow-buffer = "60.1"
 arrow-data = { version = "60.1", features = ["ffi"] }
 arrow-schema = { version = "60.1", features = ["ffi"] }
 ndarray.workspace = true
 numpy = "0.30"
 pyo3 = { version = "0.30", features = ["abi3-py312"] }
-pyo3-arrow = { version = "0.21", default-features = false }
 rayon.workspace = true
 
 [features]

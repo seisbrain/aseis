@@ -19,6 +19,7 @@ from obspy.core.event import (
 from obspy.core.inventory import Channel, Network, Station
 from obspy.geodetics import gps2dist_azimuth, kilometers2degrees
 
+from aseis.core._keys import id_string
 from aseis.core.geo import wrap_longitude
 from aseis.core.traveltime import first_arrival
 from aseis.core.velocity import VelocityModel
@@ -175,7 +176,7 @@ def make_synthetic_dataset(
         catalog.append(event)
         truth.append(
             dict(
-                event_id=str(event.resource_id),
+                event_id=id_string(event.resource_id),
                 time=time,
                 latitude=lat,
                 longitude=lon,

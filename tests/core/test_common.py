@@ -8,6 +8,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 from aseis._aseis import common
+from aseis._aseis.common import _testing as testing
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
@@ -33,7 +34,7 @@ def test_unaligned_and_strided_views():
 def test_helpers_selftest():
     for shape in ((3,), (2, 3), (2, 2, 2), (1, 1, 1, 2)):
         a = np.zeros(shape)
-        out = common._helpers_selftest(a)
+        out = testing._helpers_selftest(a)
         assert out["address"][0] == a.ctypes.data
     assert out["matrix"].tolist() == [[1.0, 0.0], [0.0, 1.0]]
     assert out["text"].to_pylist() == ["A", "BC"] and len(out["empty"]) == 0
@@ -42,9 +43,9 @@ def test_helpers_selftest():
     for arr in (out["values"], out["matrix"]):
         assert arr.flags.owndata is False and arr.base is not None
     with pytest.raises(ValueError, match="numpy array"):
-        common._helpers_selftest([1.0])
+        testing._helpers_selftest([1.0])
     with pytest.raises(ValueError, match="dtype float64"):
-        common._helpers_selftest(np.zeros(2, dtype=np.int64))
+        testing._helpers_selftest(np.zeros(2, dtype=np.int64))
 
 
 def test_outputs_are_moved_not_copied():
@@ -81,7 +82,7 @@ def test_fuzz_never_crashes(x):
 class TestTimes:
     def test_civil_times(self):
         t = np.array([0.0, 1_700_000_000.25, -1.5, np.nan])
-        c = common._civil_times(t, _debug_input_addresses=True)
+        c = testing._civil_times(t, _debug_input_addresses=True)
         assert c["_input_addresses"] == {"time": t.ctypes.data}
         expected = dt.datetime(2023, 11, 14, 22, 13, 20)
         assert [c[k][1] for k in ("year", "month", "day", "hour", "minute")] == [
@@ -97,7 +98,7 @@ class TestTimes:
         for arr in c.values():
             if isinstance(arr, np.ndarray):
                 assert arr.flags.owndata is False and arr.base is not None
-        back = common._epoch_seconds(
+        back = testing._epoch_seconds(
             *(c[k] for k in ("year", "month", "day", "hour", "minute", "second"))
         )
         np.testing.assert_array_equal(back[:3], t[:3])
@@ -106,8 +107,8 @@ class TestTimes:
         # The two rules give different seconds here: rounding the epoch
         # time first keeps its float error, rounding the field does not.
         t = np.array([1_700_000_000.1234565])
-        epoch = common._civil_times(t, round_epoch=6)["second"][0]
-        seconds = common._civil_times(t, round_seconds=6)["second"][0]
+        epoch = testing._civil_times(t, round_epoch=6)["second"][0]
+        seconds = testing._civil_times(t, round_seconds=6)["second"][0]
         # t * 1e6 is ...123456.5 exactly: Rust's round goes half away from
         # zero, to ...457, and the minute's start is then subtracted.
         assert epoch == math.floor(t[0] * 1e6 + 0.5) / 1e6 - 1_699_999_980.0
@@ -117,25 +118,25 @@ class TestTimes:
 
     def test_strided_input(self):
         t = np.arange(0.0, 10.0)[::2]
-        out = common._civil_times(t, _debug_input_addresses=True)
+        out = testing._civil_times(t, _debug_input_addresses=True)
         assert out["second"].tolist() == [0.0, 2.0, 4.0, 6.0, 8.0]
         assert out["_input_addresses"]["time"] == t.ctypes.data
-        rounded = common._civil_times(t + 0.4, round_seconds=0)["second"]
+        rounded = testing._civil_times(t + 0.4, round_seconds=0)["second"]
         assert rounded.tolist() == [0.0, 2.0, 4.0, 6.0, 8.0]
 
     def test_rounding_rules(self):
         t = np.array([59.9996])
-        assert common._civil_times(t, round_seconds=3)["minute"][0] == 1
-        assert common._civil_times(t, round_seconds=3)["second"][0] == 0.0
-        assert common._civil_times(t, round_epoch=3)["second"][0] == 0.0
+        assert testing._civil_times(t, round_seconds=3)["minute"][0] == 1
+        assert testing._civil_times(t, round_seconds=3)["second"][0] == 0.0
+        assert testing._civil_times(t, round_epoch=3)["second"][0] == 0.0
         with pytest.raises(ValueError, match="not both"):
-            common._civil_times(t, round_seconds=1, round_epoch=1)
+            testing._civil_times(t, round_seconds=1, round_epoch=1)
         with pytest.raises(ValueError, match="0 to 9"):
-            common._civil_times(t, round_epoch=10)
+            testing._civil_times(t, round_epoch=10)
 
     def test_epoch_seconds_carry(self):
         one = np.ones(1, dtype=np.int64)
-        e = common._epoch_seconds(
+        e = testing._epoch_seconds(
             one * 2023, one * 13, one, one * 0, one * 60, np.array([61.5])
         )
         assert e[0] == pytest.approx(
@@ -144,14 +145,14 @@ class TestTimes:
             ).total_seconds()
         )
         with pytest.raises(ValueError, match="elements"):
-            common._epoch_seconds(one, one, one, one, one, np.zeros(2))
+            testing._epoch_seconds(one, one, one, one, one, np.zeros(2))
 
     @given(arrays(np.float64, st.integers(0, 30)))
     def test_fuzz_civil_times(self, t):
-        c = common._civil_times(t)
+        c = testing._civil_times(t)
         assert len(c["year"]) == len(t)
         finite = np.isfinite(t) & (np.abs(t) < 1e11)
-        back = common._epoch_seconds(
+        back = testing._epoch_seconds(
             *(c[k] for k in ("year", "month", "day", "hour", "minute", "second"))
         )
         np.testing.assert_allclose(back[finite], t[finite], rtol=0, atol=1e-4)
@@ -159,51 +160,51 @@ class TestTimes:
 
 class TestOffsets:
     def test_check_offsets(self):
-        assert common._check_offsets(np.array([0, 2, 5]), 5, 10) == 2
-        assert common._check_offsets(pa.array([0, 2, 5]), 5, 10) == 2
+        assert testing._check_offsets(np.array([0, 2, 5]), 5, 10) == 2
+        assert testing._check_offsets(pa.array([0, 2, 5]), 5, 10) == 2
         for bad, match in (
             (np.array([1, 5]), "start at 0"),
             (np.array([0, 3, 2, 5]), "decrease"),
             (np.array([0, 4]), "end at"),
         ):
             with pytest.raises(ValueError, match=match):
-                common._check_offsets(bad, 5, 10)
+                testing._check_offsets(bad, 5, 10)
         with pytest.raises(ValueError, match=r"at most|events"):
-            common._check_offsets(np.array([0, 1, 2]), 2, 1)
+            testing._check_offsets(np.array([0, 1, 2]), 2, 1)
         with pytest.raises(ValueError, match="negative"):
-            common._check_offsets(np.array([0]), -1, 1)
+            testing._check_offsets(np.array([0]), -1, 1)
         with pytest.raises(ValueError, match="null"):
-            common._check_offsets(pa.array([0, None]), 1, 5)
+            testing._check_offsets(pa.array([0, None]), 1, 5)
         with pytest.raises(ValueError, match="dtype int64"):
-            common._check_offsets(np.array([0.0]), 0, 1)
+            testing._check_offsets(np.array([0.0]), 0, 1)
 
 
 class TestArrowNumeric:
     def test_zero_copy(self):
         a = pa.array([1.0, 2.0, 3.0])
-        out = common._civil_times(a, _debug_input_addresses=True)
+        out = testing._civil_times(a, _debug_input_addresses=True)
         assert out["_input_addresses"]["time"] == a.buffers()[1].address
         s = pd.Series([1.0, 2.0])
-        assert common._civil_times(s)["second"].tolist() == [1.0, 2.0]
+        assert testing._civil_times(s)["second"].tolist() == [1.0, 2.0]
         chunked = pa.chunked_array([[5.0, 6.0]])
-        out = common._civil_times(chunked, _debug_input_addresses=True)
+        out = testing._civil_times(chunked, _debug_input_addresses=True)
         assert out["_input_addresses"]["time"] == chunked.chunk(0).buffers()[1].address
 
     def test_nulls_and_chunks(self):
-        out = common._civil_times(pa.array([1.0, None]))
+        out = testing._civil_times(pa.array([1.0, None]))
         assert out["second"][0] == 1.0 and np.isnan(out["second"][1])
         assert (
-            len(common._civil_times(pa.chunked_array([], type=pa.float64()))["year"])
+            len(testing._civil_times(pa.chunked_array([], type=pa.float64()))["year"])
             == 0
         )
         with pytest.raises(ValueError, match="2 Arrow chunks"):
-            common._civil_times(pa.chunked_array([[1.0], [2.0]]))
+            testing._civil_times(pa.chunked_array([[1.0], [2.0]]))
         with pytest.raises(ValueError, match="Arrow type Int64"):
-            common._civil_times(pa.array([1, 2]))
+            testing._civil_times(pa.array([1, 2]))
         with pytest.raises(ValueError, match="dtype float64"):
-            common._civil_times(np.array([1, 2]))
+            testing._civil_times(np.array([1, 2]))
         with pytest.raises(ValueError, match="numpy array of float64"):
-            common._civil_times([1.0, 2.0])
+            testing._civil_times([1.0, 2.0])
 
 
 class TestArrowNumericBounds:
@@ -213,13 +214,13 @@ class TestArrowNumericBounds:
         n = common.MAX_ROWS + 1
         a = pa.nulls(n, type=pa.float64())
         with pytest.raises(ValueError, match="the length of time"):
-            common._civil_times(a)
+            testing._civil_times(a)
 
 
 class TestArrowStrings:
     def test_outputs_are_moved(self):
         out = assert_strings_moved(
-            common._factorize_strings, pd.Series(["a", "b\x00", "a"], dtype="str")
+            testing._factorize_strings, pd.Series(["a", "b\x00", "a"], dtype="str")
         )
         assert out["uniques"].to_pylist() == ["a", "b\x00"]  # trailing NUL kept
         wrapped = pd.array(out["uniques"], dtype="str")
@@ -239,7 +240,7 @@ class TestArrowStrings:
         a = pa.array(
             ["station-long-name-" + "x" * k for k in (1, 2, 1)] + [None], type=kind
         )
-        out = common._factorize_strings(a, _debug_input_addresses=True)
+        out = testing._factorize_strings(a, _debug_input_addresses=True)
         assert out["codes"].tolist() == [0, 1, 0, -1]
         assert out["uniques"].to_pylist() == [a[0].as_py(), a[1].as_py()]
         assert out["null_count"] == 1 and out["n_chunks"] == 1
@@ -250,7 +251,7 @@ class TestArrowStrings:
     def test_pandas_str_series(self):
         s = pd.Series(["AA", "BB", None, "AA"])
         assert str(s.dtype) == "str"
-        out = common._factorize_strings(s, _debug_input_addresses=True)
+        out = testing._factorize_strings(s, _debug_input_addresses=True)
         assert out["codes"].tolist() == [0, 1, -1, 0]
         chunk = s.array._pa_array.chunk(0)
         assert (
@@ -260,21 +261,21 @@ class TestArrowStrings:
 
     def test_python_backed_strings(self):
         s = pd.Series(["a", None, "b"], dtype=pd.StringDtype("python"))
-        assert common._factorize_strings(s)["codes"].tolist() == [0, -1, 1]
+        assert testing._factorize_strings(s)["codes"].tolist() == [0, -1, 1]
 
     def test_chunks_are_iterated(self):
         ca = pa.chunked_array([["a", "b"], ["b", "c"]])
-        out = common._factorize_strings(ca, _debug_input_addresses=True)
+        out = testing._factorize_strings(ca, _debug_input_addresses=True)
         assert out["codes"].tolist() == [0, 1, 1, 2] and out["n_chunks"] == 2
         assert "values[1].data" in out["_input_addresses"]
 
     def test_rejected(self):
         with pytest.raises(ValueError, match="Arrow string array"):
-            common._factorize_strings(np.array(["a"]))
+            testing._factorize_strings(np.array(["a"]))
         with pytest.raises(ValueError, match="not a string type"):
-            common._factorize_strings(pa.array([1, 2]))
+            testing._factorize_strings(pa.array([1, 2]))
         with pytest.raises(ValueError, match="not a string type"):
-            common._factorize_strings(pa.array(["a", "a"]).dictionary_encode())
+            testing._factorize_strings(pa.array(["a", "a"]).dictionary_encode())
 
     def test_bad_capsule(self):
         class Fake:
@@ -282,7 +283,18 @@ class TestArrowStrings:
                 raise RuntimeError("boom")
 
         with pytest.raises(ValueError, match="not a readable Arrow array"):
-            common._factorize_strings(Fake())
+            testing._factorize_strings(Fake())
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_invalid_utf8(self, stream):
+        # Arrow trusts its producer; the import checks the bytes.
+        bad = pa.array([b"ok", b"\xff\xfe"], pa.binary()).cast(pa.string(), safe=False)
+        if stream:
+            bad = pa.chunked_array([pa.array(["fine"]), bad])
+        with pytest.raises(
+            ValueError, match=r"not a readable Arrow array.*(?i:utf-?8)"
+        ):
+            testing._factorize_strings(bad)
 
     @settings(max_examples=50)
     @given(st.lists(st.one_of(st.none(), st.text(max_size=20)), max_size=40))
@@ -290,6 +302,6 @@ class TestArrowStrings:
         codes, uniques = pd.factorize(
             pd.Series(values, dtype=object), use_na_sentinel=True
         )
-        out = common._factorize_strings(pa.array(values, type=pa.string()))
+        out = testing._factorize_strings(pa.array(values, type=pa.string()))
         assert out["codes"].tolist() == codes.tolist()
         assert out["uniques"].to_pylist() == list(uniques)

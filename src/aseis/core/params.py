@@ -52,11 +52,6 @@ class Defaults(Mapping):
         self._check([name])
         return self._values[name] if value is None else value
 
-    def resolve(self, **kwargs: Any) -> dict[str, Any]:
-        """The keyword arguments with every None replaced by its default."""
-        self._check(kwargs)
-        return {k: self._values[k] if v is None else v for k, v in kwargs.items()}
-
     def given(self, **kwargs: Any) -> dict[str, Any]:
         """
         The keyword arguments that are not None, to pass on to a binding

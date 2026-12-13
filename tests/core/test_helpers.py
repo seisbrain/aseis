@@ -12,7 +12,7 @@ from obspy import UTCDateTime
 from obspy.core import event as ev
 from obspy.core.inventory import Inventory, Network, Station
 
-from aseis.core import geo, select, times
+from aseis.core import checks, geo, select, times
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.params import Defaults
@@ -295,38 +295,49 @@ class TestTimes:
             -9_200_000_000 * 10**9,
         ]
 
-    def test_calendar_and_fine_units(self):
-        y = np.array(["2000", "NaT"], dtype="datetime64[Y]")
-        out = times.to_datetime64(y)
-        assert out[0] == np.datetime64("2000-01-01") and np.isnat(out[1])
-        m = np.array(["2000-03"], dtype="datetime64[M]")
-        assert times.to_datetime64(m)[0] == np.datetime64("2000-03-01")
-        ps = np.array([1500, -1500], dtype="datetime64[ps]")
-        assert times.epoch_ns(ps).tolist() == [1, -2]  # floored to whole ns
+    def test_other_and_unsupported_units(self):
         tens = np.array([1], dtype="datetime64[10s]")
         assert times.epoch_ns(tens)[0] == 10 * 10**9
+        weeks = np.array([1], dtype="datetime64[W]")
+        assert times.epoch_ns(weeks)[0] == 7 * 86_400 * 10**9
         with pytest.raises(ValueError, match="2262-04-11"):
             times.to_datetime64(np.array([10**8], dtype="datetime64[D]"))
         with warnings.catch_warnings():
             # numpy deprecates the generic unit; aseis reads it as all NaT.
             warnings.simplefilter("ignore", DeprecationWarning)
             generic = np.array([np.datetime64("NaT")])
+            assert np.isnat(times.to_datetime64(np.datetime64("NaT")))
         assert np.isnat(times.to_datetime64(generic)).all()
-        two_ps = np.array([3], dtype="datetime64[2000ps]")
-        assert times.epoch_ns(two_ps).tolist() == [6]
+        # Calendar units and units finer than 1 ns: nothing gives them.
+        for unit in ("Y", "M", "ps", "fs", "as", "10ps"):
+            with pytest.raises(ValueError, match=r"datetime64\[.*\] times are not"):
+                times.to_datetime64(np.array([1], dtype=f"datetime64[{unit}]"))
+
+    def test_infinity_is_out_of_range(self):
+        for value in (np.array([np.inf]), np.array([-np.inf]), [np.inf]):
+            with pytest.raises(ValueError, match="2262-04-11"):
+                times.to_datetime64(value)
+            ns, bad = times.checked_ns(value)
+            assert bad.tolist() == [True] and ns.tolist() == [-(2**63)]
+        ns, bad = times.checked_ns(np.array([np.nan]))
+        assert bad.tolist() == [False] and ns.tolist() == [-(2**63)]
+
+    def test_arrow_dates(self):
+        days = pd.Series(
+            pd.array([dt.date(2024, 5, 1), None], dtype="date32[day][pyarrow]")
+        )
+        out = times.to_datetime64(days)
+        assert out[0] == np.datetime64("2024-05-01") and np.isnat(out[1])
+        ms = pd.Series(pd.array([dt.date(2024, 5, 1)], dtype="date64[pyarrow]"))
+        assert times.to_datetime64(ms)[0] == np.datetime64("2024-05-01")
 
     def test_unreadable_strings(self):
         with pytest.raises(ValueError, match="cannot read 'nope' as a time"):
             times.to_datetime64(["2024-01-01", "nope"])
 
-    def test_out_of_range_as_nat(self):
-        values = ["2500-01-01", "2020-01-01"]
-        out = times.to_datetime64(values, out_of_range="nat")
-        assert np.isnat(out[0]) and not np.isnat(out[1])
-        _, bad = times.checked_ns(values)
-        assert bad.tolist() == [True, False]
-        with pytest.raises(ValueError, match="out_of_range"):
-            times.to_datetime64(values, out_of_range="clip")
+    def test_out_of_range_masked(self):
+        ns, bad = times.checked_ns(["2500-01-01", "2020-01-01"])
+        assert bad.tolist() == [True, False] and ns[0] == -(2**63)
 
     def test_bad_values(self):
         with pytest.raises((TypeError, ValueError)):
@@ -357,6 +368,16 @@ class TestWarnings:
             warnings.simplefilter("error")
             assert not aw.warn_events(Mine, "x", [])
 
+    def test_count(self):
+        msg = aw.warning_message(
+            "lack stations", ["A", "A", "B"], noun="pick(s)", count=3
+        )
+        assert msg == "3 pick(s) lack stations: A, B"
+        with pytest.warns(aw.MissingStationWarning, match="^5 pick"):
+            aw.warn_events(
+                aw.MissingStationWarning, "x", ["A"], noun="pick(s)", count=5
+            )
+
     def test_kinds(self):
         for kind in (
             aw.EventSkippedWarning,
@@ -369,12 +390,31 @@ class TestWarnings:
             assert issubclass(kind, aw.AseisWarning)
 
 
+class TestChecks:
+    def test_require_columns(self):
+        frame = pd.DataFrame({"a": [1], "b": [2]})
+        checks.require_columns(frame, ["a", "b"], "picks")
+        with pytest.raises(ValueError, match=r"picks table is missing columns \['c'\]"):
+            checks.require_columns(frame, ["a", "c"], "picks")
+        with pytest.raises(
+            TypeError, match="picks must be a pandas DataFrame, not dict"
+        ):
+            checks.require_columns({"a": [1]}, ["a"], "picks")
+
+    def test_as_1d(self):
+        x = np.arange(3.0)
+        assert checks.as_1d(x, np.float64, "x") is x
+        assert checks.as_1d([1, 2], np.float64, "x").dtype == np.float64
+        assert checks.as_1d(None, np.float64, "x") is None
+        with pytest.raises(ValueError, match="x must be one-dimensional, not 2"):
+            checks.as_1d(np.zeros((2, 2)), np.float64, "x")
+
+
 class TestDefaults:
     def test_defaults(self):
         d = Defaults({"a": 1, "b": 2.0})
         assert dict(d) == {"a": 1, "b": 2.0} and len(d) == 2 and "a" in d
         assert d.value("a", None) == 1 and d.value("a", 5) == 5
-        assert d.resolve(a=None, b=3.0) == {"a": 1, "b": 3.0}
         assert d.given(a=None, b=3.0) == {"b": 3.0}
         assert "Defaults(" in repr(d)
         with pytest.raises(TypeError, match="unknown parameter"):
@@ -458,7 +498,8 @@ def test_far_times_are_never_wrapped(value):
     # (Run against numpy 2.2.6 as well; see the report.)
     with pytest.raises(ValueError, match="2262-04-11"):
         times.to_datetime64(value)
-    assert np.isnat(times.to_datetime64(value, out_of_range="nat")).all()
+    ns, bad = times.checked_ns(value)
+    assert bad.all() and (ns == -(2**63)).all()
 
 
 def test_arrival_of_other_event_ignored():

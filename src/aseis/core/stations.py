@@ -5,6 +5,8 @@ from __future__ import annotations
 import pandas as pd
 from obspy import Inventory
 
+from aseis.core.checks import require_columns
+
 #: Columns of a channel table. Elevation and depth are in meters; depth is
 #: the burial depth of the sensor below the surface, as in StationXML.
 CHANNEL_COLUMNS = [
@@ -62,11 +64,11 @@ def channel_table(stations: StationsLike) -> pd.DataFrame:
                     )
         df = pd.DataFrame(rows, columns=CHANNEL_COLUMNS)
     elif isinstance(stations, pd.DataFrame):
-        missing = {"network", "station", "latitude", "longitude", "elevation"} - set(
-            stations.columns
+        require_columns(
+            stations,
+            ("network", "station", "latitude", "longitude", "elevation"),
+            "stations",
         )
-        if missing:
-            raise ValueError(f"station DataFrame is missing columns {sorted(missing)}")
         df = stations.copy()
         for col, default in (("location", ""), ("channel", ""), ("depth", 0.0)):
             if col not in df.columns:

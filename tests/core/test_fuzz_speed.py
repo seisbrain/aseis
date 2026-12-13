@@ -8,7 +8,6 @@ import warnings
 
 import numpy as np
 import pandas as pd
-import pyarrow as pa
 import pytest
 from hypothesis import HealthCheck, Phase, given, settings
 from hypothesis import strategies as st
@@ -119,17 +118,6 @@ def _check_round_trip(t, output):
     assert np.all(np.abs((a[ok] - b[ok]).astype(np.int64)) <= 500)
 
 
-def test_table_text_columns_are_arrow(synthetic):
-    # Text columns read from objects are Arrow-backed pandas ``str``, the
-    # storage the bindings read without a copy (test_common covers that).
-    t = T.to_tables(synthetic.catalog)
-    for name, df in t.as_dict().items():
-        for col, kind in schema.SCHEMAS[name].items():
-            if kind == "str":
-                assert str(df[col].dtype) == "str"
-                assert df[col].array._pa_array.type == pa.large_string()
-
-
 def _bench_tables(n_events: int, n_picks: int) -> T.EventTables:
     rng = np.random.default_rng(0)
     eids = np.repeat([f"smi:local/e/{i}" for i in range(n_events)], n_picks)
@@ -182,17 +170,32 @@ def test_speed(output):
 
 
 def test_no_validation_or_deepcopy(monkeypatch):
-    """Building objects from tables never validates, inits or deep-copies."""
+    """
+    Building objects from tables, and converting a catalog to the other
+    kind, never validates, inits or deep-copies (pydantic's model_copy binds
+    its own deepcopy, so that is patched too), on fully populated tables.
+    """
     import copy
 
+    import pydantic
+    import pydantic.main
+    from _rich import rich_catalog
     from obsplus.events import schema as sc
     from obspy.core import event as ev
 
     def forbidden(*args, **kwargs):
         raise AssertionError("per-object validation or copy")
 
-    t = _bench_tables(3, 4)
+    rich = rich_catalog(3)
+    t = T.to_tables(rich)
+    obspy_cat = T.from_tables(t, "obspy")
+    obspy_t = T.to_tables(obspy_cat)
+    origins = T.new_rows(
+        "origins", "p", event_id=t.events["event_id"].iloc[:1], time=[0.0]
+    )
     monkeypatch.setattr(copy, "deepcopy", forbidden)
+    monkeypatch.setattr(pydantic.main, "deepcopy", forbidden)
+    monkeypatch.setattr(pydantic.BaseModel, "__deepcopy__", forbidden, raising=False)
     monkeypatch.setattr(sc._ObsPyModel, "__init__", forbidden)
     monkeypatch.setattr(sc._ObsPyModel, "model_validate", classmethod(forbidden))
     for name in dir(ev):
@@ -206,3 +209,23 @@ def test_no_validation_or_deepcopy(monkeypatch):
             monkeypatch.setattr(cls, "__init__", forbidden)
     assert len(T.from_tables(t, "pydantic").events) == 3
     assert len(T.from_tables(t, "obspy").events) == 3
+    results = {"origins": origins}
+    out = T.output_results(rich, t, results, output="obspy")
+    assert len(out.events[0].origins) == len(rich.events[0].origins) + 1
+    out = T.output_results(obspy_cat, obspy_t, results, output="pydantic")
+    assert len(out.events[0].origins) == len(obspy_cat.events[0].origins) + 1
+
+
+def test_pick_table_speed():
+    """
+    CPU-second bound for pick_table on 200 ObsPy events x 32 picks, about
+    9 times the measured 0.04 s (the old per-pick loop, which checked no
+    ids, links or ranges, took 0.011 s): catches a regression to per-value
+    work, not noise.
+    """
+    from aseis.core.events import pick_table
+
+    cat = T.from_tables(_bench_tables(200, 32), "obspy")
+    table, cpu = _cpu(lambda: pick_table(cat))
+    assert len(table) == 6400
+    assert cpu < 0.35

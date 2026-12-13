@@ -19,31 +19,42 @@ which offers the same three output types in every program::
             output=output, inplace=inplace,
         )
 
-Outputs (``output=``): ``"pydantic"`` (the default for every input: an
-obsplus ``schema.Catalog``, or a ``schema.Event`` for one Event),
-``"obspy"`` (an ObsPy ``Catalog`` or ``Event``) or ``"tables"``
-(:class:`EventTables`). Released obsplus (0.3.5) gives its pydantic
+Outputs (``output=``): ``"obspy"`` (an ObsPy ``Catalog`` or ``Event``),
+``"pydantic"`` (an obsplus ``schema.Catalog``, or a ``schema.Event`` for
+one Event) or ``"tables"`` (:class:`EventTables`). The default, ``None``,
+is the kind of the input: ObsPy in, ObsPy out; pydantic in, pydantic out;
+tables in, tables out. Released obsplus (0.3.5) gives its pydantic
 ``Catalog`` no sequence behaviour, so use ``catalog.events`` for its
 length, indexing and iteration (``len(cat.events)``, ``cat.events[0]``).
 
-For an object output the new objects are attached to the input's own
-events, so nothing of the input is lost: an input of the other object kind
-is first converted with obsplus (``schema.Catalog.model_validate`` from
-ObsPy, ``to_obspy`` from pydantic); the events that gain objects are
-shallow copies; unchanged events and existing child objects are shared
-with the input, not copied; ``inplace=True`` modifies the input itself.
-Only a tables input (or :func:`from_tables`) builds objects from tables.
+For an object output of the input's own kind, the new objects are
+attached to the input's events: to shallow copies of the events that
+change, which keep sharing their existing objects with the input, or to
+the input itself with ``inplace``; unchanged events are the input's own.
+An input of the other object kind is first copied into the output kind
+(:class:`aseis.core._objects.Converter`), so the output shares nothing
+with it, and an ObsPy input loses in pydantic the fields obsplus cannot
+hold (see below). Only a tables input is built from the tables. A single
+input Event gives an Event, of either object kind.
 
 The tables hold every field of the obsplus pydantic schema except those in
-:data:`aseis.core.schema.UNREPRESENTED` (the catalog's own attributes,
-comment ids and creation info, and the derived ``seed_string``); those are
-lost only when objects are built from tables. ObsPy fields that obsplus
-cannot hold (e.g. nodal-plane and principal-axis errors) are lost in the
-tables and in pydantic objects. Text that is empty
-or None becomes ``""`` in the tables and None in objects. Times are exact
-to the nanosecond in tables, from ObsPy and in ObsPy outputs built from
-tables, and rounded to the microsecond in pydantic objects (Python
-``datetime``).
+:data:`aseis.core.schema.UNREPRESENTED` (the catalog's own attributes, the
+ids and creation info of comments, and the derived ``seed_string``); those
+are lost only when objects are built from tables. ObsPy fields that
+obsplus cannot hold (e.g. nodal-plane and principal-axis errors) are lost
+in the tables and in pydantic objects. Text that is empty or None becomes
+``""`` in the tables and None in objects. Times are exact to the
+nanosecond in tables, from ObsPy and in ObsPy outputs, and rounded to the
+microsecond in pydantic objects (Python ``datetime``). Objects without a
+resource id get one (:func:`aseis.core._objects.generated_id`), which
+object outputs carry too.
+
+One bad event never aborts a catalog: an event whose origin or pick times
+lie outside 1677-09-21 to 2262-04-11, or that repeats a resource id within
+one of its tables (so that references to it are ambiguous), is left out
+of the tables with one ``EventSkippedWarning``; a pydantic output leaves
+out events with an origin without a time (which obsplus requires), with
+one warning too.
 """
 
 from __future__ import annotations
@@ -51,24 +62,20 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
 
 import numpy as np
 import pandas as pd
-from obsplus.events import schema as sc
 from obspy.core import event as _ev
 
 import aseis
 from aseis.core import _objects
 from aseis.core import warnings as aw
-from aseis.core.schema import ENUMS, SCHEMAS, TABLES, empty_table
+from aseis.core._keys import id_string, is_pydantic, isin, keys
+from aseis.core.schema import ENUMS, OBJECT_CLASSES, SCHEMAS, TABLES, empty_table
 from aseis.core.times import checked_ns, to_datetime64
 
-#: Output types of the catalog APIs, the first being the default.
+#: Output types of the catalog APIs (``None`` is the input's kind).
 OUTPUTS = ("pydantic", "obspy", "tables")
-
-#: The default output type.
-DEFAULT_OUTPUT = OUTPUTS[0]
 
 #: Preferred-object columns of the events table, by table name.
 PREFERRED = {
@@ -78,26 +85,42 @@ PREFERRED = {
 }
 
 
-@dataclass(eq=False)
 class EventTables:
     """
     Event data as one DataFrame per object type (see :mod:`aseis.core.schema`
     for the columns). Construct it with :func:`to_tables`; the constructor
     normalizes and validates the frames it is given (missing tables are
     empty, missing columns take their missing value, dtypes are set,
-    enumerations checked, links verified).
+    enumerations checked, links verified, bad events left out).
     """
 
-    events: pd.DataFrame = None
-    origins: pd.DataFrame = None
-    picks: pd.DataFrame = None
-    arrivals: pd.DataFrame = None
-    amplitudes: pd.DataFrame = None
-    focal_mechanisms: pd.DataFrame = None
-    magnitudes: pd.DataFrame = None
+    events: pd.DataFrame
+    origins: pd.DataFrame
+    picks: pd.DataFrame
+    arrivals: pd.DataFrame
+    amplitudes: pd.DataFrame
+    focal_mechanisms: pd.DataFrame
+    magnitudes: pd.DataFrame
 
-    def __post_init__(self):
-        frames = {f.name: getattr(self, f.name) for f in fields(self)}
+    def __init__(
+        self,
+        events: pd.DataFrame | None = None,
+        origins: pd.DataFrame | None = None,
+        picks: pd.DataFrame | None = None,
+        arrivals: pd.DataFrame | None = None,
+        amplitudes: pd.DataFrame | None = None,
+        focal_mechanisms: pd.DataFrame | None = None,
+        magnitudes: pd.DataFrame | None = None,
+    ):
+        frames = {
+            "events": events,
+            "origins": origins,
+            "picks": picks,
+            "arrivals": arrivals,
+            "amplitudes": amplitudes,
+            "focal_mechanisms": focal_mechanisms,
+            "magnitudes": magnitudes,
+        }
         for name, df in _normalize(frames).items():
             setattr(self, name, df)
 
@@ -217,6 +240,11 @@ def conform(df: pd.DataFrame | None, name: str, *, _bad: dict | None = None):
             cols[col] = _column(kind, values, n, _bad, col)
         except (TypeError, ValueError) as e:
             raise ValueError(f"{name}.{col}: {e}") from e
+        if kind == "objects" and values is not None and n:
+            cls = OBJECT_CLASSES[col]
+            wrong = {type(x).__name__ for v in cols[col] for x in v} - {cls}
+            if wrong:
+                raise ValueError(f"{name}.{col} holds {sorted(wrong)}, not {cls}")
         allowed = ENUMS.get(col)
         if allowed is not None and values is not None and n:
             bad = sorted(
@@ -304,38 +332,11 @@ def _normalize(frames: Mapping[str, pd.DataFrame | None]) -> dict[str, pd.DataFr
     # Arrivals take the event of their origin when they do not name one.
     if len(arrivals) and (arrivals["event_id"] == "").any():
         out["arrivals"] = _fill_arrival_events(arrivals, [out["origins"]])
-    out = _skip_out_of_range(out, bad)
-    _check_links(out)
+    out = _finish(out, bad)
     out["events"] = _add_missing_events(out)
     for name, column in PREFERRED.items():
         out[name] = _set_preferred(out[name], out["events"], column)
     return out
-
-
-def _keys(df: pd.DataFrame, *columns: str) -> pd.MultiIndex:
-    return pd.MultiIndex.from_arrays([df[c].to_numpy(dtype=object) for c in columns])
-
-
-def _pairs(df: pd.DataFrame, a: str, b: str) -> np.ndarray:
-    """
-    The (a, b) values of each row as one string key, joined by NUL (which
-    XML, and so QuakeML ids, cannot contain): strings, unlike tuples, are not
-    tracked by the garbage collector, whose passes over large catalogs made
-    tuple keys slow.
-    """
-    return (df[a].astype("str") + "\x00" + df[b].astype("str")).to_numpy(dtype=object)
-
-
-def _in(values, allowed) -> np.ndarray:
-    """
-    Whether each of ``values`` (a Series, array or list of keys) is in
-    ``allowed``: a set lookup, many times faster than ``Series.isin`` with
-    Python values on Arrow strings.
-    """
-    if isinstance(values, pd.Series):
-        values = values.to_numpy(dtype=object)
-    allowed = allowed if isinstance(allowed, set | frozenset) else set(allowed)
-    return np.fromiter((v in allowed for v in values), bool, len(values))
 
 
 def _fill_arrival_events(arrivals: pd.DataFrame, origin_frames: list) -> pd.DataFrame:
@@ -351,7 +352,7 @@ def _fill_arrival_events(arrivals: pd.DataFrame, origin_frames: list) -> pd.Data
     for origins in origin_frames:
         pairs = origins[["resource_id", "event_id"]].drop_duplicates()
         # Only the origins still looked for; ids other events repeat are fine.
-        pairs = pairs[_in(pairs["resource_id"], wanted[found == ""])]
+        pairs = pairs[isin(pairs["resource_id"], wanted[found == ""])]
         shared = pairs[pairs["resource_id"].duplicated(keep=False)]
         if len(shared):
             raise ValueError(
@@ -373,112 +374,121 @@ def _fill_arrival_events(arrivals: pd.DataFrame, origin_frames: list) -> pd.Data
 #: of these outside the ``datetime64[ns]`` range is left out of the tables.
 ESSENTIAL_TIMES = {"origins": "time", "picks": "time"}
 
-
-def _skip_out_of_range(frames: dict, bad: dict) -> dict:
-    """
-    Tables without the events whose origin or pick times lie outside the
-    ``datetime64[ns]`` range (one :class:`EventSkippedWarning`); other
-    out-of-range times are already NaT (one :class:`TimeOutOfRangeWarning`).
-    ``bad`` maps table names to {column: mask of out-of-range rows}.
-    """
-    skipped, blanked, columns = [], [], []
-    for name, masks in bad.items():
-        ids = frames[name]["event_id"].to_numpy(dtype=object)
-        for column, mask in masks.items():
-            if ESSENTIAL_TIMES.get(name) == column:
-                skipped.extend(ids[mask].tolist())
-            elif mask.any():
-                blanked.extend(ids[mask].tolist())
-                columns.append(f"{name}.{column}")
-    if blanked:
-        aw.warn_events(
-            aw.TimeOutOfRangeWarning,
-            f"have times ({', '.join(columns)}) outside 1677-09-21 to "
-            "2262-04-11 (datetime64[ns]), stored as missing",
-            blanked,
-        )
-    if not skipped:
-        return frames
-    aw.warn_events(
-        aw.EventSkippedWarning,
-        "have origin or pick times outside 1677-09-21 to 2262-04-11 "
-        "(datetime64[ns]) and are left out of the tables",
-        skipped,
-    )
-    gone = set(skipped)
-    return {
-        name: df[~_in(df["event_id"], gone)].reset_index(drop=True)
-        for name, df in frames.items()
-    }
-
-
 #: Tables whose resource ids other rows refer to; an id must name one row
 #: per event.
 _REFERENCED = ("origins", "picks", "focal_mechanisms", "magnitudes")
 
+_RANGE_TEXT = "1677-09-21 to 2262-04-11 (datetime64[ns])"
 
-def _check_links(out: dict) -> None:
+
+def _finish(frames: dict, bad: dict) -> dict:
     """
-    Every row names an event; event ids are unique; within an event the ids
-    of referenced objects (origins, picks, focal mechanisms, magnitudes) are
-    unique; an arrival's origin is an origin of its own event. Ids may
-    repeat across events (``cat + cat.copy()``, picks shared by events).
+    ``frames`` without the events that cannot be used, with one
+    :class:`EventSkippedWarning` naming the reasons: origin or pick times
+    outside the ``datetime64[ns]`` range, a resource id repeated within one
+    of the event's origins, picks, focal mechanisms or magnitudes (so
+    references to it are ambiguous), or arrivals of an origin that is not
+    the event's. Other out-of-range times are already NaT: one
+    :class:`TimeOutOfRangeWarning` names the events kept that have them.
+    ``bad`` maps table names to {column: mask of out-of-range rows}.
+
+    Rows without an event id, and event ids repeated in the events table,
+    raise ``ValueError``: they leave no event to skip. Ids may repeat
+    across events (``cat + cat.copy()``, picks shared by events).
     """
     for name in TABLES:
-        if (out[name]["event_id"] == "").any():
+        if (frames[name]["event_id"] == "").any():
             raise ValueError(f"{name} has rows without an event_id")
-    events = out["events"]["event_id"]
+    events = frames["events"]["event_id"]
     if events.duplicated().any():
         dup = events[events.duplicated()].iloc[:5].tolist()
         raise ValueError(f"events has repeated event ids, e.g. {dup}")
-    for name in _REFERENCED:
-        _check_unique_ids(name, out[name])
-    if len(out["arrivals"]):
-        _check_arrival_origins(
-            out["arrivals"], set(_pairs(out["origins"], "event_id", "resource_id"))
+    reasons: dict[str, list] = {}
+    blanked: dict[str, list] = {}
+    for name, masks in bad.items():
+        ids = frames[name]["event_id"].to_numpy(dtype=object)
+        for column, mask in masks.items():
+            if ESSENTIAL_TIMES.get(name) == column:
+                reasons.setdefault(
+                    f"origin or pick times outside {_RANGE_TEXT}", []
+                ).extend(ids[mask])
+            elif mask.any():
+                blanked[f"{name}.{column}"] = ids[mask].tolist()
+    repeated = {name: _repeated_ids(frames[name]) for name in _REFERENCED}
+    repeated = {name: ids for name, ids in repeated.items() if len(ids)}
+    if repeated:
+        reasons[f"resource ids repeated within the event ({', '.join(repeated)})"] = [
+            e for ids in repeated.values() for e in ids
+        ]
+    arrivals = frames["arrivals"]
+    if len(arrivals):
+        known = set(keys(frames["origins"], "event_id", "resource_id"))
+        alien = ~isin(keys(arrivals, "event_id", "origin_id"), known)
+        if alien.any():
+            reasons["arrivals of an origin that is not the event's"] = arrivals.loc[
+                alien, "event_id"
+            ].tolist()
+    gone = set().union(*reasons.values())
+    if gone:
+        aw.warn_events(
+            aw.EventSkippedWarning,
+            f"are left out of the tables ({'; '.join(reasons)})",
+            [e for ids in reasons.values() for e in ids],
         )
-
-
-def _check_unique_ids(name: str, df: pd.DataFrame, existing: set = frozenset()):
-    """No (event, resource id) repeats in ``df`` or names one of ``existing``."""
-    keys = _pairs(df, "event_id", "resource_id")
-    dup = pd.Series(keys).duplicated().to_numpy()
-    if existing:
-        dup = dup | _in(keys, existing)
-    if dup.any():
-        events = pd.unique(df.loc[dup, "event_id"])[:5].tolist()
-        ids = pd.unique(df.loc[dup, "resource_id"])[:5].tolist()
-        raise ValueError(
-            f"{name} repeats a resource id within an event, so references "
-            f"to it are ambiguous: events {events}, ids {ids}"
+        frames = {
+            name: df[~isin(df["event_id"], gone)].reset_index(drop=True)
+            for name, df in frames.items()
+        }
+    blanked = {c: [e for e in ids if e not in gone] for c, ids in blanked.items()}
+    blanked = {c: ids for c, ids in blanked.items() if ids}
+    if blanked:
+        aw.warn_events(
+            aw.TimeOutOfRangeWarning,
+            f"have times ({', '.join(blanked)}) outside {_RANGE_TEXT}, stored as "
+            "missing",
+            [e for ids in blanked.values() for e in ids],
         )
+    return frames
 
 
-def _check_arrival_origins(arrivals: pd.DataFrame, origin_keys: set) -> None:
-    unknown = ~_in(_pairs(arrivals, "event_id", "origin_id"), origin_keys)
-    if unknown.any():
-        rows = arrivals[unknown]
-        raise ValueError(
-            "arrivals reference origins that are not origins of their event: "
-            f"origins {pd.unique(rows['origin_id'])[:5].tolist()} in events "
-            f"{pd.unique(rows['event_id'])[:5].tolist()}"
-        )
+def _repeated_ids(df: pd.DataFrame) -> np.ndarray:
+    """The events of ``df`` in which a resource id names several rows."""
+    dup = pd.Series(keys(df, "event_id", "resource_id")).duplicated(keep=False)
+    return pd.unique(df["event_id"].to_numpy(dtype=object)[dup.to_numpy()])
 
 
 def _check_new_links(tables: EventTables, new: dict) -> None:
-    """:func:`_check_links` of valid ``tables`` with ``new`` rows appended."""
+    """
+    New result rows must keep the links of ``tables`` valid: their ids are
+    new within their events, and new arrivals belong to origins of their
+    own event (``ValueError`` otherwise: results are a program's, so a
+    mistake there is a bug, not bad data).
+    """
     for name in _REFERENCED:
-        if name in new and len(new[name]):
-            old = getattr(tables, name)
-            _check_unique_ids(
-                name, new[name], set(_pairs(old, "event_id", "resource_id"))
+        df = new.get(name)
+        if df is None or not len(df):
+            continue
+        k = keys(df, "event_id", "resource_id")
+        dup = pd.Series(k).duplicated().to_numpy()
+        dup = dup | isin(k, set(keys(getattr(tables, name), "event_id", "resource_id")))
+        if dup.any():
+            raise ValueError(
+                f"new {name} repeat resource ids within their events: "
+                f"{pd.unique(df.loc[dup, 'resource_id'])[:5].tolist()}"
             )
     arrivals = new.get("arrivals")
     if arrivals is not None and len(arrivals):
-        known = set(_pairs(tables.origins, "event_id", "resource_id"))
+        known = set(keys(tables.origins, "event_id", "resource_id"))
         if "origins" in new:
-            known.update(_pairs(new["origins"], "event_id", "resource_id"))
-        _check_arrival_origins(arrivals, known)
+            known.update(keys(new["origins"], "event_id", "resource_id"))
+        alien = ~isin(keys(arrivals, "event_id", "origin_id"), known)
+        if alien.any():
+            rows = arrivals[alien]
+            raise ValueError(
+                "new arrivals reference origins that are not origins of their "
+                f"event: origins {pd.unique(rows['origin_id'])[:5].tolist()} in "
+                f"events {pd.unique(rows['event_id'])[:5].tolist()}"
+            )
 
 
 def _add_missing_events(out: dict) -> pd.DataFrame:
@@ -501,8 +511,8 @@ def _add_missing_events(out: dict) -> pd.DataFrame:
 def _set_preferred(df: pd.DataFrame, events: pd.DataFrame, column: str) -> pd.DataFrame:
     # An event's preferred id selects only that event's own rows.
     chosen = events[events[column] != ""]
-    own = _pairs(chosen, "event_id", column)
-    flags = _in(_pairs(df, "event_id", "resource_id"), own)
+    own = keys(chosen, "event_id", column)
+    flags = isin(keys(df, "event_id", "resource_id"), own)
     if not np.array_equal(flags, df["preferred"].to_numpy()):
         df = df.copy()
         df["preferred"] = flags
@@ -516,7 +526,7 @@ def object_kind(obj) -> str:
     """``"obspy"``, ``"pydantic"`` or ``"tables"``: the kind of an input."""
     if isinstance(obj, _ev.Catalog | _ev.Event):
         return "obspy"
-    if isinstance(obj, sc.Catalog | sc.Event):
+    if is_pydantic(obj, "Catalog", "Event"):
         return "pydantic"
     if isinstance(obj, EventTables | Mapping):
         return "tables"
@@ -526,9 +536,10 @@ def object_kind(obj) -> str:
     )
 
 
-def _events_of(obj) -> list:
-    """The events of a catalog (``.events``), or ``[obj]`` for one event."""
-    return list(obj.events) if isinstance(obj, _ev.Catalog | sc.Catalog) else [obj]
+def events_of(obj) -> list:
+    """The events of an ObsPy or pydantic catalog, or ``[obj]`` for one event."""
+    single = isinstance(obj, _ev.Event) or is_pydantic(obj, "Event")
+    return [obj] if single else list(obj.events)
 
 
 def to_tables(obj) -> EventTables:
@@ -538,43 +549,45 @@ def to_tables(obj) -> EventTables:
     obsplus.events_to_df(cat), "picks": obsplus.picks_to_df(cat)}``, where
     an ``events_to_df``-style events table also gives the origins and
     magnitudes), an obsplus pydantic Catalog or Event, or an ObsPy Catalog
-    or Event (read directly, without obsplus extractors).
+    or Event (read directly, without obsplus extractors; the input is
+    never modified).
 
     Events that repeat an event id get unique ids in the tables (``x#2``,
-    see :func:`aseis.core._objects.event_keys`); other ids may repeat across
-    events. Objects without an id get a new one. An event whose origin or
-    pick times lie outside 1677-09-21 to 2262-04-11 is left out (one
-    ``EventSkippedWarning``); other times out of that range become NaT (one
-    ``TimeOutOfRangeWarning``).
+    see :data:`aseis.core.schema.EVENT_SCHEMA`); other ids may repeat across
+    events. Objects without an id get one. Events that cannot be used are
+    left out, and times out of range stored as NaT, with warnings (see the
+    module docstring).
     """
     kind = object_kind(obj)
     if kind == "tables":
-        # (_trusted(_normalize(...)), not EventTables(**obj): warnings then
-        # skip only aseis frames, not the generated __init__.)
         if isinstance(obj, EventTables):
             return obj
         unknown = sorted(set(obj) - set(TABLES))
         if unknown:
             raise TypeError(f"unknown tables {unknown}; known: {list(TABLES)}")
         return EventTables._trusted(_normalize(dict(obj)))
+    return _read(obj)
+
+
+def _read(obj, brief: bool = False) -> EventTables:
+    """:func:`to_tables` of objects (``brief``: see ``_objects.read_events``)."""
     with _objects.paused_gc():  # many lists over a large heap of objects
-        columns = _objects.read_events(_events_of(obj))
+        columns = _objects.read_events(events_of(obj), brief)
         bad = {n: cols.pop(_objects.OUT_OF_RANGE, {}) for n, cols in columns.items()}
-        frames = {n: _fill_ids(_frame(cols, n), n) for n, cols in columns.items()}
-    frames = _skip_out_of_range(frames, bad)
-    _check_links(frames)
-    return EventTables._trusted(frames)
+        frames = {n: _frame(cols, n) for n, cols in columns.items()}
+    return EventTables._trusted(_finish(frames, bad))
 
 
 def _frame(columns: dict, name: str) -> pd.DataFrame:
     """A table from reader columns (already of the right kinds)."""
+    import pyarrow as pa
+
     schema = SCHEMAS[name]
-    n = len(columns["event_id"])
     out = {}
     for col, kind in schema.items():
         v = columns[col]
-        if kind == "str":
-            out[col] = pd.array(v, dtype="str") if n else pd.array([], dtype="str")
+        if kind == "str":  # (through pyarrow: twice as fast as from the list)
+            out[col] = pd.array(pa.array(v, pa.large_string()), dtype="str")
         elif kind == "optional_bool":
             out[col] = pd.array(v, dtype="boolean")
         else:
@@ -582,12 +595,12 @@ def _frame(columns: dict, name: str) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def from_tables(tables, output: str | None = None):
+def from_tables(tables, output: str = "pydantic"):
     """
     ``tables`` (anything :func:`to_tables` accepts) as ``output``:
-    ``"pydantic"`` (default), ``"obspy"`` or ``"tables"``. Only what the
-    tables hold is built (see the module docstring); to keep everything of
-    a catalog, pass the catalog to :func:`output_results` instead.
+    ``"pydantic"`` (the default), ``"obspy"`` or ``"tables"``. Only what
+    the tables hold is built (see the module docstring); to keep everything
+    of a catalog, pass the catalog to :func:`output_results` instead.
     """
     output = check_output(output)
     tables = to_tables(tables)
@@ -600,11 +613,13 @@ def check_output(
     output: str | None = None, *, source=None, inplace: bool = False
 ) -> str:
     """
-    The output type (``None`` gives :data:`DEFAULT_OUTPUT`), validated
-    before any work. ``inplace=True`` needs an output of the input's own
-    kind (and an :class:`EventTables` input for ``"tables"``).
+    The output type, validated before any work: ``None`` gives the kind of
+    ``source`` (:func:`object_kind`; ``"pydantic"`` without a source).
+    ``inplace=True`` needs an output of the input's own kind (and an
+    :class:`EventTables` input for ``"tables"``).
     """
-    output = DEFAULT_OUTPUT if output is None else output
+    if output is None:
+        output = "pydantic" if source is None else object_kind(source)
     if output not in OUTPUTS:
         raise ValueError(f"output must be one of {list(OUTPUTS)}, not {output!r}")
     if inplace:
@@ -737,7 +752,7 @@ def _attach(tables: EventTables, new: dict, inplace: bool) -> EventTables:
     known = pd.Index(tables.events["event_id"])
     known_set = set(known)
     for name, df in new.items():
-        unknown_events = ~_in(df["event_id"], known_set)
+        unknown_events = ~isin(df["event_id"], known_set)
         if unknown_events.any():
             bad = df.loc[unknown_events, "event_id"].unique()[:5].tolist()
             raise ValueError(f"{name} results for unknown events {bad}")
@@ -789,46 +804,50 @@ def output_results(
 ):
     """
     The result of a catalog API: ``tables`` (from ``source``) with
-    ``results`` attached, as ``output`` (see :func:`check_output`).
+    ``results`` attached, as ``output`` (see :func:`check_output`; ``None``
+    is the kind of ``source``).
 
-    For an object output the new objects are attached to the input's own
-    events, so nothing of the input is lost: to shallow copies of the
-    events that change (the other events, and every object they share, are
-    not copied), or to the input itself with ``inplace``. An input of the
-    other object kind is converted first with obsplus
-    (``schema.Catalog.model_validate`` from ObsPy, ``to_obspy`` from
-    pydantic). Only a tables input is built from the tables. A single input
-    Event gives an Event, of either object kind.
+    For an object output of the input's own kind, the new objects are
+    attached to the input's events: to shallow copies of the events that
+    change, which keep sharing their existing objects with the input, or
+    to the input itself with ``inplace``; unchanged events are the input's
+    own. Objects of a changed event that had no resource id are replaced
+    by copies (with ``inplace``, given) carrying the id the tables gave
+    them, so new objects can refer to them. An input of the other object
+    kind is first copied into the output kind, so the output shares
+    nothing with it (and an ObsPy input loses in pydantic the fields
+    obsplus cannot hold). Only a tables input is built from the tables. A
+    single input Event gives an Event, of either object kind.
     """
     output = check_output(output, source=source, inplace=inplace)
     kind = object_kind(source)
     # The collector's passes over a large catalog would take most of the time.
     with _objects.paused_gc():
         results = _normalize_results(results, tables)
+        origins = results.get("origins")
+        if (
+            output == "pydantic"
+            and origins is not None
+            and origins["time"].isna().any()
+        ):
+            raise ValueError(
+                "new origins without a time cannot be obsplus pydantic origins, "
+                "which require one; use output='obspy' or 'tables'"
+            )
         if output == "tables":
             return _attach(source if inplace else tables, results, inplace)
         combined = _attach(tables, results, False)
         if kind == "tables":
             return from_tables(combined, output)
-        if kind != output:
-            source, inplace = _convert(source, output), True  # a new object
         return _attach_objects(source, combined, results, output, inplace)
-
-
-def _convert(source, output: str):
-    """An ObsPy input as pydantic objects, or a pydantic one as ObsPy objects."""
-    if output == "obspy":
-        return source.to_obspy()
-    cls = sc.Event if isinstance(source, _ev.Event) else sc.Catalog
-    return cls.model_validate(source)
 
 
 def _attach_objects(source, combined: EventTables, results, output: str, inplace: bool):
     new = {name: df for name, df in results.items() if len(df)}
     if "arrivals" in new:
         origins = new.get("origins", combined.origins.iloc[:0])
-        known = _pairs(origins, "event_id", "resource_id")
-        orphans = ~_in(_pairs(new["arrivals"], "event_id", "origin_id"), known)
+        known = keys(origins, "event_id", "resource_id")
+        orphans = ~isin(keys(new["arrivals"], "event_id", "origin_id"), known)
         if orphans.any():
             raise ValueError(
                 "new arrivals must belong to new origins (an origin's arrivals "
@@ -839,6 +858,20 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
     children = _objects.build_children(
         EventTables._trusted({n: df for n, df in new.items() if n != "events"}), k
     )
+    single = isinstance(source, _ev.Event) or is_pydantic(source, "Event")
+    events = events_of(source)
+    event_keys = _objects.event_keys(events)
+    if object_kind(source) != output:
+        # A copy of the other kind, which the new objects then join.
+        events, event_keys, skipped = _objects.convert_events(events, event_keys, k)
+        if single and not events:
+            raise ValueError(
+                "the event has an origin without a time, which obsplus pydantic "
+                "origins require; use output='obspy' or 'tables'"
+            )
+        _objects.warn_untimed(skipped)
+        attributes = None if single else _objects.catalog_attributes(source, k)
+        source, inplace = None, True
     notes = {}
     if "events" in new:
         for eid, texts in zip(
@@ -847,7 +880,7 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
             notes.setdefault(eid, []).extend(texts)
     affected = set(notes).union(*(set(by_event) for by_event in children.values()))
     ev = combined.events
-    rows = ev[_in(ev["event_id"], affected)]
+    rows = ev[isin(ev["event_id"], affected)]
     preferred = {
         name: dict(
             zip(
@@ -858,25 +891,36 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
         )
         for name, column in PREFERRED.items()
     }
-    single = not isinstance(source, _ev.Catalog | sc.Catalog)
-    events = _events_of(source)
     out_events = []
-    for event, key in zip(events, _objects.event_keys(events), strict=True):
+    for event, key in zip(events, event_keys, strict=True):
         if key not in affected:
             out_events.append(event)
             continue
         added = {
             n: by_event[key] for n, by_event in children.items() if key in by_event
         }
-        updates = {n: list(getattr(event, n)) + v for n, v in added.items()}
+        updates = _objects.with_ids(event, key, k, inplace)
+        for n, v in added.items():
+            updates[n] = updates.get(n, list(getattr(event, n))) + v
         if key in notes:
             updates["comments"] = _comments(event, key, notes[key], k)
         for name, column in PREFERRED.items():
             if name in added and preferred[name][key]:
                 updates[column] = k.rid(preferred[name][key])
-        out_events.append(_update(event, updates, added, output, inplace))
+            elif name in updates and output == "obspy":
+                # The list holds copies (ids given): the preferred id, a new
+                # object, is bound to the copy (not the caller's object).
+                current = id_string(getattr(event, column))
+                if current:
+                    updates[column] = k.rid(current)
+        target = _objects.updated(event, updates, inplace)
+        if output == "obspy":
+            _bind_references(target, updates, added)
+        out_events.append(target)
     if single:
         return out_events[0]
+    if source is None:  # converted
+        return k.catalog(out_events, **attributes)
     if inplace:
         return source
     if output == "obspy":
@@ -897,35 +941,6 @@ def _comments(event, key: str, texts: list, k) -> list:
         k.new("Comment", resource_id=k.rid(f"{key}/comment/{len(old) + i}"), text=t)
         for i, t in enumerate(texts)
     ]
-
-
-def _update(event, updates: dict, added: dict, output: str, inplace: bool):
-    if output == "pydantic":
-        if inplace:
-            event.__dict__.update(updates)
-            event.__pydantic_fields_set__.update(updates)
-            return event
-        # model_copy(update=...) without its per-call overhead: a shallow copy.
-        return _objects._model(
-            type(event),
-            {**event.__dict__, **updates},
-            event.__pydantic_fields_set__ | updates.keys(),
-        )
-    target = event if inplace else _ev.Event.__new__(type(event))
-    if not inplace:
-        target.__dict__.update(event.__dict__)
-        # The copy gets its own id object, bound to it; the source keeps its.
-        if event.resource_id is not None:
-            rid = _ev.ResourceIdentifier(event.resource_id.id)
-            target.__dict__["resource_id"] = rid
-            rid.set_referred_object(target, warn=False)
-    for k, v in updates.items():
-        if k.endswith("_id"):
-            setattr(target, k, v)
-        else:
-            target.__dict__[k] = v
-    _bind_references(target, updates, added)
-    return target
 
 
 #: Reference attributes of ObsPy objects and the event list they name.
@@ -1009,51 +1024,50 @@ def _bind_references(event, updates: dict, added: dict) -> None:
 # ----------------------------------------------------------------- helpers
 
 
-def _id_string(resource_id) -> str:
-    """The id string of a str, an ObsPy or a pydantic resource identifier."""
-    if isinstance(resource_id, str):
-        return resource_id
-    rid = getattr(resource_id, "id", None)
-    return str(resource_id) if rid is None else str(rid)
-
-
 def stream_id(resource_id) -> int:
     """
-    Random stream of an event: its resource id string (a str, or the id of
-    an ObsPy or pydantic ``ResourceIdentifier``) encoded as UTF-8, hashed
-    with BLAKE2b at ``digest_size=8`` (a different hash from the default
-    64-byte digest, not a prefix of it), read as a little-endian signed
-    64-bit integer::
+    Random stream of an event, from its resource id string (a str, or the
+    id of an ObsPy or pydantic ``ResourceIdentifier``) alone, so not from
+    its position, the rest of the catalog or the object kind::
 
         int.from_bytes(
             hashlib.blake2b(id_str.encode("utf-8"), digest_size=8).digest(),
             "little", signed=True,
         )
 
-    It does not depend on the event's position or on the rest of the
-    catalog, nor on the object kind holding the id.
+    ``digest_size=8`` is its own hash, not a prefix of the 64-byte default
+    digest.
     """
-    data = _id_string(resource_id).encode("utf-8")
+    data = id_string(resource_id).encode("utf-8")
     digest = hashlib.blake2b(data, digest_size=8).digest()
     return int.from_bytes(digest, "little", signed=True)
 
 
-def stream_ids(event_ids) -> np.ndarray:
-    """:func:`stream_id` of each event id (int64 array)."""
-    ids = pd.Series(np.asarray(event_ids, dtype=object))
-    codes, uniques = pd.factorize(ids)
+def stream_ids(events) -> np.ndarray:
+    """
+    :func:`stream_id` of each event (int64 array): of an events table, the
+    stream of each row's ``source_id`` (its ``event_id`` without one), so
+    an event and its copy (``x`` and ``x#2``) share a stream; else of each
+    of a sequence of ids.
+    """
+    if isinstance(events, pd.DataFrame):
+        source = events["source_id"].to_numpy(dtype=object)
+        ids = np.where(source == "", events["event_id"].to_numpy(dtype=object), source)
+    else:  # (as stream_id reads each: None is "")
+        ids = np.array([id_string(x) for x in events], dtype=object)
+    codes, uniques = pd.factorize(pd.Series(ids, dtype=object))
     values = np.array([stream_id(u) for u in uniques], dtype=np.int64)
     return values[codes] if len(codes) else np.zeros(0, dtype=np.int64)
 
 
 __all__ = [
-    "DEFAULT_OUTPUT",
     "ESSENTIAL_TIMES",
     "OUTPUTS",
     "EventTables",
     "attach",
     "check_output",
     "conform",
+    "events_of",
     "from_tables",
     "new_ids",
     "new_rows",
