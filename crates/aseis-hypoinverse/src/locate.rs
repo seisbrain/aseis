@@ -8,8 +8,8 @@ use crate::input::{FixMode, PHASE_WINDOW_MINUTES, Phase, Picks, Stations, Trial,
 use crate::model::{CrustModel, SModel};
 use crate::result::{ErrorAxis, Location, Locations, PickRow, Remark, Status};
 use crate::solve::{Errors, SolveParams, hysol};
-use crate::travel::{DepthTerms, Ray};
-use crate::utm::{StationTerms, distance_azimuth, origin_meridian};
+use crate::travel::{Prepared, Ray};
+use crate::utm::{StationTerms, origin_meridian};
 use rayon::prelude::*;
 use std::f64::consts::PI;
 
@@ -265,18 +265,15 @@ pub fn trial_datums(
             if ev.obs.is_empty() {
                 return f64::NAN;
             }
+            let bigmo = origin_meridian(trial.latitude);
             let dist: Vec<f64> = ev
                 .obs
                 .iter()
                 .map(|o| {
                     let j = o.station;
-                    distance_azimuth(
-                        trial.latitude,
-                        trial.longitude,
-                        net.latitude[j],
-                        net.longitude[j],
-                    )
-                    .0
+                    net.terms[j]
+                        .distance_azimuth(bigmo, trial.longitude, net.longitude[j])
+                        .0
                 })
                 .collect();
             ev.datum(&dist).0
@@ -373,21 +370,21 @@ impl Event<'_, '_> {
         i: usize,
         dist: f64,
         z: f64,
-        terms: &[DepthTerms; 2],
+        terms: &[Option<Prepared>; 2],
         p_rays: &mut [Option<Ray>],
     ) -> Option<Ray> {
         let o = &self.obs[i];
         let elev = self.st.elevation[o.station];
         let legacy = self.cfg.legacy_hypoinverse141;
         if let (Phase::S, SModel::Model(m)) = (o.phase, &self.model.s) {
-            return m.ray_with_terms(&terms[1], dist, z, elev, legacy);
+            return m.ray_with_terms(terms[1].as_ref(), dist, z, elev, legacy);
         }
         let slot = &mut p_rays[self.slot[i]];
         if slot.is_none() {
             *slot = Some(
                 self.model
                     .p
-                    .ray_with_terms(&terms[0], dist, z, elev, legacy)?,
+                    .ray_with_terms(terms[0].as_ref(), dist, z, elev, legacy)?,
             );
         }
         *slot
@@ -590,7 +587,7 @@ impl Event<'_, '_> {
                 self.model.p.depth_terms(z),
                 match &self.model.s {
                     SModel::Model(m) => m.depth_terms(z),
-                    SModel::Ratio { .. } => DepthTerms::None,
+                    SModel::Ratio { .. } => None,
                 },
             ];
             p_rays.fill(None);
@@ -948,12 +945,12 @@ impl Event<'_, '_> {
     }
 }
 
-/// Largest azimuthal gap: the largest over readings of the smallest
-/// clockwise angle back to another reading (`hylst`), in O(m log m). It
-/// gives the same values as the pairwise loop of `hylst`, as the
-/// `gap_matches_pairwise_loop` test checks: the angle to the closest smaller
-/// azimuth, or else to the largest azimuth less 360, and 360 for a reading
-/// alone at its azimuth.
+/// Largest azimuthal gap (`hylst`): the largest over readings of the
+/// smallest clockwise angle back to another reading, in O(m log m). Each
+/// reading's angle is to the closest strictly smaller azimuth, else to the
+/// largest azimuth less 360, else 360 (all readings at one azimuth).
+/// `gap_matches_pairwise_loop` checks it bit for bit against the pairwise
+/// loop of `hylst`.
 fn largest_gap(mut az: Vec<f64>) -> f64 {
     // The pairwise loop finds no angle from a NaN azimuth.
     if az.iter().any(|a| a.is_nan()) {

@@ -51,7 +51,7 @@ fn out(time: f64, dtdr: f64, dtdz: f64, anin: f64) -> Ray {
 /// The quantities of [`ray`] that depend only on the source depth, shared
 /// by all stations of an iteration.
 pub(crate) struct Prepared {
-    z1: f64,
+    pub(super) z1: f64,
     jl: usize,
     tkj: f64,
     tkjsq: f64,
@@ -109,7 +109,6 @@ pub(crate) fn prepare(m: &LayeredModel, z1: f64) -> Prepared {
 /// Travel time from a source at depth `z1` to a station at distance `dx`.
 /// With `legacy` an unfinished search for the direct ray takes the middle
 /// of its bracket, as `hytrh.for` does.
-#[cfg(test)]
 pub(super) fn ray(m: &LayeredModel, z1: f64, dx: f64, legacy: bool) -> Ray {
     ray_prepared(m, &prepare(m, z1), dx, legacy)
 }

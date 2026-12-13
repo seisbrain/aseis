@@ -6,6 +6,7 @@ mod layered;
 mod table;
 
 use crate::model::VelocityModel;
+pub(crate) use layered::Prepared;
 
 /// A first-arriving ray from a source to a station.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,26 +71,25 @@ impl VelocityModel {
         elevation: f64,
         legacy: bool,
     ) -> Option<Ray> {
-        self.ray_with_terms(&DepthTerms::None, distance, depth, elevation, legacy)
+        self.ray_with_terms(None, distance, depth, elevation, legacy)
     }
 
     /// The depth terms of a source at `depth`, shared by the rays of one
     /// iteration (only layered models have them).
-    pub(crate) fn depth_terms(&self, depth: f64) -> DepthTerms {
+    pub(crate) fn depth_terms(&self, depth: f64) -> Option<Prepared> {
         match self {
             Self::Layered(m) if depth.is_finite() && depth >= self.min_depth() => {
-                DepthTerms::Layered(layered::prepare(m, depth))
+                Some(layered::prepare(m, depth))
             }
-            _ => DepthTerms::None,
+            _ => None,
         }
     }
 
     /// [`VelocityModel::ray_with`] with the depth terms of `depth`
-    /// ([`VelocityModel::depth_terms`]), or [`DepthTerms::None`] to compute
-    /// them here.
+    /// ([`VelocityModel::depth_terms`]), or `None` to compute them here.
     pub(crate) fn ray_with_terms(
         &self,
-        terms: &DepthTerms,
+        terms: Option<&Prepared>,
         distance: f64,
         depth: f64,
         elevation: f64,
@@ -102,12 +102,11 @@ impl VelocityModel {
             return None;
         }
         let ray = match (self, terms) {
-            (Self::Layered(m), DepthTerms::Layered(p)) => {
+            (Self::Layered(m), Some(p)) => {
+                debug_assert!(p.z1 == depth, "depth terms of another depth");
                 layered::ray_prepared(m, p, distance, legacy)
             }
-            (Self::Layered(m), DepthTerms::None) => {
-                layered::ray_prepared(m, &layered::prepare(m, depth), distance, legacy)
-            }
+            (Self::Layered(m), None) => layered::ray(m, depth, distance, legacy),
             (Self::Table(t), _) => table::ray(t, depth, distance, legacy),
             (Self::Gradient(g), _) => gradient::linear(g, depth, distance, elevation, legacy),
             (Self::GradientOverHalfspace(g), _) => {
@@ -116,12 +115,6 @@ impl VelocityModel {
         };
         ray.is_finite().then_some(ray)
     }
-}
-
-/// Source-depth terms of a model, shared by the rays of one iteration.
-pub(crate) enum DepthTerms {
-    None,
-    Layered(layered::Prepared),
 }
 
 #[cfg(test)]

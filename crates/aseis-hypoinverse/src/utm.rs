@@ -4,7 +4,8 @@
 const A: f64 = 6_378_206.4;
 /// Clarke 1866 eccentricity squared.
 const ESQ: f64 = 0.006_768_66;
-/// Degrees to radians, as the original converts them.
+/// Degrees to radians. `utmcal.for` uses the truncated `DEGRAD` =
+/// 0.0174532 (relative error 5e-6); this is exact (PORTING.md).
 const RAD: f64 = std::f64::consts::PI / 180.0;
 
 /// Clarke 1866 meridian arc (m) of a latitude given in degrees and radians.
@@ -118,6 +119,95 @@ mod tests {
         assert!((az.abs() - 180.0).abs() < 1e-9);
         let (_, az) = distance_azimuth(38.0, -122.0, 38.0, -122.1);
         assert!((az + 90.0).abs() < 0.1);
+    }
+
+    /// Positions computed by the original `utmcal.for` (compiled with
+    /// gfortran and called with these REAL*4 coordinates): origin
+    /// latitude and longitude, point latitude and longitude, and the
+    /// REAL*4 results `XS`, `YS` and `DIST` (km).
+    const UTMCAL: [[f64; 7]; 7] = [
+        [
+            38.0,
+            -122.0,
+            38.0,
+            -117.0,
+            4.3930801392E+02,
+            1.1818100929E+01,
+            4.3946694946E+02,
+        ],
+        [
+            38.0,
+            -122.0,
+            38.0,
+            -127.0,
+            -4.3930801392E+02,
+            1.1818100929E+01,
+            4.3946694946E+02,
+        ],
+        [
+            38.0,
+            -122.0,
+            40.0,
+            -119.0,
+            2.5620828247E+02,
+            2.2634025574E+02,
+            3.4186636353E+02,
+        ],
+        [
+            38.0,
+            -122.0,
+            36.0,
+            -122.0,
+            0.0,
+            -2.2195013428E+02,
+            2.2195013428E+02,
+        ],
+        [
+            38.0,
+            -122.0,
+            38.25,
+            -121.75,
+            2.1883874893E+01,
+            2.7778675079E+01,
+            3.5363239288E+01,
+        ],
+        [
+            -33.5,
+            151.0,
+            -33.5,
+            156.0,
+            4.6485357666E+02,
+            -1.1212039948E+01,
+            4.6498876953E+02,
+        ],
+        [
+            38.0,
+            -122.0,
+            38.0,
+            -121.0,
+            8.7835517883E+01,
+            4.7193279862E-01,
+            8.7836791992E+01,
+        ],
+    ];
+
+    /// The original's positions are those of the same projection with its
+    /// truncated `DEGRAD`, which moves them by up to 3.3e-6 of the
+    /// distance (1.5 m at 465 km); the bound is 4e-6 of the distance plus
+    /// the REAL*4 rounding of the results. The `a^3` and `a^4` terms of the
+    /// series are 135 m and 20 m at 5 degrees of longitude.
+    #[test]
+    fn matches_utmcal() {
+        for [olat, olon, lat, lon, xs, ys, dist] in UTMCAL {
+            let (x, y, d) = StationTerms::new(lat).offset(origin_meridian(olat), olon, lon);
+            let tol = 4e-6 * dist + 2e-5;
+            for (rust, original) in [(x, xs), (y, ys), (d, dist)] {
+                assert!(
+                    (rust - original).abs() <= tol,
+                    "({olat}, {olon}) to ({lat}, {lon}): {rust} km, utmcal {original} km"
+                );
+            }
+        }
     }
 
     #[test]

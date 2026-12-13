@@ -229,6 +229,24 @@ mod tests {
         assert!(r.time.is_finite() && r.dtdr > 0.0);
     }
 
+    /// Rays leave up-going (takeoff above 90 degrees) to stations closer
+    /// than the horizontal-ray distance of the gradient,
+    /// `sqrt((v0 + k z)^2 - v0^2) / k`, and down-going beyond it, within 1 %
+    /// (the table stores the distance to 0.1 km).
+    #[test]
+    fn branch_switches_at_horizontal_ray() {
+        let (v0, k) = (4.5, 0.08);
+        let tab = gradient_table(v0, k, grid(), 1.0 / 6.0);
+        for z in [2.0, 5.0, 10.0, 15.0, 20.0] {
+            let vz = v0 + k * z;
+            let dhrz = (vz * vz - v0 * v0).sqrt() / k;
+            for legacy in [false, true] {
+                assert!(ray(&tab, z, 0.99 * dhrz, legacy).takeoff > 90.0, "z={z}");
+                assert!(ray(&tab, z, 1.01 * dhrz, legacy).takeoff < 90.0, "z={z}");
+            }
+        }
+    }
+
     #[test]
     fn single_part_grids() {
         let g = TableGrid {

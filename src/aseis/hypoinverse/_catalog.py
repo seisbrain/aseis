@@ -213,9 +213,28 @@ def collect(
     duplicates: list[str] = []
     timeless: list[str] = []
     table = pick_table(catalog)
-    # The rows are in event order: slice plain column lists per event
-    # rather than grouping the frame.
-    col = {name: table[name].tolist() for name in table.columns}
+    # `pick_table` emits rows in event order, so each event's picks are a
+    # contiguous slice (`searchsorted`); slicing plain column lists is faster
+    # than grouping the frame.
+    event_index = table["event_index"].to_numpy()
+    assert np.all(event_index >= 0) and np.all(np.diff(event_index) >= 0), (
+        "pick_table rows are not in event order"
+    )
+    col = {
+        name: table[name].tolist()
+        for name in (
+            "pick_id",
+            "network",
+            "station",
+            "location",
+            "channel",
+            "phase",
+            "time",
+            "onset",
+            "polarity",
+            "uncertainty",
+        )
+    }
     channels = zip(
         col["network"], col["station"], col["location"], col["channel"], strict=True
     )
@@ -231,9 +250,7 @@ def collect(
             strict=True,
         )
     )
-    bounds = np.searchsorted(
-        table["event_index"].to_numpy(), np.arange(len(catalog) + 1)
-    )
+    bounds = np.searchsorted(event_index, np.arange(len(catalog) + 1))
     for index, event in enumerate(catalog):
         ev = EventInput(index, str(event.resource_id))
         seen = set()

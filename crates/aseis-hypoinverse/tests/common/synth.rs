@@ -10,7 +10,8 @@ use aseis_hypoinverse::formats::{
     read_stations, write_archive, write_crt, write_delays, write_stations,
 };
 use aseis_hypoinverse::{
-    Config, CrustModel, Locations, SModel, Status, TableGrid, TravelTimeTable, locate,
+    Config, CrustModel, Locations, SModel, Status, TableGrid, TravelTimeTable, VelocityModel,
+    locate,
 };
 use ndarray::{Array1, Array2};
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ pub struct SynthStation {
     pub delay: f64,
 }
 
-pub fn station_records(stations: &[SynthStation]) -> Vec<StationRecord> {
+fn station_records(stations: &[SynthStation]) -> Vec<StationRecord> {
     stations
         .iter()
         .map(|s| StationRecord {
@@ -216,9 +217,105 @@ pub struct SynthSpec {
     pub delays: f64,
 }
 
+/// The data set of most cases: 25 stations within 50 km at 0-1200 m,
+/// events at 1-20 km, S picks at 40 % of the stations and 3 % outliers.
+pub fn spec(seed: u64, n_events: usize) -> SynthSpec {
+    SynthSpec {
+        seed,
+        n_stations: 25,
+        n_events,
+        radius: 50.0,
+        depth: (1.0, 20.0),
+        elevation: (0.0, 1200.0),
+        s_fraction: 0.4,
+        outliers: 0.03,
+        delays: 0.0,
+    }
+}
+
+/// The CRT case: a travel-time table file of the gradient 4.5 + 0.08 z
+/// km/s, its model with a P/S ratio of 1.75, and the data set (events at
+/// 0.5-25 km).
+pub fn crt(n_events: usize) -> (String, CrustModel, SynthSpec) {
+    let text = gradient_table_file(4.5, 0.08, 0.1);
+    let table = aseis_hypoinverse::formats::read_crt(&text).unwrap();
+    let model = CrustModel::with_ratio(VelocityModel::Table(table), 1.75);
+    let sp = SynthSpec {
+        depth: (0.5, 25.0),
+        ..spec(9, n_events)
+    };
+    (text, model, sp)
+}
+
+/// The independent layered P and S models of [`layered_texts`] (SAL).
+pub fn sal_model() -> CrustModel {
+    let (p, s) = layered_texts();
+    let layered =
+        |text: &str| VelocityModel::Layered(aseis_hypoinverse::formats::read_crh(text).unwrap().1);
+    CrustModel::with_s_model(layered(&p), layered(&s))
+}
+
 pub struct Synth {
     pub stations: Vec<SynthStation>,
     pub events: Vec<SynthEvent>,
+}
+
+/// A synthetic data set in the original's file formats, written with this
+/// crate's writers, and what this crate reads from them.
+pub struct Inputs {
+    pub stations: String,
+    pub delays: String,
+    pub phases: String,
+    pub input: Vec<ArchiveEvent>,
+    pub data: Dataset,
+}
+
+impl Synth {
+    /// Write the station file, the delay file (read only `with_delays`) and
+    /// the phase file, and read them back into a [`Dataset`].
+    pub fn inputs(&self, with_delays: bool, trial_source: TrialSource) -> Inputs {
+        let stations = write_stations(&station_records(&self.stations)).unwrap();
+        let delays = write_delays(&delay_records(&self.stations)).unwrap();
+        let phases = write_archive(&archive_events(&self.stations, &self.events)).unwrap();
+        let delay_records = if with_delays {
+            read_delays(&delays).unwrap()
+        } else {
+            Vec::new()
+        };
+        let input = read_archive(&phases).unwrap();
+        assert_eq!(input.len(), self.events.len());
+        let data = build_dataset(
+            &read_stations(&stations).unwrap(),
+            &delay_records,
+            &input,
+            Letters::default(),
+            trial_source,
+        )
+        .unwrap();
+        Inputs {
+            stations,
+            delays,
+            phases,
+            input,
+            data,
+        }
+    }
+}
+
+/// Locate a data set with `config` in the default or the legacy mode.
+pub fn locate_data(config: &Config, legacy: bool, model: &CrustModel, data: &Dataset) -> Locations {
+    let config = Config {
+        legacy_hypoinverse141: legacy,
+        ..config.clone()
+    };
+    locate(
+        &config,
+        model,
+        &data.stations(),
+        &data.picks(),
+        Some(&data.trials()),
+    )
+    .unwrap()
 }
 
 pub const LAT0: f64 = 38.5;
@@ -398,12 +495,10 @@ pub fn run_oracle(bin: &Path, dir: &Path, cmd: &str) {
 impl Case {
     pub fn run(&self) -> CaseRun {
         let dir = case_dir(&self.name);
-        let sta = write_stations(&station_records(&self.synth.stations)).unwrap();
-        std::fs::write(dir.join("syn.sta"), &sta).unwrap();
-        let del = write_delays(&delay_records(&self.synth.stations)).unwrap();
-        std::fs::write(dir.join("syn.del"), &del).unwrap();
-        let phs = write_archive(&archive_events(&self.synth.stations, &self.synth.events)).unwrap();
-        std::fs::write(dir.join("syn.phs"), &phs).unwrap();
+        let inputs = self.synth.inputs(self.with_delays, self.trial_source);
+        std::fs::write(dir.join("syn.sta"), &inputs.stations).unwrap();
+        std::fs::write(dir.join("syn.del"), &inputs.delays).unwrap();
+        std::fs::write(dir.join("syn.phs"), &inputs.phases).unwrap();
         for (name, text) in &self.files {
             std::fs::write(dir.join(name), text).unwrap();
         }
@@ -446,37 +541,9 @@ impl Case {
         std::fs::write(dir.join("syn.hyp"), cmd.join("\n") + "\n").unwrap();
 
         // The Rust run reads the same files.
-        let stations = read_stations(&sta).unwrap();
-        let delays = if self.with_delays {
-            read_delays(&del).unwrap()
-        } else {
-            Vec::new()
-        };
-        let input = read_archive(&phs).unwrap();
-        assert_eq!(input.len(), self.synth.events.len());
-        let data = build_dataset(
-            &stations,
-            &delays,
-            &input,
-            Letters::default(),
-            self.trial_source,
-        )
-        .unwrap();
-        let run = |legacy_hypoinverse141| {
-            let config = Config {
-                legacy_hypoinverse141,
-                ..self.config.clone()
-            };
-            locate(
-                &config,
-                &self.model,
-                &data.stations(),
-                &data.picks(),
-                Some(&data.trials()),
-            )
-            .unwrap()
-        };
-        let (rust, legacy) = (run(false), run(true));
+        let Inputs { input, data, .. } = inputs;
+        let rust = locate_data(&self.config, false, &self.model, &data);
+        let legacy = locate_data(&self.config, true, &self.model, &data);
 
         let oracle = oracle_binary().map(|bin| {
             let _ = std::fs::remove_file(dir.join("syn.arc"));
@@ -633,9 +700,11 @@ pub struct Summary {
     pub matched: usize,
     /// Events outside the tight tolerances that [`diverged_within`] accepts.
     pub diverged: Vec<String>,
-    /// Events outside both bounds, and events located by only one program,
-    /// with their 1-based event numbers.
-    pub failures: Vec<(usize, String)>,
+    /// Events outside both bounds that a [`Cause`] explains.
+    pub explained: Vec<(Cause, String)>,
+    /// Other events outside both bounds, and events located by only one
+    /// program.
+    pub failures: Vec<String>,
     /// Largest differences over the matched events.
     pub max: Diffs,
     /// Picks compared and branch flips over all compared events.
@@ -670,13 +739,9 @@ pub fn diverged_within(
     loc: &aseis_hypoinverse::Location,
     truth: (f64, f64, f64),
 ) -> bool {
-    let miss = |lat: f64, lon: f64, z: f64| {
-        let (km, _) = aseis_hypoinverse::distance_azimuth(lat, lon, truth.0, truth.1);
-        km.hypot(z - truth.2)
-    };
     let better = loc.rms < h.rms - tol.rms
-        && miss(loc.latitude, loc.longitude, loc.model_depth)
-            <= miss(h.latitude, h.longitude, h.depth) + tol.horizontal
+        && miss(truth, loc.latitude, loc.longitude, loc.model_depth)
+            <= miss(truth, h.latitude, h.longitude, h.depth) + tol.horizontal
         && d.horizontal <= BETTER.0
         && d.depth <= BETTER.1;
     let near = d.horizontal <= NEAR.0
@@ -687,13 +752,292 @@ pub fn diverged_within(
     let errors = d.branch_flips > 0
         || (d.erh <= tol.erh + 0.4 * h.erh.max(loc.erh)
             && d.erz <= tol.erz + 0.4 * h.erz.max(loc.erz));
-    (better || (near && errors))
-        && d.gap <= 15.0
+    (better || (near && errors)) && same_geometry(d, tol)
+}
+
+/// Distance (km) from the synthetic truth (latitude, longitude, depth) to
+/// a hypocenter.
+fn miss(truth: (f64, f64, f64), lat: f64, lon: f64, z: f64) -> f64 {
+    let (km, _) = aseis_hypoinverse::distance_azimuth(lat, lon, truth.0, truth.1);
+    km.hypot(z - truth.2)
+}
+
+/// The network geometry of two solutions agrees: the numbers of weighted
+/// readings within 3, the gap within 15 degrees, the closest distance up
+/// to the epicenter shift, no reading weighted by Rust only, and error
+/// axes in range.
+fn same_geometry(d: &Diffs, tol: &Tolerance) -> bool {
+    d.gap <= 15.0
         && d.min_distance <= tol.min_distance + d.horizontal
         && d.n_weighted <= 3
         && d.n_s_weighted <= 3
         && d.unmatched == 0
         && !d.axis_convention
+}
+
+/// The causes of the events outside both bounds of [`diverged_within`]
+/// that PORTING.md ("Large cases") explains. Each is a predicate on the
+/// two solutions: the event must show the cause, have finite outputs and
+/// differ only in the way the cause predicts. Any other event outside both
+/// bounds fails its case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// The original's azimuth is 0 for a station due south (`hyloc.for`
+    /// line 102): only that reading's azimuth and the gap differ, and the
+    /// gap of the Rust azimuths with that azimuth set to 0 is the
+    /// original's.
+    DueSouth,
+    /// A reading's weight lies on the other side of the 0.1 threshold of
+    /// the gap: only the gap differs, and the gap of the Rust azimuths of
+    /// the readings the original weights at least 0.1 is the original's.
+    WeightThreshold,
+    /// One program stops adjusting the depth (remark `-`, a singular
+    /// value below `EIGTOL`) at a layer top, with a large ERZ; the other
+    /// does not, and the epicenters are within [`BETTER`].
+    LayerTop,
+    /// Both programs stop at points of a minimum that is flat in depth (a
+    /// small singular value): the same remark and RMS, depths within the
+    /// ERZ, otherwise within [`NEAR`], with only the error sizes more than
+    /// 40 % apart.
+    PoorDepth,
+    /// Rust stops at a non-minimum (the RMS-change test, or the end of an
+    /// oscillation) where the original goes on to a lower RMS: the
+    /// converse of the better-minimum rule of [`diverged_within`].
+    EarlyStop,
+}
+
+/// Whether the Rust outputs of event `e` are finite: the hypocenter,
+/// statistics, errors and singular values, and every column of the picks
+/// that either program weights.
+fn finite(
+    view: &RunView,
+    e: usize,
+    pairs: &[(usize, Option<(&ArchivePhase, &ArchiveReading)>)],
+) -> bool {
+    let loc = view.out.event(e);
+    let event = [
+        loc.origin_time,
+        loc.latitude,
+        loc.longitude,
+        loc.depth,
+        loc.model_depth,
+        loc.rms,
+        loc.erh,
+        loc.erz,
+        loc.gap,
+        loc.min_distance,
+    ]
+    .into_iter()
+    .chain(loc.singular_values)
+    .chain(
+        loc.error_axes
+            .iter()
+            .flat_map(|a| [a.length, a.azimuth, a.dip]),
+    )
+    .all(f64::is_finite);
+    let o = view.out;
+    event
+        && pairs.iter().all(|&(i, pair)| {
+            let weighted = o.pick_weight[i] >= 0.1 || pair.is_some_and(|(_, r)| r.weight >= 0.1);
+            !weighted
+                || [
+                    o.pick_residual[i],
+                    o.pick_weight[i],
+                    o.pick_distance[i],
+                    o.pick_azimuth[i],
+                    o.pick_takeoff[i],
+                    o.pick_delay[i],
+                ]
+                .into_iter()
+                .all(f64::is_finite)
+        })
+}
+
+/// Largest azimuthal gap (degrees) of a set of azimuths, by the pairwise
+/// loop of `hylst.for`.
+fn gap_of(az: &[f64]) -> f64 {
+    let mut gap: f64 = 0.0;
+    for (i, a) in az.iter().enumerate() {
+        let mut mingap: f64 = 360.0;
+        for (k, b) in az.iter().enumerate() {
+            if k != i {
+                let mut g = a - b;
+                if g <= 0.0 {
+                    g += 360.0;
+                }
+                mingap = mingap.min(g);
+            }
+        }
+        gap = gap.max(mingap);
+    }
+    gap
+}
+
+/// Depths (km below the model top) of the layer tops below the surface of
+/// the layered models of `model`.
+fn layer_tops(model: &CrustModel) -> Vec<f64> {
+    let mut tops = Vec::new();
+    for m in [
+        Some(model.p.as_ref()),
+        match &model.s {
+            SModel::Model(m) => Some(m.as_ref()),
+            _ => None,
+        },
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let VelocityModel::Layered(l) = m {
+            tops.extend(l.top().iter().copied().filter(|&t| t > 0.0));
+        }
+    }
+    tops
+}
+
+/// Depth window (km) around a layer top in which [`Cause::LayerTop`]
+/// finds a trapped depth: the depth steps that cross the top stop up to
+/// 0.56 km from it in the large cases.
+const TRAP_KM: f64 = 0.75;
+
+/// Largest smallest singular value of a Rust solution whose depth
+/// [`Cause::PoorDepth`] finds poorly resolved (0.02-0.11 in the large
+/// cases; well-resolved solutions have 0.2-0.4).
+const POOR_SINGULAR: f64 = 0.15;
+
+/// The cause of an event outside both bounds, if one of [`Cause`]
+/// explains it.
+pub fn explain(
+    view: &RunView,
+    e: usize,
+    arc: &ArchiveEvent,
+    d: &Diffs,
+    tol: &Tolerance,
+    truth: (f64, f64, f64),
+) -> Option<Cause> {
+    use aseis_hypoinverse::Remark;
+    let pairs = super::readings(view, e, arc);
+    if !finite(view, e, &pairs) {
+        return None;
+    }
+    let loc = view.out.event(e);
+    let h = &arc.header;
+    let o = view.out;
+
+    // Rust's gap and closest distance are those of its weighted readings.
+    let rust_weighted: Vec<usize> = pairs
+        .iter()
+        .map(|&(i, _)| i)
+        .filter(|&i| o.pick_weight[i] >= 0.1)
+        .collect();
+    let rust_az: Vec<f64> = rust_weighted.iter().map(|&i| o.pick_azimuth[i]).collect();
+    let rust_min = rust_weighted
+        .iter()
+        .map(|&i| o.pick_distance[i])
+        .fold(f64::INFINITY, f64::min);
+    if (gap_of(&rust_az) - loc.gap).abs() > 1e-9 || rust_min != loc.min_distance {
+        return None;
+    }
+
+    // A reading the original places due south of its epicenter has its
+    // azimuth 0 there; Rust's epicenter may lie up to the epicenter
+    // tolerance to the side.
+    let due_south = |i: usize, line: &ArchivePhase| {
+        let j = view.data.pick_station[i] as usize;
+        let (dist, az) = aseis_hypoinverse::distance_azimuth(
+            loc.latitude,
+            loc.longitude,
+            view.data.latitude[j],
+            view.data.longitude[j],
+        );
+        let az = az.to_radians();
+        line.azimuth == 0.0 && az.cos() < 0.0 && dist * az.sin().abs() <= tol.horizontal
+    };
+    // The original's weighted readings, with Rust's azimuths (0 for a
+    // reading due south) and distances, predict the original's gap and
+    // closest distance.
+    let (mut south, mut crossing, mut azimuths_differ) = (false, false, false);
+    let (mut predicted_az, mut predicted_min) = (Vec::new(), f64::INFINITY);
+    for &(i, pair) in &pairs {
+        let Some((line, r)) = pair else { continue };
+        let w = o.pick_weight[i];
+        let s = due_south(i, line);
+        south |= s && (w >= 0.1 || r.weight >= 0.1);
+        azimuths_differ |= super::angle_diff(o.pick_azimuth[i], line.azimuth) > tol.azimuth && !s;
+        crossing |= (w >= 0.1) != (r.weight >= 0.1);
+        if r.weight >= 0.1 {
+            predicted_az.push(if s { 0.0 } else { o.pick_azimuth[i] });
+            predicted_min = predicted_min.min(o.pick_distance[i]);
+        }
+    }
+    let predicted_gap = gap_of(&predicted_az);
+
+    // Gap-only causes: apart from the gap and the azimuths of readings due
+    // south, everything is within the tight tolerances.
+    let gap_only = Diffs {
+        gap: 0.0,
+        azimuth: 0.0,
+        ..d.clone()
+    };
+    if violations(&gap_only, tol, h).is_empty() {
+        if azimuths_differ || (predicted_gap - h.gap).abs() > tol.gap {
+            return None;
+        }
+        return if south {
+            Some(Cause::DueSouth)
+        } else if crossing {
+            Some(Cause::WeightThreshold)
+        } else {
+            None
+        };
+    }
+
+    // The other causes move the hypocenter, which may change the weights
+    // of readings on the residual taper and with them the gap and the
+    // closest distance; the original's weighted readings must predict
+    // them.
+    let geometry = d.n_weighted <= 3
+        && d.n_s_weighted <= 3
+        && d.unmatched == 0
+        && !d.axis_convention
+        && (predicted_gap - h.gap).abs() <= 15.0
+        && (predicted_min - h.min_distance).abs() <= tol.min_distance + d.horizontal;
+    if !geometry {
+        return None;
+    }
+    let tops = layer_tops(view.model);
+    let at_top = |z: f64| tops.iter().any(|t| (z - t).abs() <= TRAP_KM);
+    let rust_fixed = loc.remark == Remark::DepthFixed;
+    if rust_fixed != (h.remark == '-') {
+        let (z, erz, other_erz, other_free) = if rust_fixed {
+            (loc.model_depth, loc.erz, h.erz, h.remark == ' ')
+        } else {
+            (h.depth, h.erz, loc.erz, loc.remark == Remark::None)
+        };
+        let trapped = at_top(z) && erz > other_erz && other_free;
+        return (trapped && d.horizontal <= BETTER.0 && d.depth <= BETTER.1)
+            .then_some(Cause::LayerTop);
+    }
+    let smallest = loc
+        .singular_values
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    if !d.remark
+        && d.rms <= tol.rms
+        && d.horizontal <= NEAR.0
+        && d.origin_time <= NEAR.2
+        && d.depth <= NEAR.1.min(h.erz.max(loc.erz))
+        && smallest <= POOR_SINGULAR
+    {
+        return Some(Cause::PoorDepth);
+    }
+    let early = h.rms < loc.rms - tol.rms
+        && miss(truth, h.latitude, h.longitude, h.depth)
+            <= miss(truth, loc.latitude, loc.longitude, loc.model_depth) + tol.horizontal
+        && d.horizontal <= BETTER.0
+        && d.depth <= BETTER.1
+        && loc.remark == Remark::None;
+    early.then_some(Cause::EarlyStop)
 }
 
 /// Compare every event of a run with the oracle.
@@ -710,18 +1054,15 @@ pub fn compare_run(
         let Some(arc) = arc else {
             if loc.status == Status::Located {
                 s.failures
-                    .push((e + 1, format!("event {}: located by Rust only", e + 1)));
+                    .push(format!("event {}: located by Rust only", e + 1));
             }
             continue;
         };
         if loc.status != Status::Located {
-            s.failures.push((
+            s.failures.push(format!(
+                "event {}: located by Hypoinverse only ({:?})",
                 e + 1,
-                format!(
-                    "event {}: located by Hypoinverse only ({:?})",
-                    e + 1,
-                    loc.status
-                ),
+                loc.status
             ));
             continue;
         }
@@ -772,10 +1113,13 @@ pub fn compare_run(
             h.rms
         );
         let t = &truth[e];
-        if diverged_within(&d, tol, h, &loc, (t.latitude, t.longitude, t.depth)) {
+        let t = (t.latitude, t.longitude, t.depth);
+        if diverged_within(&d, tol, h, &loc, t) {
             s.diverged.push(text);
+        } else if let Some(cause) = explain(view, e, arc, &d, tol, t) {
+            s.explained.push((cause, text));
         } else {
-            s.failures.push((e + 1, text));
+            s.failures.push(text);
         }
     }
     s

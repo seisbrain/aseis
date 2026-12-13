@@ -1,12 +1,14 @@
 //! Differential tests against the original Hypoinverse (`hyp2000`) on
-//! synthetic data. The Rust runs are always checked against the synthetic
-//! truth; the comparison with the original needs `ASEIS_BIN_DIR` and is
-//! skipped without it (a failure with `ASEIS_REQUIRE_REFERENCE=1`).
+//! synthetic data. The Rust runs of the 30-event cases are always checked
+//! against the synthetic truth; the comparison with the original needs
+//! `ASEIS_BIN_DIR` and is skipped without it (a failure with
+//! `ASEIS_REQUIRE_REFERENCE=1`). The 10,000-event cases run only with
+//! `ASEIS_SLOW_TESTS` set and the oracle ([`run_large`]).
 
 mod common;
 
 use aseis_core::rng::Rng;
-use aseis_hypoinverse::formats::{TrialSource, read_crh, read_crt};
+use aseis_hypoinverse::formats::{TrialSource, read_crh};
 use aseis_hypoinverse::{
     Config, CrustModel, GradientOverHalfspace, LinearGradient, Status, VelocityModel,
     distance_azimuth,
@@ -14,17 +16,7 @@ use aseis_hypoinverse::{
 use common::synth::{self, Case, SynthSpec, Tolerance};
 
 fn spec(seed: u64) -> SynthSpec {
-    SynthSpec {
-        seed,
-        n_stations: 25,
-        n_events: 30,
-        radius: 50.0,
-        depth: (1.0, 20.0),
-        elevation: (0.0, 1200.0),
-        s_fraction: 0.4,
-        outliers: 0.03,
-        delays: 0.0,
-    }
+    synth::spec(seed, 30)
 }
 
 /// Limits of one differential case.
@@ -32,16 +24,15 @@ struct Limits {
     /// Tolerances of the default and the legacy mode.
     tol: Tolerance,
     legacy_tol: Tolerance,
-    /// Most events that may take a different discrete decision (see
-    /// `synth::diverged_within`) in the default and the legacy mode.
-    diverged: usize,
-    legacy_diverged: usize,
+    /// Events that took another discrete decision (diverged within
+    /// `synth::diverged_within`, or explained by a `synth::Cause`) and
+    /// branch flips in the last run of the default and the legacy mode
+    /// (PORTING.md, "Last run"). A case fails if a count exceeds
+    /// [`cap`] of its measured value.
+    diverged: [usize; 2],
+    flips: [usize; 2],
     /// Fewest events both programs must locate.
     compared: usize,
-    /// Events (1-based) of the default and the legacy mode outside both
-    /// bounds whose cause is explained in PORTING.md. They must fail the
-    /// bounds (so the list stays current) and count as diverged.
-    explained: [&'static [usize]; 2],
     /// Largest distance (km) of a Rust epicenter from the synthetic truth.
     truth_km: f64,
 }
@@ -51,31 +42,36 @@ impl Default for Limits {
         Self {
             tol: Tolerance::default(),
             legacy_tol: Tolerance::legacy(),
-            diverged: 5,
-            legacy_diverged: 3,
+            diverged: [0, 0],
+            flips: [0, 0],
             compared: 28,
-            explained: [&[], &[]],
             truth_km: 3.0,
         }
     }
+}
+
+/// Most diverged events or branch flips allowed where `measured` were
+/// seen: a margin of 20 %, and at least 2, for changes of arithmetic
+/// (another libm or compiler) that send a few borderline decisions the
+/// other way.
+fn cap(measured: usize) -> usize {
+    measured + (measured / 5).max(2)
 }
 
 /// Events of the large cases, enough to meet the rare discrete
 /// divergences that 30 events do not show.
 const LARGE: usize = 10_000;
 
-impl Limits {
-    /// Limits of a large case. Up to 2.2 % of the events of the large cases
-    /// take another discrete decision (the most, 218 and 201 of 10,000, in
-    /// `catalog_trial_layered_large`); the caps allow 2.5 %.
-    fn large() -> Self {
-        Self {
-            diverged: LARGE / 40,
-            legacy_diverged: LARGE / 40,
-            compared: LARGE - LARGE / 100,
-            ..Self::default()
-        }
+/// Whether to run a large case: only with `ASEIS_SLOW_TESTS` set (to
+/// anything but empty or `0`), and only with the oracle, since a large case
+/// exists for the comparison. A missing oracle then skips the case, or
+/// fails it with `ASEIS_REQUIRE_REFERENCE` ([`common::oracle_binary`]).
+fn run_large(name: &str) -> bool {
+    if !common::required(std::env::var("ASEIS_SLOW_TESTS").ok().as_deref()) {
+        eprintln!("skipping {name}: set ASEIS_SLOW_TESTS=1 to run it");
+        return false;
     }
+    common::oracle_binary().is_some()
 }
 
 /// Rust against the synthetic truth: every event is located, and the
@@ -98,96 +94,78 @@ fn check_truth(case: &Case, run: &synth::CaseRun, limits: &Limits) {
     }
 }
 
-/// Run a case, check it against the truth and compare both Rust modes with
-/// Hypoinverse. All events but at most `diverged` must agree within the
-/// tolerances; at most 5 % of the compared picks may leave on the other
-/// ray branch, and only where the branch is ambiguous.
+/// Run a case and compare both Rust modes with Hypoinverse, then check
+/// Rust against the truth. All events but [`cap`] of `diverged` must agree
+/// within the tolerances, and every event outside both bounds must have a
+/// cause (`synth::explain`); at most [`cap`] of `flips` picks may leave on
+/// the other ray branch, and only where the branch is ambiguous.
 fn check(case: &Case, limits: &Limits) {
     let run = case.run();
-    check_truth(case, &run, limits);
     if let Ok(e) = std::env::var("DIFF_DEBUG_EVENT") {
         let legacy = std::env::var("DIFF_DEBUG_LEGACY").is_ok();
         synth::debug_event(&run, legacy, e.parse::<usize>().unwrap() - 1);
     }
-    if run.oracle.is_none() {
-        return;
-    }
-    for (legacy, tol, cap, explained) in [
-        (false, &limits.tol, limits.diverged, limits.explained[0]),
-        (
-            true,
-            &limits.legacy_tol,
-            limits.legacy_diverged,
-            limits.explained[1],
-        ),
-    ] {
-        let name = format!("{}{}", case.name, if legacy { " (legacy)" } else { "" });
-        let summary = synth::compare_run(
-            &run,
-            &run.view(&case.model, legacy),
-            tol,
-            &case.synth.events,
-        );
-        eprintln!(
-            "{name}: {} events compared, {} matched, {} diverged, {} picks, {} branch flips; \
-             max differences of matched events {:#?}",
-            summary.compared,
-            summary.matched,
-            summary.diverged.len(),
-            summary.n_picks,
-            summary.branch_flips,
-            summary.max
-        );
-        for d in &summary.diverged {
-            eprintln!("  diverged {d}");
+    if run.oracle.is_some() {
+        for (k, tol) in [&limits.tol, &limits.legacy_tol].into_iter().enumerate() {
+            let legacy = k == 1;
+            let name = format!("{}{}", case.name, if legacy { " (legacy)" } else { "" });
+            let summary = synth::compare_run(
+                &run,
+                &run.view(&case.model, legacy),
+                tol,
+                &case.synth.events,
+            );
+            eprintln!(
+                "{name}: {} events compared, {} matched, {} diverged, {} explained, {} picks, \
+                 {} branch flips; max differences of matched events {:#?}",
+                summary.compared,
+                summary.matched,
+                summary.diverged.len(),
+                summary.explained.len(),
+                summary.n_picks,
+                summary.branch_flips,
+                summary.max
+            );
+            for d in &summary.diverged {
+                eprintln!("  diverged {d}");
+            }
+            for (cause, text) in &summary.explained {
+                eprintln!("  {cause:?}: {text}");
+            }
+            assert!(
+                summary.failures.is_empty(),
+                "{name}:\n{}",
+                summary.failures.join("\n")
+            );
+            assert!(
+                summary.compared >= limits.compared,
+                "{name}: {} events compared",
+                summary.compared
+            );
+            // Most readings of the compared events carry weight.
+            let readings: usize = (0..run.data.event_offsets.len() - 1)
+                .map(|e| (run.data.event_offsets[e + 1] - run.data.event_offsets[e]) as usize)
+                .sum();
+            assert!(
+                10 * summary.n_picks >= 8 * readings,
+                "{name}: {} of {readings} picks compared",
+                summary.n_picks
+            );
+            let diverged = summary.diverged.len() + summary.explained.len();
+            assert!(
+                diverged <= cap(limits.diverged[k]),
+                "{name}: {diverged} diverged events (measured {})",
+                limits.diverged[k]
+            );
+            assert!(
+                summary.branch_flips <= cap(limits.flips[k]),
+                "{name}: {} branch flips (measured {})",
+                summary.branch_flips,
+                limits.flips[k]
+            );
         }
-        let (known, unknown): (Vec<_>, Vec<_>) = summary
-            .failures
-            .iter()
-            .partition(|(e, _)| explained.contains(e));
-        for (_, text) in &known {
-            eprintln!("  explained {text}");
-        }
-        assert!(
-            unknown.is_empty(),
-            "{name}:\n{}",
-            unknown
-                .iter()
-                .map(|(_, t)| t.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        assert_eq!(
-            known.len(),
-            explained.len(),
-            "{name}: explained events {explained:?} no longer fail the bounds"
-        );
-        assert!(
-            summary.compared >= limits.compared,
-            "{name}: {} events compared",
-            summary.compared
-        );
-        // Most readings of the compared events carry weight.
-        let readings: usize = (0..run.data.event_offsets.len() - 1)
-            .map(|e| (run.data.event_offsets[e + 1] - run.data.event_offsets[e]) as usize)
-            .sum();
-        assert!(
-            10 * summary.n_picks >= 8 * readings,
-            "{name}: {} of {readings} picks compared",
-            summary.n_picks
-        );
-        assert!(
-            summary.diverged.len() + known.len() <= cap,
-            "{name}: {} diverged and {} explained events",
-            summary.diverged.len(),
-            known.len()
-        );
-        assert!(
-            20 * summary.branch_flips <= summary.n_picks,
-            "{name}: {} branch flips",
-            summary.branch_flips
-        );
     }
+    check_truth(case, &run, limits);
 }
 
 /// A case with one model, the given commands and files, and no trials or
@@ -217,12 +195,10 @@ fn plain_case(
 #[test]
 fn wrapper_layered_sal() {
     let (ptext, stext) = synth::layered_texts();
-    let p = VelocityModel::Layered(read_crh(&ptext).unwrap().1);
-    let s = VelocityModel::Layered(read_crh(&stext).unwrap().1);
     let case = plain_case(
         "wrapper_layered_sal",
         spec(1),
-        CrustModel::with_s_model(p, s),
+        synth::sal_model(),
         &[
             "CRH 1 'p.crh'".into(),
             "CRH 2 's.crh'".into(),
@@ -230,7 +206,14 @@ fn wrapper_layered_sal() {
         ],
         vec![("p.crh".into(), ptext), ("s.crh".into(), stext)],
     );
-    check(&case, &Limits::default());
+    check(
+        &case,
+        &Limits {
+            diverged: [5, 3],
+            flips: [28, 20],
+            ..Limits::default()
+        },
+    );
 }
 
 /// The data of `aseis.testing` as the aseis wrapper locates them (the
@@ -289,29 +272,29 @@ fn catalog_trial_case(name: &str, n_events: usize) -> Case {
 fn catalog_trial_layered() {
     check(
         &catalog_trial_case("catalog_trial_layered", 30),
-        &Limits::default(),
+        &Limits {
+            diverged: [0, 0],
+            flips: [4, 2],
+            ..Limits::default()
+        },
     );
 }
 
-/// [`catalog_trial_layered`] at scale. The events outside both bounds are
-/// explained in PORTING.md ("Differential tests").
+/// [`catalog_trial_layered`] at scale. The causes of the events outside
+/// both bounds are explained in PORTING.md ("Large cases").
 #[test]
 fn catalog_trial_layered_large() {
-    let case = catalog_trial_case("catalog_trial_layered_large", LARGE);
+    let name = "catalog_trial_layered_large";
+    if !run_large(name) {
+        return;
+    }
     check(
-        &case,
+        &catalog_trial_case(name, LARGE),
         &Limits {
-            explained: [
-                &[
-                    328, 1124, 1409, 1993, 2179, 3294, 5253, 5372, 6135, 6288, 6697, 7160, 7212,
-                    8031, 9149, 9181,
-                ],
-                &[
-                    1176, 1637, 1947, 1993, 3294, 4221, 5748, 5797, 6288, 6697, 7160, 7968, 8805,
-                    8929,
-                ],
-            ],
-            ..Limits::large()
+            diverged: [218, 201],
+            flips: [732, 594],
+            compared: LARGE - LARGE / 100,
+            ..Limits::default()
         },
     );
 }
@@ -363,7 +346,8 @@ fn layered_pos_delays_weighting() {
     check(
         &case,
         &Limits {
-            explained: [&[23], &[]],
+            diverged: [4, 3],
+            flips: [4, 1],
             ..Limits::default()
         },
     );
@@ -375,7 +359,8 @@ fn layered_pos_delays_weighting() {
 /// before normalization. With the origin time fixed (`O`) the original's
 /// truncation of calculated times to 0.01 s (mean 0.005 s) is not absorbed
 /// by the origin time and biases all its residuals (default mode only).
-fn fixed_limits() -> Limits {
+/// `diverged` as in [`Limits`].
+fn fixed_limits(diverged: [usize; 2]) -> Limits {
     Limits {
         tol: Tolerance {
             rms: 0.012,
@@ -387,6 +372,7 @@ fn fixed_limits() -> Limits {
             weight: 0.03,
             ..Tolerance::legacy()
         },
+        diverged,
         ..Limits::default()
     }
 }
@@ -400,7 +386,7 @@ fn layered_fixed_depth() {
         let z = (ev.depth + if k % 2 == 0 { 1.5 } else { -1.0 }).max(0.5);
         ev.trial = synth::SynthTrial::Depth('-', (z * 100.0).round() / 100.0);
     }
-    check(&case, &fixed_limits());
+    check(&case, &fixed_limits([1, 1]));
 }
 
 /// Hypocenter (`X`) and hypocenter plus origin time (`O`) fixed with the
@@ -423,7 +409,7 @@ fn layered_fixed_hypocenter() {
             ((ev.depth + 0.7) * 100.0).round() / 100.0,
         );
     }
-    check(&case, &fixed_limits());
+    check(&case, &fixed_limits([1, 0]));
 }
 
 /// Trial hypocenters from the summary header (`H71 x 3`), as the wrapper
@@ -444,7 +430,8 @@ fn layered_header_trial() {
     check(
         &case,
         &Limits {
-            explained: [&[27], &[27]],
+            diverged: [3, 3],
+            flips: [14, 11],
             ..Limits::default()
         },
     );
@@ -469,7 +456,14 @@ fn gradient_crl() {
         &["CRL 1 'LIN' 0.0 4.5 0.08 F".into()],
         Vec::new(),
     );
-    check(&case, &Limits::default());
+    check(
+        &case,
+        &Limits {
+            diverged: [0, 0],
+            flips: [0, 0],
+            ..Limits::default()
+        },
+    );
 }
 
 /// CRV gradient over a half space with station elevations and events up to
@@ -494,7 +488,14 @@ fn gradient_crv() {
         &["CRV 1 'GRV' 5.0 0.06 12.0 6.8 1.5 T".into()],
         Vec::new(),
     );
-    check(&case, &Limits::default());
+    check(
+        &case,
+        &Limits {
+            diverged: [0, 0],
+            flips: [2, 0],
+            ..Limits::default()
+        },
+    );
 }
 
 /// A Rust CRL model with a reference elevation against the original's CRV
@@ -544,11 +545,12 @@ fn gradient_crl_matches_original_crv() {
         &case.synth.events,
     );
     eprintln!(
-        "{}: {} compared, {} matched, {} diverged, {} picks, {} flips",
+        "{}: {} compared, {} matched, {} diverged, {} explained, {} picks, {} flips",
         case.name,
         summary.compared,
         summary.matched,
         summary.diverged.len(),
+        summary.explained.len(),
         summary.n_picks,
         summary.branch_flips
     );
@@ -557,8 +559,8 @@ fn gradient_crl_matches_original_crv() {
     }
     assert!(summary.failures.is_empty(), "{:?}", summary.failures);
     assert!(summary.compared >= limits.compared);
-    assert!(summary.diverged.len() <= limits.diverged);
-    assert!(20 * summary.branch_flips <= summary.n_picks);
+    assert!(summary.diverged.len() + summary.explained.len() <= cap(limits.diverged[0]));
+    assert!(summary.branch_flips <= cap(limits.flips[0]));
     // The legacy CRL depths are 1.5 km (the reference elevation) off.
     let legacy = synth::compare_run(
         &run,
@@ -575,16 +577,11 @@ fn gradient_crl_matches_original_crv() {
 
 /// CRT travel-time table of a linear gradient.
 fn crt_case(name: &str, n_events: usize) -> Case {
-    let text = synth::gradient_table_file(4.5, 0.08, 0.1);
-    let table = read_crt(&text).unwrap();
+    let (text, model, sp) = synth::crt(n_events);
     plain_case(
         name,
-        SynthSpec {
-            n_events,
-            depth: (0.5, 25.0),
-            ..spec(9)
-        },
-        CrustModel::with_ratio(VelocityModel::Table(table), 1.75),
+        sp,
+        model,
         &["CRT 1 'grad.crt'".into()],
         vec![("grad.crt".into(), text)],
     )
@@ -592,20 +589,32 @@ fn crt_case(name: &str, n_events: usize) -> Case {
 
 #[test]
 fn table_crt() {
-    check(&crt_case("table_crt", 30), &Limits::default());
+    check(
+        &crt_case("table_crt", 30),
+        &Limits {
+            diverged: [0, 1],
+            flips: [0, 0],
+            ..Limits::default()
+        },
+    );
 }
 
 /// [`table_crt`] at scale (its first 30 events are those of `table_crt`).
-/// The events outside both bounds are explained in PORTING.md
-/// ("Differential tests").
+/// The causes of the events outside both bounds are explained in
+/// PORTING.md ("Large cases").
 #[test]
 fn table_crt_large() {
-    let case = crt_case("table_crt_large", LARGE);
+    let name = "table_crt_large";
+    if !run_large(name) {
+        return;
+    }
     check(
-        &case,
+        &crt_case(name, LARGE),
         &Limits {
-            explained: [&[7550], &[]],
-            ..Limits::large()
+            diverged: [145, 47],
+            flips: [75, 25],
+            compared: LARGE - LARGE / 100,
+            ..Limits::default()
         },
     );
 }

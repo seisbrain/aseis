@@ -503,3 +503,23 @@ def test_crust_models(dataset):
     assert horizontal_km(origin, dataset.truth.iloc[0]) < 0.01
     with pytest.raises(ValueError, match="velocit"):
         locate(cat, dataset.inventory, slow)
+
+
+@pytest.mark.parametrize("change", ["reverse", "unmatched"])
+def test_collect_requires_picks_in_event_order(dataset, monkeypatch, change):
+    # `collect` slices each event's picks out of `pick_table` by position,
+    # which needs rows in event order and every pick matched to an event.
+    from aseis.hypoinverse import _catalog
+
+    original = _catalog.pick_table
+
+    def changed(catalog):
+        table = original(catalog)
+        if change == "reverse":
+            return table.iloc[::-1].reset_index(drop=True)
+        table.loc[0, "event_index"] = -1
+        return table
+
+    monkeypatch.setattr(_catalog, "pick_table", changed)
+    with pytest.raises(AssertionError, match="event order"):
+        locate(dataset.catalog[:2], dataset.inventory, dataset.model)

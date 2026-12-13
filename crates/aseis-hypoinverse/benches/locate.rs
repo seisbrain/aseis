@@ -4,21 +4,20 @@
 //! cargo bench -p aseis-hypoinverse --bench locate [-- <case filter>]
 //! ```
 //!
-//! Cases are `crh` (layered P and S models, 20 stations) and `crt` (a
-//! gradient travel-time table with a P/S ratio, 25 stations).
+//! Cases are `crh` (the layered P and S models and data of the differential
+//! case `wrapper_layered_sal`) and `crt` (those of `table_crt`, a gradient
+//! travel-time table with a P/S ratio), with more events.
 //! `ASEIS_BENCH_EVENTS` sets the number of events (default 2000) and
 //! `ASEIS_BENCH_REPS` the repetitions (default 5). Each line gives the
 //! minimum and median wall time, and on Linux the minimum CPU time of the
 //! process (all threads), which is the fairer single-thread measure on a
-//! busy machine.
+//! busy machine. Without `--bench` (as `cargo test --all-targets` runs it)
+//! it does nothing.
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use aseis_hypoinverse::formats::{
-    Letters, TrialSource, build_dataset, read_archive, read_crh, read_crt, write_archive,
-    write_stations,
-};
-use aseis_hypoinverse::{Config, CrustModel, VelocityModel, locate};
+use aseis_hypoinverse::formats::{TrialSource, read_archive};
+use aseis_hypoinverse::{Config, CrustModel};
 use common::synth::{self, SynthSpec};
 use std::time::Instant;
 
@@ -74,35 +73,25 @@ struct Case {
 }
 
 fn cases(n_events: usize) -> Vec<Case> {
-    let (p, s) = synth::layered_texts();
-    let layered = |text: &str| VelocityModel::Layered(read_crh(text).unwrap().1);
-    let table = read_crt(&synth::gradient_table_file(4.5, 0.08, 0.1)).unwrap();
-    let spec = |seed, n_stations, radius| SynthSpec {
-        seed,
-        n_stations,
-        n_events,
-        radius,
-        depth: (0.5, 25.0),
-        elevation: (0.0, 1200.0),
-        s_fraction: 0.4,
-        outliers: 0.03,
-        delays: 0.0,
-    };
+    let (_, crt, crt_spec) = synth::crt(n_events);
     vec![
         Case {
             name: "crh",
-            model: CrustModel::with_s_model(layered(&p), layered(&s)),
-            spec: spec(7, 20, 60.0),
+            model: synth::sal_model(),
+            spec: synth::spec(1, n_events),
         },
         Case {
             name: "crt",
-            model: CrustModel::with_ratio(VelocityModel::Table(table), 1.75),
-            spec: spec(9, 25, 50.0),
+            model: crt,
+            spec: crt_spec,
         },
     ]
 }
 
 fn main() {
+    if !std::env::args().any(|a| a == "--bench") {
+        return;
+    }
     let filter: Vec<String> = std::env::args()
         .skip(1)
         .filter(|a| !a.starts_with('-'))
@@ -118,19 +107,8 @@ fn main() {
             continue;
         }
         let synth = synth::generate(&case.spec, &case.model);
-        let stations = synth::station_records(&synth.stations);
-        let stations =
-            aseis_hypoinverse::formats::read_stations(&write_stations(&stations).unwrap()).unwrap();
-        let text = write_archive(&synth::archive_events(&synth.stations, &synth.events)).unwrap();
-        let input = read_archive(&text).unwrap();
-        let data = build_dataset(
-            &stations,
-            &[],
-            &input,
-            Letters::default(),
-            TrialSource::Terminator,
-        )
-        .unwrap();
+        let inputs = synth.inputs(false, TrialSource::Terminator);
+        let (text, input, data) = (&inputs.phases, &inputs.input, &inputs.data);
         println!(
             "{}: {} events, {} picks, {} threads",
             case.name,
@@ -143,25 +121,13 @@ fn main() {
             reps,
             input.len(),
             || {
-                std::hint::black_box(read_archive(&text).unwrap());
+                std::hint::black_box(read_archive(text).unwrap());
             },
         );
         for legacy in [false, true] {
-            let config = Config {
-                legacy_hypoinverse141: legacy,
-                ..Config::default()
-            };
+            let config = Config::default();
             let run = || {
-                std::hint::black_box(
-                    locate(
-                        &config,
-                        &case.model,
-                        &data.stations(),
-                        &data.picks(),
-                        Some(&data.trials()),
-                    )
-                    .unwrap(),
-                );
+                std::hint::black_box(synth::locate_data(&config, legacy, &case.model, data));
             };
             let mode = if legacy { " legacy" } else { "" };
             time(

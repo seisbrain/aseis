@@ -904,6 +904,47 @@ fn legacy_mode() {
     assert!(p_times.map(|(t, _)| t).all(hundredths));
 }
 
+/// Legacy mode measures distances to the station coordinates rounded to
+/// 0.01 minute, as the original stores them; the default mode uses them as
+/// given. The ring stations are off that grid.
+#[test]
+fn legacy_rounds_station_coordinates() {
+    let model = CrustModel::with_ratio(layered(), 1.73);
+    let net = network(12, 40.0);
+    let (lat, lon) = (38.53, -122.46);
+    let p = exact_picks(&model, &net, &[(lat, lon, 8.0, T0 + 5.0)]);
+    let t = TrialSet {
+        lat: vec![lat],
+        lon: vec![lon],
+        z: vec![8.0],
+        ot: vec![T0 + 5.0],
+        fix: vec![3],
+    };
+    let round = |x: f64| (x * 6000.0).round() / 6000.0;
+    let mut moved = 0;
+    for legacy in [false, true] {
+        let c = Config {
+            legacy_hypoinverse141: legacy,
+            ..config()
+        };
+        let st = net.stations();
+        let out = locate(&c, &model, &st, &p.picks(), Some(&t.trials())).unwrap();
+        for (i, &j) in p.station.iter().enumerate() {
+            let j = j as usize;
+            let exact = distance_azimuth(lat, lon, net.lat[j], net.lon[j]).0;
+            let rounded = distance_azimuth(lat, lon, round(net.lat[j]), round(net.lon[j])).0;
+            let expected = if legacy { rounded } else { exact };
+            assert_eq!(
+                out.pick_distance[i], expected,
+                "station {j} legacy={legacy}"
+            );
+            moved += usize::from((rounded - exact).abs() > 1e-4);
+        }
+    }
+    // Rounding moves most stations by metres.
+    assert!(moved > 20, "{moved}");
+}
+
 #[test]
 fn invalid_inputs_are_errors() {
     let model = CrustModel::with_ratio(layered(), 1.73);

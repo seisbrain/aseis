@@ -4,10 +4,10 @@
 pub mod synth;
 
 use aseis_hypoinverse::formats::{
-    ArchiveEvent, Dataset, Letters, TrialSource, build_dataset, read_archive, read_crh,
-    read_delays, read_stations,
+    ArchiveEvent, ArchivePhase, ArchiveReading, Dataset, Letters, TrialSource, build_dataset,
+    read_archive, read_crh, read_delays, read_stations,
 };
-use aseis_hypoinverse::{Config, CrustModel, Locations, SModel, VelocityModel};
+use aseis_hypoinverse::{Config, CrustModel, Locations, SModel, TravelTimeTable, VelocityModel};
 use std::path::{Path, PathBuf};
 
 /// The vendored Hypoinverse test directory.
@@ -142,7 +142,7 @@ pub struct Diffs {
     pub branch_flips: usize,
 }
 
-fn angle_diff(a: f64, b: f64) -> f64 {
+pub fn angle_diff(a: f64, b: f64) -> f64 {
     let d = (a - b).rem_euclid(360.0);
     d.min(360.0 - d)
 }
@@ -168,15 +168,31 @@ fn axis_angle(a: [f64; 3], b: [f64; 3]) -> f64 {
     dot.abs().min(1.0).acos().to_degrees()
 }
 
+/// Distance (km) at which a ray of a travel-time table leaves a source at
+/// depth `z` horizontally: the table's `kdhr` (0.1 km) interpolated
+/// linearly in depth, infinite below the table. Rays to closer stations go
+/// up (`hytrt.for`). Computed here from the table, not by the crate, so
+/// that the branch of a table ray is judged independently of the code
+/// under test.
+fn horizontal_distance(t: &TravelTimeTable, z: f64) -> f64 {
+    let (g, k) = (t.grid(), t.kdhr());
+    let Some(i) = (1..k.len()).find(|&i| g.depth(i) > z) else {
+        return f64::INFINITY;
+    };
+    let (z0, z1) = (g.depth(i - 1), g.depth(i));
+    let (k0, k1) = (f64::from(k[i - 1]), f64::from(k[i]));
+    0.1 * (k0 + (z - z0) / (z1 - z0) * (k1 - k0))
+}
+
 /// Whether the up- or down-going branch of a ray is ambiguous near the
-/// Rust solution: the oracle's takeoff angle is within 5 degrees of
-/// horizontal, or the model's rays from the Rust source and from sources
-/// 0.5 km farther or closer or 0.1 km shallower or deeper do not all leave
-/// on the same branch (a crossover distance or a layer top is near).
+/// Rust solution: rays from the Rust source and from sources 0.5 km
+/// farther or closer or 0.1 km shallower or deeper do not all leave on the
+/// same branch (a crossover distance or a layer top is near). For a
+/// travel-time table the branch of each ray follows from the table's
+/// horizontal-ray distance ([`horizontal_distance`]); for the other models
+/// the oracle's takeoff angle within 5 degrees of horizontal also counts,
+/// and the branches are this crate's rays.
 fn branch_ambiguous(run: &RunView, i: usize, z: f64, oracle_takeoff: f64) -> bool {
-    if (oracle_takeoff - 90.0).abs() <= 5.0 {
-        return true;
-    }
     let j = run.data.pick_station[i] as usize;
     let elev = run.data.elevation[j];
     let d = run.out.pick_distance[i];
@@ -184,10 +200,16 @@ fn branch_ambiguous(run: &RunView, i: usize, z: f64, oracle_takeoff: f64) -> boo
         (SModel::Model(m), 1) => m,
         _ => &run.model.p,
     };
+    if !matches!(model, VelocityModel::Table(_)) && (oracle_takeoff - 90.0).abs() <= 5.0 {
+        return true;
+    }
     let up: Vec<bool> = [(0.0, 0.0), (-0.5, 0.0), (0.5, 0.0), (0.0, -0.1), (0.0, 0.1)]
         .iter()
         .filter_map(|(dd, dz)| {
             let (d, z) = ((d + dd).max(0.0), z + dz);
+            if let VelocityModel::Table(t) = model {
+                return Some(d < horizontal_distance(t, z));
+            }
             let ray = if run.legacy {
                 model.legacy_ray(d, z, elev)
             } else {
@@ -197,6 +219,36 @@ fn branch_ambiguous(run: &RunView, i: usize, z: f64, oracle_takeoff: f64) -> boo
         })
         .collect();
     up.iter().any(|&u| u) && up.iter().any(|&u| !u)
+}
+
+/// The picks of event `e` of a Rust run, each with the archive phase line
+/// and reading of the same channel and phase, if `arc` has one.
+pub fn readings<'a>(
+    run: &RunView,
+    e: usize,
+    arc: &'a ArchiveEvent,
+) -> Vec<(usize, Option<(&'a ArchivePhase, &'a ArchiveReading)>)> {
+    let range = run.data.event_offsets[e] as usize..run.data.event_offsets[e + 1] as usize;
+    range
+        .map(|i| {
+            let src = &run.input[e].phases[run.data.pick_line[i] as usize];
+            let line = arc.phases.iter().find(|p| {
+                p.station == src.station
+                    && p.network == src.network
+                    && p.channel == src.channel
+                    && p.location == src.location
+            });
+            let pair = line.and_then(|o| {
+                let r = if run.data.pick_phase[i] == 0 {
+                    o.p.as_ref()
+                } else {
+                    o.s.as_ref()
+                };
+                r.map(|r| (o, r))
+            });
+            (i, pair)
+        })
+        .collect()
 }
 
 /// Compare event `e` of a Rust run with archive event `arc`.
@@ -239,24 +291,9 @@ pub fn compare(run: &RunView, e: usize, arc: &ArchiveEvent) -> Diffs {
         }
     }
 
-    let range = run.data.event_offsets[e] as usize..run.data.event_offsets[e + 1] as usize;
-    for i in range {
-        let src = &run.input[e].phases[run.data.pick_line[i] as usize];
-        let out = arc.phases.iter().find(|p| {
-            p.station == src.station
-                && p.network == src.network
-                && p.channel == src.channel
-                && p.location == src.location
-        });
-        let reading = out.and_then(|o| {
-            if run.data.pick_phase[i] == 0 {
-                o.p.as_ref()
-            } else {
-                o.s.as_ref()
-            }
-        });
+    for (i, pair) in readings(run, e, arc) {
         let rust_weight = run.out.pick_weight[i];
-        let (Some(out), Some(r)) = (out, reading) else {
+        let Some((out, r)) = pair else {
             if rust_weight >= 0.1 || rust_weight.is_nan() {
                 d.unmatched += 1;
             }
