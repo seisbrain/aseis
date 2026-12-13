@@ -14,26 +14,29 @@ pub(crate) enum Blanks {
 /// A line padded with blanks so that any column can be read.
 pub(crate) struct Line<'a> {
     text: &'a str,
+    /// Whether columns are bytes (the usual case), which are sliced.
+    ascii: bool,
     pub number: i64,
 }
 
 impl<'a> Line<'a> {
     pub(crate) fn new(text: &'a str, number: i64) -> Self {
-        Self { text, number }
+        Self {
+            text,
+            ascii: text.is_ascii(),
+            number,
+        }
     }
 
     /// Characters `a..=b` (1-based columns) with missing columns as blanks.
     /// Non-ASCII text is read character by character.
     pub(crate) fn text(&self, a: usize, b: usize) -> String {
-        if self.text.is_ascii() {
-            // Columns are bytes: slice instead of collecting the rest of
-            // the line (the same result).
-            let bytes = self.text.as_bytes();
-            let lo = (a - 1).min(bytes.len());
-            let hi = b.min(bytes.len());
+        if self.ascii {
+            let lo = (a - 1).min(self.text.len());
+            let hi = b.min(self.text.len()).max(lo);
             let mut out = String::with_capacity(b + 1 - a);
-            out.push_str(&self.text[lo..hi.max(lo)]);
-            out.extend(std::iter::repeat_n(' ', b + 1 - a - (hi.max(lo) - lo)));
+            out.push_str(&self.text[lo..hi]);
+            out.extend(std::iter::repeat_n(' ', b + 1 - a - (hi - lo)));
             return out;
         }
         let rest: String = self.text.chars().skip(a - 1).collect();
@@ -63,8 +66,12 @@ impl<'a> Line<'a> {
 
     /// Single character at column `a`.
     pub(crate) fn char(&self, a: usize) -> char {
-        if self.text.is_ascii() {
-            return self.text.as_bytes().get(a - 1).map_or(' ', |&c| c as char);
+        if self.ascii {
+            return self
+                .text
+                .as_bytes()
+                .get(a - 1)
+                .map_or(' ', |&c| char::from(c));
         }
         self.text.chars().nth(a - 1).unwrap_or(' ')
     }
@@ -238,6 +245,23 @@ mod tests {
         let e = l.int(1, 2, Blanks::Null).unwrap_err();
         assert!(matches!(e, HypoError::Format { line: 3, .. }));
         assert!(l.int(3, 8, Blanks::Null).is_err());
+    }
+
+    proptest::proptest! {
+        /// ASCII lines are sliced by byte; the result is that of reading
+        /// character by character.
+        #[test]
+        fn columns_match_characters(
+            text in "[ -~é]{0,24}",
+            a in 1usize..30,
+            width in 0usize..12,
+        ) {
+            let l = Line::new(&text, 1);
+            let b = a + width - 1;
+            let rest: String = text.chars().skip(a - 1).collect();
+            proptest::prop_assert_eq!(l.text(a, b), pad_chars(&rest, width));
+            proptest::prop_assert_eq!(l.char(a), text.chars().nth(a - 1).unwrap_or(' '));
+        }
     }
 
     #[test]

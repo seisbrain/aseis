@@ -29,7 +29,7 @@ pub struct SynthStation {
     pub delay: f64,
 }
 
-fn station_records(stations: &[SynthStation]) -> Vec<StationRecord> {
+pub fn station_records(stations: &[SynthStation]) -> Vec<StationRecord> {
     stations
         .iter()
         .map(|s| StationRecord {

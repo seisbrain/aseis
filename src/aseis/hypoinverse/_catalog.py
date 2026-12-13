@@ -213,13 +213,33 @@ def collect(
     duplicates: list[str] = []
     timeless: list[str] = []
     table = pick_table(catalog)
-    by_event = {i: g for i, g in table.groupby("event_index")}
+    # The rows are in event order: slice plain column lists per event
+    # rather than grouping the frame.
+    col = {name: table[name].tolist() for name in table.columns}
+    channels = zip(
+        col["network"], col["station"], col["location"], col["channel"], strict=True
+    )
+    table_rows = list(
+        zip(
+            col["pick_id"],
+            channels,
+            col["phase"],
+            col["time"],
+            col["onset"],
+            col["polarity"],
+            col["uncertainty"],
+            strict=True,
+        )
+    )
+    bounds = np.searchsorted(
+        table["event_index"].to_numpy(), np.arange(len(catalog) + 1)
+    )
     for index, event in enumerate(catalog):
         ev = EventInput(index, str(event.resource_id))
         seen = set()
-        group = by_event.get(index)
-        for row in [] if group is None else group.itertuples(index=False):
-            key = (row.network, row.station, row.location, row.channel)
+        for pick_id, key, phase, time, onset, polarity, uncertainty in table_rows[
+            bounds[index] : bounds[index + 1]
+        ]:
             if key not in rows:
                 coords = lookup.get(*key)
                 if coords is None:
@@ -236,22 +256,22 @@ def collect(
             if rows[key] is None:
                 missing.add(".".join(key))
                 continue
-            if row.time is None:
-                timeless.append(row.pick_id)
+            if time is None:
+                timeless.append(pick_id)
                 continue
-            if (key, row.phase) in seen:
-                duplicates.append(f"{ev.event_id} {row.phase} {'.'.join(key)}")
+            if (key, phase) in seen:
+                duplicates.append(f"{ev.event_id} {phase} {'.'.join(key)}")
                 continue
-            seen.add((key, row.phase))
+            seen.add((key, phase))
             ev.picks.append(
                 Pick(
-                    row.pick_id,
+                    pick_id,
                     key,
-                    row.phase,
-                    row.time,
-                    weight_code(row.uncertainty, weight_thresholds),
-                    row.onset,
-                    row.polarity,
+                    phase,
+                    time,
+                    weight_code(uncertainty, weight_thresholds),
+                    onset,
+                    polarity,
                 )
             )
         origin = reference_origin(event)

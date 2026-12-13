@@ -69,7 +69,11 @@ pub(crate) fn svd(a: &[[f64; 4]], n: usize) -> Svd {
         *row = [0.0; 4];
         for k in 0..n {
             let j = order[k];
-            row[k] = if norms[j] > 0.0 { old[j] / norms[j] } else { 0.0 };
+            row[k] = if norms[j] > 0.0 {
+                old[j] / norms[j]
+            } else {
+                0.0
+            };
         }
     }
     Svd { s, v: vv, u: w }

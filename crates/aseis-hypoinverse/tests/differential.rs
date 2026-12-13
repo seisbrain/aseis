@@ -5,6 +5,7 @@
 
 mod common;
 
+use aseis_core::rng::Rng;
 use aseis_hypoinverse::formats::{TrialSource, read_crh, read_crt};
 use aseis_hypoinverse::{
     Config, CrustModel, GradientOverHalfspace, LinearGradient, Status, VelocityModel,
@@ -55,6 +56,24 @@ impl Default for Limits {
             compared: 28,
             explained: [&[], &[]],
             truth_km: 3.0,
+        }
+    }
+}
+
+/// Events of the large cases, enough to meet the rare discrete
+/// divergences that 30 events do not show.
+const LARGE: usize = 10_000;
+
+impl Limits {
+    /// Limits of a large case. Up to 2.2 % of the events of the large cases
+    /// take another discrete decision (the most, 218 and 201 of 10,000, in
+    /// `catalog_trial_layered_large`); the caps allow 2.5 %.
+    fn large() -> Self {
+        Self {
+            diverged: LARGE / 40,
+            legacy_diverged: LARGE / 40,
+            compared: LARGE - LARGE / 100,
+            ..Self::default()
         }
     }
 }
@@ -212,6 +231,89 @@ fn wrapper_layered_sal() {
         vec![("p.crh".into(), ptext), ("s.crh".into(), stext)],
     );
     check(&case, &Limits::default());
+}
+
+/// The data of `aseis.testing` as the aseis wrapper locates them (the
+/// setup of `aseis.reference.hypoinverse.locate`): SAL with the testing
+/// model, P and S picks at stations at sea level, events at 6-14 km, and
+/// header trials from a catalog a few km from the truth.
+fn catalog_trial_case(name: &str, n_events: usize) -> Case {
+    let ptext = "SYNP aseis.testing P\n 5.00 0.00\n 6.00 4.00\n 6.6015.00\n 8.0030.00\n";
+    let stext = "SYNS aseis.testing S\n 2.86 0.00\n 3.43 4.00\n 3.7715.00\n 4.5730.00\n";
+    let layered = |text: &str| VelocityModel::Layered(read_crh(text).unwrap().1);
+    let sp = SynthSpec {
+        seed: 7,
+        n_stations: 20,
+        n_events,
+        radius: 60.0,
+        depth: (6.0, 14.0),
+        elevation: (0.0, 0.0),
+        s_fraction: 1.0,
+        outliers: 0.0,
+        delays: 0.0,
+    };
+    let mut case = plain_case(
+        name,
+        sp,
+        CrustModel::with_s_model(layered(ptext), layered(stext)),
+        &[
+            "CRH 1 'p.crh'".into(),
+            "CRH 2 's.crh'".into(),
+            "SAL 1 2".into(),
+        ],
+        vec![
+            ("p.crh".into(), ptext.into()),
+            ("s.crh".into(), stext.into()),
+        ],
+    );
+    case.trial_source = TrialSource::Header;
+    for (k, ev) in case.synth.events.iter_mut().enumerate() {
+        let mut rng = Rng::for_stream(17, k as u64);
+        let (lat, lon) = synth::offset(
+            ev.latitude,
+            ev.longitude,
+            2.0 * rng.normal(),
+            2.0 * rng.normal(),
+        );
+        ev.trial = synth::SynthTrial::Header(
+            ((ev.origin_time + 0.3 * rng.normal()) * 100.0).round() / 100.0,
+            synth::quantize(lat),
+            synth::quantize(lon),
+            ((ev.depth + 2.0 * rng.normal()).max(0.0) * 100.0).round() / 100.0,
+        );
+    }
+    case
+}
+
+#[test]
+fn catalog_trial_layered() {
+    check(
+        &catalog_trial_case("catalog_trial_layered", 30),
+        &Limits::default(),
+    );
+}
+
+/// [`catalog_trial_layered`] at scale. The events outside both bounds are
+/// explained in PORTING.md ("Differential tests").
+#[test]
+fn catalog_trial_layered_large() {
+    let case = catalog_trial_case("catalog_trial_layered_large", LARGE);
+    check(
+        &case,
+        &Limits {
+            explained: [
+                &[
+                    328, 1124, 1409, 1993, 2179, 3294, 5253, 5372, 6135, 6288, 6697, 7160, 7212,
+                    8031, 9149, 9181,
+                ],
+                &[
+                    1176, 1637, 1947, 1993, 3294, 4221, 5748, 5797, 6288, 6697, 7160, 7968, 8805,
+                    8929,
+                ],
+            ],
+            ..Limits::large()
+        },
+    );
 }
 
 /// The Hypoinverse configuration of `testone.hyp` with a single P model
@@ -472,18 +574,38 @@ fn gradient_crl_matches_original_crv() {
 }
 
 /// CRT travel-time table of a linear gradient.
-#[test]
-fn table_crt() {
+fn crt_case(name: &str, n_events: usize) -> Case {
     let text = synth::gradient_table_file(4.5, 0.08, 0.1);
     let table = read_crt(&text).unwrap();
-    let mut sp = spec(9);
-    sp.depth = (0.5, 25.0);
-    let case = plain_case(
-        "table_crt",
-        sp,
+    plain_case(
+        name,
+        SynthSpec {
+            n_events,
+            depth: (0.5, 25.0),
+            ..spec(9)
+        },
         CrustModel::with_ratio(VelocityModel::Table(table), 1.75),
         &["CRT 1 'grad.crt'".into()],
         vec![("grad.crt".into(), text)],
+    )
+}
+
+#[test]
+fn table_crt() {
+    check(&crt_case("table_crt", 30), &Limits::default());
+}
+
+/// [`table_crt`] at scale (its first 30 events are those of `table_crt`).
+/// The events outside both bounds are explained in PORTING.md
+/// ("Differential tests").
+#[test]
+fn table_crt_large() {
+    let case = crt_case("table_crt_large", LARGE);
+    check(
+        &case,
+        &Limits {
+            explained: [&[7550], &[]],
+            ..Limits::large()
+        },
     );
-    check(&case, &Limits::default());
 }

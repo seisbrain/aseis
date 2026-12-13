@@ -157,7 +157,11 @@ impl<'e, 'a> Event<'e, 'a> {
         stations.dedup();
         let slot = obs
             .iter()
-            .map(|o| stations.binary_search(&o.station).expect("a reading station"))
+            .map(|o| {
+                stations
+                    .binary_search(&o.station)
+                    .expect("a reading station")
+            })
             .collect();
         Self {
             cfg,
@@ -380,7 +384,11 @@ impl Event<'_, '_> {
         }
         let slot = &mut p_rays[self.slot[i]];
         if slot.is_none() {
-            *slot = Some(self.model.p.ray_with_terms(&terms[0], dist, z, elev, legacy)?);
+            *slot = Some(
+                self.model
+                    .p
+                    .ray_with_terms(&terms[0], dist, z, elev, legacy)?,
+            );
         }
         *slot
     }

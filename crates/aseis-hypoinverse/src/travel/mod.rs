@@ -70,19 +70,47 @@ impl VelocityModel {
         elevation: f64,
         legacy: bool,
     ) -> Option<Ray> {
+        self.ray_with_terms(&DepthTerms::None, distance, depth, elevation, legacy)
+    }
+
+    /// The depth terms of a source at `depth`, shared by the rays of one
+    /// iteration (only layered models have them).
+    pub(crate) fn depth_terms(&self, depth: f64) -> DepthTerms {
+        match self {
+            Self::Layered(m) if depth.is_finite() && depth >= self.min_depth() => {
+                DepthTerms::Layered(layered::prepare(m, depth))
+            }
+            _ => DepthTerms::None,
+        }
+    }
+
+    /// [`VelocityModel::ray_with`] with the depth terms of `depth`
+    /// ([`VelocityModel::depth_terms`]), or [`DepthTerms::None`] to compute
+    /// them here.
+    pub(crate) fn ray_with_terms(
+        &self,
+        terms: &DepthTerms,
+        distance: f64,
+        depth: f64,
+        elevation: f64,
+        legacy: bool,
+    ) -> Option<Ray> {
         if !(distance.is_finite() && depth.is_finite() && elevation.is_finite())
             || distance < 0.0
             || depth < self.min_depth()
         {
             return None;
         }
-        let ray = match self {
-            Self::Layered(m) => {
+        let ray = match (self, terms) {
+            (Self::Layered(m), DepthTerms::Layered(p)) => {
+                layered::ray_prepared(m, p, distance, legacy)
+            }
+            (Self::Layered(m), DepthTerms::None) => {
                 layered::ray_prepared(m, &layered::prepare(m, depth), distance, legacy)
             }
-            Self::Table(t) => table::ray(t, depth, distance, legacy),
-            Self::Gradient(g) => gradient::linear(g, depth, distance, elevation, legacy),
-            Self::GradientOverHalfspace(g) => {
+            (Self::Table(t), _) => table::ray(t, depth, distance, legacy),
+            (Self::Gradient(g), _) => gradient::linear(g, depth, distance, elevation, legacy),
+            (Self::GradientOverHalfspace(g), _) => {
                 gradient::over_halfspace(g, depth, distance, elevation)?
             }
         };
@@ -94,41 +122,6 @@ impl VelocityModel {
 pub(crate) enum DepthTerms {
     None,
     Layered(layered::Prepared),
-}
-
-impl VelocityModel {
-    /// The depth terms for a source at `depth` (only layered models have
-    /// them).
-    pub(crate) fn depth_terms(&self, depth: f64) -> DepthTerms {
-        match self {
-            Self::Layered(m) if depth.is_finite() && depth >= self.min_depth() => {
-                DepthTerms::Layered(layered::prepare(m, depth))
-            }
-            _ => DepthTerms::None,
-        }
-    }
-
-    /// [`VelocityModel::ray_with`] with the depth terms of `depth`.
-    pub(crate) fn ray_with_terms(
-        &self,
-        terms: &DepthTerms,
-        distance: f64,
-        depth: f64,
-        elevation: f64,
-        legacy: bool,
-    ) -> Option<Ray> {
-        let (Self::Layered(m), DepthTerms::Layered(p)) = (self, terms) else {
-            return self.ray_with(distance, depth, elevation, legacy);
-        };
-        if !(distance.is_finite() && depth.is_finite() && elevation.is_finite())
-            || distance < 0.0
-            || depth < self.min_depth()
-        {
-            return None;
-        }
-        let ray = layered::ray_prepared(m, p, distance, legacy);
-        ray.is_finite().then_some(ray)
-    }
 }
 
 #[cfg(test)]
