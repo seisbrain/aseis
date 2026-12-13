@@ -4,6 +4,9 @@ import ctypes
 import datetime as dt
 import gc
 import math
+import os
+import subprocess
+import sys
 
 import numpy as np
 import pandas as pd
@@ -87,6 +90,56 @@ def test_wrong_dtype():
 def test_fuzz_never_crashes(x):
     s, d, r = common.auxiliary_plane(x, x, x)
     assert len(s) == len(d) == len(r) == len(x)
+
+
+POOL_PROBE = """
+import resource, sys
+limit = int(sys.argv[1])
+if limit:
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+import numpy as np
+from aseis._aseis import common
+from aseis._aseis.common import _testing
+n = _testing._pool_threads()
+z = np.zeros(1000)
+normal, slip = common.sdr_to_vectors(z, np.full(1000, 45.0), z)
+print(n, normal.shape[0])
+"""
+
+
+def _pool_probe(threads, limit):
+    env = {
+        **os.environ,
+        "RAYON_NUM_THREADS": str(threads),
+        "MALLOC_ARENA_MAX": "2",
+        "OPENBLAS_NUM_THREADS": "1",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", POOL_PROBE, str(limit)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    return [int(x) for x in proc.stdout.split()]
+
+
+class TestPool:
+    """Parallel work runs on aseis's own pool, which never panics."""
+
+    def test_requested_threads(self):
+        assert _pool_probe(3, 0) == [3, 1000]
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is Linux-specific")
+    def test_shrinks_when_threads_cannot_start(self):
+        """
+        512 threads need more address space than 1.5 GiB allows (rayon
+        reserves a stack per thread), so the pool halves until it fits.
+        """
+        threads, rows = _pool_probe(512, 3 * 2**29)
+        assert 1 <= threads < 512
+        assert rows == 1000
 
 
 class TestTimes:

@@ -26,6 +26,9 @@
 //!   ``pd.array(a, dtype="str")`` wraps them without a copy too).
 //! * Errors: [`value_error`] turns any ``Display`` error into
 //!   ``ValueError``.
+//! * Parallel work: release the GIL with [`detach`], not ``py.detach``,
+//!   so rayon runs on aseis's own pool, which shrinks instead of panicking
+//!   when threads cannot be started.
 //! * Tests: ``aseis._aseis.common._testing`` holds the private test windows
 //!   onto these helpers and onto ``aseis_core::time``; no program uses it.
 
@@ -56,6 +59,66 @@ use rayon::prelude::*;
 /// Rows of the element-wise functions of this module (outputs are
 /// allocated per row, and a broadcast input takes no memory).
 pub(crate) const MAX_ROWS: usize = 1 << 25;
+
+/// Release the GIL and run `f` on aseis's rayon pool.
+///
+/// Rayon's global pool is built on first use and, if its threads cannot be
+/// spawned (``EAGAIN`` under an address-space or thread-count limit),
+/// panics on that and every later parallel call, which reaches Python as
+/// ``PanicException``. aseis therefore runs its parallel work on its own
+/// pool, built on first use with the requested number of threads
+/// (``RAYON_NUM_THREADS``, else the number of CPUs), then half, and so on
+/// down to one. Results are identical for any thread count, so a smaller
+/// pool changes only the speed. If not even one thread can be started, the
+/// call raises ``RuntimeError`` and a later call tries again.
+pub fn detach<T, F>(py: Python<'_>, f: F) -> PyResult<T>
+where
+    T: Send,
+    F: FnOnce() -> T + Send,
+{
+    let pool = pool()?;
+    Ok(py.detach(|| pool.install(f)))
+}
+
+/// aseis's rayon pool (see [`detach`]).
+fn pool() -> PyResult<&'static rayon::ThreadPool> {
+    static POOL: std::sync::Mutex<Option<&'static rayon::ThreadPool>> = std::sync::Mutex::new(None);
+    let mut slot = POOL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pool) = *slot {
+        return Ok(pool);
+    }
+    let pool = build_pool(wanted_threads()).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+    let pool: &'static rayon::ThreadPool = Box::leak(Box::new(pool));
+    *slot = Some(pool);
+    Ok(pool)
+}
+
+/// ``RAYON_NUM_THREADS`` when it is a positive integer, else the CPU count.
+fn wanted_threads() -> usize {
+    std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+}
+
+/// A pool of `wanted` threads, or of half as many each time spawning fails.
+fn build_pool(wanted: usize) -> Result<rayon::ThreadPool, String> {
+    let mut n = wanted.max(1);
+    loop {
+        match rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .thread_name(|i| format!("aseis-{i}"))
+            .build()
+        {
+            Ok(pool) => return Ok(pool),
+            Err(_) if n > 1 => n /= 2,
+            Err(e) => return Err(format!("cannot start a worker thread: {e}")),
+        }
+    }
+}
 
 /// ``ValueError`` with the message of `e`.
 pub(crate) fn value_error(e: impl Display) -> PyErr {
@@ -733,12 +796,12 @@ fn sdr_to_vectors<'py>(
         &[("strike", s.len()), ("dip", d.len()), ("rake", r.len())],
         MAX_ROWS,
     )?;
-    let pairs: Vec<_> = py.detach(|| {
+    let pairs: Vec<_> = detach(py, || {
         (0..n)
             .into_par_iter()
             .map(|i| geom::sdr_to_vectors(s[i], d[i], r[i]))
             .collect()
-    });
+    })?;
     let mut normal = Array2::<f64>::zeros((n, 3));
     let mut slip = Array2::<f64>::zeros((n, 3));
     for (i, (nv, sv)) in pairs.iter().enumerate() {
@@ -772,12 +835,12 @@ fn auxiliary_plane<'py>(
         &[("strike", s.len()), ("dip", d.len()), ("rake", r.len())],
         MAX_ROWS,
     )?;
-    let out: Vec<(f64, f64, f64)> = py.detach(|| {
+    let out: Vec<(f64, f64, f64)> = detach(py, || {
         (0..n)
             .into_par_iter()
             .map(|i| geom::auxiliary_plane(s[i], d[i], r[i]))
             .collect()
-    });
+    })?;
     let (a, (b, c)): (Vec<f64>, (Vec<f64>, Vec<f64>)) =
         out.into_iter().map(|(a, b, c)| (a, (b, c))).unzip();
     Ok((a.into_pyarray(py), b.into_pyarray(py), c.into_pyarray(py)))
@@ -854,12 +917,12 @@ mod testing {
         let time = addresses.numeric::<f64>(time, "time", Nulls::Nan)?;
         let t = time.view("time")?;
         limit("the number of times", t.len(), MAX_ROWS)?;
-        let c: Vec<time::CivilTime> = py.detach(|| {
+        let c: Vec<time::CivilTime> = detach(py, || {
             t.as_slice().map_or_else(
                 || t.iter().map(|&x| rule(x, decimals)).collect(),
                 |s| s.par_iter().map(|&x| rule(x, decimals)).collect(),
             )
-        });
+        })?;
         let out = Columns::new(py);
         out.put("year", c.iter().map(|c| c.year).collect())?
             .put("month", c.iter().map(|c| c.month).collect())?
@@ -909,12 +972,12 @@ mod testing {
             ],
             MAX_ROWS,
         )?;
-        let out: Vec<f64> = py.detach(|| {
+        let out: Vec<f64> = detach(py, || {
             (0..n)
                 .into_par_iter()
                 .map(|i| time::epoch_seconds(y[i], mo[i], d[i], h[i], mi[i], s[i]))
                 .collect()
-        });
+        })?;
         Ok(out.into_pyarray(py))
     }
 
@@ -947,7 +1010,7 @@ mod testing {
         let mut addresses = Addresses::new(_debug_input_addresses);
         let column = addresses.strings(values, "values")?;
         limit("the number of values", column.len(), MAX_ROWS)?;
-        let (codes, uniques) = py.detach(|| {
+        let (codes, uniques) = detach(py, || {
             let mut seen: HashMap<&str, i64> = HashMap::new();
             let mut uniques: Vec<&str> = Vec::new();
             let codes: Vec<i64> = column
@@ -961,7 +1024,7 @@ mod testing {
                 })
                 .collect();
             (codes, uniques)
-        });
+        })?;
         let out = Columns::new(py);
         out.put("codes", codes)?.put_str("uniques", &uniques)?;
         let out = out.into_dict();
@@ -1003,12 +1066,19 @@ mod testing {
         Ok(out)
     }
 
+    /// Number of threads in aseis's rayon pool, building it if needed.
+    #[pyfunction]
+    fn _pool_threads() -> PyResult<usize> {
+        Ok(super::pool()?.current_num_threads())
+    }
+
     pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(_civil_times, m)?)?;
         m.add_function(wrap_pyfunction!(_epoch_seconds, m)?)?;
         m.add_function(wrap_pyfunction!(_check_offsets, m)?)?;
         m.add_function(wrap_pyfunction!(_factorize_strings, m)?)?;
         m.add_function(wrap_pyfunction!(_helpers_selftest, m)?)?;
+        m.add_function(wrap_pyfunction!(_pool_threads, m)?)?;
         Ok(())
     }
 }
