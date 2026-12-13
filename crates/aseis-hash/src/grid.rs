@@ -1,6 +1,11 @@
 //! Grid of trial double-couple orientations (HASH FOCALMC set-up).
 
-use aseis_core::geom::{Vec3, cross};
+use crate::error::HashError;
+use aseis_core::geom::{Vec3, cross, vectors_to_sdr};
+
+/// Smallest accepted grid spacing (degrees). One degree already gives about
+/// 3.7 million orientations; finer grids would need gigabytes of memory.
+pub const MIN_GRID_SPACING: f64 = 1.0;
 
 /// Trial orientations, each a right-handed frame: ``b3`` is the fault normal,
 /// ``b1`` the slip vector and ``b2 = b3 x b1`` the null axis.
@@ -10,19 +15,24 @@ use aseis_core::geom::{Vec3, cross};
 /// ``spacing`` steps over 180 degrees, exactly as in HASH.
 #[derive(Clone, Debug)]
 pub struct RotationGrid {
-    pub spacing: f64,
-    pub b1: Vec<Vec3>,
-    pub b2: Vec<Vec3>,
-    pub b3: Vec<Vec3>,
+    spacing: f64,
+    b1: Vec<Vec3>,
+    b2: Vec<Vec3>,
+    b3: Vec<Vec3>,
 }
 
 impl RotationGrid {
-    /// Build the grid for a spacing in degrees (must be positive).
-    pub fn new(spacing: f64) -> Self {
-        assert!(
-            spacing > 0.0 && spacing.is_finite(),
-            "grid spacing must be positive"
-        );
+    /// Build the grid for a spacing in degrees, at least
+    /// [`MIN_GRID_SPACING`].
+    pub fn new(spacing: f64) -> Result<Self, HashError> {
+        if !(spacing.is_finite() && spacing >= MIN_GRID_SPACING) {
+            return Err(HashError::param(
+                "grid_spacing",
+                format!(
+                    "must be a finite angle of at least {MIN_GRID_SPACING} degrees, got {spacing}"
+                ),
+            ));
+        }
         let mut grid = Self {
             spacing,
             b1: Vec::new(),
@@ -62,7 +72,12 @@ impl RotationGrid {
                 }
             }
         }
-        grid
+        Ok(grid)
+    }
+
+    /// Grid spacing in degrees.
+    pub fn spacing(&self) -> f64 {
+        self.spacing
     }
 
     /// Number of trial orientations.
@@ -74,6 +89,26 @@ impl RotationGrid {
     pub fn is_empty(&self) -> bool {
         self.b3.is_empty()
     }
+
+    /// Slip vectors (``b1``) of all orientations.
+    pub fn slips(&self) -> &[Vec3] {
+        &self.b1
+    }
+
+    /// Null axes (``b2``) of all orientations.
+    pub fn null_axes(&self) -> &[Vec3] {
+        &self.b2
+    }
+
+    /// Fault normals (``b3``) of all orientations.
+    pub fn normals(&self) -> &[Vec3] {
+        &self.b3
+    }
+
+    /// Strike, dip and rake (degrees) of orientation ``index`` (HASH FPCOOR).
+    pub fn sdr(&self, index: usize) -> (f64, f64, f64) {
+        vectors_to_sdr(&self.b3[index], &self.b1[index])
+    }
 }
 
 #[cfg(test)]
@@ -84,21 +119,37 @@ mod tests {
     #[test]
     fn sizes_match_hash_rot_inc() {
         // ncoor values documented in HASH rot.inc for these spacings.
-        assert_eq!(RotationGrid::new(10.0).len(), 4032);
-        assert_eq!(RotationGrid::new(5.0).len(), 31032);
-        assert!(RotationGrid::new(2.0).len() <= 472410);
+        assert_eq!(RotationGrid::new(10.0).unwrap().len(), 4032);
+        assert_eq!(RotationGrid::new(7.0).unwrap().len(), 10426);
+        assert_eq!(RotationGrid::new(5.0).unwrap().len(), 31032);
+        assert_eq!(RotationGrid::new(3.0).unwrap().len(), 141180);
+        assert!(RotationGrid::new(2.0).unwrap().len() <= 472410);
+    }
+
+    #[test]
+    fn rejects_bad_spacing() {
+        for s in [0.0, -5.0, 0.5, f64::NAN, f64::INFINITY] {
+            assert!(RotationGrid::new(s).is_err(), "{s}");
+        }
     }
 
     #[test]
     fn frames_are_orthonormal() {
-        let g = RotationGrid::new(7.0);
+        let g = RotationGrid::new(7.0).unwrap();
+        assert!(!g.is_empty());
+        assert_eq!(g.spacing(), 7.0);
         for i in 0..g.len() {
             for v in [&g.b1[i], &g.b2[i], &g.b3[i]] {
                 assert!((norm(v) - 1.0).abs() < 1e-12);
             }
             assert!(dot(&g.b1[i], &g.b3[i]).abs() < 1e-12);
             assert!(dot(&g.b2[i], &g.b3[i]).abs() < 1e-12);
+            let b2 = cross(&g.b3[i], &g.b1[i]);
+            assert!((dot(&b2, &g.null_axes()[i]) - 1.0).abs() < 1e-12);
             assert!(g.b3[i][2] >= -1e-12, "normals on the lower hemisphere");
         }
+        let (s, d, r) = g.sdr(0);
+        assert!(s.is_finite() && d.abs() < 1e-9 && r.is_finite());
+        assert_eq!(g.slips().len(), g.normals().len());
     }
 }

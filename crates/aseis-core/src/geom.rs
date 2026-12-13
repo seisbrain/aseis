@@ -66,12 +66,20 @@ pub fn sdr_to_vectors(strike: f64, dip: f64, rake: f64) -> (Vec3, Vec3) {
 /// Strike, dip and rake (degrees) of a fault normal and slip vector.
 ///
 /// Strike is in [0, 360), dip in [0, 90] and rake in (-180, 180]. For a
-/// horizontal plane the strike is set from the slip direction.
+/// horizontal plane the strike is set from the slip direction. A
+/// downward normal describes the same double couple as the upward normal
+/// with the slip reversed, and is converted that way (HASH's FPCOOR keeps
+/// the slip of a horizontal plane as it is and so reverses the mechanism).
 pub fn vectors_to_sdr(normal: &Vec3, slip: &Vec3) -> (f64, f64, f64) {
     use std::f64::consts::PI;
     let (mut phi, mut del, mut lam);
     if 1.0 - normal[2].abs() <= 1e-7 {
         del = 0.0;
+        let slip = if normal[2] > 0.0 {
+            slip.map(|x| -x)
+        } else {
+            *slip
+        };
         phi = (-slip[0]).atan2(slip[1]);
         let clam = phi.cos() * slip[0] + phi.sin() * slip[1];
         let slam = phi.sin() * slip[0] - phi.cos() * slip[1];
@@ -135,6 +143,24 @@ mod tests {
         let (n, s) = sdr_to_vectors(40.0, 0.0, 20.0);
         let (_, d, _) = vectors_to_sdr(&n, &s);
         assert_abs_diff_eq!(d, 0.0, epsilon = 1e-9);
+    }
+
+    #[test]
+    fn horizontal_plane_with_downward_normal() {
+        // Normal down and slip north is the same double couple as normal
+        // up and slip south; the conversion must keep the polarity pattern.
+        let (n, s) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let (st, d, r) = vectors_to_sdr(&n, &s);
+        let (n2, s2) = sdr_to_vectors(st, d, r);
+        assert_abs_diff_eq!(d, 0.0, epsilon = 1e-12);
+        let ray = ray_vector(135.0, 0.0);
+        let before = dot(&ray, &n) * dot(&ray, &s);
+        let after = dot(&ray, &n2) * dot(&ray, &s2);
+        assert!(before * after > 0.0, "{before} {after}");
+        for k in 0..3 {
+            assert_abs_diff_eq!(n2[k], -n[k], epsilon = 1e-12);
+            assert_abs_diff_eq!(s2[k], -s[k], epsilon = 1e-12);
+        }
     }
 
     #[test]

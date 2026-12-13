@@ -33,7 +33,9 @@ def station_codes(keys, max_length: int) -> dict[tuple[str, str], str]:
         if len(by_station[sta]) == 1:
             candidates.append(sta)
         candidates.append(f"{net}{sta}")
-        code = next((c for c in candidates if len(c) <= max_length and c not in used), None)
+        code = next(
+            (c for c in candidates if len(c) <= max_length and c not in used), None
+        )
         if code is None:
             for i in itertools.count(1):
                 code = f"Z{i:0{max_length - 1}d}"
@@ -77,7 +79,11 @@ def catalog_differential_times(
     origins = {}
     for i, event in enumerate(catalog):
         origin = reference_origin(event)
-        if origin is not None and origin.latitude is not None and origin.time is not None:
+        if (
+            origin is not None
+            and origin.latitude is not None
+            and origin.time is not None
+        ):
             origins[i] = origin
     travel = {}
     for row in picks.itertuples(index=False):
@@ -89,8 +95,10 @@ def catalog_differential_times(
     rows = []
     for i, j in itertools.combinations(sorted(travel), 2):
         oi, oj = origins[i], origins[j]
-        hdist = gps2dist_azimuth(oi.latitude, oi.longitude, oj.latitude, oj.longitude)[0]
-        zdist = ((oi.depth or 0.0) - (oj.depth or 0.0))
+        hdist = gps2dist_azimuth(oi.latitude, oi.longitude, oj.latitude, oj.longitude)[
+            0
+        ]
+        zdist = (oi.depth or 0.0) - (oj.depth or 0.0)
         if math.hypot(hdist, zdist) / 1000.0 > max_separation_km:
             continue
         common = travel[i].keys() & travel[j].keys()
@@ -98,8 +106,17 @@ def catalog_differential_times(
             continue
         id_i, id_j = str(catalog[i].resource_id), str(catalog[j].resource_id)
         for net, sta, phase in sorted(common):
-            rows.append((id_i, id_j, net, sta, phase,
-                         travel[i][(net, sta, phase)] - travel[j][(net, sta, phase)], 1.0))
+            rows.append(
+                (
+                    id_i,
+                    id_j,
+                    net,
+                    sta,
+                    phase,
+                    travel[i][(net, sta, phase)] - travel[j][(net, sta, phase)],
+                    1.0,
+                )
+            )
     return pd.DataFrame(rows, columns=DT_COLUMNS)
 
 
@@ -116,8 +133,11 @@ def max_station_distance(catalog: Catalog, coords: dict) -> float:
         if origin is None or origin.latitude is None:
             continue
         for lat, lon in coords.values():
-            best = max(best, gps2dist_azimuth(origin.latitude, origin.longitude,
-                                              lat, lon)[0] / 1000.0)
+            best = max(
+                best,
+                gps2dist_azimuth(origin.latitude, origin.longitude, lat, lon)[0]
+                / 1000.0,
+            )
     return best
 
 
@@ -129,4 +149,3 @@ __all__ = [
     "max_station_distance",
     "station_codes",
 ]
-

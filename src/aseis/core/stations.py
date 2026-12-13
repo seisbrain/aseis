@@ -36,14 +36,29 @@ def channel_table(stations: StationsLike) -> pd.DataFrame:
             for sta in net:
                 if not sta.channels:
                     rows.append(
-                        (net.code, sta.code, "", "", sta.latitude, sta.longitude,
-                         sta.elevation, 0.0)
+                        (
+                            net.code,
+                            sta.code,
+                            "",
+                            "",
+                            sta.latitude,
+                            sta.longitude,
+                            sta.elevation,
+                            0.0,
+                        )
                     )
                 for cha in sta.channels:
                     rows.append(
-                        (net.code, sta.code, cha.location_code, cha.code,
-                         cha.latitude, cha.longitude, cha.elevation,
-                         cha.depth or 0.0)
+                        (
+                            net.code,
+                            sta.code,
+                            cha.location_code,
+                            cha.code,
+                            cha.latitude,
+                            cha.longitude,
+                            cha.elevation,
+                            cha.depth or 0.0,
+                        )
                     )
         df = pd.DataFrame(rows, columns=CHANNEL_COLUMNS)
     elif isinstance(stations, pd.DataFrame):
@@ -64,9 +79,9 @@ def channel_table(stations: StationsLike) -> pd.DataFrame:
     for col in ("latitude", "longitude", "elevation"):
         df[col] = pd.to_numeric(df[col])
     df["depth"] = pd.to_numeric(df["depth"]).fillna(0.0)
-    return df.drop_duplicates(["network", "station", "location", "channel"]).reset_index(
-        drop=True
-    )
+    return df.drop_duplicates(
+        ["network", "station", "location", "channel"]
+    ).reset_index(drop=True)
 
 
 def station_table(stations: StationsLike) -> pd.DataFrame:
@@ -77,9 +92,9 @@ def station_table(stations: StationsLike) -> pd.DataFrame:
     """
     df = channel_table(stations)
     out = df.drop_duplicates(["network", "station"])
-    return out[["network", "station", "latitude", "longitude", "elevation"]].reset_index(
-        drop=True
-    )
+    return out[
+        ["network", "station", "latitude", "longitude", "elevation"]
+    ].reset_index(drop=True)
 
 
 class StationLookup:

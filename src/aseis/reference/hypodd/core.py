@@ -25,9 +25,30 @@ PROGRAM = "hypodd"
 MAX_SVD_EVENTS = 215
 
 RELOC_COLUMNS = [
-    "id", "latitude", "longitude", "depth", "x", "y", "z", "ex", "ey", "ez",
-    "year", "month", "day", "hour", "minute", "second", "magnitude", "n_cc_p",
-    "n_cc_s", "n_ct_p", "n_ct_s", "rms_cc", "rms_ct", "cluster",
+    "id",
+    "latitude",
+    "longitude",
+    "depth",
+    "x",
+    "y",
+    "z",
+    "ex",
+    "ey",
+    "ez",
+    "year",
+    "month",
+    "day",
+    "hour",
+    "minute",
+    "second",
+    "magnitude",
+    "n_cc_p",
+    "n_cc_s",
+    "n_ct_p",
+    "n_ct_s",
+    "rms_cc",
+    "rms_ct",
+    "cluster",
 ]
 
 #: Iteration sets (NITER WTCCP WTCCS WRCC WDCC WTCTP WTCTS WRCT WDCT DAMP)
@@ -68,7 +89,9 @@ def _event_line(origin, magnitude, number) -> str:
 
 
 def _magnitude(event) -> float:
-    mag = event.preferred_magnitude() or (event.magnitudes[0] if event.magnitudes else None)
+    mag = event.preferred_magnitude() or (
+        event.magnitudes[0] if event.magnitudes else None
+    )
     return mag.mag if mag is not None and mag.mag is not None else 0.0
 
 
@@ -133,7 +156,10 @@ def write_inputs(
                 key = (row.network, row.station)
                 if key not in codes or (key, row.phase) in seen:
                     continue
-                if lookup.get(row.network, row.station, row.location, row.channel) is None:
+                if (
+                    lookup.get(row.network, row.station, row.location, row.channel)
+                    is None
+                ):
                     continue
                 seen.add((key, row.phase))
                 weight = pick_weight(row.uncertainty, reference_uncertainty)
@@ -148,7 +174,10 @@ def write_inputs(
     with open(os.path.join(workdir, "dt.cc"), "w") as fh:
         if differential_times is not None:
             dt = check_differential_times(differential_times)
-            known = [(n, s) in codes for n, s in zip(dt["network"], dt["station"], strict=True)]
+            known = [
+                (n, s) in codes
+                for n, s in zip(dt["network"], dt["station"], strict=True)
+            ]
             if not all(known):
                 warnings.warn(
                     f"{len(known) - sum(known)} differential time(s) at stations "
@@ -315,7 +344,12 @@ def relocate(
     catalog = catalog.copy()
     with working_directory(workdir) as wd:
         _, have_ct, have_cc = write_inputs(
-            wd, catalog, stations, differential_times, use_catalog, reference_uncertainty
+            wd,
+            catalog,
+            stations,
+            differential_times,
+            use_catalog,
+            reference_uncertainty,
         )
         if have_ct:
             with open(os.path.join(wd, "ph2dt.inp"), "w") as fh:
@@ -357,8 +391,10 @@ def relocate(
         out = os.path.join(wd, "hypoDD.reloc")
         if not os.path.exists(out):
             raise ProgramError("hypoDD", proc.returncode, proc.stdout, proc.stderr)
-        result = read_reloc(out) if os.path.getsize(out) else pd.DataFrame(
-            columns=RELOC_COLUMNS
+        result = (
+            read_reloc(out)
+            if os.path.getsize(out)
+            else pd.DataFrame(columns=RELOC_COLUMNS)
         )
     _add_origins(catalog, result, solver)
     return catalog
@@ -368,8 +404,9 @@ def _add_origins(catalog: Catalog, result: pd.DataFrame, solver: str) -> None:
     for row in result.itertuples(index=False):
         if not 1 <= row.id <= len(catalog):
             continue
-        time = UTCDateTime(int(row.year), int(row.month), int(row.day), int(row.hour),
-                           int(row.minute)) + float(row.second)
+        time = UTCDateTime(
+            int(row.year), int(row.month), int(row.day), int(row.hour), int(row.minute)
+        ) + float(row.second)
         origin = make_origin(
             PROGRAM,
             time=time,

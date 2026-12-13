@@ -1,13 +1,15 @@
 //! Average mechanism, rotation angles and solution probability (HASH
-//! MECH_ROT, MECH_AVG and MECH_PROB).
+//! MECH_ROT, MECH_AVG and MECH_PROB in uncert_subs.f).
 
-use aseis_core::geom::{Vec3, acos_clamped, cross, dot, unit, vectors_to_sdr};
-use std::f64::consts::FRAC_PI_2;
+use crate::error::{HashError, check_finite_params};
+use aseis_core::geom::{Vec3, acos_clamped, cross, dot, norm, unit, vectors_to_sdr};
+use ndarray::ArrayView2;
 
 /// Minimum rotation angle (degrees) between mechanism 1 (normal ``n1``,
 /// slip ``s1``) and mechanism 2. Mechanism 2 is ambiguous up to swapping
-/// normal and slip and flipping both, so the four equivalent forms are tried;
-/// the form giving the smallest rotation is returned with the angle.
+/// normal and slip and flipping both, so the four equivalent forms are tried
+/// in HASH's order; the first form giving the smallest rotation is returned
+/// with the angle.
 pub fn mech_rot(n1: &Vec3, s1: &Vec3, n2: &Vec3, s2: &Vec3) -> (f64, Vec3, Vec3) {
     let b1 = cross(n1, s1);
     let mut best = (f64::INFINITY, *n2, *s2);
@@ -17,7 +19,7 @@ pub fn mech_rot(n1: &Vec3, s1: &Vec3, n2: &Vec3, s2: &Vec3) -> (f64, Vec3, Vec3)
             nt = nt.map(|v| -v);
             st = st.map(|v| -v);
         }
-        let rot = rotation_angle(n1, s1, &b1, &nt, &st).abs();
+        let rot = rotation_angle(n1, s1, &b1, &nt, &st);
         if rot < best.0 {
             best = (rot, nt, st);
         }
@@ -25,78 +27,90 @@ pub fn mech_rot(n1: &Vec3, s1: &Vec3, n2: &Vec3, s2: &Vec3) -> (f64, Vec3, Vec3)
     best
 }
 
+/// Angle (degrees, in [0, 180]) of the rotation taking the frame
+/// ``(n1, s1, b1)`` to ``(n2, s2, n2 x s2)``.
+///
+/// For a rotation ``Q`` by ``w`` about unit axis ``r`` taking frame vectors
+/// ``e_i`` to ``f_i``: ``sum e_i . f_i = 1 + 2 cos w`` and
+/// ``sum e_i x f_i = 2 sin w r``, so ``w = atan2(|sum e x f|, sum e . f - 1)``.
+/// HASH finds the same angle from an explicitly constructed rotation axis,
+/// which loses precision when two of the difference vectors are parallel
+/// (see PORTING.md).
 fn rotation_angle(n1: &Vec3, s1: &Vec3, b1: &Vec3, n2: &Vec3, s2: &Vec3) -> f64 {
     let b2 = cross(n2, s2);
-    let phi = [
-        acos_clamped(dot(n1, n2)),
-        acos_clamped(dot(s1, s2)),
-        acos_clamped(dot(b1, &b2)),
+    let trace = dot(n1, n2) + dot(s1, s2) + dot(b1, &b2);
+    let (c1, c2, c3) = (cross(n1, n2), cross(s1, s2), cross(b1, &b2));
+    let axial = [
+        c1[0] + c2[0] + c3[0],
+        c1[1] + c2[1] + c3[1],
+        c1[2] + c2[2] + c3[2],
     ];
-    let small = |x: f64| x < 1e-4;
-    if small(phi[0]) && small(phi[1]) && small(phi[2]) {
-        return 0.0;
-    }
-    if small(phi[0]) {
-        return phi[1].to_degrees();
-    }
-    if small(phi[1]) {
-        return phi[2].to_degrees();
-    }
-    if small(phi[2]) {
-        return phi[0].to_degrees();
-    }
-    // The rotation axis is orthogonal to the three difference vectors.
-    let diffs = [
-        [n1[0] - n2[0], n1[1] - n2[1], n1[2] - n2[2]],
-        [s1[0] - s2[0], s1[1] - s2[1], s1[2] - s2[2]],
-        [b1[0] - b2[0], b1[1] - b2[1], b1[2] - b2[2]],
-    ];
-    let scale = diffs.map(|d| dot(&d, &d).sqrt());
-    let n = [unit(&diffs[0]), unit(&diffs[1]), unit(&diffs[2])];
-    let qdot = [dot(&n[1], &n[2]), dot(&n[0], &n[2]), dot(&n[0], &n[1])];
-    // Use the two largest difference vectors, unless two are parallel.
-    let mut iout = None;
-    for (i, q) in qdot.iter().enumerate() {
-        if *q > 0.9999 {
-            iout = Some(i);
-        }
-    }
-    let iout = iout.unwrap_or_else(|| {
-        let mut imin = 0;
-        for i in 1..3 {
-            if scale[i] < scale[imin] {
-                imin = i;
-            }
-        }
-        imin
-    });
-    let others: Vec<usize> = (0..3).filter(|&j| j != iout).collect();
-    let axis = cross(&n[others[0]], &n[others[1]]);
-    if dot(&axis, &axis) == 0.0 {
-        return phi[0].to_degrees();
-    }
-    let axis = unit(&axis);
-    let theta = [
-        acos_clamped(dot(n1, &axis)),
-        acos_clamped(dot(s1, &axis)),
-        acos_clamped(dot(b1, &axis)),
-    ];
-    let mut iuse = 0;
-    for i in 1..3 {
-        if (theta[i] - FRAC_PI_2).abs() < (theta[iuse] - FRAC_PI_2).abs() {
-            iuse = i;
-        }
-    }
-    let (st, ct) = theta[iuse].sin_cos();
-    let c = ((phi[iuse].cos() - ct * ct) / (st * st)).clamp(-1.0, 1.0);
-    c.acos().to_degrees()
+    norm(&axial).atan2(trace - 1.0).to_degrees()
 }
 
-/// Average of a set of mechanisms (normals and slips). Each mechanism is
-/// first put in the form closest to the first one; the averaged vectors are
-/// then made orthogonal, adjusting the more scattered one more.
-pub fn mech_avg(normals: &[Vec3], slips: &[Vec3]) -> (Vec3, Vec3) {
-    assert!(!normals.is_empty() && normals.len() == slips.len());
+/// Mechanisms from ``(n, 3)`` arrays of normals and slips.
+fn read_pairs(
+    normals: &ArrayView2<f64>,
+    slips: &ArrayView2<f64>,
+) -> Result<(Vec<Vec3>, Vec<Vec3>), HashError> {
+    let read = |name: &'static str, a: &ArrayView2<f64>| -> Result<Vec<Vec3>, HashError> {
+        if a.ncols() != 3 {
+            return Err(HashError::param(
+                name,
+                format!("must have 3 columns, got {}", a.ncols()),
+            ));
+        }
+        a.outer_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let v = [r[0], r[1], r[2]];
+                if v.iter().all(|x| x.is_finite()) {
+                    Ok(v)
+                } else {
+                    Err(HashError::value(name, i, "vector is not finite"))
+                }
+            })
+            .collect()
+    };
+    let (n, s) = (read("normals", normals)?, read("slips", slips)?);
+    crate::error::check_len("slips", s.len(), n.len())?;
+    Ok((n, s))
+}
+
+/// Average of a set of mechanisms, given as ``(n, 3)`` arrays of unit fault
+/// normals and slip vectors (MECH_AVG). Each mechanism is first put in the
+/// form closest to the first one; the averaged vectors are then made
+/// orthogonal, adjusting the more scattered one more.
+pub fn mech_avg(
+    normals: ArrayView2<f64>,
+    slips: ArrayView2<f64>,
+) -> Result<(Vec3, Vec3), HashError> {
+    let (n, s) = read_pairs(&normals, &slips)?;
+    if n.is_empty() {
+        return Err(HashError::param(
+            "normals",
+            "at least one mechanism is needed",
+        ));
+    }
+    Ok(average(&n, &s))
+}
+
+/// RMS angles (radians) between the normals and between the slips of the
+/// mechanisms, each in its form closest to ``(r1, r2)``, and ``(r1, r2)``.
+fn rms_angles(r1: &Vec3, r2: &Vec3, normals: &[Vec3], slips: &[Vec3]) -> (f64, f64) {
+    let (mut sum1, mut sum2) = (0.0, 0.0);
+    for (n, s) in normals.iter().zip(slips) {
+        let (_, t1, t2) = mech_rot(r1, r2, n, s);
+        let x1 = acos_clamped(dot(&t1, r1));
+        let x2 = acos_clamped(dot(&t2, r2));
+        sum1 += x1 * x1;
+        sum2 += x2 * x2;
+    }
+    let count = normals.len() as f64;
+    ((sum1 / count).sqrt(), (sum2 / count).sqrt())
+}
+
+fn average(normals: &[Vec3], slips: &[Vec3]) -> (Vec3, Vec3) {
     let nf = normals.len();
     if nf == 1 {
         return (normals[0], slips[0]);
@@ -113,16 +127,7 @@ pub fn mech_avg(normals: &[Vec3], slips: &[Vec3]) -> (Vec3, Vec3) {
     }
     a1 = unit(&a1);
     a2 = unit(&a2);
-    let (mut av1, mut av2) = (0.0, 0.0);
-    for i in 0..nf {
-        let (_, t1, t2) = mech_rot(&a1, &a2, &normals[i], &slips[i]);
-        let x1 = acos_clamped(dot(&t1, &a1));
-        let x2 = acos_clamped(dot(&t2, &a2));
-        av1 += x1 * x1;
-        av2 += x2 * x2;
-    }
-    let av1 = (av1 / nf as f64).sqrt();
-    let av2 = (av2 / nf as f64).sqrt();
+    let (av1, av2) = rms_angles(&a1, &a2, normals, slips);
     if av1 + av2 < 1e-4 {
         return (a1, a2);
     }
@@ -159,19 +164,45 @@ pub struct Solution {
     pub rms_aux: f64,
 }
 
-/// Preferred mechanism(s) of a set of acceptable mechanisms.
+/// Preferred mechanism(s) of a set of acceptable mechanisms (MECH_PROB),
+/// given as ``(n, 3)`` arrays of unit fault normals and slip vectors.
 ///
 /// The average is found by repeatedly removing the mechanism farthest from
 /// the average until all are within ``cutoff`` degrees. The removed outliers
 /// are searched the same way for up to four further solutions, kept while
-/// their probability is at least ``min_probability``.
+/// their probability is at least ``min_probability``. An empty set gives no
+/// solutions.
+///
+/// With ``legacy_hash_v12`` the procedure is HASH v1.2's: there the largest
+/// rotation is held in an implicitly typed INTEGER (``maxrot``), so it is
+/// truncated to whole degrees before the comparison with the cutoff, and the
+/// outlier removed is the last one exceeding the truncated running maximum
+/// (see PORTING.md).
 pub fn mech_prob(
+    normals: ArrayView2<f64>,
+    slips: ArrayView2<f64>,
+    cutoff: f64,
+    min_probability: f64,
+    legacy_hash_v12: bool,
+) -> Result<Vec<Solution>, HashError> {
+    let (n, s) = read_pairs(&normals, &slips)?;
+    check_finite_params(&[("cutoff", cutoff), ("min_probability", min_probability)])?;
+    Ok(probability(
+        &n,
+        &s,
+        cutoff,
+        min_probability,
+        legacy_hash_v12,
+    ))
+}
+
+pub(crate) fn probability(
     normals: &[Vec3],
     slips: &[Vec3],
     cutoff: f64,
-    min_probability: f64,
+    min_prob: f64,
+    integer_maxrot: bool,
 ) -> Vec<Solution> {
-    assert_eq!(normals.len(), slips.len());
     let nfault = normals.len();
     if nfault == 0 {
         return Vec::new();
@@ -196,51 +227,45 @@ pub fn mech_prob(
         if nc < 1 {
             break;
         }
-        let mut avg = mech_avg(&wn[..nc], &ws[..nc]);
+        let mut avg = average(&wn[..nc], &ws[..nc]);
         for icount in 0..nf {
             if icount > 0 {
-                avg = mech_avg(&wn[..nc], &ws[..nc]);
+                avg = average(&wn[..nc], &ws[..nc]);
             }
             let mut maxrot = 0.0;
             let mut imax = 0;
             for i in 0..nc {
-                let rot = mech_rot(&avg.0, &avg.1, &wn[i], &ws[i]).0.abs();
+                let rot = mech_rot(&avg.0, &avg.1, &wn[i], &ws[i]).0;
                 if rot > maxrot {
-                    maxrot = rot;
+                    maxrot = if integer_maxrot { rot.trunc() } else { rot };
                     imax = i;
                 }
             }
             if maxrot <= cutoff {
                 break;
             }
+            // Move the outlier behind the retained mechanisms.
             nc -= 1;
             wn[imax..=nc].rotate_left(1);
             ws[imax..=nc].rotate_left(1);
         }
         let probability = nc as f64 / nfault as f64;
-        if imult > 0 && probability < min_probability {
+        if imult > 0 && probability < min_prob {
             break;
         }
         wn.copy_within(nc..nf, 0);
         ws.copy_within(nc..nf, 0);
         nc = nf - nc;
         nf = nc;
-        let (mut r1, mut r2) = (0.0, 0.0);
-        for i in 0..nfault {
-            let (_, t1, t2) = mech_rot(&avg.0, &avg.1, &normals[i], &slips[i]);
-            let x1 = acos_clamped(dot(&t1, &avg.0));
-            let x2 = acos_clamped(dot(&t2, &avg.1));
-            r1 += x1 * x1;
-            r2 += x2 * x2;
-        }
+        let (r1, r2) = rms_angles(&avg.0, &avg.1, normals, slips);
         let (strike, dip, rake) = vectors_to_sdr(&avg.0, &avg.1);
         out.push(Solution {
             strike,
             dip,
             rake,
             probability,
-            rms_fault: (r1 / nfault as f64).sqrt().to_degrees(),
-            rms_aux: (r2 / nfault as f64).sqrt().to_degrees(),
+            rms_fault: r1.to_degrees(),
+            rms_aux: r2.to_degrees(),
         });
     }
     out
@@ -250,10 +275,31 @@ pub fn mech_prob(
 mod tests {
     use super::*;
     use aseis_core::geom::sdr_to_vectors;
+    use ndarray::Array2;
     use proptest::prelude::*;
 
     fn mech(s: f64, d: f64, r: f64) -> (Vec3, Vec3) {
         sdr_to_vectors(s, d, r)
+    }
+
+    fn arr(v: &[Vec3]) -> Array2<f64> {
+        Array2::from_shape_fn((v.len(), 3), |(i, j)| v[i][j])
+    }
+
+    fn prob(n: &[Vec3], s: &[Vec3], cutoff: f64, min: f64) -> Result<Vec<Solution>, HashError> {
+        mech_prob(arr(n).view(), arr(s).view(), cutoff, min, false)
+    }
+
+    fn prob_v12(n: &[Vec3], s: &[Vec3], cutoff: f64, min: f64) -> Result<Vec<Solution>, HashError> {
+        mech_prob(arr(n).view(), arr(s).view(), cutoff, min, true)
+    }
+
+    /// Rotate ``v`` by ``angle`` degrees about unit ``axis`` (Rodrigues).
+    fn rotate(v: &Vec3, axis: &Vec3, angle: f64) -> Vec3 {
+        let (s, c) = angle.to_radians().sin_cos();
+        let kxv = cross(axis, v);
+        let kv = dot(axis, v);
+        [0, 1, 2].map(|i| v[i] * c + kxv[i] * s + axis[i] * kv * (1.0 - c))
     }
 
     #[test]
@@ -264,6 +310,7 @@ mod tests {
         assert!(mech_rot(&n, &s, &s, &n).0 < 1e-6);
         let neg = |v: Vec3| v.map(|x| -x);
         assert!(mech_rot(&n, &s, &neg(n), &neg(s)).0 < 1e-6);
+        assert!(mech_rot(&n, &s, &neg(s), &neg(n)).0 < 1e-6);
     }
 
     #[test]
@@ -272,7 +319,19 @@ mod tests {
         let (n1, s1) = mech(0.0, 90.0, 0.0);
         let (n2, s2) = mech(20.0, 90.0, 0.0);
         let rot = mech_rot(&n1, &s1, &n2, &s2).0;
-        assert!((rot - 20.0).abs() < 1e-6, "{rot}");
+        assert!((rot - 20.0).abs() < 1e-9, "{rot}");
+    }
+
+    #[test]
+    fn rotation_with_parallel_difference_vectors() {
+        // Rotating about (n - s)/sqrt(2) makes the normal and slip
+        // difference vectors parallel, where HASH's axis construction loses
+        // precision; the closed form is exact.
+        let (n, s) = mech(20.0, 50.0, 70.0);
+        let axis = unit(&[n[0] - s[0], n[1] - s[1], n[2] - s[2]]);
+        let (n2, s2) = (rotate(&n, &axis, 30.0), rotate(&s, &axis, 30.0));
+        let exact = mech_rot(&n, &s, &n2, &s2).0;
+        assert!((exact - 30.0).abs() < 1e-9, "{exact}");
     }
 
     #[test]
@@ -282,7 +341,7 @@ mod tests {
                 .iter()
                 .map(|&(a, b, c)| mech(a, b, c))
                 .unzip();
-        let sol = mech_prob(&ns, &ss, 45.0, 0.1);
+        let sol = prob(&ns, &ss, 45.0, 0.1).unwrap();
         assert_eq!(sol.len(), 1);
         assert_eq!(sol[0].probability, 1.0);
         let rot = {
@@ -290,6 +349,7 @@ mod tests {
             mech_rot(&ns[0], &ss[0], &n, &s).0
         };
         assert!(rot < 5.0);
+        assert!(sol[0].rms_fault > 0.0 && sol[0].rms_fault < 5.0);
     }
 
     #[test]
@@ -306,10 +366,77 @@ mod tests {
             ns.push(n);
             ss.push(s);
         }
-        let sol = mech_prob(&ns, &ss, 30.0, 0.1);
+        let sol = prob(&ns, &ss, 30.0, 0.1).unwrap();
         assert_eq!(sol.len(), 2);
         assert!((sol[0].probability - 0.6).abs() < 1e-12);
         assert!((sol[1].probability - 0.4).abs() < 1e-12);
+        // A higher threshold drops the second family.
+        let sol = prob(&ns, &ss, 30.0, 0.5).unwrap();
+        assert_eq!(sol.len(), 1);
+    }
+
+    #[test]
+    fn hash_truncates_the_largest_rotation() {
+        // Two mechanisms ``2 x`` degrees apart about the null axis are each
+        // ``x`` degrees from their average. With a 22 degree cutoff HASH
+        // truncates x to whole degrees and keeps both while x < 23; the fix
+        // removes one as soon as x > 22.
+        for (x, legacy_prob) in [(22.8, 1.0), (22.3, 1.0), (23.2, 0.5)] {
+            let (n1, s1) = mech(0.0, 90.0, 0.0);
+            let (n2, s2) = mech(2.0 * x, 90.0, 0.0);
+            let fixed = prob(&[n1, n2], &[s1, s2], 22.0, 0.1).unwrap();
+            let legacy = prob_v12(&[n1, n2], &[s1, s2], 22.0, 0.1).unwrap();
+            assert_eq!(legacy[0].probability, legacy_prob, "{x}");
+            assert_eq!(fixed[0].probability, 0.5, "{x}");
+        }
+        // Within the cutoff both keep everything.
+        let (n1, s1) = mech(0.0, 90.0, 0.0);
+        let (n2, s2) = mech(43.0, 90.0, 0.0);
+        assert_eq!(
+            prob(&[n1, n2], &[s1, s2], 22.0, 0.1).unwrap()[0].probability,
+            1.0
+        );
+        assert!(prob_v12(&[n1], &[], 22.0, 0.1).is_err());
+        assert!(prob_v12(&[n1], &[s1], f64::NAN, 0.1).is_err());
+    }
+
+    #[test]
+    fn prob_stops_after_five_solutions() {
+        let mut ns = Vec::new();
+        let mut ss = Vec::new();
+        for k in 0..6 {
+            for j in 0..2 {
+                let (n, s) = mech(
+                    60.0 * k as f64 + j as f64,
+                    45.0 + 7.0 * k as f64,
+                    15.0 * k as f64,
+                );
+                ns.push(n);
+                ss.push(s);
+            }
+        }
+        let sol = prob(&ns, &ss, 5.0, 0.0).unwrap();
+        assert_eq!(sol.len(), 5);
+    }
+
+    #[test]
+    fn small_and_invalid_inputs() {
+        assert!(prob(&[], &[], 45.0, 0.1).unwrap().is_empty());
+        let wide = Array2::<f64>::zeros((1, 4));
+        assert!(mech_prob(wide.view(), wide.view(), 45.0, 0.1, false).is_err());
+        let (n, s) = mech(10.0, 20.0, 30.0);
+        let one = prob(&[n], &[s], 45.0, 0.1).unwrap();
+        assert_eq!(one.len(), 1);
+        assert!((one[0].strike - 10.0).abs() < 1e-9);
+        assert_eq!(one[0].rms_fault, 0.0);
+        assert!(prob(&[n], &[], 45.0, 0.1).is_err());
+        assert!(prob(&[n], &[s], f64::NAN, 0.1).is_err());
+        assert!(prob(&[n], &[s], 45.0, f64::INFINITY).is_err());
+        assert!(prob(&[[f64::NAN, 0.0, 0.0]], &[s], 45.0, 0.1).is_err());
+        assert!(prob(&[n], &[[0.0, f64::NAN, 0.0]], 45.0, 0.1).is_err());
+        assert!(mech_avg(arr(&[]).view(), arr(&[]).view()).is_err());
+        let (a1, a2) = mech_avg(arr(&[n, n]).view(), arr(&[s, s]).view()).unwrap();
+        assert!(dot(&a1, &n) > 1.0 - 1e-12 && dot(&a2, &s) > 1.0 - 1e-12);
     }
 
     proptest! {
@@ -324,16 +451,32 @@ mod tests {
             let r21 = mech_rot(&n2, &s2, &n1, &s1).0;
             prop_assert!((0.0..=180.0).contains(&r12));
             prop_assert!(r12 <= 120.0 + 1e-6, "max double-couple rotation is 120: {}", r12);
-            prop_assert!((r12 - r21).abs() < 1e-3, "{} {}", r12, r21);
+            prop_assert!((r12 - r21).abs() < 1e-6, "{} {}", r12, r21);
+        }
+
+        #[test]
+        fn rotation_recovers_applied_rotation(
+            a in (0.0f64..360.0, 1.0f64..89.0, -179.0f64..179.0),
+            axis in (0.0f64..180.0, 0.0f64..360.0),
+            angle in 0.0f64..60.0,
+        ) {
+            // Rotations below 60 degrees are always the minimum one.
+            let (n, s) = mech(a.0, a.1, a.2);
+            let (t, p) = (axis.0.to_radians(), axis.1.to_radians());
+            let k = [t.sin() * p.cos(), t.sin() * p.sin(), t.cos()];
+            let rot = mech_rot(&n, &s, &rotate(&n, &k, angle), &rotate(&s, &k, angle)).0;
+            prop_assert!((rot - angle).abs() < 1e-6, "{} {}", rot, angle);
         }
 
         #[test]
         fn avg_is_orthonormal(seed in proptest::collection::vec((0.0f64..360.0, 1.0f64..89.0, -179.0f64..179.0), 1..12)) {
             let (ns, ss): (Vec<_>, Vec<_>) = seed.iter().map(|&(a, b, c)| mech(a, b, c)).unzip();
-            let (a1, a2) = mech_avg(&ns, &ss);
+            let (a1, a2) = mech_avg(arr(&ns).view(), arr(&ss).view()).unwrap();
             prop_assert!((dot(&a1, &a1) - 1.0).abs() < 1e-9);
             prop_assert!((dot(&a2, &a2) - 1.0).abs() < 1e-9);
-            let sol = mech_prob(&ns, &ss, 45.0, 0.1);
+            // Orthogonal to MECH_AVG's 0.01 degree tolerance.
+            prop_assert!(dot(&a1, &a2).abs() < 0.0101f64.to_radians().sin(), "{}", dot(&a1, &a2));
+            let sol = prob(&ns, &ss, 45.0, 0.1).unwrap();
             prop_assert!(!sol.is_empty() && sol.len() <= 5);
             let total: f64 = sol.iter().map(|s| s.probability).sum();
             prop_assert!(total <= 1.0 + 1e-12);

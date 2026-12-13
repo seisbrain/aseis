@@ -31,10 +31,31 @@ MAX_DISTANCE_NODES = 501
 MAX_BOOTSTRAP = 100
 
 CATALOG_COLUMNS = [
-    "year", "month", "day", "hour", "minute", "second", "evid", "latitude",
-    "longitude", "depth", "magnitude", "qid", "cluster", "n_branch", "n_pairs",
-    "n_diff_p", "n_diff_s", "rms_p", "rms_s", "eh", "ez", "et", "latitude_cat",
-    "longitude_cat", "depth_cat",
+    "year",
+    "month",
+    "day",
+    "hour",
+    "minute",
+    "second",
+    "evid",
+    "latitude",
+    "longitude",
+    "depth",
+    "magnitude",
+    "qid",
+    "cluster",
+    "n_branch",
+    "n_pairs",
+    "n_diff_p",
+    "n_diff_s",
+    "rms_p",
+    "rms_s",
+    "eh",
+    "ez",
+    "et",
+    "latitude_cat",
+    "longitude_cat",
+    "depth_cat",
 ]
 
 
@@ -45,7 +66,9 @@ def read_catalog(path) -> pd.DataFrame:
 
 
 def _magnitude(event) -> float:
-    mag = event.preferred_magnitude() or (event.magnitudes[0] if event.magnitudes else None)
+    mag = event.preferred_magnitude() or (
+        event.magnitudes[0] if event.magnitudes else None
+    )
     return mag.mag if mag is not None and mag.mag is not None else 0.0
 
 
@@ -65,7 +88,9 @@ def write_inputs(
     dt = check_differential_times(differential_times)
     stas = station_table(stations)
     used = set(zip(dt["network"], dt["station"], strict=True))
-    stas = stas[[(n, s) in used for n, s in zip(stas["network"], stas["station"], strict=True)]]
+    stas = stas[
+        [(n, s) in used for n, s in zip(stas["network"], stas["station"], strict=True)]
+    ]
     missing = used - set(zip(stas["network"], stas["station"], strict=True))
     if missing:
         warnings.warn(
@@ -73,7 +98,10 @@ def write_inputs(
             f"times are dropped: {sorted(missing)[:10]}",
             stacklevel=3,
         )
-        keep = [(n, s) not in missing for n, s in zip(dt["network"], dt["station"], strict=True)]
+        keep = [
+            (n, s) not in missing
+            for n, s in zip(dt["network"], dt["station"], strict=True)
+        ]
         dt = dt[keep]
     codes = station_codes(zip(stas["network"], stas["station"], strict=True), 5)
 
@@ -97,7 +125,9 @@ def write_inputs(
         for row in stas.itertuples(index=False):
             code = codes[(row.network, row.station)]
             coords[code] = (row.latitude, row.longitude)
-            fh.write(f"{code} {row.latitude:.6f} {row.longitude:.6f} {row.elevation:.1f}\n")
+            fh.write(
+                f"{code} {row.latitude:.6f} {row.longitude:.6f} {row.elevation:.1f}\n"
+            )
 
     dt = dt[dt["event_id_1"].isin(numbers) & dt["event_id_2"].isin(numbers)]
     with open(os.path.join(workdir, "xcordata.txt"), "w") as fh:
@@ -109,7 +139,9 @@ def write_inputs(
                     f"{row.weight:.4f} {row.phase}\n"
                 )
 
-    bottom = max(max(depths, default=10.0) * 2 + 20.0, float(velocity_model.depth[-1]) + 10.0)
+    bottom = max(
+        max(depths, default=10.0) * 2 + 20.0, float(velocity_model.depth[-1]) + 10.0
+    )
     depth, vp = velocity_model.nodes(bottom, "P")
     _, vs = velocity_model.nodes(bottom, "S")
     with open(os.path.join(workdir, "vzmodel.txt"), "w") as fh:
@@ -140,17 +172,25 @@ def control_file(
     ddel = max(1.0, math.ceil(del1 / (MAX_DISTANCE_NODES - 1) * 10) / 10)
     lines = [
         "* aseis GrowClust run",
-        "1", "evlist.txt",
-        "2", "stlist.txt",
-        "1 12", "xcordata.txt",
-        "vzmodel.txt", "vzfine.txt", "tt.pg", "tt.sg",
+        "1",
+        "evlist.txt",
+        "2",
+        "stlist.txt",
+        "1 12",
+        "xcordata.txt",
+        "vzmodel.txt",
+        "vzfine.txt",
+        "tt.pg",
+        "tt.sg",
         f"{vp_vs} {min_ray_parameter}",
         f"0.0 {dep1} {ddep}",
         f"0.0 {del1} {ddel}",
         f"{min_cc} {max_station_distance_km} {max_rms}",
         f"{min_pair_cc} {min_cc_keep} {min_good} {1 if p_only else 0}",
         f"{n_bootstrap} 1",
-        "out.growclust_cat", "out.growclust_clust", "out.growclust_log",
+        "out.growclust_cat",
+        "out.growclust_clust",
+        "out.growclust_log",
         "out.growclust_boot",
     ]
     return "\n".join(lines) + "\n"
@@ -271,8 +311,9 @@ def _add_origins(catalog: Catalog, result: pd.DataFrame, n_bootstrap: int) -> No
             continue
         if row.n_branch <= 1:
             continue  # not relocated
-        time = UTCDateTime(int(row.year), int(row.month), int(row.day), int(row.hour),
-                           int(row.minute)) + float(row.second)
+        time = UTCDateTime(
+            int(row.year), int(row.month), int(row.day), int(row.hour), int(row.minute)
+        ) + float(row.second)
         origin = make_origin(
             PROGRAM,
             time=time,

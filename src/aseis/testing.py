@@ -41,16 +41,25 @@ class SyntheticDataset:
 def double_couple_tensor(strike: float, dip: float, rake: float) -> np.ndarray:
     """Moment tensor (north, east, down) of a unit double couple (Aki & Richards)."""
     s, d, r = (math.radians(x) for x in (strike, dip, rake))
-    mxx = -(math.sin(d) * math.cos(r) * math.sin(2 * s)
-            + math.sin(2 * d) * math.sin(r) * math.sin(s) ** 2)
-    mxy = (math.sin(d) * math.cos(r) * math.cos(2 * s)
-           + 0.5 * math.sin(2 * d) * math.sin(r) * math.sin(2 * s))
-    mxz = -(math.cos(d) * math.cos(r) * math.cos(s)
-            + math.cos(2 * d) * math.sin(r) * math.sin(s))
-    myy = (math.sin(d) * math.cos(r) * math.sin(2 * s)
-           - math.sin(2 * d) * math.sin(r) * math.cos(s) ** 2)
-    myz = -(math.cos(d) * math.cos(r) * math.sin(s)
-            - math.cos(2 * d) * math.sin(r) * math.cos(s))
+    mxx = -(
+        math.sin(d) * math.cos(r) * math.sin(2 * s)
+        + math.sin(2 * d) * math.sin(r) * math.sin(s) ** 2
+    )
+    mxy = math.sin(d) * math.cos(r) * math.cos(2 * s) + 0.5 * math.sin(
+        2 * d
+    ) * math.sin(r) * math.sin(2 * s)
+    mxz = -(
+        math.cos(d) * math.cos(r) * math.cos(s)
+        + math.cos(2 * d) * math.sin(r) * math.sin(s)
+    )
+    myy = (
+        math.sin(d) * math.cos(r) * math.sin(2 * s)
+        - math.sin(2 * d) * math.sin(r) * math.cos(s) ** 2
+    )
+    myz = -(
+        math.cos(d) * math.cos(r) * math.sin(s)
+        - math.cos(2 * d) * math.sin(r) * math.cos(s)
+    )
     mzz = math.sin(2 * d) * math.sin(r)
     return np.array([[mxx, mxy, mxz], [mxy, myy, myz], [mxz, myz, mzz]])
 
@@ -113,8 +122,9 @@ def make_synthetic_dataset(
         lat = lat0 + y / km_lat
         lon = lon0 + x / km_lon
         channels = [
-            Channel(code, "", lat, lon, 0.0, 0.0, azimuth=az, dip=dip,
-                    sample_rate=100.0)
+            Channel(
+                code, "", lat, lon, 0.0, 0.0, azimuth=az, dip=dip, sample_rate=100.0
+            )
             for code, az, dip in (("HHZ", 0, -90), ("HHN", 0, 0), ("HHE", 90, 0))
         ]
         stations.append(Station(f"S{k:03d}", lat, lon, 0.0, channels=channels))

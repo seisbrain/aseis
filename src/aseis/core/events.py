@@ -80,7 +80,9 @@ def pick_table(catalog: Catalog | Event, phases=("P", "S")) -> pd.DataFrame:
             terr = pick.time_errors
             unc = terr.uncertainty if terr is not None else None
             if unc is None and terr is not None and terr.lower_uncertainty is not None:
-                unc = 0.5 * ((terr.lower_uncertainty or 0) + (terr.upper_uncertainty or 0))
+                unc = 0.5 * (
+                    (terr.lower_uncertainty or 0) + (terr.upper_uncertainty or 0)
+                )
             weight = arrival.time_weight if arrival is not None else None
             rows.append(
                 (
@@ -177,7 +179,8 @@ def origin_quality(
     kwargs.setdefault("used_phase_count", len(used))
     kwargs.setdefault("associated_phase_count", len(origin.arrivals))
     kwargs.setdefault("used_station_count", len(stations))
-    kwargs.setdefault("associated_station_count", len(
-        {pick_stations.get(str(a.pick_id)) for a in origin.arrivals} - {None}
-    ))
+    kwargs.setdefault(
+        "associated_station_count",
+        len({pick_stations.get(str(a.pick_id)) for a in origin.arrivals} - {None}),
+    )
     return OriginQuality(**kwargs)

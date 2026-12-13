@@ -77,8 +77,13 @@ def write_inputs(
                 missing.add(".".join(key))
                 continue
             station_lines[key] = station_line(
-                row.station, row.network, row.channel, row.location,
-                coords.latitude, coords.longitude, coords.elevation,
+                row.station,
+                row.network,
+                row.channel,
+                row.location,
+                coords.latitude,
+                coords.longitude,
+                coords.elevation,
             )
             pkey = (event_number, *key, row.phase)
             if pkey in pick_ids:
@@ -89,8 +94,9 @@ def write_inputs(
                 )
                 continue
             pick_ids[pkey] = row.pick_id
-            line = lines.setdefault(key, PhaseLine(row.station, row.network,
-                                                   row.channel, row.location))
+            line = lines.setdefault(
+                key, PhaseLine(row.station, row.network, row.channel, row.location)
+            )
             code = weight_code(row.uncertainty, weight_thresholds)
             onset = _ONSET.get(row.onset, " ")
             if row.phase == "P":
@@ -105,20 +111,35 @@ def write_inputs(
         out_lines = []
         for line in lines.values():
             if line.p_time is not None and line.s_time is not None:
-                base_min = line.p_time - line.p_time.second - line.p_time.microsecond / 1e6
+                base_min = (
+                    line.p_time - line.p_time.second - line.p_time.microsecond / 1e6
+                )
                 if line.s_time - base_min >= 999.99:
-                    s_only = PhaseLine(line.station, line.network, line.channel,
-                                       line.location, s_time=line.s_time,
-                                       s_onset=line.s_onset, s_weight=line.s_weight)
+                    s_only = PhaseLine(
+                        line.station,
+                        line.network,
+                        line.channel,
+                        line.location,
+                        s_time=line.s_time,
+                        s_onset=line.s_onset,
+                        s_weight=line.s_weight,
+                    )
                     line.s_time = None
                     out_lines.append(s_only)
             out_lines.append(line)
         origin = reference_origin(event)
-        first = min(t for ln in out_lines for t in (ln.p_time, ln.s_time) if t is not None)
+        first = min(
+            t for ln in out_lines for t in (ln.p_time, ln.s_time) if t is not None
+        )
         if use_catalog_trial and origin is not None and origin.latitude is not None:
             depth = (origin.depth or trial_depth * 1000.0) / 1000.0
-            header = summary_header(origin.time or first, origin.latitude,
-                                    origin.longitude, max(depth, 0.0), event_number)
+            header = summary_header(
+                origin.time or first,
+                origin.latitude,
+                origin.longitude,
+                max(depth, 0.0),
+                event_number,
+            )
         else:
             header = summary_header(first, 0.0, 0.0, 0.0, event_number)
         phase_text.append(header)
@@ -306,8 +327,12 @@ def _add_origins(catalog: Catalog, results, pick_ids: dict) -> None:
                 preferred_description="horizontal uncertainty",
             )
         for ph in res.phases:
-            key = (ph.network, ph.station, "" if ph.location == "--" else ph.location,
-                   ph.channel)
+            key = (
+                ph.network,
+                ph.station,
+                "" if ph.location == "--" else ph.location,
+                ph.channel,
+            )
             for phase, time, resid, weight in (
                 ("P", ph.p_time, ph.p_residual, ph.p_weight),
                 ("S", ph.s_time, ph.s_residual, ph.s_weight),
