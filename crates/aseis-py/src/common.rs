@@ -1,12 +1,530 @@
-//! Shared geometry functions, and the reference example of the zero-copy
-//! binding pattern used by every program module.
+//! Helpers shared by every program binding (``use crate::common::...``),
+//! plus the ``aseis._aseis.common`` Python module.
+//!
+//! The binding pattern (AGENTS.md, "Bindings and zero copy"):
+//!
+//! * Inputs: take ``PyReadonlyArray`` arguments and read them with [`view`]
+//!   (or [`view_opt`], [`view2`], [`view3`]), which refuses unaligned
+//!   arrays and strides that are not whole items instead of misreading
+//!   them. Use [`array_arg`] for an argument taken as ``PyAny`` to get a
+//!   ``ValueError`` (not ``TypeError``) for a wrong dtype or dimension.
+//! * Arrow (the PyCapsule interface, ``__arrow_c_array__`` or
+//!   ``__arrow_c_stream__``, imported with ``pyo3-arrow``): text columns
+//!   with [`ArrowStrings`] (``&str`` slices into the Arrow buffers, no
+//!   per-string copy) and numeric columns with [`numeric_column`], which
+//!   takes numpy arrays as before and Arrow arrays of one chunk without
+//!   nulls without a copy.
+//! * Zero-copy proof: build an [`Addresses`] from the hidden
+//!   ``_debug_input_addresses`` flag, read inputs through
+//!   [`Addresses::view`], [`Addresses::numeric`] or [`Addresses::strings`],
+//!   and [`Addresses::attach`] the dict of data addresses to the result.
+//! * Sizes: [`count`] for non-negative counts, [`limit`] and
+//!   [`same_len`] before allocating per row, [`offsets`] for event
+//!   offsets. They wrap ``aseis_core::limits``.
+//! * Outputs: [`Columns`] moves owned ``Vec``/``Array`` values into numpy
+//!   (``into_pyarray``, no copy) and text into pyarrow ``large_string``
+//!   arrays (built once in Rust, exported without a copy;
+//!   ``pd.array(a, dtype="str")`` wraps them without a copy too).
+//! * Errors: [`value_error`] turns any ``Display`` error into
+//!   ``ValueError``.
 
-use aseis_core::geom;
-use ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1};
+use std::collections::HashMap;
+use std::fmt::Display;
+use std::sync::Arc;
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::{Float64Type, Int64Type};
+use arrow_array::{Array, ArrayRef, ArrowPrimitiveType, LargeStringArray};
+use arrow_buffer::{ArrowNativeType, ScalarBuffer};
+use arrow_schema::DataType;
+use aseis_core::{geom, limits, time};
+use ndarray::{ArrayView, ArrayView1, ArrayView2, ArrayView3, Dimension, Ix1};
+use numpy::ndarray::{Array as NdArray, Array2};
+use numpy::{
+    Element, IntoPyArray, PyArray1, PyArray2, PyArrayDescrMethods, PyReadonlyArray,
+    PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArrayDyn, PyUntypedArray,
+    PyUntypedArrayMethods,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use pyo3_arrow::PyArray as ArrowPyArray;
+use pyo3_arrow::input::AnyArray;
 use rayon::prelude::*;
+
+/// Rows of the element-wise functions of this module (outputs are
+/// allocated per row, and a broadcast input takes no memory).
+pub(crate) const MAX_ROWS: usize = 1 << 25;
+
+/// ``ValueError`` with the message of `e`.
+pub(crate) fn value_error(e: impl Display) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
+
+/// The view of a numpy array, or ``ValueError`` if its data is unaligned
+/// or its strides are not whole items (e.g. a field of a structured
+/// array), which ``as_array`` would misread.
+pub(crate) fn view<'a, T: Element, D: Dimension>(
+    array: &'a PyReadonlyArray<'_, T, D>,
+    name: &str,
+) -> PyResult<ArrayView<'a, T, D>> {
+    let item = std::mem::size_of::<T>() as isize;
+    if !array.is_aligned() || array.strides().iter().any(|s| s % item != 0) {
+        return Err(PyValueError::new_err(format!(
+            "{name} is unaligned or its strides are not whole items; pass \
+             np.ascontiguousarray({name})"
+        )));
+    }
+    Ok(array.as_array())
+}
+
+/// [`view`] of an optional array.
+pub(crate) fn view_opt<'a, T: Element, D: Dimension>(
+    array: &'a Option<PyReadonlyArray<'_, T, D>>,
+    name: &str,
+) -> PyResult<Option<ArrayView<'a, T, D>>> {
+    array.as_ref().map(|a| view(a, name)).transpose()
+}
+
+/// [`view`] of a two-dimensional array.
+pub(crate) fn view2<'a, T: Element>(
+    array: &'a PyReadonlyArray2<'_, T>,
+    name: &str,
+) -> PyResult<ArrayView2<'a, T>> {
+    view(array, name)
+}
+
+/// [`view`] of a three-dimensional array.
+pub(crate) fn view3<'a, T: Element>(
+    array: &'a PyReadonlyArray3<'_, T>,
+    name: &str,
+) -> PyResult<ArrayView3<'a, T>> {
+    view(array, name)
+}
+
+/// A numpy array argument given as ``PyAny``, with ``ValueError`` naming
+/// the expected dtype and dimension when it has another (pyo3's own
+/// extraction raises ``TypeError``). The array is borrowed, not copied.
+pub(crate) fn array_arg<'py, T: Element, D: Dimension>(
+    obj: &Bound<'py, PyAny>,
+    name: &str,
+) -> PyResult<PyReadonlyArray<'py, T, D>> {
+    let py = obj.py();
+    let want = numpy::dtype::<T>(py);
+    let Ok(untyped) = obj.cast::<PyUntypedArray>() else {
+        return Err(PyValueError::new_err(format!(
+            "{name} must be a numpy array of {want}; pass np.ascontiguousarray({name}, \
+             dtype=np.{want})"
+        )));
+    };
+    let dtype = untyped.dtype();
+    if !dtype.is_equiv_to(&want) {
+        return Err(PyValueError::new_err(format!(
+            "{name} must have dtype {want}, not {dtype}; pass \
+             np.ascontiguousarray({name}, dtype=np.{want})"
+        )));
+    }
+    if let Some(ndim) = D::NDIM
+        && untyped.ndim() != ndim
+    {
+        return Err(PyValueError::new_err(format!(
+            "{name} must have {ndim} dimension(s), not {}",
+            untyped.ndim()
+        )));
+    }
+    obj.extract::<PyReadonlyArray<'py, T, D>>()
+}
+
+/// Numeric element types that can also be read from Arrow without a copy
+/// (Arrow booleans are bit-packed, so ``bool`` columns are numpy only).
+pub(crate) trait ArrowNumeric: Element + ArrowNativeType {
+    /// The Arrow primitive type of the same layout.
+    type Arrow: ArrowPrimitiveType<Native = Self>;
+    /// The value that stands for an Arrow null under [`Nulls::Nan`].
+    const NAN: Option<Self>;
+}
+
+impl ArrowNumeric for f64 {
+    type Arrow = Float64Type;
+    const NAN: Option<Self> = Some(f64::NAN);
+}
+
+impl ArrowNumeric for i64 {
+    type Arrow = Int64Type;
+    const NAN: Option<Self> = None;
+}
+
+/// What to do with nulls in an Arrow numeric column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Nulls {
+    /// Raise ``ValueError``.
+    Reject,
+    /// Copy the values with NaN for the nulls (float64 only; document it
+    /// where used, since it is the one Arrow path that copies).
+    Nan,
+}
+
+/// A one-dimensional numeric column read without a copy from a numpy
+/// array or an Arrow array or stream; see [`numeric_column`].
+pub(crate) enum NumericColumn<'py, T: ArrowNumeric> {
+    /// A borrowed numpy array.
+    Numpy(PyReadonlyArray1<'py, T>),
+    /// The values buffer of a single-chunk Arrow array without nulls,
+    /// shared (reference counted) with the exporter.
+    Arrow(ScalarBuffer<T>),
+    /// A copy with NaN for nulls ([`Nulls::Nan`]), or an empty stream.
+    Filled(Vec<T>),
+}
+
+impl<T: ArrowNumeric> NumericColumn<'_, T> {
+    /// The values (checked like [`view`] for numpy).
+    pub(crate) fn view(&self, name: &str) -> PyResult<ArrayView1<'_, T>> {
+        match self {
+            Self::Numpy(a) => view(a, name),
+            Self::Arrow(b) => Ok(ArrayView1::from(&b[..])),
+            Self::Filled(v) => Ok(ArrayView1::from(&v[..])),
+        }
+    }
+}
+
+/// The chunks of an Arrow array (``__arrow_c_array__``) or stream
+/// (``__arrow_c_stream__``, e.g. a pandas Series or a pyarrow
+/// ChunkedArray), imported through the C Data Interface without copying
+/// any buffer; ``None`` for an object that is neither.
+pub(crate) fn arrow_chunks(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<Vec<ArrayRef>>> {
+    if !(obj.hasattr("__arrow_c_array__")? || obj.hasattr("__arrow_c_stream__")?) {
+        return Ok(None);
+    }
+    let any = obj
+        .extract::<AnyArray>()
+        .map_err(|e| PyValueError::new_err(format!("{name} is not a readable Arrow array: {e}")))?;
+    let (chunks, _) = any.into_chunked_array()?.into_inner();
+    Ok(Some(chunks))
+}
+
+/// A numeric column from a numpy array (the default path, as before) or an
+/// Arrow array or stream with zero copy.
+///
+/// An Arrow input must have the Arrow type of `T` (float64 or int64) and,
+/// to be read without a copy, a single chunk without nulls. Several
+/// chunks raise ``ValueError`` (combine them first, e.g.
+/// ``ChunkedArray.combine_chunks()``, or iterate [`arrow_chunks`]); nulls
+/// raise ``ValueError`` unless `nulls` is [`Nulls::Nan`], which copies.
+/// Note that pandas exports a float Series' NaN as Arrow nulls, so pass
+/// ``series.to_numpy()`` for numpy-backed columns.
+///
+/// One copy happens before this function sees the data: arrow-rs's C
+/// Data Interface import realigns a buffer whose address is not a
+/// multiple of the element size. pyarrow and pandas allocate 64-byte
+/// aligned buffers (slices keep their buffer and add an offset), so only
+/// foreign buffers at odd addresses are affected; zero-copy tests detect
+/// it, because the recorded address then differs from the exporter's.
+pub(crate) fn numeric_column<'py, T: ArrowNumeric>(
+    obj: &Bound<'py, PyAny>,
+    name: &str,
+    nulls: Nulls,
+) -> PyResult<NumericColumn<'py, T>> {
+    if obj.is_instance_of::<PyUntypedArray>() {
+        return Ok(NumericColumn::Numpy(array_arg::<T, Ix1>(obj, name)?));
+    }
+    let Some(chunks) = arrow_chunks(obj, name)? else {
+        return Ok(NumericColumn::Numpy(array_arg::<T, Ix1>(obj, name)?));
+    };
+    let want = T::Arrow::DATA_TYPE;
+    if let Some(c) = chunks.iter().find(|c| c.data_type() != &want) {
+        return Err(PyValueError::new_err(format!(
+            "{name} has Arrow type {}, not {want}",
+            c.data_type()
+        )));
+    }
+    match chunks.as_slice() {
+        [] => Ok(NumericColumn::Filled(Vec::new())),
+        [chunk] => {
+            let a = chunk.as_primitive::<T::Arrow>();
+            if a.null_count() == 0 {
+                return Ok(NumericColumn::Arrow(a.values().clone()));
+            }
+            // Bound the size before the filled copy is allocated.
+            limit(&format!("the length of {name}"), a.len(), MAX_ROWS)?;
+            match (nulls, T::NAN) {
+                (Nulls::Nan, Some(nan)) => Ok(NumericColumn::Filled(
+                    a.iter().map(|v| v.unwrap_or(nan)).collect(),
+                )),
+                _ => Err(PyValueError::new_err(format!(
+                    "{name} has {} null(s); fill them first",
+                    a.null_count()
+                ))),
+            }
+        }
+        many => Err(PyValueError::new_err(format!(
+            "{name} has {} Arrow chunks; combine them first (e.g. \
+             ChunkedArray.combine_chunks())",
+            many.len()
+        ))),
+    }
+}
+
+/// A text column read from Arrow without copying any string: the chunks
+/// of a ``string``, ``large_string`` or ``string_view`` array or stream
+/// (pandas ``str`` Series export ``large_string``). Iterating gives
+/// ``&str`` slices into the Arrow buffers; several chunks are iterated in
+/// order.
+pub(crate) struct ArrowStrings {
+    chunks: Vec<ArrayRef>,
+}
+
+impl ArrowStrings {
+    /// The text column `obj` (an Arrow array or stream of strings),
+    /// ``ValueError`` for anything else, e.g. a numpy array (convert with
+    /// ``pyarrow.array(x)``, which copies) or dictionary-encoded strings.
+    pub(crate) fn extract(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Self> {
+        let Some(chunks) = arrow_chunks(obj, name)? else {
+            return Err(PyValueError::new_err(format!(
+                "{name} must be an Arrow string array or a pandas str Series; \
+                 convert it with pyarrow.array({name})"
+            )));
+        };
+        if let Some(c) = chunks.iter().find(|c| {
+            !matches!(
+                c.data_type(),
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+            )
+        }) {
+            return Err(PyValueError::new_err(format!(
+                "{name} has Arrow type {}, not a string type",
+                c.data_type()
+            )));
+        }
+        Ok(Self { chunks })
+    }
+
+    /// Number of values.
+    pub(crate) fn len(&self) -> usize {
+        self.chunks.iter().map(|c| c.len()).sum()
+    }
+
+    /// Number of chunks.
+    pub(crate) fn n_chunks(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// Number of nulls.
+    pub(crate) fn null_count(&self) -> usize {
+        self.chunks.iter().map(|c| c.null_count()).sum()
+    }
+
+    /// The values in order (``None`` for nulls), borrowed from the buffers.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = Option<&str>> + '_ {
+        self.chunks
+            .iter()
+            .flat_map(|c| -> Box<dyn Iterator<Item = Option<&str>> + '_> {
+                match c.data_type() {
+                    DataType::Utf8 => Box::new(c.as_string::<i32>().iter()),
+                    DataType::LargeUtf8 => Box::new(c.as_string::<i64>().iter()),
+                    _ => Box::new(c.as_string_view().iter()),
+                }
+            })
+    }
+
+    /// Addresses of the buffers as Rust reads them, per chunk: the offsets
+    /// (or views) and the character data, for zero-copy tests.
+    fn addresses(&self) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        for (k, c) in self.chunks.iter().enumerate() {
+            match c.data_type() {
+                DataType::Utf8 => {
+                    let a = c.as_string::<i32>();
+                    out.push((
+                        format!("[{k}].offsets"),
+                        a.value_offsets().as_ptr() as usize,
+                    ));
+                    out.push((format!("[{k}].data"), a.value_data().as_ptr() as usize));
+                }
+                DataType::LargeUtf8 => {
+                    let a = c.as_string::<i64>();
+                    out.push((
+                        format!("[{k}].offsets"),
+                        a.value_offsets().as_ptr() as usize,
+                    ));
+                    out.push((format!("[{k}].data"), a.value_data().as_ptr() as usize));
+                }
+                _ => {
+                    let a = c.as_string_view();
+                    out.push((format!("[{k}].views"), a.views().as_ptr() as usize));
+                    for (j, b) in a.data_buffers().iter().enumerate() {
+                        out.push((format!("[{k}].data{j}"), b.as_ptr() as usize));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A non-negative count from Python as ``usize``.
+pub(crate) fn count(name: &str, v: i64) -> PyResult<usize> {
+    usize::try_from(v)
+        .map_err(|_| PyValueError::new_err(format!("{name} must not be negative, got {v}")))
+}
+
+/// `size` if it is at most `max` (``aseis_core::limits::check_size``).
+pub(crate) fn limit(name: &str, size: usize, max: usize) -> PyResult<usize> {
+    limits::check_size(name, size, max).map_err(value_error)
+}
+
+/// The common length of arrays given as ``(name, length)``, at most
+/// `max`; ``ValueError`` naming the first array of another length.
+pub(crate) fn same_len(arrays: &[(&str, usize)], max: usize) -> PyResult<usize> {
+    let Some(&(first, n)) = arrays.first() else {
+        return Ok(0);
+    };
+    if let Some((name, len)) = arrays.iter().find(|(_, len)| *len != n) {
+        return Err(PyValueError::new_err(format!(
+            "{name} has {len} elements but {first} has {n}"
+        )));
+    }
+    limit("the number of rows", n, max)
+}
+
+/// Number of events of `offsets` over `n_rows` rows, at most
+/// `max_events` (``aseis_core::limits::check_offsets``).
+pub(crate) fn offsets(
+    offsets: ArrayView1<'_, i64>,
+    n_rows: usize,
+    max_events: usize,
+) -> PyResult<usize> {
+    limits::check_offsets(offsets.iter().copied(), n_rows, max_events).map_err(value_error)
+}
+
+/// Data addresses of the input arrays as Rust read them, for tests that
+/// prove inputs are not copied (the hidden ``_debug_input_addresses``
+/// argument). Disabled, it records nothing and costs nothing.
+pub(crate) struct Addresses(Option<Vec<(String, usize)>>);
+
+impl Addresses {
+    /// A recorder that records when `enabled`.
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self(enabled.then(Vec::new))
+    }
+
+    /// [`view`], recording the view's data address under `name`.
+    pub(crate) fn view<'a, T: Element, D: Dimension>(
+        &mut self,
+        array: &'a PyReadonlyArray<'_, T, D>,
+        name: &str,
+    ) -> PyResult<ArrayView<'a, T, D>> {
+        let v = view(array, name)?;
+        self.record(name, v.as_ptr());
+        Ok(v)
+    }
+
+    /// [`view_opt`], recording the address of a given array.
+    pub(crate) fn view_opt<'a, T: Element, D: Dimension>(
+        &mut self,
+        array: &'a Option<PyReadonlyArray<'_, T, D>>,
+        name: &str,
+    ) -> PyResult<Option<ArrayView<'a, T, D>>> {
+        array.as_ref().map(|a| self.view(a, name)).transpose()
+    }
+
+    /// [`numeric_column`], recording the address of the values Rust reads.
+    pub(crate) fn numeric<'py, T: ArrowNumeric>(
+        &mut self,
+        obj: &Bound<'py, PyAny>,
+        name: &str,
+        nulls: Nulls,
+    ) -> PyResult<NumericColumn<'py, T>> {
+        let column = numeric_column(obj, name, nulls)?;
+        self.record(name, column.view(name)?.as_ptr());
+        Ok(column)
+    }
+
+    /// [`ArrowStrings::extract`], recording each chunk's buffer addresses
+    /// as ``"<name>[<chunk>].offsets"`` and ``"<name>[<chunk>].data"`` (or
+    /// ``.views`` and ``.data<j>`` for string views).
+    pub(crate) fn strings(&mut self, obj: &Bound<'_, PyAny>, name: &str) -> PyResult<ArrowStrings> {
+        let column = ArrowStrings::extract(obj, name)?;
+        if let Some(v) = &mut self.0 {
+            v.extend(
+                column
+                    .addresses()
+                    .into_iter()
+                    .map(|(k, a)| (format!("{name}{k}"), a)),
+            );
+        }
+        Ok(column)
+    }
+
+    /// Record the address `ptr` under `name` (e.g. of data shared through
+    /// an ``Arc``).
+    pub(crate) fn record<T>(&mut self, name: &str, ptr: *const T) {
+        if let Some(v) = &mut self.0 {
+            v.push((name.to_string(), ptr as usize));
+        }
+    }
+
+    /// Put the recorded addresses into `out` as ``out["_input_addresses"]``
+    /// (a dict of name to address); nothing when disabled.
+    pub(crate) fn attach(self, out: &Bound<'_, PyDict>) -> PyResult<()> {
+        if let Some(v) = self.0 {
+            let d = PyDict::new(out.py());
+            for (k, a) in v {
+                d.set_item(k, a)?;
+            }
+            out.set_item("_input_addresses", d)?;
+        }
+        Ok(())
+    }
+}
+
+/// A dict of result columns. Owned vectors and arrays are moved into numpy
+/// without a copy; text becomes pyarrow ``large_string`` arrays (never
+/// ``bytes``).
+pub(crate) struct Columns<'py>(Bound<'py, PyDict>);
+
+impl<'py> Columns<'py> {
+    /// An empty dict.
+    pub(crate) fn new(py: Python<'py>) -> Self {
+        Self(PyDict::new(py))
+    }
+
+    /// Move `v` into a numpy array named `name`.
+    pub(crate) fn put<T: Element>(&self, name: &str, v: Vec<T>) -> PyResult<&Self> {
+        self.0.set_item(name, v.into_pyarray(self.0.py()))?;
+        Ok(self)
+    }
+
+    /// Move the n-dimensional `a` into a numpy array named `name`.
+    pub(crate) fn put_array<T: Element, D: Dimension>(
+        &self,
+        name: &str,
+        a: NdArray<T, D>,
+    ) -> PyResult<&Self> {
+        self.0.set_item(name, a.into_pyarray(self.0.py()))?;
+        Ok(self)
+    }
+
+    /// Text values as a pyarrow ``large_string`` array named `name`: the
+    /// strings are written once into Arrow buffers, which pyarrow imports
+    /// without a copy (the Arrow C data interface), and pandas 3 wraps as
+    /// dtype ``str`` without a copy (``pd.array(a, dtype="str")``, which
+    /// stores ``large_string``). Every value is kept exactly (trailing NULs
+    /// too), with any numpy version.
+    pub(crate) fn put_str<S: AsRef<str>>(&self, name: &str, v: &[S]) -> PyResult<&Self> {
+        let array: ArrayRef = Arc::new(LargeStringArray::from_iter_values(
+            v.iter().map(|s| s.as_ref()),
+        ));
+        let py = self.0.py();
+        self.0
+            .set_item(name, ArrowPyArray::from_array_ref(array).to_pyarrow(py)?)?;
+        Ok(self)
+    }
+
+    /// The dict.
+    pub(crate) fn into_dict(self) -> Bound<'py, PyDict> {
+        self.0
+    }
+}
 
 /// Fault normals and slip vectors (north, east, down) of mechanisms.
 ///
@@ -20,13 +538,15 @@ fn sdr_to_vectors<'py>(
     dip: PyReadonlyArray1<'py, f64>,
     rake: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
-    let (s, d, r) = (strike.as_array(), dip.as_array(), rake.as_array());
-    if s.len() != d.len() || s.len() != r.len() {
-        return Err(PyValueError::new_err(
-            "strike, dip and rake must have the same length",
-        ));
-    }
-    let n = s.len();
+    let (s, d, r) = (
+        view(&strike, "strike")?,
+        view(&dip, "dip")?,
+        view(&rake, "rake")?,
+    );
+    let n = same_len(
+        &[("strike", s.len()), ("dip", d.len()), ("rake", r.len())],
+        MAX_ROWS,
+    )?;
     let pairs: Vec<_> = py.detach(|| {
         (0..n)
             .into_par_iter()
@@ -57,13 +577,15 @@ fn auxiliary_plane<'py>(
     Bound<'py, PyArray1<f64>>,
     Bound<'py, PyArray1<f64>>,
 )> {
-    let (s, d, r) = (strike.as_array(), dip.as_array(), rake.as_array());
-    if s.len() != d.len() || s.len() != r.len() {
-        return Err(PyValueError::new_err(
-            "strike, dip and rake must have the same length",
-        ));
-    }
-    let n = s.len();
+    let (s, d, r) = (
+        view(&strike, "strike")?,
+        view(&dip, "dip")?,
+        view(&rake, "rake")?,
+    );
+    let n = same_len(
+        &[("strike", s.len()), ("dip", d.len()), ("rake", r.len())],
+        MAX_ROWS,
+    )?;
     let out: Vec<(f64, f64, f64)> = py.detach(|| {
         (0..n)
             .into_par_iter()
@@ -75,16 +597,234 @@ fn auxiliary_plane<'py>(
     Ok((a.into_pyarray(py), b.into_pyarray(py), c.into_pyarray(py)))
 }
 
-/// Address of the first element of a borrowed array, for tests that check
-/// inputs are not copied.
+/// Private test window onto ``aseis_core::time`` (the programs call it from
+/// Rust; Python callers use ``aseis.core.times``).
+///
+/// Civil date and time of epoch times (``time`` in seconds since
+/// 1970-01-01, UTC, proleptic Gregorian, no leap seconds).
+///
+/// Returns a dict of int64 ``year``, ``month``, ``day``, ``hour``,
+/// ``minute`` and float64 ``second`` columns. ``round_seconds=d`` rounds
+/// the seconds to ``d`` decimals and carries a 60 into the minute (HypoDD's
+/// output rule); ``round_epoch=d`` rounds the time itself first (GrowClust's
+/// output rule); give at most one, 0 to 9. Times beyond +-1e15 s are
+/// clamped; NaN gives 1970-01-01 00:00 and a NaN second. ``time`` is a
+/// float64 numpy array or Arrow array (one chunk); Arrow nulls are read as
+/// NaN (a copy).
 #[pyfunction]
-fn _data_address(array: PyReadonlyArray1<'_, f64>) -> usize {
-    array.as_array().as_ptr() as usize
+#[pyo3(signature = (time, *, round_seconds=None, round_epoch=None, _debug_input_addresses=false))]
+fn _civil_times<'py>(
+    py: Python<'py>,
+    time: &Bound<'py, PyAny>,
+    round_seconds: Option<u32>,
+    round_epoch: Option<u32>,
+    _debug_input_addresses: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let rule: fn(f64, u32) -> time::CivilTime = match (round_seconds, round_epoch) {
+        (Some(_), Some(_)) => {
+            return Err(PyValueError::new_err(
+                "give round_seconds or round_epoch, not both",
+            ));
+        }
+        (Some(d), None) | (None, Some(d)) if d > 9 => {
+            return Err(PyValueError::new_err(format!(
+                "decimals must be 0 to 9, got {d}"
+            )));
+        }
+        (Some(_), None) => time::CivilTime::from_epoch_round_seconds,
+        (None, Some(_)) => time::CivilTime::from_epoch_round_epoch,
+        (None, None) => |t, _| time::CivilTime::from_epoch(t),
+    };
+    let decimals = round_seconds.or(round_epoch).unwrap_or(0);
+    let mut addresses = Addresses::new(_debug_input_addresses);
+    let time = addresses.numeric::<f64>(time, "time", Nulls::Nan)?;
+    let t = time.view("time")?;
+    limit("the number of times", t.len(), MAX_ROWS)?;
+    let c: Vec<time::CivilTime> = py.detach(|| {
+        t.as_slice().map_or_else(
+            || t.iter().map(|&x| rule(x, decimals)).collect(),
+            |s| s.par_iter().map(|&x| rule(x, decimals)).collect(),
+        )
+    });
+    let out = Columns::new(py);
+    out.put("year", c.iter().map(|c| c.year).collect())?
+        .put("month", c.iter().map(|c| c.month).collect())?
+        .put("day", c.iter().map(|c| c.day).collect())?
+        .put("hour", c.iter().map(|c| c.hour).collect())?
+        .put("minute", c.iter().map(|c| c.minute).collect())?
+        .put("second", c.iter().map(|c| c.second).collect())?;
+    let out = out.into_dict();
+    addresses.attach(&out)?;
+    Ok(out)
+}
+
+/// Private test window onto ``aseis_core::time::epoch_seconds`` (not
+/// ``aseis.core.times.epoch_seconds``, which converts datetimes).
+///
+/// Epoch seconds of civil times (int64 ``year``, ``month``, ``day``,
+/// ``hour``, ``minute`` and float64 ``second`` arrays of one length).
+/// Out-of-range fields carry over (month 13, minute 60, second 61.5, ...).
+#[pyfunction]
+fn _epoch_seconds<'py>(
+    py: Python<'py>,
+    year: PyReadonlyArray1<'py, i64>,
+    month: PyReadonlyArray1<'py, i64>,
+    day: PyReadonlyArray1<'py, i64>,
+    hour: PyReadonlyArray1<'py, i64>,
+    minute: PyReadonlyArray1<'py, i64>,
+    second: PyReadonlyArray1<'py, f64>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let (y, mo, d) = (
+        view(&year, "year")?,
+        view(&month, "month")?,
+        view(&day, "day")?,
+    );
+    let (h, mi, s) = (
+        view(&hour, "hour")?,
+        view(&minute, "minute")?,
+        view(&second, "second")?,
+    );
+    let n = same_len(
+        &[
+            ("year", y.len()),
+            ("month", mo.len()),
+            ("day", d.len()),
+            ("hour", h.len()),
+            ("minute", mi.len()),
+            ("second", s.len()),
+        ],
+        MAX_ROWS,
+    )?;
+    let out: Vec<f64> = py.detach(|| {
+        (0..n)
+            .into_par_iter()
+            .map(|i| time::epoch_seconds(y[i], mo[i], d[i], h[i], mi[i], s[i]))
+            .collect()
+    });
+    Ok(out.into_pyarray(py))
+}
+
+/// Private test window onto [`offsets`].
+///
+/// Number of events of ``offsets`` (int64 numpy or Arrow array without
+/// nulls, the rows of event ``i`` being
+/// ``offsets[i]:offsets[i + 1]``) over ``n_rows`` rows, checked as every
+/// binding checks offsets: ``ValueError`` unless they start at 0, never
+/// decrease, end at ``n_rows`` and describe at most ``max_events`` events.
+#[pyfunction]
+fn _check_offsets(offsets: &Bound<'_, PyAny>, n_rows: i64, max_events: i64) -> PyResult<usize> {
+    let o = numeric_column::<i64>(offsets, "offsets", Nulls::Reject)?;
+    let (n_rows, max_events) = (count("n_rows", n_rows)?, count("max_events", max_events)?);
+    self::offsets(o.view("offsets")?, n_rows, max_events)
+}
+
+/// Integer codes of a text column (an Arrow string array or stream, e.g.
+/// a pandas ``str`` Series): ``codes`` (int64, -1 for nulls) numbering the
+/// distinct values in order of first appearance, and ``uniques`` (pyarrow
+/// ``large_string``). The strings are read in place, without a per-string
+/// copy. A test window onto [`ArrowStrings`] and [`Columns::put_str`].
+#[pyfunction]
+#[pyo3(signature = (values, *, _debug_input_addresses=false))]
+fn _factorize_strings<'py>(
+    py: Python<'py>,
+    values: &Bound<'py, PyAny>,
+    _debug_input_addresses: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut addresses = Addresses::new(_debug_input_addresses);
+    let column = addresses.strings(values, "values")?;
+    limit("the number of values", column.len(), MAX_ROWS)?;
+    let (codes, uniques) = py.detach(|| {
+        let mut seen: HashMap<&str, i64> = HashMap::new();
+        let mut uniques: Vec<&str> = Vec::new();
+        let codes: Vec<i64> = column
+            .iter()
+            .map(|v| match v {
+                None => -1,
+                Some(s) => *seen.entry(s).or_insert_with(|| {
+                    uniques.push(s);
+                    uniques.len() as i64 - 1
+                }),
+            })
+            .collect();
+        (codes, uniques)
+    });
+    let out = Columns::new(py);
+    out.put("codes", codes)?.put_str("uniques", &uniques)?;
+    let out = out.into_dict();
+    out.set_item("n_chunks", column.n_chunks())?;
+    out.set_item("null_count", column.null_count())?;
+    addresses.attach(&out)?;
+    Ok(out)
+}
+
+/// Data address of the first element of a borrowed float64, int64 or bool
+/// array of any dimension, after the alignment and stride checks of every
+/// binding, for tests that check inputs are not copied.
+#[pyfunction]
+fn _data_address(array: &Bound<'_, PyAny>) -> PyResult<usize> {
+    fn address<T: Element>(a: &PyReadonlyArrayDyn<'_, T>) -> PyResult<usize> {
+        Ok(view(a, "array")?.as_ptr() as usize)
+    }
+    if let Ok(a) = array.extract::<PyReadonlyArrayDyn<'_, f64>>() {
+        return address(&a);
+    }
+    if let Ok(a) = array.extract::<PyReadonlyArrayDyn<'_, i64>>() {
+        return address(&a);
+    }
+    if let Ok(a) = array.extract::<PyReadonlyArrayDyn<'_, bool>>() {
+        return address(&a);
+    }
+    Err(PyValueError::new_err(
+        "array must be a numpy array of float64, int64 or bool",
+    ))
+}
+
+/// Test hook for the shared helpers: reads a float64 array of one to
+/// three dimensions through [`view`]/[`view2`]/[`view3`] and returns its
+/// data address, and builds result columns with [`Columns`] (a float
+/// vector, a 2D array and a text column).
+#[pyfunction]
+fn _helpers_selftest<'py>(
+    py: Python<'py>,
+    array: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let ndim = array
+        .cast::<PyUntypedArray>()
+        .map_err(|_| PyValueError::new_err("array must be a numpy array"))?
+        .ndim();
+    let address = match ndim {
+        1 => view(&array_arg::<f64, Ix1>(array, "array")?, "array")?.as_ptr(),
+        2 => view2(&array.extract::<PyReadonlyArray2<'_, f64>>()?, "array")?.as_ptr(),
+        3 => view3(&array.extract::<PyReadonlyArray3<'_, f64>>()?, "array")?.as_ptr(),
+        _ => {
+            let a = array.extract::<PyReadonlyArrayDyn<'_, f64>>()?;
+            view(&a, "array")?.as_ptr()
+        }
+    } as usize;
+    let none: Option<PyReadonlyArray1<'_, f64>> = None;
+    assert!(view_opt(&none, "none")?.is_none());
+    let mut a = Addresses::new(true);
+    assert!(a.view_opt(&none, "none")?.is_none());
+    let out = Columns::new(py);
+    out.put("address", vec![address as u64])?
+        .put("values", vec![1.0f64, 2.0])?
+        .put_array("matrix", Array2::<f64>::eye(2))?
+        .put_str("text", &["A", "BC"])?
+        .put_str("empty", &[] as &[&str])?;
+    let out = out.into_dict();
+    a.attach(&out)?;
+    Ok(out)
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sdr_to_vectors, m)?)?;
     m.add_function(wrap_pyfunction!(auxiliary_plane, m)?)?;
+    m.add_function(wrap_pyfunction!(_civil_times, m)?)?;
+    m.add_function(wrap_pyfunction!(_epoch_seconds, m)?)?;
+    m.add_function(wrap_pyfunction!(_check_offsets, m)?)?;
+    m.add_function(wrap_pyfunction!(_factorize_strings, m)?)?;
     m.add_function(wrap_pyfunction!(_data_address, m)?)?;
+    m.add_function(wrap_pyfunction!(_helpers_selftest, m)?)?;
+    m.add("MAX_ROWS", MAX_ROWS)?;
     Ok(())
 }

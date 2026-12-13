@@ -1,0 +1,208 @@
+"""Hypothesis fuzzing of the table converters, Arrow interop, and speed bounds."""
+
+from __future__ import annotations
+
+import datetime as dt
+import time
+import warnings
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pytest
+from hypothesis import HealthCheck, Phase, given, settings
+from hypothesis import strategies as st
+
+from aseis.core import schema
+from aseis.core import tables as T
+from aseis.core import warnings as aw
+
+_text = st.one_of(st.none(), st.just(""), st.text(max_size=8))
+_float = st.one_of(st.none(), st.floats(allow_nan=True, allow_infinity=False))
+# Mostly times inside the datetime64[ns] range (1677-09-21 to 2262-04-11),
+# so the conversions run; sometimes outside it (the event is left out).
+_time = st.one_of(
+    st.none(),
+    st.floats(min_value=-5e9, max_value=5e9, allow_nan=False),
+    st.datetimes(
+        min_value=dt.datetime(1700, 1, 1), max_value=dt.datetime(2250, 1, 1)
+    ).map(pd.Timestamp),
+    st.datetimes(min_value=dt.datetime(2300, 1, 1)).map(pd.Timestamp),
+)
+
+
+@st.composite
+def pick_frames(draw):
+    """Valid pick frames (event ids and times always given) with optional,
+    sometimes odd, other columns."""
+    n = draw(st.integers(1, 12))
+    events = st.sampled_from(["e1", "e2", "e3"])
+    cols = {
+        "event_id": draw(st.lists(events, min_size=n, max_size=n)),
+        "time": draw(st.lists(_time, min_size=n, max_size=n)),
+        "station": draw(st.lists(_text, min_size=n, max_size=n)),
+        "phase_hint": draw(st.lists(_text, min_size=n, max_size=n)),
+        "polarity": draw(
+            st.lists(
+                st.sampled_from(["positive", "negative", "", None]),
+                min_size=n,
+                max_size=n,
+            )
+        ),
+        "backazimuth": draw(st.lists(_float, min_size=n, max_size=n)),
+        "comments": draw(
+            st.lists(st.lists(st.text(max_size=5), max_size=2), min_size=n, max_size=n)
+        ),
+    }
+    keep = draw(st.sets(st.sampled_from(sorted(set(cols) - {"event_id", "time"}))))
+    keep |= {"event_id", "time"}
+    return pd.DataFrame({k: v for k, v in cols.items() if k in keep})
+
+
+def _round_trip(frame, output) -> bool:
+    """Check one frame; True when it reached the converters with a time."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", aw.AseisWarning)
+            t = T.to_tables({"picks": frame})
+    except (TypeError, ValueError):
+        return False
+    _check_round_trip(t, output)
+    return bool(t.picks["time"].notna().any())
+
+
+@settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(pick_frames(), st.sampled_from(["pydantic", "obspy"]))
+def test_fuzz_converters(frame, output):
+    _round_trip(frame, output)
+
+
+_REACHED: list[bool] = []
+
+
+@settings(
+    max_examples=100,
+    derandomize=True,
+    database=None,
+    phases=[Phase.generate],
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+@given(pick_frames(), st.sampled_from(["pydantic", "obspy"]))
+def _reach(frame, output):
+    _REACHED.append(_round_trip(frame, output))
+
+
+def test_fuzz_reaches_times():
+    """
+    Deterministic (derandomized) share of the examples that convert picks
+    with at least one time: measured 0.55 of 100; must stay above 0.3.
+    """
+    _REACHED.clear()
+    _reach()
+    share = sum(_REACHED) / len(_REACHED)
+    assert share > 0.3, share
+
+
+def _check_round_trip(t, output):
+    assert list(t.picks.columns) == list(schema.PICK_SCHEMA)
+    back = T.to_tables(T.from_tables(t, output))
+    cols = [c for c, k in schema.PICK_SCHEMA.items() if k != "time"]
+    pd.testing.assert_frame_equal(
+        t.picks[cols].sort_values("resource_id").reset_index(drop=True),
+        back.picks[cols].sort_values("resource_id").reset_index(drop=True),
+    )
+    a = t.picks.sort_values("resource_id")["time"].to_numpy()
+    b = back.picks.sort_values("resource_id")["time"].to_numpy()
+    assert (np.isnat(a) == np.isnat(b)).all()
+    ok = ~np.isnat(a)
+    assert np.all(np.abs((a[ok] - b[ok]).astype(np.int64)) <= 500)
+
+
+def test_table_text_columns_are_arrow(synthetic):
+    # Text columns read from objects are Arrow-backed pandas ``str``, the
+    # storage the bindings read without a copy (test_common covers that).
+    t = T.to_tables(synthetic.catalog)
+    for name, df in t.as_dict().items():
+        for col, kind in schema.SCHEMAS[name].items():
+            if kind == "str":
+                assert str(df[col].dtype) == "str"
+                assert df[col].array._pa_array.type == pa.large_string()
+
+
+def _bench_tables(n_events: int, n_picks: int) -> T.EventTables:
+    rng = np.random.default_rng(0)
+    eids = np.repeat([f"smi:local/e/{i}" for i in range(n_events)], n_picks)
+    picks = pd.DataFrame(
+        {
+            "event_id": eids,
+            "time": np.datetime64("2024-01-01", "ns")
+            + rng.integers(0, 10**15, len(eids)).astype("timedelta64[ns]"),
+            "network": "XX",
+            "station": np.tile([f"S{k:03d}" for k in range(n_picks)], n_events),
+            "channel": "HHZ",
+            "phase_hint": np.tile(["P", "S"], len(eids) // 2),
+            "time_uncertainty": 0.01,
+        }
+    ).rename(columns={"time_uncertainty": "uncertainty"})
+    origins = pd.DataFrame(
+        {
+            "event_id": [f"smi:local/e/{i}" for i in range(n_events)],
+            "time": np.datetime64("2024-01-01", "ns"),
+            "latitude": rng.uniform(-10, 10, n_events),
+            "longitude": rng.uniform(-10, 10, n_events),
+            "depth": 5000.0,
+        }
+    )
+    return T.to_tables({"picks": picks, "origins": origins})
+
+
+def _cpu(f):
+    start = time.process_time()
+    out = f()
+    return out, time.process_time() - start
+
+
+@pytest.mark.parametrize("output", ["pydantic", "obspy"])
+def test_speed(output):
+    """
+    CPU-second bounds for 200 events x 32 picks, about 8 times the measured
+    times (build 0.07 s pydantic and 0.23 s ObsPy, read 0.05 s; about twice
+    that under coverage), so they catch a regression to per-value work, not
+    noise.
+    Validation and deep copies are too cheap on these sparse objects for a
+    time bound to catch; test_no_validation_or_deepcopy pins them.
+    """
+    t = _bench_tables(200, 32)
+    obj, build = _cpu(lambda: T.from_tables(t, output))
+    back, read = _cpu(lambda: T.to_tables(obj))
+    assert len(back.picks) == 6400
+    assert read < 0.4
+    assert build < (0.6 if output == "pydantic" else 2.0)
+
+
+def test_no_validation_or_deepcopy(monkeypatch):
+    """Building objects from tables never validates, inits or deep-copies."""
+    import copy
+
+    from obsplus.events import schema as sc
+    from obspy.core import event as ev
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("per-object validation or copy")
+
+    t = _bench_tables(3, 4)
+    monkeypatch.setattr(copy, "deepcopy", forbidden)
+    monkeypatch.setattr(sc._ObsPyModel, "__init__", forbidden)
+    monkeypatch.setattr(sc._ObsPyModel, "model_validate", classmethod(forbidden))
+    for name in dir(ev):
+        cls = getattr(ev, name)
+        # (ObsPy's Catalog makes its own empty CreationInfo, once a call.)
+        if (
+            isinstance(cls, type)
+            and hasattr(cls, "_properties")
+            and cls is not ev.CreationInfo
+        ):
+            monkeypatch.setattr(cls, "__init__", forbidden)
+    assert len(T.from_tables(t, "pydantic").events) == 3
+    assert len(T.from_tables(t, "obspy").events) == 3

@@ -115,7 +115,9 @@ def control_file(
     """Return a NonLinLoc control file computing ``phase`` travel times."""
     # The 2D travel-time grids must reach from each station to the far
     # corners of the search grid.
-    corners = [(x, y) for x in (grid.x_min, grid.x_max) for y in (grid.y_min, grid.y_max)]
+    corners = [
+        (x, y) for x in (grid.x_min, grid.x_max) for y in (grid.y_min, grid.y_max)
+    ]
     reach = 0.0
     for lat, lon, _, _ in stations.values():
         sx, sy = grid.project(lat, lon)
@@ -181,8 +183,12 @@ def write_observations(path, catalog, picks, lookup, default_uncertainty) -> tup
             label = station_label(row.network, row.station, row.location)
             stations.setdefault(
                 label,
-                (coords.latitude, coords.longitude, coords.elevation / 1000.0,
-                 (coords.depth or 0.0) / 1000.0),
+                (
+                    coords.latitude,
+                    coords.longitude,
+                    coords.elevation / 1000.0,
+                    (coords.depth or 0.0) / 1000.0,
+                ),
             )
             key = (index + 1, label, row.phase)
             if key in pick_ids:

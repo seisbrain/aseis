@@ -101,9 +101,8 @@ pub fn vectors_to_sdr(normal: &Vec3, slip: &Vec3) -> (f64, f64, f64) {
     if rake <= -180.0 {
         rake += 360.0;
     }
-    if rake > 180.0 {
-        rake -= 360.0;
-    }
+    // atan2 is within [-pi, pi] and to_degrees(pi) is 180 exactly.
+    debug_assert!(rake.is_nan() || (-180.0 < rake && rake <= 180.0));
     (strike, dip, rake)
 }
 
@@ -128,6 +127,25 @@ mod tests {
         assert_abs_diff_eq!(st, 210.0, epsilon = 1e-9);
         assert_abs_diff_eq!(d, 30.0, epsilon = 1e-9);
         assert_abs_diff_eq!(r, 90.0, epsilon = 1e-9);
+    }
+
+    #[test]
+    fn vector_helpers() {
+        assert_eq!(cross(&[1.0, 0.0, 0.0], &[0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]);
+        assert_eq!(unit(&[0.0, 3.0, 4.0]), [0.0, 0.6, 0.8]);
+        assert_eq!(unit(&[0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+        assert_eq!(acos_clamped(1.0 + 1e-15), 0.0);
+        assert_eq!(acos_clamped(-2.0), std::f64::consts::PI);
+    }
+
+    #[test]
+    fn normalization_at_signed_zeros() {
+        // phi = atan2(+0, -0.6) = pi, then flipped by pi: strike 360 -> 0.
+        let (strike, _, _) = vectors_to_sdr(&[-0.0, -0.6, 0.8], &[1.0, 0.0, 0.0]);
+        assert_eq!(strike, 0.0);
+        // lam = atan2(-0, -1) = -pi: rake -180 -> 180.
+        let (_, _, rake) = vectors_to_sdr(&[0.0, 0.6, -0.8], &[-1.0, 0.0, 0.0]);
+        assert_eq!(rake, 180.0);
     }
 
     #[test]

@@ -1,0 +1,534 @@
+"""Tests of the selections, times, warnings, parameters and geo helpers."""
+
+from __future__ import annotations
+
+import datetime as dt
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+from obspy import UTCDateTime
+from obspy.core import event as ev
+from obspy.core.inventory import Inventory, Network, Station
+
+from aseis.core import geo, select, times
+from aseis.core import tables as T
+from aseis.core import warnings as aw
+from aseis.core.params import Defaults
+
+
+class TestSelect:
+    def test_preferred_origins(self):
+        origins = pd.DataFrame(
+            {
+                "event_id": ["b", "a", "a", "b", "c"],
+                "resource_id": ["b1", "a1", "a2", "b2", "c1"],
+                "time": pd.to_datetime(["2024-01-01"] * 5),
+            }
+        )
+        events = pd.DataFrame(
+            {
+                "event_id": ["a", "b", "c", "d"],
+                "preferred_origin_id": ["a1", "", "", ""],
+            }
+        )
+        t = T.to_tables({"events": events, "origins": origins})
+        best = select.preferred_origins(t)
+        # Preferred when set, else the last listed; in events-table order.
+        assert best["resource_id"].tolist() == ["a1", "b2", "c1"]
+        assert best.index.tolist() == ["a", "b", "c"]
+        empty = select.preferred_origins(T.to_tables({}))
+        assert len(empty) == 0
+
+    def test_phase_kind_and_polarity(self):
+        kinds = select.phase_kind(["P", "Pg", "pP", "s", "Sn", "", None, "L"])
+        assert kinds.tolist() == ["P", "P", "P", "S", "S", "", "", ""]
+        codes = select.polarity_codes(["positive", "negative", "undecidable", "", None])
+        assert codes.tolist() == [1, -1, 0, 0, 0] and codes.dtype == np.int8
+
+    def test_phase_picks(self, synthetic):
+        t = T.to_tables(synthetic.catalog)
+        picks = select.phase_picks(t)
+        assert len(picks) == len(t.picks)
+        assert set(picks["phase"]) == {"P", "S"}
+        assert np.isnan(picks["time_weight"]).all()
+        assert len(select.phase_picks(t, ("P",))) == len(t.picks) // 2
+
+    def test_phase_from_arrival(self):
+        pick = ev.Pick(
+            waveform_id=ev.WaveformStreamID("XX", "A", "", "HHZ"),
+            time=UTCDateTime(0),
+        )
+        nameless = ev.Pick(waveform_id=ev.WaveformStreamID("XX", "", "", "HHZ"))
+        arrival = ev.Arrival(pick_id=pick.resource_id, phase="Sg", time_weight=0.5)
+        origin = ev.Origin(time=UTCDateTime(0), arrivals=[arrival])
+        event = ev.Event(picks=[pick, nameless], origins=[origin])
+        event.preferred_origin_id = origin.resource_id
+        picks = select.phase_picks(T.to_tables(event))
+        assert picks["phase"].tolist() == ["S"]
+        assert picks["time_weight"].tolist() == [0.5]
+        assert picks["arrival_id"].tolist() == [str(arrival.resource_id)]
+        bare = select.phase_picks(T.to_tables(event), arrivals=False)
+        assert "time_weight" not in bare
+
+    def test_relative_seconds(self, synthetic):
+        t = T.to_tables(synthetic.catalog)
+        origins = select.preferred_origins(t)
+        rel = select.relative_seconds(t.picks, origins)
+        first = synthetic.catalog.events[0]
+        expected = first.picks[0].time - first.preferred_origin().time
+        # ObsPy rounds differences to its precision (microseconds).
+        assert rel[0] == pytest.approx(expected, abs=1e-6)
+        series = origins["time"]
+        np.testing.assert_array_equal(select.relative_seconds(t.picks, series), rel)
+        none = select.relative_seconds(t.picks, series.iloc[:0])
+        assert np.isnan(none).all()
+
+    def test_join_stations(self, synthetic):
+        t = T.to_tables(synthetic.catalog)
+        joined = select.join_stations(t.picks, synthetic.inventory)
+        assert len(joined) == len(t.picks)
+        assert (
+            joined[["latitude", "longitude", "elevation", "depth"]].notna().all().all()
+        )
+        # Station-level inventory: coordinates by station.
+        inv = synthetic.inventory.select(station="S000").copy()
+        for sta in inv[0]:
+            sta.channels = []
+        joined = select.join_stations(t.picks, inv)
+        assert set(joined["station"]) == {"S000"}
+        assert joined["latitude"].iloc[0] == inv[0][0].latitude
+        left = select.join_stations(t.picks, inv, how="left")
+        assert len(left) == len(t.picks) and left["latitude"].isna().any()
+        missing = select.missing_stations(t.picks, inv)
+        assert "XX.S001" in missing and "XX.S000" not in missing
+        with pytest.raises(ValueError, match="how must be"):
+            select.join_stations(t.picks, inv, how="outer")
+
+
+class TestStations:
+    def test_station_level_inventory(self):
+        from aseis.core.stations import StationLookup, channel_table, station_table
+
+        inv = Inventory(
+            networks=[Network("XX", stations=[Station("A", 1.0, 2.0, 3.0)])], source="t"
+        )
+        table = channel_table(inv)
+        assert table[["latitude", "longitude", "elevation"]].iloc[0].tolist() == [
+            1.0,
+            2.0,
+            3.0,
+        ]
+        assert station_table(inv)["station"].tolist() == ["A"]
+        lookup = StationLookup(inv)
+        assert lookup.get("XX", "A", "00", "HHZ").latitude == 1.0
+        assert lookup.get("XX", "B") is None
+
+    def test_dataframe_input(self):
+        from aseis.core.stations import channel_table
+
+        df = pd.DataFrame(
+            {
+                "network": ["XX"],
+                "station": ["A"],
+                "latitude": [1],
+                "longitude": [2],
+                "elevation": [3],
+                "location": [np.nan],
+                "start_date": [0],
+            }
+        )
+        table = channel_table(df)
+        assert table["location"].tolist() == [""] and table["depth"].tolist() == [0.0]
+        with pytest.raises(ValueError, match="missing columns"):
+            channel_table(df.drop(columns="latitude"))
+        with pytest.raises(TypeError, match="Inventory"):
+            channel_table([1])
+
+
+class TestTimes:
+    @pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
+    def test_units(self, unit):
+        values = np.array(["2024-01-01T00:00:01.5", "NaT"], dtype=f"datetime64[{unit}]")
+        out = times.to_datetime64(values)
+        assert out.dtype == np.dtype("datetime64[ns]")
+        expected = 1_704_067_201_000_000_000 + (0 if unit == "s" else 500_000_000)
+        assert out[0].astype(np.int64) == expected and np.isnat(out[1])
+
+    @pytest.mark.parametrize("unit", ["us", "ns", "ms"])
+    def test_pandas_units(self, unit):
+        s = pd.Series(pd.to_datetime(["2024-01-01T00:00:01.25"])).astype(
+            f"datetime64[{unit}]"
+        )
+        assert times.epoch_ns(s)[0] == 1_704_067_201_250_000_000
+        aware = s.dt.tz_localize("US/Pacific")
+        assert times.epoch_ns(aware)[0] == 1_704_067_201_250_000_000 + 8 * 3600 * 10**9
+        assert times.epoch_ns(pd.DatetimeIndex(aware))[0] == times.epoch_ns(aware)[0]
+
+    def test_scalars_and_objects(self):
+        ns = 1_700_000_000_123_456_789
+        values = [
+            UTCDateTime(ns=ns),
+            pd.Timestamp(ns, unit="ns"),
+            pd.Timestamp(ns, unit="ns", tz="UTC").tz_convert("Asia/Tokyo"),
+            np.datetime64(ns, "ns"),
+            dt.datetime(2023, 11, 14, 22, 13, 20, 123457),
+            dt.datetime(2023, 11, 14, 22, 13, 20, 123457, tzinfo=dt.UTC),
+            1_700_000_000.5,
+            "2023-11-14T22:13:20.123456789",
+            None,
+            "",
+            pd.NaT,
+            float("nan"),
+        ]
+        out = times.epoch_ns(values)
+        assert out[:4].tolist() == [ns] * 4
+        assert out[4] == out[5] == 1_700_000_000_123_457_000
+        assert out[6] == 1_700_000_000_500_000_000
+        assert out[7] == ns
+        assert (out[8:] == np.iinfo(np.int64).min).all()
+        assert times.to_datetime64(np.datetime64(ns, "ns")).astype(np.int64) == ns
+        assert times.to_datetime64(UTCDateTime(ns=ns)).astype(np.int64) == ns
+
+    def test_strings_vectorized(self):
+        s = pd.Series(["2024-01-01T00:00:00Z", None], dtype="str")
+        out = times.to_datetime64(s)
+        assert out[0] == np.datetime64("2024-01-01", "ns") and np.isnat(out[1])
+        out = times.to_datetime64(["2024-01-01", "2024-01-02T00:00:00.5"])
+        assert out[1] - out[0] == np.timedelta64(86_400_500_000_000, "ns")
+
+    def test_numbers(self):
+        out = times.to_datetime64(np.array([0.0, 1.5, np.nan]))
+        assert out[1].astype(np.int64) == 1_500_000_000 and np.isnat(out[2])
+        assert times.epoch_seconds(out)[1] == 1.5
+        assert np.isnan(times.epoch_seconds(out)[2])
+
+    def test_seconds_since_and_back(self):
+        a = times.to_datetime64(["2024-01-01T00:00:10.000000001", None])
+        ref = times.to_datetime64(["2024-01-01T00:00:00", "2024-01-01"])
+        rel = times.seconds_since(a, ref)
+        assert rel[0] == 10.000000001 and np.isnan(rel[1])
+        assert times.seconds_since(a, ref[0])[0] == rel[0]
+        back = times.from_seconds(np.array([10.000000001]), ref[0])
+        assert back[0] == a[0]
+        assert times.from_seconds(np.array([1.0]))[0].astype(np.int64) == 10**9
+        assert np.isnat(times.from_seconds(np.array([np.nan]))[0])
+
+    def test_conversions(self):
+        t = times.to_datetime64(["2024-01-01T00:00:00.1234567", None])
+        utc = times.to_utcdatetimes(t)
+        assert utc[0].ns == 1_704_067_200_123_456_700 and utc[1] is None
+        assert times.to_utcdatetimes(t[0])[0].ns == utc[0].ns
+        with pytest.raises(ValueError):
+            times.to_utcdatetimes("not a time")
+        py = times.to_pydatetimes(t)
+        assert py == [dt.datetime(2024, 1, 1, 0, 0, 0, 123457), None]
+
+    def test_microseconds_round_to_nearest(self):
+        # 499 ns rounds down, 500 ns up (not up from 1 ns, not to even).
+        base = 1_704_067_200_000_000_000
+        ns = np.array([base + 1, base + 499, base + 500, base + 1499, base + 1500])
+        us = [d.microsecond for d in times.to_pydatetimes(ns.view("datetime64[ns]"))]
+        assert us == [0, 0, 1, 1, 2]
+        neg = np.array([-1, -500, -501]).view("datetime64[ns]")
+        assert [d.microsecond for d in times.to_pydatetimes(neg)] == [0, 0, 999999]
+
+    def test_scalar_inputs(self):
+        assert times.epoch_seconds("2024-01-01") == 1_704_067_200.0
+        assert np.isnan(times.epoch_seconds(None))
+        assert times.seconds_since("2024-01-01", "2023-01-01") == 365 * 86400.0
+        both = times.seconds_since(["2024-01-01", None], "2023-01-01")
+        assert both[0] == 365 * 86400.0 and np.isnan(both[1])
+
+    def test_missing_values(self):
+        out = times.to_datetime64([pd.NA, "2020-01-01", None, np.nan, pd.NaT])
+        assert np.isnat(out[[0, 2, 3, 4]]).all() and not np.isnat(out[1])
+        for dtype in (object, "str"):
+            s = pd.Series([pd.NA, "2020-01-01"], dtype=dtype)
+            assert np.isnat(times.to_datetime64(s)[0])
+        mixed = times.to_datetime64([pd.NA, dt.datetime(2020, 1, 1)])
+        assert np.isnat(mixed[0]) and mixed[1] == np.datetime64("2020-01-01")
+
+    def test_arrow_timestamps(self):
+        import pyarrow as pa
+
+        for tz in (None, "UTC", "Europe/Paris"):
+            kind = pd.ArrowDtype(pa.timestamp("us", tz=tz))
+            first = pd.Timestamp("2020-01-01 01:00", tz=tz)
+            s = pd.Series(pd.array([first, None], dtype=kind))
+            out = times.to_datetime64(s)
+            assert out[0] == np.datetime64(
+                first.tz_localize(None)
+                if tz is None
+                else first.tz_convert("UTC").tz_localize(None)
+            )
+            assert np.isnat(out[1])
+        far = pd.Series(
+            pd.array(
+                [pd.Timestamp("2500-01-01")], dtype=pd.ArrowDtype(pa.timestamp("s"))
+            )
+        )
+        with pytest.raises(ValueError, match="2262-04-11"):
+            times.to_datetime64(far)
+
+    def test_max_seconds(self):
+        assert times.MAX_SECONDS == 9_223_372_036.0
+        for bad in (9.5e9, -9.5e9, times.MAX_SECONDS, -times.MAX_SECONDS):
+            with pytest.raises(ValueError, match="2262-04-11"):
+                times.to_datetime64([bad])
+            with pytest.raises(ValueError, match="2262-04-11"):
+                times.to_datetime64(np.array([bad]))
+        ok = times.to_datetime64(np.array([9.2e9, -9.2e9]))
+        assert ok.astype(np.int64).tolist() == [
+            9_200_000_000 * 10**9,
+            -9_200_000_000 * 10**9,
+        ]
+
+    def test_calendar_and_fine_units(self):
+        y = np.array(["2000", "NaT"], dtype="datetime64[Y]")
+        out = times.to_datetime64(y)
+        assert out[0] == np.datetime64("2000-01-01") and np.isnat(out[1])
+        m = np.array(["2000-03"], dtype="datetime64[M]")
+        assert times.to_datetime64(m)[0] == np.datetime64("2000-03-01")
+        ps = np.array([1500, -1500], dtype="datetime64[ps]")
+        assert times.epoch_ns(ps).tolist() == [1, -2]  # floored to whole ns
+        tens = np.array([1], dtype="datetime64[10s]")
+        assert times.epoch_ns(tens)[0] == 10 * 10**9
+        with pytest.raises(ValueError, match="2262-04-11"):
+            times.to_datetime64(np.array([10**8], dtype="datetime64[D]"))
+        with warnings.catch_warnings():
+            # numpy deprecates the generic unit; aseis reads it as all NaT.
+            warnings.simplefilter("ignore", DeprecationWarning)
+            generic = np.array([np.datetime64("NaT")])
+        assert np.isnat(times.to_datetime64(generic)).all()
+        two_ps = np.array([3], dtype="datetime64[2000ps]")
+        assert times.epoch_ns(two_ps).tolist() == [6]
+
+    def test_unreadable_strings(self):
+        with pytest.raises(ValueError, match="cannot read 'nope' as a time"):
+            times.to_datetime64(["2024-01-01", "nope"])
+
+    def test_out_of_range_as_nat(self):
+        values = ["2500-01-01", "2020-01-01"]
+        out = times.to_datetime64(values, out_of_range="nat")
+        assert np.isnat(out[0]) and not np.isnat(out[1])
+        _, bad = times.checked_ns(values)
+        assert bad.tolist() == [True, False]
+        with pytest.raises(ValueError, match="out_of_range"):
+            times.to_datetime64(values, out_of_range="clip")
+
+    def test_bad_values(self):
+        with pytest.raises((TypeError, ValueError)):
+            times.to_datetime64([object()])
+
+
+class TestWarnings:
+    def test_message(self):
+        msg = aw.warning_message(
+            "have no origin", [f"e{i}" for i in range(25)] + ["e0"]
+        )
+        assert msg.startswith("25 event(s) have no origin: e0, e1")
+        assert msg.endswith("e19 and 5 more")
+        assert aw.warning_message("x", ["a"], noun="station(s)") == "1 station(s) x: a"
+
+    def test_warn_events(self):
+        class Mine(aw.EventSkippedWarning):
+            pass
+
+        def api():
+            return aw.warn_events(Mine, "were skipped", ["a", "b"])
+
+        with pytest.warns(Mine, match="2 event") as record:
+            assert api()
+        assert record[0].filename == __file__
+        assert issubclass(Mine, aw.AseisWarning) and issubclass(Mine, UserWarning)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert not aw.warn_events(Mine, "x", [])
+
+    def test_kinds(self):
+        for kind in (
+            aw.EventSkippedWarning,
+            aw.LocationFailedWarning,
+            aw.MissingStationWarning,
+            aw.DuplicatePickWarning,
+            aw.DepthClampedWarning,
+            aw.TimeOutOfRangeWarning,
+        ):
+            assert issubclass(kind, aw.AseisWarning)
+
+
+class TestDefaults:
+    def test_defaults(self):
+        d = Defaults({"a": 1, "b": 2.0})
+        assert dict(d) == {"a": 1, "b": 2.0} and len(d) == 2 and "a" in d
+        assert d.value("a", None) == 1 and d.value("a", 5) == 5
+        assert d.resolve(a=None, b=3.0) == {"a": 1, "b": 3.0}
+        assert d.given(a=None, b=3.0) == {"b": 3.0}
+        assert "Defaults(" in repr(d)
+        with pytest.raises(TypeError, match="unknown parameter"):
+            d.given(c=1)
+        with pytest.raises(TypeError, match="unknown parameter"):
+            d.value("c", 1)
+
+
+class TestGeo:
+    def test_wrap_longitude(self):
+        assert geo.wrap_longitude(180.0) == -180.0
+        assert geo.wrap_longitude(-180.0) == -180.0
+        assert geo.wrap_longitude(190.0) == pytest.approx(-170.0)
+        out = geo.wrap_longitude([359.0, -361.0, np.nan])
+        np.testing.assert_allclose(out[:2], [-1.0, -1.0])
+        assert np.isnan(out[2])
+        # A value a rounding error below -180 wraps to -180, not 180.
+        edge = np.nextafter(-180.0 - 360.0, -np.inf)
+        assert -180.0 <= geo.wrap_longitude(edge) < 180.0
+        assert geo.wrap_longitude(np.nextafter(-180.0, -np.inf)) < 180.0
+        inside = np.array([-120.3, 0.1 + 0.2, -180.0, 179.99999999999997])
+        assert geo.wrap_longitude(inside).tobytes() == inside.tobytes()
+
+    def test_distances(self):
+        from obspy.geodetics import gps2dist_azimuth
+
+        d = geo.distance_km(0.0, 0.0, [0.0, 1.0, 0.0], [1.0, 0.0, 180.0])
+        np.testing.assert_allclose(d, [6371 * np.pi / 180] * 2 + [6371 * np.pi])
+        # Within the sphere-versus-ellipsoid difference of ObsPy's distance.
+        ref = gps2dist_azimuth(35.0, -120.0, 35.5, -119.0)[0] / 1000
+        assert geo.distance_km(35.0, -120.0, 35.5, -119.0) == pytest.approx(
+            ref, rel=5e-3
+        )
+        xyz = geo.ecef_km([0.0, 0.0], [0.0, 0.0], [0.0, 10.0])
+        assert np.linalg.norm(xyz[0] - xyz[1]) == pytest.approx(10.0)
+        assert xyz.shape == (2, 3)
+
+    def test_synthetic_dataset_across_antimeridian(self):
+        from aseis.testing import make_synthetic_dataset
+
+        data = make_synthetic_dataset(n_events=2, n_stations=6, center=(35.0, 179.95))
+        lons = [s.longitude for s in data.inventory[0]]
+        assert all(-180 <= lon < 180 for lon in lons)
+        assert min(lons) < -179 and max(lons) > 179
+        assert data.truth["longitude"].between(-180, 180).all()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        np.array(["2263-01-01"], dtype="datetime64[us]"),
+        pd.Series(pd.to_datetime(["2263-01-01"])),
+        [dt.datetime(2263, 1, 1)],
+        [1e10],
+        np.array([-1e10]),
+        ["2263-01-01"],
+        [pd.Timestamp("1600-01-01").as_unit("s")],
+    ],
+)
+def test_times_out_of_range(value):
+    with pytest.raises(ValueError, match="1677-09-21 and 2262-04-11"):
+        times.to_datetime64(value)
+
+
+_FAR = [
+    np.array(["2500-01-01"], dtype="datetime64[us]"),
+    ["2500-01-01"],
+    pd.Series(["2500-01-01"], dtype="str"),
+    pd.Series(["2500-01-01"], dtype=object),
+    pd.Series(pd.to_datetime(["2500-01-01"])),
+    pd.DatetimeIndex(pd.to_datetime(["2500-01-01"])),
+    pd.Series(pd.to_datetime(["2500-01-01"])).dt.tz_localize("UTC"),
+    [np.datetime64("2500-01-01")],
+]
+
+
+@pytest.mark.parametrize("value", _FAR)
+def test_far_times_are_never_wrapped(value):
+    # numpy 2.2 casts datetime64[us] 2500-01-01 to ns silently, giving
+    # 1915-06-14; every path checks the range before casting instead.
+    # (Run against numpy 2.2.6 as well; see the report.)
+    with pytest.raises(ValueError, match="2262-04-11"):
+        times.to_datetime64(value)
+    assert np.isnat(times.to_datetime64(value, out_of_range="nat")).all()
+
+
+def test_arrival_of_other_event_ignored():
+    picks = pd.DataFrame(
+        {"event_id": ["a", "b"], "resource_id": ["pa", "pb"], "station": ["S", "S"]}
+    )
+    origins = pd.DataFrame({"event_id": ["a", "b"], "resource_id": ["oa", "ob"]})
+    arrivals = pd.DataFrame(
+        {"event_id": ["a"], "origin_id": ["oa"], "pick_id": ["pb"], "phase": ["S"]}
+    )
+    t = T.to_tables({"picks": picks, "origins": origins, "arrivals": arrivals})
+    assert len(select.phase_picks(t)) == 0  # neither pick has a phase of its own
+
+
+def test_uncertainty_from_lower_and_upper():
+    picks = pd.DataFrame(
+        {
+            "event_id": "e",
+            "resource_id": ["a", "b", "c", "d"],
+            "station": "S",
+            "phase_hint": "P",
+            "uncertainty": [0.1, np.nan, np.nan, np.nan],
+            "lower_uncertainty": [0.5, 0.2, np.nan, 0.4],
+            "upper_uncertainty": [0.5, 0.4, np.nan, np.nan],
+        }
+    )
+    out = select.phase_picks(T.to_tables({"picks": picks}))
+    np.testing.assert_allclose(out["uncertainty"], [0.1, 0.3, np.nan, 0.2])
+
+
+def test_station_rules_agree():
+    from aseis.core.stations import StationLookup
+
+    chans = pd.DataFrame(
+        {
+            "network": "XX",
+            "station": ["A", "A", "B"],
+            "location": "",
+            "channel": ["HHZ", "HHN", "HHZ"],
+            "latitude": [1.0, 2.0, 3.0],
+            "longitude": 0.0,
+            "elevation": 0.0,
+        }
+    )
+    rows = pd.DataFrame(
+        {
+            "network": "XX",
+            "station": ["A", "A", "B", "C"],
+            "location": "",
+            "channel": ["HHN", "EHZ", "EHZ", "HHZ"],
+        }
+    )
+    joined = select.join_stations(rows, chans, how="left")
+    lookup = StationLookup(chans)
+    by_row = [lookup.get(*r) for r in rows.itertuples(index=False)]
+    assert joined["latitude"].tolist()[:3] == [r.latitude for r in by_row[:3]]
+    assert by_row[3] is None and np.isnan(joined["latitude"][3])
+    assert joined["latitude"].tolist()[:3] == [2.0, 1.0, 3.0]
+
+
+def test_join_empty_station_table():
+    rows = pd.DataFrame(
+        {"network": ["XX"], "station": ["A"], "location": [""], "channel": ["Z"]}
+    )
+    empty = pd.DataFrame(
+        columns=["network", "station", "latitude", "longitude", "elevation"]
+    )
+    assert len(select.join_stations(rows, empty)) == 0
+    left = select.join_stations(rows, empty, how="left")
+    assert len(left) == 1 and np.isnan(left["latitude"][0])
+
+
+def test_times_at_the_range_edges():
+    top = np.array([np.iinfo(np.int64).max], dtype="int64").view("datetime64[ns]")
+    assert times.to_pydatetimes(top)[0] == dt.datetime(2262, 4, 11, 23, 47, 16, 854776)
+    far = times.seconds_since(["2200-01-01"], "1700-01-01")[0]
+    assert far == pytest.approx(500 * 365.2425 * 86400, rel=1e-4)
+    assert times.seconds_since(["1700-01-01"], "2200-01-01")[0] == -far
+    with pytest.raises(ValueError, match="2262-04-11"):
+        times.from_seconds(np.array([86400.0 * 10]), "2262-04-10")
+    assert times.from_seconds(np.array([-1.0]), "2262-04-10")[0] < np.datetime64(
+        "2262-04-10"
+    )
