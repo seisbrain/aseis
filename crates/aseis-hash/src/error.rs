@@ -29,6 +29,10 @@ pub enum HashError {
     /// The 1D velocity model cannot be used for ray tracing.
     #[error("invalid velocity model: {0}")]
     VelocityModel(String),
+    /// The environment variable ``ASEIS_HASH_KERNEL`` names an unknown
+    /// fit kernel, or one this CPU cannot run.
+    #[error("invalid ASEIS_HASH_KERNEL: {0}")]
+    Kernel(String),
 }
 
 impl HashError {

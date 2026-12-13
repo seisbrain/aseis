@@ -43,7 +43,8 @@ pub(crate) struct GridColumns<'a> {
 
 impl RotationGrid {
     /// Build the grid for a spacing in degrees, at least
-    /// [`MIN_GRID_SPACING`].
+    /// [`MIN_GRID_SPACING`]. Also fails if ``ASEIS_HASH_KERNEL`` is invalid
+    /// (see [`crate::fit_kernel`]).
     pub fn new(spacing: f64) -> Result<Self, HashError> {
         if !(spacing.is_finite() && spacing >= MIN_GRID_SPACING) {
             return Err(HashError::param(
@@ -61,7 +62,7 @@ impl RotationGrid {
             b3: Default::default(),
             b1: Default::default(),
             b2: Default::default(),
-            isa: Isa::detect(),
+            isa: Isa::detect()?,
         };
         for ithe in 0..=nthe {
             let the = (ithe as f64 * spacing).to_radians();
@@ -93,7 +94,9 @@ impl RotationGrid {
         Ok(grid)
     }
 
-    /// The same grid with the fit kernels for ``isa``.
+    /// The same grid with the fit kernels for ``isa``, which must be
+    /// [`Isa::Baseline`] or come from [`Isa::best`] or [`Isa::detect`]: the
+    /// AVX2 kernels run only where that instruction set is detected.
     pub(crate) fn with_isa(mut self, isa: Isa) -> Self {
         self.isa = isa;
         self

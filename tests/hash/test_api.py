@@ -21,6 +21,7 @@ from obspy import Catalog
 from obspy.core.event import Event, Origin
 from obspy.geodetics import gps2dist_azimuth
 
+from aseis.core.stations import channel_table
 from aseis.core.traveltime import first_arrival
 from aseis.core.velocity import VelocityModel
 from aseis.hash import (
@@ -199,6 +200,28 @@ def test_far_stations_and_depth_errors_in_metres():
         ds.catalog, ds.inventory, ds.model, n_trials=2, max_distance=400.0, **gaps
     )
     assert wide[0].preferred_focal_mechanism().station_polarity_count == 40
+
+
+def test_picks_use_the_coordinates_of_their_channel(dataset):
+    """
+    A pick's location and channel codes select its coordinates. A decoy
+    channel elsewhere, listed first at each station and so the station-level
+    fallback, is not used.
+    """
+    true = channel_table(dataset.inventory)
+    true = true[true.channel == "HHZ"]
+    assert set(true.location) == {""}
+    decoy = true.assign(location="00", channel="HHN", latitude=true.latitude + 0.3)
+    kw = dict(n_trials=4, seed=2)
+    want = mechanisms(focal_mechanisms(dataset.catalog, true, dataset.model, **kw))
+    both = pd.concat([decoy, true])
+    got = focal_mechanisms(dataset.catalog, both, dataset.model, **kw)
+    assert mechanisms(got) == want
+    # The decoy coordinates change the results, so the check above has teeth.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MechanismFailedWarning)
+        moved = focal_mechanisms(dataset.catalog, decoy, dataset.model, **kw)
+    assert mechanisms(moved) != want
 
 
 def test_sp_ratios(dataset):

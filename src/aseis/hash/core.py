@@ -41,6 +41,24 @@ FAILURES = {
 }
 
 
+def kernel() -> str:
+    """
+    Name of the grid-search kernel build in use: ``"avx2"`` or ``"baseline"``.
+
+    On x86-64 the grid search is compiled twice, for the baseline
+    instruction set and for AVX2 with FMA, and the best build the CPU runs
+    is chosen. Both give bit-identical results. The environment variable
+    ``ASEIS_HASH_KERNEL`` overrides the choice: ``auto`` (the default, also
+    when unset or empty), ``baseline`` or ``avx2``, ignoring case and
+    surrounding whitespace. It is read once per process, the first time
+    this function or a focal mechanism computation runs; later changes to
+    ``os.environ`` have no effect. Any other value, or ``avx2`` on a CPU
+    without AVX2 and FMA, raises ``ValueError`` here and from every
+    focal mechanism computation.
+    """
+    return _hash.kernel()
+
+
 def takeoff_table(
     model: VelocityModel,
     *,

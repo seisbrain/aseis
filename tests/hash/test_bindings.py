@@ -3,10 +3,12 @@ thread-count determinism."""
 
 from __future__ import annotations
 
+import json
 import os
 import pickle
 import subprocess
 import sys
+import warnings
 from collections import Counter
 
 import numpy as np
@@ -508,3 +510,77 @@ def test_thread_count_does_not_change_results():
     # Enough happened to make the comparison meaningful.
     assert len(results[0][0]["strike"]) >= 12
     assert len(results[0][1]["acceptable_strike"]) > 0
+
+
+KERNEL_SCRIPT = """
+import hashlib, json, sys
+import numpy as np
+from aseis._aseis import hash as h
+sys.path.insert(0, {here!r})
+from test_bindings import events
+try:
+    name = h.kernel()
+except ValueError as e:
+    name = "ValueError: " + str(e)
+ev = events(n_events=6, n_obs=18, seed=5)
+n = len(ev["polarity"])
+ev["polarity"][::4] = 0
+ev["sp_ratio"] = np.linspace(-0.5, 1.5, n)
+digest = hashlib.sha256()
+try:
+    for use_sp in (False, True):
+        out = h.focal_mechanisms(**ev, n_trials=6, seed=4, use_sp_ratios=use_sp)
+        for key in sorted(out):
+            digest.update(key.encode() + np.ascontiguousarray(out[key]).tobytes())
+    result = digest.hexdigest()
+except ValueError as e:
+    result = "ValueError: " + str(e)
+print(json.dumps([name, result]))
+"""
+
+
+def kernel_run(setting):
+    """(kernel name, digest of the results) in a process with
+    ``ASEIS_HASH_KERNEL`` set to ``setting`` (None: unset)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    env = dict(os.environ)
+    env.pop("ASEIS_HASH_KERNEL", None)
+    if setting is not None:
+        env["ASEIS_HASH_KERNEL"] = setting
+    proc = subprocess.run(
+        [sys.executable, "-c", KERNEL_SCRIPT.format(here=here)],
+        env=env,
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    return tuple(json.loads(proc.stdout))
+
+
+def test_kernel_override():
+    import aseis.hash
+
+    assert aseis.hash.kernel() in ("baseline", "avx2")
+    baseline = kernel_run("baseline")
+    auto = kernel_run(None)
+    assert baseline[0] == "baseline"
+    assert auto[0] in ("baseline", "avx2")
+    assert kernel_run(" Auto ") == auto
+    # The two builds give bit-identical results.
+    assert len(auto[1]) == 64 and auto[1] == baseline[1]
+    avx2 = kernel_run("AVX2")
+    if auto[0] == "avx2":
+        assert avx2 == auto
+    else:
+        warnings.warn(
+            "no AVX2 and FMA: only the baseline kernels were compared", stacklevel=1
+        )
+        assert avx2[0].startswith("ValueError: invalid ASEIS_HASH_KERNEL: avx2 needs")
+        assert avx2[1] == avx2[0]
+    # Unknown values are rejected by kernel() and by every computation.
+    name, result = kernel_run("sse2")
+    expected = (
+        "ValueError: invalid ASEIS_HASH_KERNEL: "
+        '"sse2" is not one of auto, baseline, avx2'
+    )
+    assert name == result == expected

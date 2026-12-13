@@ -10,42 +10,62 @@
 //!
 //! Every floating-point operation is the one the per-orientation form
 //! (``amp::polarity`` and ``amp::ray_in_frame``) performs, on the same
-//! values in the same order: Rust never fuses or reassociates, so the
+//! values in the same order. Rust never fuses or reassociates, so the
 //! results are bit-identical to it whatever the instruction set. On x86-64
 //! the kernels are also compiled for AVX2 and FMA (x86-64-v3) and selected
-//! at run time; set ``ASEIS_HASH_KERNEL=baseline`` to force the baseline
-//! build.
+//! at run time; see [`fit_kernel`] for the ``ASEIS_HASH_KERNEL`` override.
 
 use crate::amp::{AmpTable, NormalFrame};
+use crate::driver::MAX_TRIAL_RAYS;
+use crate::error::HashError;
 use crate::grid::{GridColumns, RotationGrid};
 use aseis_core::geom::Vec3;
 use ndarray::ArrayView1;
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
+/// Environment variable that overrides the choice of fit kernel.
+const KERNEL_VAR: &str = "ASEIS_HASH_KERNEL";
+
 /// Instruction set of the fit kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Isa {
     /// The target's baseline (SSE2 on x86-64).
     Baseline,
-    /// AVX2 and FMA, detected at run time.
+    /// AVX2 and FMA. Constructed only by [`Isa::best`], after detecting
+    /// both on this CPU.
     #[cfg(target_arch = "x86_64")]
     Avx2,
 }
 
 impl Isa {
-    /// The best instruction set of this CPU, unless the environment
-    /// variable ``ASEIS_HASH_KERNEL`` is ``baseline``. Decided once.
-    pub(crate) fn detect() -> Self {
-        static ISA: OnceLock<Isa> = OnceLock::new();
-        *ISA.get_or_init(|| Self::choose(std::env::var("ASEIS_HASH_KERNEL").ok().as_deref()))
+    /// The instruction set chosen by ``ASEIS_HASH_KERNEL`` (see
+    /// [`fit_kernel`]). The variable is read once per process.
+    pub(crate) fn detect() -> Result<Self, HashError> {
+        static ISA: OnceLock<Result<Isa, HashError>> = OnceLock::new();
+        ISA.get_or_init(|| {
+            let setting = std::env::var_os(KERNEL_VAR).map(|v| v.to_string_lossy().into_owned());
+            Self::choose(setting.as_deref())
+        })
+        .clone()
     }
 
-    fn choose(setting: Option<&str>) -> Self {
-        if setting == Some("baseline") {
-            return Self::Baseline;
+    /// The instruction set for a value of ``ASEIS_HASH_KERNEL``.
+    fn choose(setting: Option<&str>) -> Result<Self, HashError> {
+        let setting = setting.map(|s| s.trim().to_ascii_lowercase());
+        match setting.as_deref() {
+            None | Some("" | "auto") => Ok(Self::best()),
+            Some("baseline") => Ok(Self::Baseline),
+            Some("avx2") => match Self::best() {
+                Self::Baseline => Err(HashError::Kernel(
+                    "avx2 needs a CPU with AVX2 and FMA, which this one lacks".into(),
+                )),
+                avx2 => Ok(avx2),
+            },
+            Some(other) => Err(HashError::Kernel(format!(
+                "{other:?} is not one of auto, baseline, avx2"
+            ))),
         }
-        Self::best()
     }
 
     /// The best instruction set this CPU supports.
@@ -56,6 +76,31 @@ impl Isa {
         }
         Self::Baseline
     }
+
+    /// Name reported by [`fit_kernel`].
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2 => "avx2",
+        }
+    }
+}
+
+/// Name of the fit kernel build that [`crate::focal_mechanisms`] uses in
+/// this process: ``"avx2"`` (x86-64 with AVX2 and FMA) or ``"baseline"``.
+/// Both give bit-identical results.
+///
+/// The environment variable ``ASEIS_HASH_KERNEL`` overrides the choice:
+/// ``auto`` (the default, also when unset or empty) picks the best build
+/// this CPU runs, ``baseline`` forces the baseline build, and ``avx2``
+/// requires the AVX2 build. Case and surrounding whitespace are ignored.
+/// The variable is read once per process, the first time a
+/// [`RotationGrid`] is built or this function is called. Any other value,
+/// or ``avx2`` on a CPU without AVX2 and FMA, is an error
+/// ([`HashError::Kernel`]) from this function and from every grid search.
+pub fn fit_kernel() -> Result<&'static str, HashError> {
+    Isa::detect().map(Isa::name)
 }
 
 /// Orientations per parallel task, rounded to whole normals.
@@ -78,8 +123,11 @@ macro_rules! kernel {
                     fn avx2(c: &GridColumns, o: &Observed, out: &mut [$fit]) {
                         $body(c, o, out)
                     }
-                    // SAFETY: Isa::Avx2 is only chosen when the CPU has
-                    // AVX2 and FMA (Isa::best).
+                    // SAFETY: the CPU has AVX2 and FMA. Isa::Avx2 is
+                    // constructed only by Isa::best, after detecting both,
+                    // and RotationGrid::with_isa, which accepts any Isa, is
+                    // crate-private: its callers pass Isa::Baseline or a
+                    // value from Isa::best or Isa::detect.
                     unsafe { avx2(c, o, out) }
                 }
             }
@@ -163,8 +211,8 @@ pub(crate) fn amplitude_fits(
 /// Adds the polarity misfits of ``obs`` to ``miss`` (all) and, with
 /// ``IMPULSIVE``, to ``miss0`` (impulsive only).
 ///
-/// The counts are accumulated in ``u32`` (more lanes per vector) over
-/// batches of at most ``u32::MAX`` observations, so they cannot overflow.
+/// The counts are accumulated in ``u32`` (more lanes per vector). They
+/// cannot overflow: an event has at most [`MAX_TRIAL_RAYS`] (2^24) rays.
 #[inline(always)]
 fn count_polarity_misfits<const IMPULSIVE: bool>(
     c: &GridColumns,
@@ -172,41 +220,38 @@ fn count_polarity_misfits<const IMPULSIVE: bool>(
     miss: &mut [usize],
     miss0: &mut [usize],
 ) {
+    assert!(obs.len() <= MAX_TRIAL_RAYS, "more than 2^24 rays");
     let (ns, n) = (c.n_slips, miss.len());
     let (mut m, mut m0) = (vec![0u32; n], vec![0u32; n]);
-    for batch in obs.chunks(u32::MAX as usize) {
-        m.fill(0);
-        m0.fill(0);
-        for &(a, up, imp) in batch {
-            let imp = u32::from(imp);
-            for j in 0..c.b3[0].len() {
-                // geom::dot(a, b3), once per normal.
-                let p3 = a[0] * c.b3[0][j] + a[1] * c.b3[1][j] + a[2] * c.b3[2][j];
-                let r = j * ns..(j + 1) * ns;
-                let (x, y, z) = (
-                    &c.b1[0][r.clone()],
-                    &c.b1[1][r.clone()],
-                    &c.b1[2][r.clone()],
-                );
-                let (m, m0) = (&mut m[r.clone()], &mut m0[r]);
-                for i in 0..ns {
-                    // geom::dot(a, b1), and the product of amp::polarity.
-                    let p1 = a[0] * x[i] + a[1] * y[i] + a[2] * z[i];
-                    let miss = u32::from((p3 * p1 > 0.0) != up);
-                    m[i] += miss;
-                    if IMPULSIVE {
-                        m0[i] += miss & imp;
-                    }
+    for &(a, up, imp) in obs {
+        let imp = u32::from(imp);
+        for j in 0..c.b3[0].len() {
+            // geom::dot(a, b3), once per normal.
+            let p3 = a[0] * c.b3[0][j] + a[1] * c.b3[1][j] + a[2] * c.b3[2][j];
+            let r = j * ns..(j + 1) * ns;
+            let (x, y, z) = (
+                &c.b1[0][r.clone()],
+                &c.b1[1][r.clone()],
+                &c.b1[2][r.clone()],
+            );
+            let (m, m0) = (&mut m[r.clone()], &mut m0[r]);
+            for i in 0..ns {
+                // geom::dot(a, b1), and the product of amp::polarity.
+                let p1 = a[0] * x[i] + a[1] * y[i] + a[2] * z[i];
+                let miss = u32::from((p3 * p1 > 0.0) != up);
+                m[i] += miss;
+                if IMPULSIVE {
+                    m0[i] += miss & imp;
                 }
             }
         }
-        for (total, &k) in miss.iter_mut().zip(&m) {
+    }
+    for (total, &k) in miss.iter_mut().zip(&m) {
+        *total += k as usize;
+    }
+    if IMPULSIVE {
+        for (total, &k) in miss0.iter_mut().zip(&m0) {
             *total += k as usize;
-        }
-        if IMPULSIVE {
-            for (total, &k) in miss0.iter_mut().zip(&m0) {
-                *total += k as usize;
-            }
         }
     }
 }
@@ -252,8 +297,8 @@ fn amplitude_chunk(c: &GridColumns, o: &Observed, out: &mut [(usize, f64)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::amp::{AmpTable, polarity, ray_in_frame};
-    use aseis_core::geom::ray_vector;
+    use crate::amp::{AmpTable, RayInFrame, polarity};
+    use aseis_core::geom::{dot, ray_vector};
     use aseis_core::rng::Rng;
     use ndarray::aview1;
 
@@ -279,6 +324,32 @@ mod tests {
             .collect()
     }
 
+    /// ``amp::ray_in_frame`` as it was before the fit kernels (commit
+    /// fdbfd96), copied so that the oracle shares no code with
+    /// ``NormalFrame``.
+    fn ray_in_frame_before(a: &Vec3, b1: &Vec3, b2: &Vec3, b3: &Vec3) -> RayInFrame {
+        let cos_theta = dot(a, b3);
+        let p = [
+            a[0] - cos_theta * b3[0],
+            a[1] - cos_theta * b3[1],
+            a[2] - cos_theta * b3[2],
+        ];
+        let len = dot(&p, &p).sqrt();
+        let (proj_b1, proj_b2) = if len > 0.0 {
+            (dot(b1, &p) / len, dot(b2, &p) / len)
+        } else {
+            (1.0, 0.0)
+        };
+        RayInFrame {
+            cos_theta,
+            sin_theta: len,
+            proj_b1,
+            proj_b2,
+        }
+    }
+
+    /// The fits evaluated one orientation at a time with the frozen
+    /// lookup ([`AmpTable::lookup`]) and [`ray_in_frame_before`].
     fn amplitude_reference(
         grid: &RotationGrid,
         rays: &[Vec3],
@@ -292,7 +363,7 @@ mod tests {
                 let (mut n, mut q) = (0, 0.0);
                 for (k, a) in rays.iter().enumerate() {
                     if pol[k] == 0 {
-                        q += (sp[k] - table.lookup(&ray_in_frame(a, &b1, &b2, &b3))).abs();
+                        q += (sp[k] - table.lookup(&ray_in_frame_before(a, &b1, &b2, &b3))).abs();
                     } else if polarity(a, &b3, &b1, false) != pol[k] {
                         n += 1;
                     }
@@ -339,9 +410,13 @@ mod tests {
         (rays, pol, imp, sp)
     }
 
+    /// The instruction sets to compare. On a CPU without AVX2 and FMA
+    /// only the baseline is run, and the test says so.
     fn isas() -> Vec<Isa> {
         let mut v = vec![Isa::Baseline];
-        if Isa::best() != Isa::Baseline {
+        if Isa::best() == Isa::Baseline {
+            eprintln!("no AVX2 and FMA: only the baseline kernels were compared");
+        } else {
             v.push(Isa::best());
         }
         v
@@ -393,13 +468,38 @@ mod tests {
 
     #[test]
     fn instruction_set_choice() {
-        assert_eq!(Isa::choose(Some("baseline")), Isa::Baseline);
-        assert_eq!(Isa::choose(None), Isa::best());
-        assert_eq!(Isa::choose(Some("other")), Isa::best());
-        assert_eq!(Isa::detect(), Isa::detect());
+        let best = Isa::best();
+        for auto in [None, Some(""), Some("auto"), Some(" AUTO\n")] {
+            assert_eq!(Isa::choose(auto), Ok(best));
+        }
+        for baseline in ["baseline", "Baseline", " BASELINE "] {
+            assert_eq!(Isa::choose(Some(baseline)), Ok(Isa::Baseline));
+        }
+        let avx2 = Isa::choose(Some(" AVX2"));
+        if best == Isa::Baseline {
+            assert_eq!(
+                avx2.unwrap_err().to_string(),
+                "invalid ASEIS_HASH_KERNEL: avx2 needs a CPU with AVX2 and FMA, which this one lacks"
+            );
+        } else {
+            assert_eq!(avx2.map(Isa::name), Ok("avx2"));
+        }
+        for bad in ["sse2", "0", "off", "base line"] {
+            let err = Isa::choose(Some(bad)).unwrap_err();
+            assert!(matches!(err, HashError::Kernel(_)), "{bad}");
+            assert!(
+                err.to_string()
+                    .contains("is not one of auto, baseline, avx2")
+            );
+        }
+        assert_eq!(Isa::Baseline.name(), "baseline");
+        // The process-wide choice follows the environment the tests run in.
+        let setting = std::env::var_os(KERNEL_VAR).map(|v| v.to_string_lossy().into_owned());
+        assert_eq!(Isa::detect(), Isa::choose(setting.as_deref()));
+        assert_eq!(fit_kernel(), Isa::detect().map(Isa::name));
         #[cfg(target_arch = "x86_64")]
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-            assert_eq!(Isa::best(), Isa::Avx2);
+            assert_eq!(best, Isa::Avx2);
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Grid searches for acceptable mechanisms over Monte-Carlo trials of the
 //! rays (HASH FOCALMC in fmech_subs.f and FOCALAMP_MC in fmamp_subs.f).
 
+use crate::driver::MAX_TRIAL_RAYS;
 use crate::error::{
     HashError, check_finite, check_finite_params, check_len, check_polarities,
     check_sp_observations,
@@ -32,6 +33,18 @@ pub struct AmplitudeCriteria {
     pub max_sp_misfit: f64,
     /// S/P misfit allowed above the minimum (HASH ``qextra``).
     pub extra_sp_misfit: f64,
+}
+
+/// Error unless ``n_obs`` is at most [`MAX_TRIAL_RAYS`], the limit the
+/// fit kernels' counters are sized for.
+fn check_obs_count(n_obs: usize) -> Result<(), HashError> {
+    if n_obs > MAX_TRIAL_RAYS {
+        return Err(HashError::param(
+            "polarity",
+            format!("{n_obs} observations exceed the limit of {MAX_TRIAL_RAYS}"),
+        ));
+    }
+    Ok(())
 }
 
 /// Unit ray vectors of every trial, ``[trial][observation]``.
@@ -110,6 +123,7 @@ pub fn polarity_search(
     criteria: &PolarityCriteria,
 ) -> Result<Vec<usize>, HashError> {
     let n_obs = polarity.len();
+    check_obs_count(n_obs)?;
     check_len("impulsive", impulsive.len(), n_obs)?;
     check_polarities(&polarity)?;
     let trials = trial_rays(&azimuth, &takeoff, n_obs)?;
@@ -172,6 +186,7 @@ pub fn amplitude_search(
     criteria: &AmplitudeCriteria,
 ) -> Result<Vec<usize>, HashError> {
     let n_obs = polarity.len();
+    check_obs_count(n_obs)?;
     check_len("sp_ratio", sp_ratio.len(), n_obs)?;
     check_finite_params(&[
         ("max_sp_misfit", criteria.max_sp_misfit),
@@ -458,6 +473,30 @@ mod tests {
             ..ac
         };
         assert!(amplitude_search(&grid, av, av, aview1(&[1, 0]), sp, &bad).is_err());
+    }
+
+    #[test]
+    fn more_observations_than_the_kernels_count_are_rejected() {
+        // Broadcast views: no memory for the 2^24 + 1 observations.
+        let grid = RotationGrid::new(30.0).unwrap();
+        let n = MAX_TRIAL_RAYS + 1;
+        let (one, yes, zero) = (ndarray::arr0(1i64), ndarray::arr0(true), ndarray::arr0(0.0));
+        let pol = one.broadcast(n).unwrap();
+        let imp = yes.broadcast(n).unwrap();
+        let sp = zero.broadcast(n).unwrap();
+        let rays = zero.broadcast((1, n)).unwrap();
+        let crit = AmplitudeCriteria {
+            max_misfits: 0,
+            extra_misfits: 0,
+            max_sp_misfit: 0.0,
+            extra_sp_misfit: 0.0,
+        };
+        let message =
+            "invalid parameter polarity: 16777217 observations exceed the limit of 16777216";
+        let err = polarity_search(&grid, rays, rays, pol, imp, &STRICT).unwrap_err();
+        assert_eq!(err.to_string(), message);
+        let err = amplitude_search(&grid, rays, rays, pol, sp, &crit).unwrap_err();
+        assert_eq!(err.to_string(), message);
     }
 
     #[test]

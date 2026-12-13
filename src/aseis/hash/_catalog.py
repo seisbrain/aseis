@@ -150,9 +150,10 @@ PickRow = namedtuple(
 
 def _picks_by_event(picks: pd.DataFrame) -> dict[int, list[PickRow]]:
     """
-    The rows of ``picks`` grouped by event index, in table order. One pass
-    over plain column lists: a groupby and itertuples per event cost about
-    0.5 ms per event.
+    The rows of ``picks`` grouped by event index, in table order, in one
+    pass over plain column lists. A groupby with itertuples per event cost
+    about 0.5 ms per event, measured by timing ``collect_events`` on a
+    1000-event ``make_synthetic_dataset`` catalog.
     """
     columns = [picks[c].tolist() for c in ("event_index", *PickRow._fields)]
     by_event: dict[int, list[PickRow]] = {}

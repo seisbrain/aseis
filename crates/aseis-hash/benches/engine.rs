@@ -1,174 +1,138 @@
-//! Engine benchmark: `focal_mechanisms` on synthetic events.
+//! Engine benchmark: `focal_mechanisms` on synthetic events or on the
+//! oracle's input files.
 //!
 //! ```text
-//! cargo bench -p aseis-hash --bench engine [-- <case>...]
+//! cargo bench -p aseis-hash --bench engine [-- <case>... [<control file>...]]
 //! ```
 //!
 //! Cases: `polarity` (given rays), `tables` (rays from a takeoff table),
 //! `amplitude` (polarities and S/P ratios) and `grid2` (polarities on a 2
-//! degree grid). Each runs 3 times (`HASH_BENCH_REPEAT`); the best time is
-//! printed in events per second. `RAYON_NUM_THREADS=1` measures one thread
-//! and `ASEIS_HASH_KERNEL=baseline` the kernels without AVX2.
-use aseis_core::rng::Rng;
-use aseis_hash::misfit::{predicted_polarity, predicted_sp_ratio};
-use aseis_hash::{
-    Events, HashParams, Observations, RaySource, TableGrid, TakeoffTable, focal_mechanisms,
-};
-use ndarray::aview1;
+//! degree grid); all four when none is named. Any other argument is a
+//! control file of the reference driver (`vendor/hash/aseis_driver.f`, as
+//! `hash_aseis` reads it on stdin), for timing against the original on the
+//! same input. Each case runs `HASH_REPEAT` times (default 3) and the best
+//! time is printed with events per second. `HASH_LEGACY=1` sets
+//! `legacy_hash_v12`; `HASH_DUMP=<path>` writes the last case's complete
+//! result there with `{:?}` (every float at full precision), for
+//! bit-identity checks across commits. `RAYON_NUM_THREADS=1` measures one
+//! thread and `ASEIS_HASH_KERNEL=baseline` the kernels without AVX2.
+//!
+//! The target exits at once unless run with `--bench`, which `cargo bench`
+//! passes, so that `cargo test --all-targets` does not run it.
+
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+use aseis_hash::{HashParams, TakeoffTable, focal_mechanisms};
+use common::{Event, Flat, model_paths, read_driver_input, synthetic_amp, synthetic_given, tables};
+use std::path::Path;
 use std::time::Instant;
 
-/// Stations per event.
-const N_OBS: usize = 24;
-
-struct Data {
-    azimuth: Vec<f64>,
-    distance: Vec<f64>,
-    /// QuakeML takeoff angles (from the downward vertical).
-    takeoff: Vec<f64>,
-    polarity: Vec<i64>,
-    impulsive: Vec<bool>,
-    sp_ratio: Vec<f64>,
-    offsets: Vec<i64>,
-    depth: Vec<f64>,
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| v == "1")
 }
 
-/// Events with random mechanisms and stations, 10% of the polarities
-/// flipped; with `sp_every`, every such observation is an S/P ratio.
-fn synthetic(n_events: usize, table: Option<&TakeoffTable>, sp_every: usize, seed: u64) -> Data {
-    let mut rng = Rng::new(seed);
-    let mut d = Data {
-        azimuth: vec![],
-        distance: vec![],
-        takeoff: vec![],
-        polarity: vec![],
-        impulsive: vec![],
-        sp_ratio: vec![],
-        offsets: vec![0],
-        depth: vec![],
+/// Times `focal_mechanisms` on `events`, with takeoff tables if `models`
+/// is not empty.
+fn run(name: &str, events: &[Event], models: &[TakeoffTable], params: &HashParams) {
+    let repeat: usize = std::env::var("HASH_REPEAT").map_or(3, |s| s.parse().expect("a count"));
+    let params = HashParams {
+        legacy_hash_v12: env_flag("HASH_LEGACY"),
+        ..params.clone()
     };
-    for _ in 0..n_events {
-        let mech = [
-            360.0 * rng.uniform(),
-            10.0 + 80.0 * rng.uniform(),
-            360.0 * rng.uniform() - 180.0,
-        ];
-        let depth = 4.0 + 14.0 * rng.uniform();
-        for k in 0..N_OBS {
-            let azimuth = 360.0 * rng.uniform();
-            let distance = 5.0 + 60.0 * rng.uniform();
-            // HASH's takeoff angle, from the upward vertical.
-            let hash_takeoff = match table {
-                Some(t) => t.takeoff(distance, depth).expect("inside the table").0,
-                None => 95.0 + 80.0 * rng.uniform(),
-            };
-            let ratio = sp_every > 0 && k % sp_every == 0;
-            let mut polarity = predicted_polarity(hash_takeoff, azimuth, mech);
-            if rng.uniform() < 0.1 {
-                polarity = -polarity;
-            }
-            d.azimuth.push(azimuth);
-            d.distance.push(distance);
-            d.takeoff.push(180.0 - hash_takeoff);
-            d.polarity.push(if ratio { 0 } else { polarity });
-            d.impulsive.push(ratio || rng.uniform() < 0.8);
-            d.sp_ratio.push(if ratio {
-                predicted_sp_ratio(hash_takeoff, azimuth, mech) + 0.2 * rng.normal()
-            } else {
-                0.0
-            });
-        }
-        d.offsets.push(d.azimuth.len() as i64);
-        d.depth.push(depth);
-    }
-    d
-}
-
-fn run(name: &str, n_events: usize, params: &HashParams, d: &Data, table: Option<&TakeoffTable>) {
-    let repeat = std::env::var("HASH_BENCH_REPEAT").map_or(3, |s| s.parse().expect("a count"));
-    let obs = Observations {
-        azimuth: aview1(&d.azimuth),
-        distance: aview1(&d.distance),
-        polarity: aview1(&d.polarity),
-        impulsive: aview1(&d.impulsive),
-        sp_ratio: Some(aview1(&d.sp_ratio)),
-    };
-    let events = Events {
-        offsets: aview1(&d.offsets),
-        stream: None,
-    };
-    let n = d.depth.len();
-    let (sigma, azimuth_sigma, takeoff_sigma) =
-        (vec![1.0; n], vec![5.0; n * N_OBS], vec![5.0; n * N_OBS]);
-    let tables: Vec<&TakeoffTable> = table.into_iter().collect();
-    let rays = match table {
-        Some(_) => RaySource::Tables {
-            tables: &tables,
-            depth: aview1(&d.depth),
-            depth_sigma: aview1(&sigma),
-        },
-        None => RaySource::Given {
-            takeoff: aview1(&d.takeoff),
-            azimuth_sigma: aview1(&azimuth_sigma),
-            takeoff_sigma: aview1(&takeoff_sigma),
-        },
+    let flat = Flat::new(events);
+    let refs: Vec<&TakeoffTable> = models.iter().collect();
+    let rays = if models.is_empty() {
+        flat.given()
+    } else {
+        flat.tables(&refs)
     };
     let mut best = f64::INFINITY;
-    let mut solved = 0;
-    for _ in 0..repeat {
+    let mut result = None;
+    for _ in 0..repeat.max(1) {
         let t = Instant::now();
-        let r = focal_mechanisms(&obs, &events, &rays, params).expect("valid input");
+        let r = focal_mechanisms(&flat.observations(), &flat.events(), &rays, &params)
+            .expect("valid input");
         best = best.min(t.elapsed().as_secs_f64());
-        solved = r.failure.iter().filter(|&&f| f == 0).count();
+        result = Some(r);
     }
+    let result = result.expect("a result");
+    let solved = result.failure.iter().filter(|&&f| f == 0).count();
+    let n = events.len();
     println!(
-        "{name:10} {n_events:5} events  {best:8.3} s  {:8.2} events/s  ({solved} solved, {} threads)",
-        n_events as f64 / best,
-        rayon::current_num_threads()
+        "{name:10} {n:6} events {:8} obs {best:9.4} s {:9.2} events/s ({solved} solved, {} threads, kernel {})",
+        flat.azimuth.len(),
+        n as f64 / best,
+        rayon::current_num_threads(),
+        aseis_hash::fit_kernel().expect("a valid ASEIS_HASH_KERNEL"),
     );
+    if let Ok(path) = std::env::var("HASH_DUMP") {
+        std::fs::write(path, format!("{result:?}")).expect("dump");
+    }
 }
 
 fn main() {
-    // `cargo bench` passes `--bench`; other arguments select cases.
-    let cases: Vec<String> = std::env::args()
-        .skip(1)
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.iter().any(|a| a == "--bench") {
+        return;
+    }
+    let names: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
         .filter(|a| !a.starts_with("--"))
         .collect();
-    let wanted = |c: &str| cases.is_empty() || cases.iter().any(|x| x == c);
+    let builtin = ["polarity", "tables", "amplitude", "grid2"];
+    let files: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|a| !builtin.contains(a))
+        .collect();
+    let wanted = |c: &str| names.is_empty() || names.contains(&c);
     let params = HashParams {
         n_trials: 30,
         max_output: 0,
         ..HashParams::default()
     };
     let n = 40;
+    // Events with 24 stations, 10% of the polarities flipped.
+    let given = || synthetic_given(1, n, (24, 24), 0.1, 0.2, (5.0, 5.0)).0;
     if wanted("polarity") {
-        run("polarity", n, &params, &synthetic(n, None, 0, 1), None);
+        run("polarity", &given(), &[], &params);
     }
     if wanted("tables") {
-        let depth = [0.0, 4.0, 15.0, 30.0];
-        let velocity = [5.0, 6.0, 6.7, 7.8];
-        let table = TakeoffTable::new(aview1(&depth), aview1(&velocity), &TableGrid::default())
-            .expect("table");
-        run(
-            "tables",
-            n,
-            &params,
-            &synthetic(n, Some(&table), 0, 2),
-            Some(&table),
-        );
+        run("tables", &given(), &tables(&model_paths()[..1]), &params);
     }
     if wanted("amplitude") {
         let p = HashParams {
             use_sp_ratios: true,
-            ..params
+            ..params.clone()
         };
-        run("amplitude", n, &p, &synthetic(n, None, 3, 3), None);
+        run(
+            "amplitude",
+            &synthetic_amp(3, n, 16, 8, 0.1, 0.2).0,
+            &[],
+            &p,
+        );
     }
     if wanted("grid2") {
         let p = HashParams {
             grid_spacing: 2.0,
             n_trials: 5,
-            ..params
+            ..params.clone()
         };
-        run("grid2", 8, &p, &synthetic(8, None, 0, 4), None);
+        let events = synthetic_given(4, 8, (24, 24), 0.1, 0.2, (5.0, 5.0)).0;
+        run("grid2", &events, &[], &p);
+    }
+    for file in files {
+        let (events, control) = read_driver_input(Path::new(file));
+        let name = Path::new(file)
+            .file_name()
+            .map_or(file.into(), |f| f.to_string_lossy());
+        run(
+            &name,
+            &events,
+            &tables(&control.models),
+            &control.params(0, false),
+        );
     }
 }

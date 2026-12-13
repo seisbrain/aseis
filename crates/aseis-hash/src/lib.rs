@@ -50,6 +50,7 @@ pub use driver::{
 };
 pub use error::HashError;
 pub use grid::RotationGrid;
+pub use kernel::fit_kernel;
 pub use table::{Lookup, MAX_TABLE_CELLS, TableGrid, TakeoffTable};
 
 #[cfg(test)]

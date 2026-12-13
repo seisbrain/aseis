@@ -431,6 +431,14 @@ fn _data_address(array: &Bound<'_, PyAny>) -> PyResult<usize> {
     Ok(view("array", &a)?.as_ptr() as usize)
 }
 
+/// Name of the fit kernel build in use, ``"avx2"`` or ``"baseline"``
+/// (``aseis_hash::fit_kernel``). Raises ``ValueError`` if
+/// ``ASEIS_HASH_KERNEL`` is invalid.
+#[pyfunction]
+fn kernel() -> PyResult<&'static str> {
+    aseis_hash::fit_kernel().map_err(value_error)
+}
+
 /// The Rust defaults of the parameters, by their Python names.
 fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let (p, g) = (HashParams::default(), TableGrid::default());
@@ -466,6 +474,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTakeoffTable>()?;
     m.add_function(wrap_pyfunction!(focal_mechanisms, m)?)?;
     m.add_function(wrap_pyfunction!(_data_address, m)?)?;
+    m.add_function(wrap_pyfunction!(kernel, m)?)?;
     m.add("DEFAULTS", defaults(m.py())?)?;
     Ok(())
 }

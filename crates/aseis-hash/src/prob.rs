@@ -14,7 +14,7 @@ pub fn mech_rot(n1: &Vec3, s1: &Vec3, n2: &Vec3, s2: &Vec3) -> (f64, Vec3, Vec3)
     // The four forms (n2, s2), (-n2, -s2), (s2, n2), (-s2, -n2) share
     // their dot and cross products up to exact sign changes (rounding is
     // symmetric, and cross(s2, n2) = -cross(n2, s2) exactly), so these are
-    // computed once. The sums keep rotation_angle's order, so each angle
+    // computed once. The sums keep the per-form order, so each angle
     // is bit-identical to evaluating its form separately.
     let b1 = cross(n1, s1);
     let bb = cross(n2, s2);
@@ -43,8 +43,16 @@ pub fn mech_rot(n1: &Vec3, s1: &Vec3, n2: &Vec3, s2: &Vec3) -> (f64, Vec3, Vec3)
     best
 }
 
-/// Rotation angle (degrees) from the trace and the cross products of the
-/// frame vectors (see [`rotation_angle`]).
+/// Angle (degrees, in [0, 180]) of the rotation between two frames,
+/// ``atan2(|c1 + c2 + c3|, trace - 1)``, from the trace ``sum e_i . f_i``
+/// and the cross products ``c_i = e_i x f_i`` of the frame vectors.
+///
+/// For a rotation ``Q`` by ``w`` about unit axis ``r`` taking frame vectors
+/// ``e_i`` to ``f_i``: ``sum e_i . f_i = 1 + 2 cos w`` and
+/// ``sum e_i x f_i = 2 sin w r``, so ``w = atan2(|sum e x f|, sum e . f - 1)``.
+/// HASH finds the same angle from an explicitly constructed rotation axis,
+/// which loses precision when two of the difference vectors are parallel
+/// (see PORTING.md).
 #[inline]
 fn angle(trace: f64, c1: &Vec3, c2: &Vec3, c3: &Vec3) -> f64 {
     let axial = [
@@ -55,7 +63,9 @@ fn angle(trace: f64, c1: &Vec3, c2: &Vec3, c3: &Vec3) -> f64 {
     norm(&axial).atan2(trace - 1.0).to_degrees()
 }
 
-/// [`mech_rot`] evaluating each form separately, for tests.
+/// [`mech_rot`] as it was before the shared terms (commit fdbfd96): each
+/// form evaluated separately, with its own copy of the angle formula. Test
+/// oracle; it shares no code with [`angle`].
 #[cfg(test)]
 fn mech_rot_separately(n1: &Vec3, s1: &Vec3, n2: &Vec3, s2: &Vec3) -> (f64, Vec3, Vec3) {
     let b1 = cross(n1, s1);
@@ -66,29 +76,20 @@ fn mech_rot_separately(n1: &Vec3, s1: &Vec3, n2: &Vec3, s2: &Vec3) -> (f64, Vec3
             nt = nt.map(|v| -v);
             st = st.map(|v| -v);
         }
-        let rot = rotation_angle(n1, s1, &b1, &nt, &st);
+        let b2 = cross(&nt, &st);
+        let trace = dot(n1, &nt) + dot(s1, &st) + dot(&b1, &b2);
+        let (c1, c2, c3) = (cross(n1, &nt), cross(s1, &st), cross(&b1, &b2));
+        let axial = [
+            c1[0] + c2[0] + c3[0],
+            c1[1] + c2[1] + c3[1],
+            c1[2] + c2[2] + c3[2],
+        ];
+        let rot = norm(&axial).atan2(trace - 1.0).to_degrees();
         if rot < best.0 {
             best = (rot, nt, st);
         }
     }
     best
-}
-
-/// Angle (degrees, in [0, 180]) of the rotation taking the frame
-/// ``(n1, s1, b1)`` to ``(n2, s2, n2 x s2)``.
-///
-/// For a rotation ``Q`` by ``w`` about unit axis ``r`` taking frame vectors
-/// ``e_i`` to ``f_i``: ``sum e_i . f_i = 1 + 2 cos w`` and
-/// ``sum e_i x f_i = 2 sin w r``, so ``w = atan2(|sum e x f|, sum e . f - 1)``.
-/// HASH finds the same angle from an explicitly constructed rotation axis,
-/// which loses precision when two of the difference vectors are parallel
-/// (see PORTING.md).
-#[cfg(test)]
-fn rotation_angle(n1: &Vec3, s1: &Vec3, b1: &Vec3, n2: &Vec3, s2: &Vec3) -> f64 {
-    let b2 = cross(n2, s2);
-    let trace = dot(n1, n2) + dot(s1, s2) + dot(b1, &b2);
-    let (c1, c2, c3) = (cross(n1, n2), cross(s1, s2), cross(b1, &b2));
-    angle(trace, &c1, &c2, &c3)
 }
 
 /// Mechanisms from ``(n, 3)`` arrays of normals and slips.
@@ -494,11 +495,41 @@ mod tests {
             let b = if near { (a.0 + b.0 * 1e-9, a.1, a.2 + b.2 * 1e-9) } else { b };
             let (n2, s2) = sdr_to_vectors(b.0, b.1, b.2);
             for (n, s) in [(n2, s2), (s2, n2), (n1, s1), (s1, n1)] {
-                let x = mech_rot(&n1, &s1, &n, &s);
-                let y = mech_rot_separately(&n1, &s1, &n, &s);
-                prop_assert_eq!(x.0.to_bits(), y.0.to_bits());
-                prop_assert_eq!(x.1.map(f64::to_bits), y.1.map(f64::to_bits));
-                prop_assert_eq!(x.2.map(f64::to_bits), y.2.map(f64::to_bits));
+                prop_assert!(same_bits(mech_rot(&n1, &s1, &n, &s), mech_rot_separately(&n1, &s1, &n, &s)));
+            }
+        }
+    }
+
+    fn same_bits(x: (f64, Vec3, Vec3), y: (f64, Vec3, Vec3)) -> bool {
+        x.0.to_bits() == y.0.to_bits()
+            && x.1.map(f64::to_bits) == y.1.map(f64::to_bits)
+            && x.2.map(f64::to_bits) == y.2.map(f64::to_bits)
+    }
+
+    #[test]
+    fn exact_ties_keep_the_first_form() {
+        // Forms 1 and 2 of the second mechanism are both exactly 90 degrees
+        // from the first; HASH keeps the first, (n2, s2).
+        let (n1, s1) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let (n2, s2) = ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+        let got = mech_rot(&n1, &s1, &n2, &s2);
+        assert_eq!(got, (90.0, n2, s2));
+        assert!(same_bits(got, mech_rot_separately(&n1, &s1, &n2, &s2)));
+        // Axis-aligned frames, where ties between forms are common.
+        let axes = [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, -1.0],
+        ];
+        for n in axes {
+            for s in axes.into_iter().filter(|s| dot(&n, s) == 0.0) {
+                assert!(same_bits(
+                    mech_rot(&n1, &s1, &n, &s),
+                    mech_rot_separately(&n1, &s1, &n, &s)
+                ));
             }
         }
     }

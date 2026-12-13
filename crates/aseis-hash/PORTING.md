@@ -70,26 +70,40 @@ Each entry gives the original location, the change, the reason and the tests tha
 
 ## Performance work without changing results
 
-These are implementation choices, not deviations. Each output is bit-identical to the straightforward per-orientation code, and the tests below prove it.
+These are implementation choices, not deviations. Each output is bit-identical to the straightforward per-orientation code of commit fdbfd96, which the tests below check.
 
 - **Fit kernels** (`kernel.rs`, the inner loops of FOCALMC and FOCALAMP_MC).
   - Layout:
     - The grid stores its vectors as columns, with each fault normal stored once rather than once per slip direction. This takes 48 bytes per orientation instead of 72: about 180 MB instead of 270 MB at the 1 degree minimum spacing.
-    - The kernels run over chunks of whole normals, in the order observation, normal, slip direction, and count misfits without branches.
+    - The kernels run over chunks of whole normals, in the order observation, normal, slip direction, and count misfits without branches, in `u32` counters. These cannot overflow because an event has at most `MAX_TRIAL_RAYS` (2^24) rays; `polarity_search` and `amplitude_search` reject more observations.
   - Work per normal:
     - `a · b3` is computed once per normal and observation, not per orientation. In FOCALAMP_MC so are the ray's angle to the normal, its projection on the fault plane and the theta row of the ratio table.
-    - Every float operation is the same as before, with the same operands in the same order. Rust neither reassociates nor fuses multiply-adds, so the results do not depend on the instruction set.
+    - Every float operation is the same as before, with the same operands in the same order, except the table index (below).
   - Instruction set:
-    - On x86-64 the kernels are also compiled for AVX2 and FMA. They are chosen at run time with `is_x86_feature_detected!`, so wheels stay baseline x86-64.
-    - `ASEIS_HASH_KERNEL=baseline` forces the baseline build.
-  - Libm `round` in the table lookup is replaced by an exact equivalent, `trunc` plus a test of the fraction, which is exact for the non-negative arguments it gets.
-- **MECH_ROT** computes the dot and cross products that its four equivalent forms share once, using only exact sign changes.
+    - On x86-64 the kernels are also compiled for AVX2 and FMA and chosen at run time with `is_x86_feature_detected!`, so wheels stay baseline x86-64. Rust neither reassociates nor fuses multiply-adds, so both builds give the same results.
+    - `ASEIS_HASH_KERNEL` overrides the choice: `auto` (default, also when unset or empty), `baseline` or `avx2`, ignoring case and surrounding whitespace. It is read once per process. Any other value, or `avx2` on a CPU without AVX2 and FMA, is a `HashError::Kernel` (a `ValueError` in Python) from every grid search. `aseis_hash::fit_kernel()` and `aseis.hash.kernel()` report the build in use.
+    - Under `RUSTFLAGS="-C target-cpu=native"` (or `x86-64-v3`) the baseline build is itself compiled for AVX2 and FMA. `ASEIS_HASH_KERNEL=baseline` then does not run SSE2 code, and the tests that compare the two builds compare two AVX2 builds. Nothing in the repository sets these flags. On CPUs without AVX2 (and on aarch64) only the baseline build exists, and the comparing tests say so.
+  - Libm `round` in the table lookup, a function call on baseline x86-64, is replaced by truncation plus a test of the fraction. That is exact for non-negative arguments, and negative or NaN arguments give index 0, as before.
+- **MECH_ROT** computes once the dot and cross products its four equivalent forms share; the forms differ from each other only by exact sign changes, and each angle sums its terms in the original order.
 - **Tests:**
-  - `kernel::tests::kernels_match_the_per_orientation_form_bit_for_bit`: both instruction sets, five grid spacings, rays on axes and nodal planes.
-  - `driver::tests::baseline_and_best_kernels_agree_bit_for_bit`.
+  - `tests/golden.rs`: FNV-1a digests of every output column on fixed synthetic sets (polarities only and with S/P ratios, given rays and tables, grid spacings 5, 7, 13 and 20, events with 0, 1 and 8 observations and with rays on the axes), in the default and the legacy mode, with one thread and with all threads. The digests were generated from commit fdbfd96; the module documentation says how to regenerate them.
+  - `kernel::tests::kernels_match_the_per_orientation_form_bit_for_bit`: both instruction sets, five grid spacings, rays on axes and nodal planes, against copies of the pre-kernel `ray_in_frame` and table lookup.
   - `amp::tests::cos_index_rounds_like_libm`.
-  - `prob::tests::shared_terms_are_bit_identical`.
-- **Benchmark:** `cargo bench -p aseis-hash --bench engine`. The example `driver_input` runs the oracle's input files, for timing against `hash_aseis` and for full-precision result dumps.
+  - `prob::tests::shared_terms_are_bit_identical` and `exact_ties_keep_the_first_form`, against a copy of the pre-change MECH_ROT.
+  - `tests/hash/test_bindings.py::test_kernel_override`: `ASEIS_HASH_KERNEL` end to end in subprocesses (baseline and auto give the same result digest; invalid values raise `ValueError`).
+  - The fuzz target `search` compares the baseline and the best build on arbitrary rays.
+- **Benchmark:** `cargo bench -p aseis-hash --bench engine` times synthetic cases and prints events per second. Given control files of the reference driver (`cargo bench -p aseis-hash --bench engine -- <control file>`), it times the same input `hash_aseis` reads; `HASH_DUMP=<path>` writes the full-precision result, for bit-identity checks across commits.
+- **Measured speed-up** (2026-12-13, x86-64 with AVX2, 16 cores, best of 2). Fortran is the engine time of `hash_aseis` built with a timer around its event loop (file I/O excluded); Rust is `RAYON_NUM_THREADS=1 HASH_REPEAT=2 cargo bench -p aseis-hash --bench engine -- <control file>` on the same files, and the last column the same with all cores. north1 is `vendor/hash/north1.phase` (24 events) with given rays and with tables; syn and amp are `aseis.testing` catalogs written by `aseis.reference.hash` (amp with S/P ratios); 30 trials, 5 degree grid.
+
+  | case | events | Fortran (s) | Rust, 1 thread (s) | speed-up | Rust, 16 threads (s) |
+  |---|---|---|---|---|---|
+  | north1, given rays | 24 | 4.63 | 0.84 | 5.5x | 0.19 |
+  | north1, tables | 24 | 3.89 | 0.68 | 5.7x | 0.13 |
+  | syn100 | 100 | 10.95 | 1.80 | 6.1x | 0.41 |
+  | amp100 | 100 | 49.44 | 14.85 | 3.3x | 1.41 |
+  | syn1000 | 1000 | 95.44 | 18.47 | 5.2x | 2.87 |
+
+  On the whole engine at one thread the AVX2 build is 1.04 to 1.30 times faster than the baseline build (`ASEIS_HASH_KERNEL=baseline`).
 
 ## Differential tests and tolerances
 

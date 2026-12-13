@@ -43,6 +43,7 @@ pub fn oracle() -> Option<PathBuf> {
     }
 }
 
+#[allow(unused_macros)] // Not every test target uses it.
 macro_rules! require_oracle {
     () => {
         match common::oracle() {
@@ -54,6 +55,7 @@ macro_rules! require_oracle {
         }
     };
 }
+#[allow(unused_imports)]
 pub(crate) use require_oracle;
 
 pub fn vendor_dir() -> PathBuf {
@@ -259,6 +261,59 @@ pub fn run_oracle_in_order(
             .collect(),
         planes: out.planes.into_iter().map(|(j, v)| (key(j), v)).collect(),
     }
+}
+
+/// Events and control parameters of an oracle run on disk: a control file
+/// as ``hash_aseis`` reads it on stdin, whose input and model file names
+/// are relative to the control file's directory. The inverse of
+/// [`run_oracle`]'s input, for timing the rewrite on the oracle's files.
+pub fn read_driver_input(control: &Path) -> (Vec<Event>, Control) {
+    let dir = control.parent().unwrap();
+    let text = std::fs::read_to_string(control).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let numbers = |line: &str| -> Vec<f64> {
+        line.split_whitespace()
+            .map(|x| x.parse().unwrap())
+            .collect()
+    };
+    let (p, amp) = (numbers(lines[2]), numbers(lines[3]));
+    let models = if lines[4].trim() == "1" {
+        let n: usize = lines[5].trim().parse().unwrap();
+        (0..n).map(|k| dir.join(lines[6 + k].trim())).collect()
+    } else {
+        Vec::new()
+    };
+    let c = Control {
+        npolmin: p[0] as usize,
+        max_agap: p[1] as i64,
+        max_pgap: p[2] as i64,
+        dang: p[3],
+        nmc: p[4] as usize,
+        maxout: p[5] as usize,
+        badfrac: p[6],
+        delmax: p[7],
+        cangle: p[8],
+        prob_max: p[9],
+        use_amp: amp[0] == 1.0,
+        qbadfac: amp[1],
+        models,
+    };
+    let input = std::fs::read_to_string(dir.join(lines[0].trim())).unwrap();
+    let mut rows = input.lines().filter(|l| !l.trim().is_empty());
+    let mut events = Vec::new();
+    while let Some(head) = rows.next() {
+        let h = numbers(head);
+        let obs = (0..h[1] as usize)
+            .map(|_| {
+                let v: Vec<&str> = rows.next().unwrap().split_whitespace().collect();
+                let f = |i: usize| v[i].parse::<f64>().unwrap();
+                let (pol, qual) = (v[5].parse().unwrap(), v[6].parse().unwrap());
+                Obs::new(f(0), f(1), f(2), f(3), f(4), pol, qual, f(7))
+            })
+            .collect();
+        events.push(Event::new(h[4], h[6], obs));
+    }
+    (events, c)
 }
 
 /// Run the oracle on ``events``.

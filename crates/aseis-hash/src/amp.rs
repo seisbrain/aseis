@@ -241,10 +241,24 @@ impl AmpTable {
         self.ratio[row + self.phi_index[i * NCOS + j] as usize]
     }
 
+    /// ``cos_index`` as it was before the fit kernels (commit fdbfd96),
+    /// with libm ``round``. Test oracle.
+    #[cfg(test)]
+    fn cos_index_round(x: f64) -> usize {
+        (((x + 1.0) * NTAB as f64).round().max(0.0) as usize).min(NCOS - 1)
+    }
+
     /// Predicted log10 S/P ratio of a ray, as looked up by FOCALAMP_MC.
+    /// This is the lookup as it was before the fit kernels (commit
+    /// fdbfd96), kept as a test oracle: it shares no code with
+    /// ``cos_index``, ``theta_row`` or ``ratio_at``.
     #[cfg(test)]
     pub(crate) fn lookup(&self, ray: &RayInFrame) -> f64 {
-        self.ratio_at(self.theta_row(ray.cos_theta), ray.proj_b1, ray.proj_b2)
+        let t = self.theta_index[Self::cos_index_round(ray.cos_theta)] as usize;
+        let i = Self::cos_index_round(ray.proj_b2);
+        let j = Self::cos_index_round(ray.proj_b1);
+        let p = self.phi_index[i * NCOS + j] as usize;
+        self.ratio[t * 2 * NTAB + p]
     }
 }
 
@@ -260,11 +274,6 @@ mod tests {
             proj_b1: phi.cos(),
             proj_b2: phi.sin(),
         }
-    }
-
-    /// The previous ``cos_index``, with libm ``round``.
-    fn cos_index_round(x: f64) -> usize {
-        (((x + 1.0) * NTAB as f64).round().max(0.0) as usize).min(NCOS - 1)
     }
 
     #[test]
@@ -295,7 +304,11 @@ mod tests {
         let mut rng = aseis_core::rng::Rng::new(3);
         xs.extend((0..100_000).map(|_| 2.2 * rng.uniform() - 1.1));
         for x in xs {
-            assert_eq!(AmpTable::cos_index(x), cos_index_round(x), "{x:e}");
+            assert_eq!(
+                AmpTable::cos_index(x),
+                AmpTable::cos_index_round(x),
+                "{x:e}"
+            );
         }
     }
 
