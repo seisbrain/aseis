@@ -567,6 +567,11 @@ def test_travel_time_grids_to_a_directory(tmp_path):
         np.testing.assert_array_equal(
             g.angles.data.view(np.uint32), m.angles.data.view(np.uint32)
         )
+    # rerun into the same directory without angles: the old angle grids go
+    kw_plain = {**kw, "angles": False}
+    again = nll.travel_time_grids(sta, MODEL, directory=tmp_path / "grids", **kw_plain)
+    assert all(g.angles is None for g in again)
+    assert not list((tmp_path / "grids").glob("*.angle.*"))
     with pytest.raises(ValueError, match="max_memory"):
         nll.travel_time_grids(sta, MODEL, max_memory=-1, **kw)
     with pytest.raises(ValueError, match="file name"):

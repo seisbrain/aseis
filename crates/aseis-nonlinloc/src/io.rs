@@ -746,6 +746,17 @@ mod tests {
         let z = Array3::<f64>::zeros((1, 1, 1));
         write_grid(&dir.join("t3.angle"), &hbad, &GridValues::F64(z.view())).unwrap();
         assert!(read_time_grid(&dir.join("t3"), "P").is_err());
+        // rewriting without angles removes the old angle grid
+        let mut plain = tg.clone();
+        plain.angles = None;
+        plain.times.fill(9.0);
+        write_time_grid(&root, &tg, "TRANSFORM  NONE").unwrap();
+        write_time_grid(&root, &plain, "TRANSFORM  NONE").unwrap();
+        assert_eq!(read_time_grid(&root, "P").unwrap(), plain);
+        assert!(!dir.join("layer.P.S.angle.hdr").exists());
+        // ... and fails if it cannot
+        std::fs::create_dir(dir.join("d.angle.hdr")).unwrap();
+        assert!(write_time_grid(&dir.join("d"), &plain, "TRANSFORM  NONE").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
