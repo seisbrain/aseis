@@ -30,13 +30,14 @@
 
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float64Type, Int64Type};
 use arrow_array::{Array, ArrayRef, ArrowPrimitiveType, LargeStringArray};
 use arrow_buffer::{ArrowNativeType, ScalarBuffer};
+use arrow_data::ffi::FFI_ArrowArray;
 use arrow_schema::DataType;
+use arrow_schema::ffi::FFI_ArrowSchema;
 use aseis_core::{geom, limits, time};
 use ndarray::{ArrayView, ArrayView1, ArrayView2, ArrayView3, Dimension, Ix1};
 use numpy::ndarray::{Array as NdArray, Array2};
@@ -47,8 +48,7 @@ use numpy::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
-use pyo3_arrow::PyArray as ArrowPyArray;
+use pyo3::types::{PyCapsule, PyDict};
 use pyo3_arrow::input::AnyArray;
 use rayon::prelude::*;
 
@@ -511,12 +511,19 @@ impl<'py> Columns<'py> {
     /// stores ``large_string``). Every value is kept exactly (trailing NULs
     /// too), with any numpy version.
     pub(crate) fn put_str<S: AsRef<str>>(&self, name: &str, v: &[S]) -> PyResult<&Self> {
-        let array: ArrayRef = Arc::new(LargeStringArray::from_iter_values(
-            v.iter().map(|s| s.as_ref()),
-        ));
+        let array = LargeStringArray::from_iter_values(v.iter().map(|s| s.as_ref()));
         let py = self.0.py();
-        self.0
-            .set_item(name, ArrowPyArray::from_array_ref(array).to_pyarrow(py)?)?;
+        // The C data interface by hand (pyo3-arrow's array class would link
+        // its whole compute surface, several MB, for this one export).
+        let schema = FFI_ArrowSchema::try_from(&DataType::LargeUtf8).map_err(value_error)?;
+        let data = FFI_ArrowArray::new(&array.to_data());
+        let schema = PyCapsule::new_with_value(py, schema, c"arrow_schema")?;
+        let data = PyCapsule::new_with_value(py, data, c"arrow_array")?;
+        let out = py
+            .import("pyarrow")?
+            .getattr("Array")?
+            .call_method1("_import_from_c_capsule", (schema, data))?;
+        self.0.set_item(name, out)?;
         Ok(self)
     }
 

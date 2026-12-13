@@ -668,13 +668,22 @@ class _Columns:
     def _values(self, name: str) -> list:
         kind = SCHEMAS_BY_COLUMN[name]
         col = self.df[name]
+        # Most columns of real tables are empty: those cost one check.
         if kind == "str":
+            if not (col != "").any():
+                return [None] * len(col)
             return [v if v else None for v in col.tolist()]
         if kind == "float":
             values = col.to_numpy(dtype=np.float64)
-            return np.where(np.isnan(values), None, values).tolist()
+            missing = np.isnan(values)
+            if missing.all():
+                return [None] * len(values)
+            return np.where(missing, None, values).tolist()
         if kind == "time":
-            return self.k.times(col.to_numpy())
+            values = col.to_numpy()
+            if np.isnat(values).all():
+                return [None] * len(values)
+            return self.k.times(values)
         if kind == "optional_bool":
             return [None if v is pd.NA else bool(v) for v in col.tolist()]
         if kind == "objects":
@@ -766,6 +775,16 @@ class _Columns:
 
 def _any(*values) -> bool:
     return any(v is not None for v in values)
+
+
+def _has_values(columns: list[list]) -> list[bool]:
+    """Whether each row has a value (not None) in any of the columns."""
+    n = len(columns[0]) if columns else 0
+    out = np.zeros(n, dtype=bool)
+    for col in columns:
+        if col.count(None) != n:
+            out |= np.fromiter((v is not None for v in col), bool, n)
+    return out.tolist()
 
 
 def _all_none(*columns: list) -> bool:
@@ -911,8 +930,11 @@ def _optional(new, name: str, values: dict, **extra):
     )
 
 
-def build_origins(df: pd.DataFrame, arrivals: dict[str, list], k) -> list:
-    """Origins of the rows of an origins table; ``arrivals`` by origin id."""
+def build_origins(df: pd.DataFrame, arrivals: dict[tuple, list], k) -> list:
+    """
+    Origins of the rows of an origins table; ``arrivals`` by (event id,
+    origin id).
+    """
     c = _Columns(df, k)
     new = k.new
     quality = [c.ints(n) for n in _QUALITY_INTS] + [c[n] for n in _QUALITY_OTHER]
@@ -941,25 +963,37 @@ def build_origins(df: pd.DataFrame, arrivals: dict[str, list], k) -> list:
         "composite_times": c["composite_times"],
         **{f"{n}_errors": v for n, v in errs.items()},
     }
-    ids = df["resource_id"].tolist()
+    has_ell = _has_values(ellipsoid)
+    has_quality = _has_values(quality)
+    has_uncertainty = _has_values(uncertainty)
+    ids = list(zip(df["event_id"].tolist(), df["resource_id"].tolist(), strict=True))
     out = []
     for i, rid in enumerate(ids):
-        ell = _optional(
-            new,
-            "ConfidenceEllipsoid",
-            {n: v[i] for n, v in zip(_ELLIPSOID, ellipsoid, strict=True)},
+        ell = (
+            new(
+                "ConfidenceEllipsoid",
+                **{n: v[i] for n, v in zip(_ELLIPSOID, ellipsoid, strict=True)},
+            )
+            if has_ell[i]
+            else None
         )
         values = {name: col[i] for name, col in columns.items()}
-        values["quality"] = _optional(
-            new,
-            "OriginQuality",
-            {n: v[i] for n, v in zip(q_names, quality, strict=True)},
+        values["quality"] = (
+            new(
+                "OriginQuality",
+                **{n: v[i] for n, v in zip(q_names, quality, strict=True)},
+            )
+            if has_quality[i]
+            else None
         )
-        values["origin_uncertainty"] = _optional(
-            new,
-            "OriginUncertainty",
-            {n: v[i] for n, v in zip(_UNCERTAINTY, uncertainty, strict=True)},
-            confidence_ellipsoid=ell,
+        values["origin_uncertainty"] = (
+            new(
+                "OriginUncertainty",
+                **{n: v[i] for n, v in zip(_UNCERTAINTY, uncertainty, strict=True)},
+                confidence_ellipsoid=ell,
+            )
+            if has_uncertainty[i] or ell is not None
+            else None
         )
         values["arrivals"] = arrivals.get(rid, [])
         out.append(new("Origin", **values))
@@ -1095,7 +1129,7 @@ def build_magnitudes(df: pd.DataFrame, k) -> list:
     ]
 
 
-def group(objs: list, keys: list) -> dict[str, list]:
+def group(objs: list, keys: list) -> dict:
     """The objects of each key, in order."""
     out: dict[str, list] = {}
     for o, key in zip(objs, keys, strict=True):
@@ -1112,8 +1146,16 @@ def build_children(tables, k) -> dict[str, dict[str, list]]:
     def by_event(name, objs):
         return group(objs, getattr(tables, name)["event_id"].tolist())
 
+    # By (event, origin): origin ids may repeat across events.
     arrivals = group(
-        build_arrivals(tables.arrivals, k), tables.arrivals["origin_id"].tolist()
+        build_arrivals(tables.arrivals, k),
+        list(
+            zip(
+                tables.arrivals["event_id"].tolist(),
+                tables.arrivals["origin_id"].tolist(),
+                strict=True,
+            )
+        ),
     )
     return {
         "picks": by_event("picks", build_picks(tables.picks, k)),

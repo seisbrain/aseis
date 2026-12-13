@@ -253,6 +253,16 @@ class TestTimes:
     def test_arrow_timestamps(self):
         import pyarrow as pa
 
+        # Nulls never send the integers through float64.
+        ns = [1_704_067_200_123_456_789, None, 2**63 - 1]
+        exact = pd.Series(
+            pd.array(
+                pa.array(ns, pa.timestamp("ns", tz="UTC")),
+                dtype=pd.ArrowDtype(pa.timestamp("ns", tz="UTC")),
+            )
+        )
+        assert times.epoch_ns(exact).tolist() == [ns[0], -(2**63), ns[2]]
+
         for tz in (None, "UTC", "Europe/Paris"):
             kind = pd.ArrowDtype(pa.timestamp("us", tz=tz))
             first = pd.Timestamp("2020-01-01 01:00", tz=tz)
@@ -477,6 +487,33 @@ def test_uncertainty_from_lower_and_upper():
     )
     out = select.phase_picks(T.to_tables({"picks": picks}))
     np.testing.assert_allclose(out["uncertainty"], [0.1, 0.3, np.nan, 0.2])
+
+
+def test_preferred_origin_is_per_event():
+    # Event b prefers an origin id that event a also has (not preferred):
+    # a's arrivals of that origin must not count.
+    origins = pd.DataFrame(
+        {"event_id": ["a", "a", "b"], "resource_id": ["oa", "ob", "ob"], "time": 0.0}
+    )
+    events = pd.DataFrame({"event_id": ["a", "b"], "preferred_origin_id": ["oa", "ob"]})
+    picks = pd.DataFrame(
+        {"event_id": ["a", "b"], "resource_id": ["p", "p"], "station": "S"}
+    )
+    arrivals = pd.DataFrame(
+        {
+            "event_id": ["a", "a", "b"],
+            "origin_id": ["oa", "ob", "ob"],
+            "pick_id": "p",
+            "phase": ["P", "S", "S"],
+            "time_weight": [0.9, 0.1, 0.5],
+        }
+    )
+    t = T.to_tables(
+        {"events": events, "origins": origins, "picks": picks, "arrivals": arrivals}
+    )
+    out = select.phase_picks(t, arrivals=True).set_index("event_id")
+    assert out.loc["a", "phase"] == "P" and out.loc["a", "time_weight"] == 0.9
+    assert out.loc["b", "phase"] == "S" and out.loc["b", "time_weight"] == 0.5
 
 
 def test_station_rules_agree():

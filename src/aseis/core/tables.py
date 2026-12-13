@@ -432,26 +432,53 @@ def _check_links(out: dict) -> None:
         dup = events[events.duplicated()].iloc[:5].tolist()
         raise ValueError(f"events has repeated event ids, e.g. {dup}")
     for name in _REFERENCED:
-        df = out[name]
-        dup = df.duplicated(["event_id", "resource_id"])
-        if dup.any():
-            events = pd.unique(df.loc[dup, "event_id"])[:5].tolist()
-            ids = pd.unique(df.loc[dup, "resource_id"])[:5].tolist()
-            raise ValueError(
-                f"{name} repeats a resource id within an event, so references "
-                f"to it are ambiguous: events {events}, ids {ids}"
+        _check_unique_ids(name, out[name])
+    if len(out["arrivals"]):
+        _check_arrival_origins(
+            out["arrivals"], set(_pairs(out["origins"], "event_id", "resource_id"))
+        )
+
+
+def _check_unique_ids(name: str, df: pd.DataFrame, existing: set = frozenset()):
+    """No (event, resource id) repeats in ``df`` or names one of ``existing``."""
+    keys = _pairs(df, "event_id", "resource_id")
+    dup = pd.Series(keys).duplicated().to_numpy()
+    if existing:
+        dup = dup | _in(keys, existing)
+    if dup.any():
+        events = pd.unique(df.loc[dup, "event_id"])[:5].tolist()
+        ids = pd.unique(df.loc[dup, "resource_id"])[:5].tolist()
+        raise ValueError(
+            f"{name} repeats a resource id within an event, so references "
+            f"to it are ambiguous: events {events}, ids {ids}"
+        )
+
+
+def _check_arrival_origins(arrivals: pd.DataFrame, origin_keys: set) -> None:
+    unknown = ~_in(_pairs(arrivals, "event_id", "origin_id"), origin_keys)
+    if unknown.any():
+        rows = arrivals[unknown]
+        raise ValueError(
+            "arrivals reference origins that are not origins of their event: "
+            f"origins {pd.unique(rows['origin_id'])[:5].tolist()} in events "
+            f"{pd.unique(rows['event_id'])[:5].tolist()}"
+        )
+
+
+def _check_new_links(tables: EventTables, new: dict) -> None:
+    """:func:`_check_links` of valid ``tables`` with ``new`` rows appended."""
+    for name in _REFERENCED:
+        if name in new and len(new[name]):
+            old = getattr(tables, name)
+            _check_unique_ids(
+                name, new[name], set(_pairs(old, "event_id", "resource_id"))
             )
-    origins, arrivals = out["origins"], out["arrivals"]
-    if len(arrivals):
-        known = _pairs(origins, "event_id", "resource_id")
-        unknown = ~_in(_pairs(arrivals, "event_id", "origin_id"), known)
-        if unknown.any():
-            rows = arrivals[unknown]
-            raise ValueError(
-                "arrivals reference origins that are not origins of their event: "
-                f"origins {pd.unique(rows['origin_id'])[:5].tolist()} in events "
-                f"{pd.unique(rows['event_id'])[:5].tolist()}"
-            )
+    arrivals = new.get("arrivals")
+    if arrivals is not None and len(arrivals):
+        known = set(_pairs(tables.origins, "event_id", "resource_id"))
+        if "origins" in new:
+            known.update(_pairs(new["origins"], "event_id", "resource_id"))
+        _check_arrival_origins(arrivals, known)
 
 
 def _add_missing_events(out: dict) -> pd.DataFrame:
@@ -609,23 +636,27 @@ def new_rows(table: str, program: str, **columns) -> pd.DataFrame:
     ``aseis/<program>``, the aseis version and the current creation time;
     everything else missing.
 
+    A ``comments`` or ``objects`` column (e.g. ``moment_tensor``) takes one
+    cell per row as a list, array or Series (a cell is a text or tuple of
+    texts, or a tuple of objects); a tuple, text or single object is one
+    cell for every row.
+
     Rows of ``"events"`` add comments to existing events and take only
-    ``event_id`` and ``comments`` (a text or a tuple of texts per row).
+    ``event_id`` and ``comments``.
     """
-    lengths = {len(v) for v in columns.values() if np.ndim(v) == 1}
-    if len(lengths) > 1:
-        raise ValueError(
-            f"columns of new {table} have different lengths {sorted(lengths)}"
-        )
-    n = lengths.pop() if lengths else 1
     schema = SCHEMAS[table]
     allowed = _EVENT_RESULT_COLUMNS if table == "events" else set(schema)
     unknown = sorted(set(columns) - allowed)
     if unknown:
         raise ValueError(f"new {table} rows take no columns {unknown}")
-    data = {
-        k: (_arrow_str(v) if np.ndim(v) == 1 else [v] * n) for k, v in columns.items()
-    }
+    per_row = {k: _per_row(schema[k], v) for k, v in columns.items()}
+    lengths = {len(v) for k, v in columns.items() if per_row[k]}
+    if len(lengths) > 1:
+        raise ValueError(
+            f"columns of new {table} have different lengths {sorted(lengths)}"
+        )
+    n = lengths.pop() if lengths else 1
+    data = {k: (_arrow_str(v) if per_row[k] else [v] * n) for k, v in columns.items()}
     if table == "events":
         return pd.DataFrame(data)
     if "resource_id" in schema and "resource_id" not in data:
@@ -641,6 +672,14 @@ def new_rows(table: str, program: str, **columns) -> pd.DataFrame:
         np.full(n, np.datetime64(_dt.datetime.now(_dt.UTC).replace(tzinfo=None), "ns")),
     )
     return conform(pd.DataFrame(data), table)
+
+
+def _per_row(kind: str, value) -> bool:
+    """Whether ``value`` holds one value per row (else one for every row)."""
+    if kind in ("comments", "objects"):
+        # Cells are tuples (or texts, or models): only these hold rows.
+        return isinstance(value, list | np.ndarray | pd.Series | pd.Index)
+    return np.ndim(value) == 1
 
 
 #: The columns of events results, which add comments to existing events.
@@ -730,8 +769,7 @@ def _attach(tables: EventTables, new: dict, inplace: bool) -> EventTables:
             values[pos] = flagged["resource_id"].to_numpy(dtype=object)
             events[column] = pd.array(values, dtype="str")
     frames["events"] = events
-    if any(len(df) for name, df in new.items() if name != "events"):
-        _check_links(frames)
+    _check_new_links(tables, new)
     for name, column in PREFERRED.items():
         if name in new or events is not tables.events:
             frames[name] = _set_preferred(frames[name], events, column)
@@ -832,7 +870,7 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
         }
         updates = {n: list(getattr(event, n)) + v for n, v in added.items()}
         if key in notes:
-            updates["comments"] = _comments(event, notes[key], k)
+            updates["comments"] = _comments(event, key, notes[key], k)
         for name, column in PREFERRED.items():
             if name in added and preferred[name][key]:
                 updates[column] = k.rid(preferred[name][key])
@@ -849,12 +887,14 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
     return source.model_copy(update={"events": out_events})
 
 
-def _comments(event, texts: list, k) -> list:
-    """The event's comments followed by new ones of ``texts``."""
+def _comments(event, key: str, texts: list, k) -> list:
+    """
+    The event's comments followed by new ones of ``texts``, with ids under
+    the event's id in the tables (``key``).
+    """
     old = list(event.comments)
-    base = event.resource_id.id
     return old + [
-        k.new("Comment", resource_id=k.rid(f"{base}/comment/{len(old) + i}"), text=t)
+        k.new("Comment", resource_id=k.rid(f"{key}/comment/{len(old) + i}"), text=t)
         for i, t in enumerate(texts)
     ]
 
@@ -865,14 +905,20 @@ def _update(event, updates: dict, added: dict, output: str, inplace: bool):
             event.__dict__.update(updates)
             event.__pydantic_fields_set__.update(updates)
             return event
-        return event.model_copy(update=updates)
+        # model_copy(update=...) without its per-call overhead: a shallow copy.
+        return _objects._model(
+            type(event),
+            {**event.__dict__, **updates},
+            event.__pydantic_fields_set__ | updates.keys(),
+        )
     target = event if inplace else _ev.Event.__new__(type(event))
     if not inplace:
         target.__dict__.update(event.__dict__)
         # The copy gets its own id object, bound to it; the source keeps its.
-        rid = _ev.ResourceIdentifier(event.resource_id.id)
-        target.__dict__["resource_id"] = rid
-        rid.set_referred_object(target, warn=False)
+        if event.resource_id is not None:
+            rid = _ev.ResourceIdentifier(event.resource_id.id)
+            target.__dict__["resource_id"] = rid
+            rid.set_referred_object(target, warn=False)
     for k, v in updates.items():
         if k.endswith("_id"):
             setattr(target, k, v)
@@ -882,11 +928,61 @@ def _update(event, updates: dict, added: dict, output: str, inplace: bool):
     return target
 
 
+#: Reference attributes of ObsPy objects and the event list they name.
+_REFERENCE_TARGETS = {
+    "pick_id": "picks",
+    "amplitude_id": "amplitudes",
+    "origin_id": "origins",
+    "triggering_origin_id": "origins",
+    "derived_origin_id": "origins",
+    "magnitude_id": "magnitudes",
+    "moment_magnitude_id": "magnitudes",
+    "station_magnitude_id": "station_magnitudes",
+}
+
+_PLANS: dict = {}
+
+
+def _plan(cls) -> tuple:
+    """
+    (reference attributes, nested attributes that may hold references,
+    containers) of an ObsPy event class, worked out once per class.
+    """
+    plan = _PLANS.get(cls)
+    if plan is None:
+        _PLANS[cls] = ((), (), ())  # (a guard against recursive types)
+        refs = tuple(n for n, _ in cls._properties if n in _REFERENCE_TARGETS)
+        nested = tuple(
+            n
+            for n, t in cls._properties
+            if isinstance(t, type) and hasattr(t, "_properties") and any(_plan(t))
+        )
+        plan = _PLANS[cls] = (refs, nested, tuple(cls._containers))
+    return plan
+
+
+def _walk_references(obj, bind) -> None:
+    """``bind(rid, event list)`` for every reference within ``obj``."""
+    refs, nested, containers = _plan(type(obj))
+    d = obj.__dict__
+    for name in refs:
+        bind(d.get(name), _REFERENCE_TARGETS[name])
+    for name in nested:
+        value = d.get(name)
+        if value is not None:
+            _walk_references(value, bind)
+    for name in containers:
+        for value in d.get(name) or ():
+            if hasattr(value, "_properties"):
+                _walk_references(value, bind)
+
+
 def _bind_references(event, updates: dict, added: dict) -> None:
     """
-    Bind the references of the new ObsPy objects (and the new preferred
-    ids) to the objects of ``event`` they name, so that they never resolve
-    to an object of another catalog with the same id.
+    Bind every reference within the new ObsPy objects (arrivals' picks, a
+    moment tensor's origin, ...) and the new preferred ids to the objects
+    of ``event`` they name, so that they never resolve to an object of
+    another catalog with the same id.
     """
     lookup = {}
 
@@ -902,15 +998,9 @@ def _bind_references(event, updates: dict, added: dict) -> None:
         if obj is not None:
             rid.set_referred_object(obj, warn=False)
 
-    for origin in added.get("origins", ()):
-        for arrival in origin.arrivals:
-            bind(arrival.pick_id, "picks")
-    for amplitude in added.get("amplitudes", ()):
-        bind(amplitude.pick_id, "picks")
-    for magnitude in added.get("magnitudes", ()):
-        bind(magnitude.origin_id, "origins")
-    for mechanism in added.get("focal_mechanisms", ()):
-        bind(mechanism.triggering_origin_id, "origins")
+    for objs in added.values():
+        for obj in objs:
+            _walk_references(obj, bind)
     for name, column in PREFERRED.items():
         if column in updates:
             bind(updates[column], name)

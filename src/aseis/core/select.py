@@ -80,8 +80,21 @@ def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataF
     weight = np.full(len(picks), np.nan)
     arrival_id = np.full(len(picks), "", dtype=object)
     if len(tables.arrivals):
-        ref = preferred_origins(tables)["resource_id"]
-        arr = tables.arrivals[tables.arrivals["origin_id"].isin(ref)]
+        ref = preferred_origins(tables)
+        # (event, origin) pairs: origin ids may repeat across events.
+        ref_keys = pd.MultiIndex.from_arrays(
+            [
+                ref["event_id"].to_numpy(dtype=object),
+                ref["resource_id"].to_numpy(dtype=object),
+            ]
+        )
+        arrivals_of = pd.MultiIndex.from_arrays(
+            [
+                tables.arrivals["event_id"].to_numpy(dtype=object),
+                tables.arrivals["origin_id"].to_numpy(dtype=object),
+            ]
+        )
+        arr = tables.arrivals[arrivals_of.isin(ref_keys)]
         # Arrivals name picks of their own event only.
         arr = arr.drop_duplicates(["event_id", "pick_id"], keep="last")
         keys = pd.MultiIndex.from_arrays(

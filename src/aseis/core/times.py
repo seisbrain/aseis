@@ -229,13 +229,14 @@ def _pandas_times(values: pd.Series | pd.Index):
     dtype = values.dtype
     if isinstance(dtype, pd.ArrowDtype) and dtype.kind == "M":
         import pyarrow as pa
+        import pyarrow.compute as pc
 
-        # Arrow timestamps hold UTC integers whatever their zone.
+        # Arrow timestamps hold UTC integers whatever their zone; nulls are
+        # filled in Arrow so the integers never pass through float64.
         arr = values.array._pa_array.combine_chunks()
         unit = arr.type.unit
-        ints = arr.cast(pa.int64()).to_numpy(zero_copy_only=False)
-        ints = np.where(arr.is_null().to_numpy(zero_copy_only=False), _NAT, ints)
-        return ints.astype(np.int64).view(f"datetime64[{unit}]")
+        ints = pc.fill_null(arr.cast(pa.int64()), _NAT).to_numpy()
+        return ints.view(f"datetime64[{unit}]")
     if isinstance(dtype, pd.DatetimeTZDtype):
         if isinstance(values, pd.Series):
             values = values.dt.tz_convert("UTC").dt.tz_localize(None)

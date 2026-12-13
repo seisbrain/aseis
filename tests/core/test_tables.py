@@ -1247,3 +1247,84 @@ def test_waveform_resource_uri_only():
         back = T.from_tables(t, output).events[0].picks[0]
         uri = back.waveform_id.resource_uri
         assert getattr(uri, "id", uri) == "smi:local/stream/1"
+
+
+class TestCounterpartReview:
+    """Cases from the counterpart review of the adversarial-review response."""
+
+    @pytest.mark.parametrize("output", ["pydantic", "obspy"])
+    def test_arrivals_stay_with_their_event(self, output):
+        # Two events share an origin id with different arrivals.
+        origins = pd.DataFrame(
+            {"event_id": ["a", "b"], "resource_id": "o", "time": [0.0, 1.0]}
+        )
+        picks = pd.DataFrame(
+            {"event_id": ["a", "b"], "resource_id": ["pa", "pb"], "time": 0.0}
+        )
+        arrivals = pd.DataFrame(
+            {"event_id": ["a", "b"], "origin_id": "o", "pick_id": ["pa", "pb"]}
+        )
+        t = T.to_tables({"origins": origins, "picks": picks, "arrivals": arrivals})
+        out = T.from_tables(t, output)
+        got = [[str(a.pick_id.id) for a in e.origins[0].arrivals] for e in out.events]
+        assert got == [["pa"], ["pb"]]
+
+    def test_nested_references_bind_to_own_objects(self, full):
+        source = copy.deepcopy(full)
+        other = copy.deepcopy(full)  # a live catalog with the same ids
+        t = T.to_tables(source)
+        eid = t.events["event_id"].iloc[0]
+        origin = t.origins.loc[t.origins["event_id"] == eid, "resource_id"].iloc[0]
+        magnitude = t.magnitudes.loc[t.magnitudes["event_id"] == eid, "resource_id"]
+        # (data_used=[]: obsplus defaults it to None, which to_obspy rejects.)
+        mt = sc.MomentTensor(
+            derived_origin_id=sc.ResourceIdentifier(id=origin),
+            moment_magnitude_id=sc.ResourceIdentifier(id=magnitude.iloc[0]),
+            data_used=[],
+        )
+        rows = T.new_rows(
+            "focal_mechanisms", "p", event_id=[eid], moment_tensor=[(mt,)]
+        )
+        out = T.output_results(source, t, {"focal_mechanisms": rows}, output="obspy")
+        event = out.events[0]
+        got = event.focal_mechanisms[-1].moment_tensor
+        assert got.derived_origin_id.get_referred_object() is event.origins[0]
+        assert (
+            got.derived_origin_id.get_referred_object()
+            is not other.events[0].origins[0]
+        )
+        assert got.moment_magnitude_id.get_referred_object() is event.magnitudes[0]
+
+    @pytest.mark.parametrize("output", ["pydantic", "obspy"])
+    def test_event_without_id(self, output):
+        # ObsPy allows an event without an id (obsplus does not).
+        source = ev.Event(picks=[ev.Pick(time=T0)])
+        source.resource_id = None
+        t = T.to_tables(source)
+        eid = t.events["event_id"].iloc[0]
+        results = _one_origin(t)
+        results["events"] = T.new_rows("events", "p", event_id=[eid], comments="hi")
+        if output == "pydantic":  # obsplus cannot hold it
+            with pytest.raises(ValueError, match="resource_id"):
+                T.output_results(source, t, results, output=output)
+            return
+        out = T.output_results(source, t, results, output=output)
+        assert len(out.origins) == 1 and out.comments[-1].text == "hi"
+        assert str(out.comments[-1].resource_id.id) == f"{eid}/comment/0"
+
+    def test_new_rows_cells(self):
+        rows = T.new_rows("events", "p", event_id=["e"], comments=[("a", "b")])
+        assert rows["comments"].tolist() == [("a", "b")]
+        rows = T.new_rows("events", "p", event_id=["e", "f"], comments=("a", "b"))
+        assert rows["comments"].tolist() == [("a", "b")] * 2
+        mt = sc.MomentTensor(data_used=[])
+        rows = T.new_rows(
+            "focal_mechanisms", "p", event_id=["e"], moment_tensor=[(mt,)]
+        )
+        assert rows["moment_tensor"].tolist() == [(mt,)]
+        rows = T.new_rows(
+            "focal_mechanisms", "p", event_id=["e", "f"], moment_tensor=mt
+        )
+        assert rows["moment_tensor"].tolist() == [(mt,)] * 2
+        with pytest.raises(ValueError, match="different lengths"):
+            T.new_rows("events", "p", event_id=["e"], comments=["x", "y"])
