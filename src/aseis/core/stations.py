@@ -5,6 +5,8 @@ from __future__ import annotations
 import pandas as pd
 from obspy import Inventory
 
+from aseis.core.checks import require_columns
+
 #: Columns of a channel table. Elevation and depth are in meters; depth is
 #: the burial depth of the sensor below the surface, as in StationXML.
 CHANNEL_COLUMNS = [
@@ -62,11 +64,11 @@ def channel_table(stations: StationsLike) -> pd.DataFrame:
                     )
         df = pd.DataFrame(rows, columns=CHANNEL_COLUMNS)
     elif isinstance(stations, pd.DataFrame):
-        missing = {"network", "station", "latitude", "longitude", "elevation"} - set(
-            stations.columns
+        require_columns(
+            stations,
+            ("network", "station", "latitude", "longitude", "elevation"),
+            "stations",
         )
-        if missing:
-            raise ValueError(f"station DataFrame is missing columns {sorted(missing)}")
         df = stations.copy()
         for col, default in (("location", ""), ("channel", ""), ("depth", 0.0)):
             if col not in df.columns:
@@ -75,7 +77,7 @@ def channel_table(stations: StationsLike) -> pd.DataFrame:
     else:
         raise TypeError("stations must be an obspy Inventory or a pandas DataFrame")
     for col in ("network", "station", "location", "channel"):
-        df[col] = df[col].fillna("").astype(str)
+        df[col] = df[col].astype(object).where(df[col].notna(), "").astype(str)
     for col in ("latitude", "longitude", "elevation"):
         df[col] = pd.to_numeric(df[col])
     df["depth"] = pd.to_numeric(df["depth"]).fillna(0.0)
@@ -84,21 +86,31 @@ def channel_table(stations: StationsLike) -> pd.DataFrame:
     ).reset_index(drop=True)
 
 
+def first_channels(channels: pd.DataFrame) -> pd.DataFrame:
+    """
+    The first channel listed for each network and station of a channel
+    table: the station-level coordinates wherever a channel is not found.
+    """
+    return channels.drop_duplicates(["network", "station"])
+
+
 def station_table(stations: StationsLike) -> pd.DataFrame:
     """
     Return one row per network and station.
 
     The coordinates are those of the first channel listed for the station.
     """
-    df = channel_table(stations)
-    out = df.drop_duplicates(["network", "station"])
+    out = first_channels(channel_table(stations))
     return out[
         ["network", "station", "latitude", "longitude", "elevation"]
     ].reset_index(drop=True)
 
 
 class StationLookup:
-    """Find coordinates for a channel, falling back to station level."""
+    """
+    Find coordinates for a channel, falling back to station level (the rule
+    of :func:`aseis.core.select.join_stations`, one channel at a time).
+    """
 
     def __init__(self, stations: StationsLike):
         self.channels = channel_table(stations)
@@ -106,9 +118,10 @@ class StationLookup:
             (r.network, r.station, r.location, r.channel): r
             for r in self.channels.itertuples(index=False)
         }
-        self._by_station = {}
-        for r in self.channels.itertuples(index=False):
-            self._by_station.setdefault((r.network, r.station), r)
+        self._by_station = {
+            (r.network, r.station): r
+            for r in first_channels(self.channels).itertuples(index=False)
+        }
 
     def get(self, network: str, station: str, location: str = "", channel: str = ""):
         """Return a row (namedtuple) for the channel, or None if unknown."""

@@ -79,11 +79,12 @@ def read_reloc(path) -> pd.DataFrame:
 
 def _event_line(origin, magnitude, number) -> str:
     t = origin.time
-    hund = int(round(t.second * 100 + t.microsecond / 1e4))
+    hund = round(t.second * 100 + t.microsecond / 1e4)
+    depth = (origin.depth or 0) / 1000
     return (
         f"{t.year:04d}{t.month:02d}{t.day:02d}  "
         f"{t.hour:02d}{t.minute:02d}{hund:04d}  "
-        f"{origin.latitude:.6f} {origin.longitude:.6f} {(origin.depth or 0) / 1000:.3f} "
+        f"{origin.latitude:.6f} {origin.longitude:.6f} {depth:.3f} "
         f"{magnitude:.2f} 0.0 0.0 0.0 {number}"
     )
 
@@ -112,8 +113,11 @@ def write_inputs(
 ) -> tuple[dict[str, int], bool, bool]:
     """
     Write station.dat, event.dat and, as requested, phase.dat (for ph2dt)
-    and dt.cc. Returns the event numbers by resource id and whether catalog
-    and cross-correlation data were written.
+    and dt.cc. Returns the event numbers by event id (as
+    :func:`aseis.core.relative.event_numbers` gives them: ``x#2`` for a
+    second event with id ``x``, a content id for an event without one) and
+    whether catalog and cross-correlation data were written. Event ``i``
+    (from 0) of the catalog is number ``i + 1``.
     """
     numbers = event_numbers(catalog)
     stas = station_table(stations)
@@ -125,11 +129,10 @@ def write_inputs(
 
     origins = {}
     with open(os.path.join(workdir, "event.dat"), "w") as fh:
-        for event in catalog:
+        for event, number in zip(catalog, numbers.values(), strict=True):
             origin = reference_origin(event)
             if origin is None or origin.latitude is None or origin.time is None:
                 continue
-            number = numbers[str(event.resource_id)]
             origins[number] = origin
             fh.write(_event_line(origin, _magnitude(event), number) + "\n")
 
@@ -138,8 +141,9 @@ def write_inputs(
         picks = pick_table(catalog)
         lookup = StationLookup(stations)
         lines = []
-        for index, event in enumerate(catalog):
-            number = index + 1
+        for index, (event, number) in enumerate(
+            zip(catalog, numbers.values(), strict=True)
+        ):
             if number not in origins:
                 continue
             origin = origins[number]

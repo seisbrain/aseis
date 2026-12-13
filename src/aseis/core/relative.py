@@ -3,18 +3,37 @@
 from __future__ import annotations
 
 import itertools
-import math
 
+import numpy as np
 import pandas as pd
-from obspy import Catalog
-from obspy.geodetics import gps2dist_azimuth
+from scipy.spatial import cKDTree
 
-from aseis.core.events import pick_table, reference_origin
+from aseis.core import _objects, geo, select, tables
+from aseis.core import warnings as aw
+from aseis.core._keys import id_strings, isin
+from aseis.core.checks import require_columns
 
-#: Columns of a differential time table. dt is the travel time at event 1
-#: minus the travel time at event 2 (the HypoDD dt.cc convention); weight is
-#: a cross-correlation coefficient or another weight between 0 and 1.
+#: Required columns of a differential time table. dt is the travel time at
+#: event 1 minus the travel time at event 2 (the HypoDD dt.cc convention);
+#: weight is the observation's quality weight (0 to 1).
 DT_COLUMNS = ["event_id_1", "event_id_2", "network", "station", "phase", "dt", "weight"]
+
+#: The columns of the differential time tables made here: :data:`DT_COLUMNS`
+#: and the optional ``cc``, the cross-correlation coefficient (NaN when
+#: unknown, e.g. for catalog differential times). GrowClust's rxcor, which
+#: ``min_cc`` selects on, is ``cc`` where finite and 1.0 where NaN
+#: (:func:`growclust_rxcor`); ``weight`` is never read as a correlation.
+DT_ALL_COLUMNS = [*DT_COLUMNS, "cc"]
+
+
+def growclust_rxcor(dt: pd.DataFrame) -> np.ndarray:
+    """
+    GrowClust's rxcor of each differential time: ``cc`` where finite, 1.0
+    where NaN or infinite (a catalog differential time counts as fully
+    correlated, as the catalog weight 1.0 did).
+    """
+    cc = dt["cc"].to_numpy(dtype=np.float64)
+    return np.where(np.isfinite(cc), cc, 1.0)
 
 
 def station_codes(keys, max_length: int) -> dict[tuple[str, str], str]:
@@ -46,106 +65,171 @@ def station_codes(keys, max_length: int) -> dict[tuple[str, str], str]:
     return codes
 
 
-def check_differential_times(dt: pd.DataFrame) -> pd.DataFrame:
-    """Validate a differential time table and normalize its types."""
-    missing = set(DT_COLUMNS) - set(dt.columns)
-    if missing:
-        raise ValueError(f"differential times are missing columns {sorted(missing)}")
-    out = dt[DT_COLUMNS].copy()
-    out["event_id_1"] = out["event_id_1"].astype(str)
-    out["event_id_2"] = out["event_id_2"].astype(str)
-    out["phase"] = out["phase"].astype(str).str[:1].str.upper()
-    if not out["phase"].isin(["P", "S"]).all():
+def check_differential_times(
+    dt: pd.DataFrame, *, reads_cc: bool = False
+) -> pd.DataFrame:
+    """
+    Validate a differential time table and normalize it to
+    :data:`DT_ALL_COLUMNS`: ids as text (:func:`aseis.core._keys.id_strings`,
+    so ObsPy and pydantic resource ids give their id), ``phase`` P or S
+    (:func:`aseis.core.select.phase_kind`), ``cc`` NaN when not given.
+
+    ``reads_cc`` is for callers that read ``cc`` (GrowClust's rxcor,
+    :func:`growclust_rxcor`): a table without a ``cc`` column then raises
+    one :class:`aseis.core.warnings.MissingCorrelationWarning`, since every
+    rxcor becomes 1.0 and ``min_cc`` selects nothing out (``weight`` is not
+    read as a correlation).
+    """
+    require_columns(dt, DT_COLUMNS, "differential times")
+    if "cc" not in dt.columns:
+        if reads_cc and len(dt):
+            aw.warn(
+                aw.MissingCorrelationWarning,
+                f"the {len(dt)} differential time(s) have no cc column, so "
+                "GrowClust's rxcor is set to 1.0 for all of them and min_cc "
+                "removes none (weight is not read as a correlation); give cc, "
+                "NaN where unknown",
+            )
+        dt = dt.assign(cc=np.nan)
+    out = dt[DT_ALL_COLUMNS].copy()
+    out["event_id_1"] = id_strings(out["event_id_1"])
+    out["event_id_2"] = id_strings(out["event_id_2"])
+    out["phase"] = select.phase_kind(out["phase"])
+    if (out["phase"] == "").any():
         raise ValueError("differential time phases must be P or S")
     return out
 
 
+def _located(t) -> pd.DataFrame:
+    """Reference origins with a time and an epicentre, in event order."""
+    origins = select.preferred_origins(t)
+    ok = origins["time"].notna() & origins["latitude"].notna()
+    return origins[ok & origins["longitude"].notna()]
+
+
+def _pick_weights(time_weight) -> np.ndarray:
+    """A pick's weight: its arrival's ``time_weight`` where finite, else 1.0."""
+    w = np.asarray(time_weight, dtype=np.float64)
+    return np.where(np.isfinite(w), w, 1.0)
+
+
 def catalog_differential_times(
-    catalog: Catalog,
+    catalog,
     max_separation_km: float = 10.0,
     min_links: int = 1,
 ) -> pd.DataFrame:
     """
     Differential travel times between event pairs from catalog picks.
 
-    For every pair of events whose reference origins are at most
-    ``max_separation_km`` apart, the travel-time differences (pick time minus
-    origin time) of the P and S phases picked at the same station by both
-    events are returned with weight 1. Pairs with fewer than ``min_links``
-    observations are dropped. This is the catalog counterpart of waveform
-    cross-correlation differential times.
+    ``catalog`` is anything :func:`aseis.core.tables.to_tables` accepts. For
+    every pair of events whose reference origins
+    (:func:`aseis.core.select.preferred_origins`) are at most
+    ``max_separation_km`` apart (straight-line distance between the
+    hypocentres on the 6371 km sphere; a missing depth counts as 0), the
+    travel-time differences (pick time minus origin time, exact to the ns
+    before the conversion to float) of the P and S phases picked at the
+    same station by both events are returned; the first pick of a station
+    and phase in an event counts. ``weight`` is the mean of the two picks'
+    weights, a pick's weight being its arrival's ``time_weight`` where that
+    is set and finite and 1.0 otherwise. Only the averaging was checked
+    against HypoDD's ph2dt (which reads its per-pick weights from its input
+    file); this is aseis's one catalog weight rule. ``cc`` is NaN.
+    Pairs with fewer than ``min_links`` observations are dropped. Rows are
+    ordered by the events' order, then network, station and phase. This is
+    the catalog counterpart of waveform cross-correlation differential
+    times.
     """
-    picks = pick_table(catalog)
-    origins = {}
-    for i, event in enumerate(catalog):
-        origin = reference_origin(event)
-        if (
-            origin is not None
-            and origin.latitude is not None
-            and origin.time is not None
-        ):
-            origins[i] = origin
-    travel = {}
-    for row in picks.itertuples(index=False):
-        if row.event_index in origins:
-            key = (row.network, row.station, row.phase)
-            travel.setdefault(row.event_index, {}).setdefault(
-                key, row.time - origins[row.event_index].time
-            )
-    rows = []
-    for i, j in itertools.combinations(sorted(travel), 2):
-        oi, oj = origins[i], origins[j]
-        hdist = gps2dist_azimuth(oi.latitude, oi.longitude, oj.latitude, oj.longitude)[
-            0
-        ]
-        zdist = (oi.depth or 0.0) - (oj.depth or 0.0)
-        if math.hypot(hdist, zdist) / 1000.0 > max_separation_km:
-            continue
-        common = travel[i].keys() & travel[j].keys()
-        if len(common) < min_links:
-            continue
-        id_i, id_j = str(catalog[i].resource_id), str(catalog[j].resource_id)
-        for net, sta, phase in sorted(common):
-            rows.append(
-                (
-                    id_i,
-                    id_j,
-                    net,
-                    sta,
-                    phase,
-                    travel[i][(net, sta, phase)] - travel[j][(net, sta, phase)],
-                    1.0,
-                )
-            )
-    return pd.DataFrame(rows, columns=DT_COLUMNS)
+    t = tables.to_tables(catalog)
+    origins = _located(t)
+    empty = pd.DataFrame({c: [] for c in DT_ALL_COLUMNS})
+    if len(origins) < 2:
+        return empty
+    picks = select.phase_picks(t)
+    picks = picks[isin(picks["event_id"], set(origins.index))]
+    travel = select.relative_seconds(picks, origins)
+    obs = pd.DataFrame(
+        {
+            "event": pd.Index(origins.index).get_indexer(picks["event_id"]),
+            "network": picks["network"].to_numpy(dtype=object),
+            "station": picks["station"].to_numpy(dtype=object),
+            "phase": picks["phase"].to_numpy(dtype=object),
+            "travel": travel,
+            "weight": _pick_weights(picks["time_weight"]),
+        }
+    )
+    obs = obs[np.isfinite(obs["travel"])]
+    obs = obs.drop_duplicates(["event", "network", "station", "phase"])
+    depth = np.nan_to_num(origins["depth"].to_numpy(dtype=np.float64)) / 1000.0
+    xyz = geo.ecef_km(origins["latitude"], origins["longitude"], depth)
+    pairs = cKDTree(xyz).query_pairs(max_separation_km, output_type="ndarray")
+    if not len(pairs):
+        return empty
+    pairs = pd.DataFrame({"event": pairs.min(axis=1), "event_2": pairs.max(axis=1)})
+    links = pairs.merge(obs, on="event").merge(
+        obs.rename(columns={"event": "event_2"}),
+        on=["event_2", "network", "station", "phase"],
+        suffixes=("", "_2"),
+    )
+    counts = links.groupby(["event", "event_2"])["travel"].transform("size")
+    links = links[counts >= min_links].sort_values(
+        ["event", "event_2", "network", "station", "phase"]
+    )
+    ids = origins.index.to_numpy(dtype=object)
+    return pd.DataFrame(
+        {
+            "event_id_1": ids[links["event"].to_numpy()],
+            "event_id_2": ids[links["event_2"].to_numpy()],
+            "network": links["network"].to_numpy(),
+            "station": links["station"].to_numpy(),
+            "phase": links["phase"].to_numpy(),
+            "dt": (links["travel"] - links["travel_2"]).to_numpy(),
+            "weight": 0.5 * (links["weight"] + links["weight_2"]).to_numpy(),
+            "cc": np.full(len(links), np.nan),
+        },
+        columns=DT_ALL_COLUMNS,
+    )
 
 
-def event_numbers(catalog: Catalog) -> dict[str, int]:
-    """Map event resource ids to 1-based event numbers (catalog order)."""
-    return {str(ev.resource_id): i + 1 for i, ev in enumerate(catalog)}
+def event_numbers(catalog) -> dict[str, int]:
+    """
+    1-based event numbers (catalog order) by event id of the tables: the
+    resource id, ``x#2`` for the second event with id ``x`` (as the
+    differential time tables name events), and
+    ``smi:local/aseis/event/<digest>`` (from its content) for an event
+    without one. ``catalog`` is an ObsPy or pydantic catalog or event.
+    """
+    keys = _objects.event_keys(tables.events_of(catalog))
+    return {key: i + 1 for i, key in enumerate(keys)}
 
 
-def max_station_distance(catalog: Catalog, coords: dict) -> float:
-    """Largest epicentral distance (km) between a reference origin and a station."""
+def max_station_distance(catalog, coords: dict) -> float:
+    """
+    Largest epicentral distance (km, on the 6371 km sphere) between a
+    reference origin of ``catalog`` and a station; ``coords`` maps station
+    keys to (latitude, longitude).
+    """
+    origins = _located(tables.to_tables(catalog))
+    if not len(origins) or not coords:
+        return 0.0
+    lat, lon = np.array(list(coords.values()), dtype=np.float64).reshape(-1, 2).T
+    elat = origins["latitude"].to_numpy(dtype=np.float64)
+    elon = origins["longitude"].to_numpy(dtype=np.float64)
     best = 0.0
-    for event in catalog:
-        origin = reference_origin(event)
-        if origin is None or origin.latitude is None:
-            continue
-        for lat, lon in coords.values():
-            best = max(
-                best,
-                gps2dist_azimuth(origin.latitude, origin.longitude, lat, lon)[0]
-                / 1000.0,
-            )
+    for i in range(0, len(elat), 4096):  # bounded memory: 4096 x stations
+        d = geo.distance_km(
+            elat[i : i + 4096, None], elon[i : i + 4096, None], lat, lon
+        )
+        best = max(best, float(np.nanmax(d, initial=0.0)))
     return best
 
 
 __all__ = [
+    "DT_ALL_COLUMNS",
     "DT_COLUMNS",
     "catalog_differential_times",
     "check_differential_times",
     "event_numbers",
+    "growclust_rxcor",
     "max_station_distance",
     "station_codes",
 ]

@@ -58,7 +58,7 @@ def station_line(
     lat_deg, lat_hemi, lat_min, lon_deg, lon_hemi, lon_min = _lat_lon_fields(
         latitude, longitude, 7, 4
     )
-    elev = int(round(elevation))
+    elev = round(float(elevation))
     neg = " "
     if elev < -999:
         elev, neg = abs(elev), "-"
