@@ -273,15 +273,24 @@ pub fn decode(bytes: &[u8], shape: [usize; 3], ft: FloatType) -> Result<GridData
 /// Encode grid values as little-endian `ft` (C order).
 pub fn encode(values: &GridValues, ft: FloatType) -> Vec<u8> {
     let mut out = Vec::with_capacity(values.shape().iter().product::<usize>() * ft.size());
+    write_values(&mut out, values, ft).expect("writing to a Vec");
+    out
+}
+
+/// Write grid values to `w` as little-endian `ft` (C order).
+fn write_values(
+    w: &mut dyn std::io::Write,
+    values: &GridValues,
+    ft: FloatType,
+) -> std::io::Result<()> {
     let mut put = |v: f64| match ft {
-        FloatType::Float => out.extend_from_slice(&(v as f32).to_le_bytes()),
-        FloatType::Double => out.extend_from_slice(&v.to_le_bytes()),
+        FloatType::Float => w.write_all(&(v as f32).to_le_bytes()),
+        FloatType::Double => w.write_all(&v.to_le_bytes()),
     };
     match values {
-        GridValues::F32(a) => a.iter().for_each(|&v| put(f64::from(v))),
-        GridValues::F64(a) => a.iter().for_each(|&v| put(v)),
+        GridValues::F32(a) => a.iter().try_for_each(|&v| put(f64::from(v))),
+        GridValues::F64(a) => a.iter().try_for_each(|&v| put(v)),
     }
-    out
 }
 
 /// Write `root.hdr` and `root.buf` in the header's float type.
@@ -295,16 +304,8 @@ pub fn write_grid(root: &Path, header: &GridHeader, data: &GridValues) -> Result
     }
     replace_file(&with_ext(root, ".hdr"), header.format().as_bytes())?;
     // streamed through a buffer: no encoded copy of the whole grid
-    let ft = header.float_type;
     replace_file_with(&with_ext(root, ".buf"), |w| {
-        let mut put = |v: f64| match ft {
-            FloatType::Float => w.write_all(&(v as f32).to_le_bytes()),
-            FloatType::Double => w.write_all(&v.to_le_bytes()),
-        };
-        match data {
-            GridValues::F32(a) => a.iter().try_for_each(|&v| put(f64::from(v))),
-            GridValues::F64(a) => a.iter().try_for_each(|&v| put(v)),
-        }
+        write_values(w, data, header.float_type)
     })
 }
 

@@ -16,7 +16,9 @@
 //!   stencil error and the update is unfactored.
 //! * Second-order one-sided differences where the two upwind nodes are
 //!   accepted (Sethian, 1999; Rickett & Fomel, 1999), first order
-//!   otherwise.
+//!   otherwise and where the stencil's far cell differs from the update's
+//!   cell by more than `INTERFACE_JUMP` (5%): across an interface the time
+//!   has a kink and the second-order difference makes the node early.
 //! * Cell slowness, as in NonLinLoc's Grid2Time: value `hs[i, j, k]` is the
 //!   slowness times spacing of the cell between nodes `i..i+1`, `j..j+1`,
 //!   `k..k+1`. A node's tentative time is the minimum over the updates
@@ -40,7 +42,8 @@
 
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3};
 
-use crate::error::{NllError, Result};
+use crate::eikonal::{check_grid, check_input, other_axes, source_cells};
+use crate::error::Result;
 
 mod plane;
 
@@ -264,15 +267,26 @@ pub fn fast_marching(
     second_order: bool,
 ) -> Result<Array3<f32>> {
     let (nx, ny, nz) = hs.dim();
-    if nx < 2 || ny < 2 || nz < 2 {
-        return Err(NllError::Eikonal(format!(
-            "grid ({nx}, {ny}, {nz}) needs at least 2 nodes per axis"
-        )));
-    }
-    check_source(&source, &[nx, ny, nz])?;
-    check_slowness(hs.iter(), &[nx, ny, nz])?;
+    check_input(&[nx, ny, nz], &source, hs.iter())?;
+    Ok(times_3d(hs, source, second_order))
+}
+
+/// [`fast_marching`] on a model whose slowness values passed
+/// [`check_slowness`] (the travel-time grids check each model once for
+/// all stations).
+pub(crate) fn fast_marching_checked(
+    hs: ArrayView3<f64>,
+    source: [f64; 3],
+    second_order: bool,
+) -> Result<Array3<f32>> {
+    let (nx, ny, nz) = hs.dim();
+    check_grid(&[nx, ny, nz], &source)?;
+    Ok(times_3d(hs, source, second_order))
+}
+
+fn times_3d(hs: ArrayView3<f64>, source: [f64; 3], second_order: bool) -> Array3<f32> {
     let tau = solve(hs, source, second_order, REFINE_LEVELS);
-    let mut t = Array3::from_shape_vec((nx, ny, nz), tau).expect("shape kept");
+    let mut t = Array3::from_shape_vec(hs.dim(), tau).expect("shape kept");
     ndarray::Zip::indexed(&mut t).for_each(|(i, j, k), v| {
         let d = norm3([
             i as f64 - source[0],
@@ -281,7 +295,7 @@ pub fn fast_marching(
         ]);
         *v = time_of(*v, d) as f32;
     });
-    Ok(t)
+    t
 }
 
 /// First-arrival times (s) on a 2D sheet (`GRID2D`) from a source in it.
@@ -300,64 +314,30 @@ pub fn fast_marching_2d(
     second_order: bool,
 ) -> Result<Array2<f32>> {
     let (ny, nz) = hs.dim();
-    if ny < 2 || nz < 2 {
-        return Err(NllError::Eikonal(format!(
-            "sheet ({ny}, {nz}) needs at least 2 nodes per axis"
-        )));
-    }
-    check_source(&source, &[ny, nz])?;
-    check_slowness(hs.iter(), &[ny, nz])?;
+    check_input(&[ny, nz], &source, hs.iter())?;
+    Ok(times_2d(hs, source, second_order))
+}
+
+/// [`fast_marching_2d`] on a sheet whose slowness values passed
+/// [`check_slowness`].
+pub(crate) fn fast_marching_2d_checked(
+    hs: ArrayView2<f64>,
+    source: [f64; 2],
+    second_order: bool,
+) -> Result<Array2<f32>> {
+    let (ny, nz) = hs.dim();
+    check_grid(&[ny, nz], &source)?;
+    Ok(times_2d(hs, source, second_order))
+}
+
+fn times_2d(hs: ArrayView2<f64>, source: [f64; 2], second_order: bool) -> Array2<f32> {
     let tau = plane::solve(hs, source, second_order, REFINE_LEVELS);
-    let mut t = Array2::from_shape_vec((ny, nz), tau).expect("shape kept");
+    let mut t = Array2::from_shape_vec(hs.dim(), tau).expect("shape kept");
     ndarray::Zip::indexed(&mut t).for_each(|(j, k), v| {
         let d = (j as f64 - source[0]).hypot(k as f64 - source[1]);
         *v = time_of(*v, d) as f32;
     });
-    Ok(t)
-}
-
-pub(crate) fn check_source(source: &[f64], n: &[usize]) -> Result<()> {
-    if source
-        .iter()
-        .zip(n)
-        .all(|(&s, &n)| s >= 0.0 && s <= (n - 1) as f64)
-    {
-        Ok(())
-    } else {
-        Err(NllError::OutsideGrid(format!(
-            "source {source:?} not inside grid of {n:?} nodes"
-        )))
-    }
-}
-
-/// Slowness values must be finite and non-negative, not subnormal (which
-/// the refined grids' fractions of a cell can round to zero), and small
-/// enough that times across the grid (at most the largest value times the
-/// nodes per axis summed, along the grid edges) and their factors stay
-/// well within the float32 range.
-pub(crate) fn check_slowness<'a>(hs: impl Iterator<Item = &'a f64>, shape: &[usize]) -> Result<()> {
-    let mut max: f64 = 0.0;
-    for &v in hs {
-        if !(v.is_finite() && v >= 0.0) {
-            return Err(NllError::Eikonal(
-                "slowness values must be finite and non-negative".into(),
-            ));
-        }
-        if v != 0.0 && !v.is_normal() {
-            return Err(NllError::Eikonal(format!(
-                "slowness {v:e} is subnormal (use 0 or at least {:e})",
-                f64::MIN_POSITIVE
-            )));
-        }
-        max = max.max(v);
-    }
-    let extent: usize = shape.iter().sum();
-    if max * extent as f64 > f64::from(f32::MAX) / 16.0 {
-        return Err(NllError::Eikonal(format!(
-            "slowness {max} too large for float32 times"
-        )));
-    }
-    Ok(())
+    t
 }
 
 /// Number of nested refined grids around the source. One level halves the
@@ -575,12 +555,9 @@ impl Marcher<'_> {
 
     /// Exact times at the nodes of the cells containing the source.
     fn initialize(&mut self) {
-        let mut ranges = [[0i64; 2]; 3];
-        for a in 0..3 {
-            let f = self.src[a];
-            let k = f.floor() as i64;
-            ranges[a] = if f == k as f64 { [k - 1, k] } else { [k, k] };
-        }
+        let ranges: [[i64; 2]; 3] = std::array::from_fn(|a| {
+            source_cells(self.src[a], self.n[a] as usize).map(|c| c as i64)
+        });
         for cx in ranges[0][0]..=ranges[0][1] {
             for cy in ranges[1][0]..=ranges[1][1] {
                 for cz in ranges[2][0]..=ranges[2][1] {
@@ -780,7 +757,7 @@ impl Marcher<'_> {
                 let v = self.offset(q);
                 return f64::from(tau).powi(2) * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
             }
-            if si as f64 * g[i] <= 0.0 && (p[i] as f64 - self.src[i]).abs() <= 0.5 + 1e-9 {
+            if ties(p[i] as f64 - self.src[i], g[i], si) {
                 f64::NEG_INFINITY
             } else {
                 f64::INFINITY
@@ -852,11 +829,19 @@ fn done_term(t1: f64, tau1: f32, second: Option<(f64, f32)>, d: f64, g: f64, si:
 /// node may tie with the node), else none.
 #[inline(always)]
 fn tie_or_none(offset: f64, g: f64, si: i64) -> Term {
-    if si as f64 * g <= 0.0 && offset.abs() <= 0.5 + 1e-9 {
+    if ties(offset, g, si) {
         Term::Tie { alpha: g }
     } else {
         Term::None
     }
+}
+
+/// The tie rule of [`tie_or_none`]: the node is within half a cell of the
+/// source along the axis (`offset`, grid units) and side `si` is not
+/// downwind of the update's direction `g`.
+#[inline(always)]
+fn ties(offset: f64, g: f64, si: i64) -> bool {
+    si as f64 * g <= 0.0 && offset.abs() <= 0.5 + 1e-9
 }
 
 /// Update through one cell of slowness `v`: factored if every upwind `tau`
@@ -867,16 +852,6 @@ fn through(d: f64, v: f64, terms: [Term; 3]) -> f64 {
         factored(d, v, &terms)
     } else {
         unfactored(v, &terms)
-    }
-}
-
-/// The two axes other than `a`.
-#[inline(always)]
-fn other_axes(a: usize) -> (usize, usize) {
-    match a {
-        0 => (1, 2),
-        1 => (0, 2),
-        _ => (0, 1),
     }
 }
 

@@ -89,6 +89,22 @@ MEASURED = {
 }
 
 
+#: Largest axis direction difference (deg) allowed for any ellipse, however
+#: round: half the 90 deg range of an axis direction, so that each event's
+#: check can fail (event 5's normalized caps alone allow 45-144 deg).
+MAX_TURN = 45.0
+
+
+def _allowed_turn(solver: str, name: str, ratio: float) -> float:
+    """
+    Cap (deg) on an axis direction difference at axis ratio ``ratio``: the
+    solver's normalized cap over ``ratio**2 - 1`` (the eigenvalue gap,
+    Davis-Kahan), at most :data:`MAX_TURN`.
+    """
+    gap = ratio**2 - 1
+    return min(cap(solver, name) / gap, MAX_TURN) if gap > 0 else MAX_TURN
+
+
 def cap(solver: str, name: str) -> float:
     """
     Measured value plus 50%: the oct-tree samples nearly flat pdfs, and a
@@ -122,8 +138,9 @@ def test_catalog_locations_match(run, located):
     is ill-defined: a covariance change ``dC`` turns the major axis by
     about ``|dC| / (a^2 - b^2)`` (Davis-Kahan), so the azimuth difference
     is compared normalized by the eigenvalue gap, times ``r^2 - 1`` for the
-    axis ratio ``r`` (the smaller of the two ellipses'). Measured
-    3.6-23 deg raw at ratios 1.10-1.34."""
+    axis ratio ``r`` (the smaller of the two ellipses'), and at most
+    :data:`MAX_TURN` (:func:`_allowed_turn`). Measured 1.2-23 deg raw at
+    ratios 1.10-1.34."""
     _, ref, _ = run
     solver, new, _ = located
     for a, b in zip(ref, new, strict=True):
@@ -163,7 +180,8 @@ def test_catalog_locations_match(run, located):
             ua.azimuth_max_horizontal_uncertainty,
             ub.azimuth_max_horizontal_uncertainty,
         )
-        assert azimuth * (ratio**2 - 1) <= cap(solver, "azimuth"), (azimuth, ratio)
+        allowed = _allowed_turn(solver, "azimuth", ratio)
+        assert azimuth <= allowed, (azimuth, ratio, allowed)
         # major axis direction (an axis)
         assert _axis_angle(ea, eb) <= cap(solver, "axis")
 
@@ -207,7 +225,8 @@ def test_catalog_errors_match(run, located):
     The ellipsoid rotation of ``legacy_nonlinloc`` (the original's formula)
     orients the intermediate and minor axes about the major one: normalized
     like the ellipse azimuth by ``d^2 - 1`` for the intermediate-to-minor
-    axis ratio ``d``. Where the major axis is within 5 deg of vertical the
+    axis ratio ``d``, and at most :data:`MAX_TURN` (event 5, ``d`` 1.03,
+    is held to that). Where the major axis is within 5 deg of vertical the
     rotation trades with the azimuth (gimbal lock), and it is not compared
     (two events here, plunge 85.8 and 86.3 deg)."""
     _, ref, _ = run
@@ -233,7 +252,8 @@ def test_catalog_errors_match(run, located):
                 for e in (ea, ec)
             )
             rotation = _axial(ea.major_axis_rotation, ec.major_axis_rotation)
-            assert rotation * (d**2 - 1) <= cap(solver, "rotation"), (rotation, d)
+            allowed = _allowed_turn(solver, "rotation", d)
+            assert rotation <= allowed, (rotation, d, allowed)
     assert np.mean(logs) <= cap(solver, "errors_mean")
     assert checked == 4
 

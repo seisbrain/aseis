@@ -195,7 +195,7 @@ fn close(what: &str, a: f64, b: f64, tol: f64) {
         a.is_finite() && b.is_finite(),
         "{what}: non-finite {a} vs {b}"
     );
-    if std::env::var_os("ACC_MEASURE").is_some() {
+    if common::measuring() {
         // re-recording the tolerances: print every difference
         eprintln!("CLOSE {what}|{}|{tol}", (a - b).abs());
         return;
@@ -612,8 +612,9 @@ fn own_grids(r: &Reference, solver: Solver) -> Vec<TimeGrid> {
 /// 0.1 km: the variance is the pdf on the neighbours of the best node,
 /// exponentially sensitive to the times), travel times 0.053 s, ray
 /// angles 1.9 deg. Podvin-Lecomte (Grid2Time's method): hypocentres 5e-6
-/// km, expectations 0.027 sd, origin times 0.0030 s, RMS 1.7%, variances
-/// 5.6%, travel times 0.0070 s, ray angles 0.3 deg.
+/// km (the rounding of the hyp file's 6 significant digits: the same
+/// nodes), expectations 0.027 sd, origin times 0.0030 s, RMS 1.7%,
+/// variances 5.6%, travel times 0.0070 s, ray angles 0.3 deg.
 #[test]
 fn locations_with_own_grids() {
     let tol = |solver| match solver {
@@ -628,7 +629,7 @@ fn locations_with_own_grids() {
             angle: 2.9,
         },
         Solver::PodvinLecomte => Tol {
-            hypo: 0.001,
+            hypo: 7.5e-6,
             ot: 0.0045,
             rms: 0.025,
             expect_sd: 0.04,

@@ -264,7 +264,7 @@ fn check(case: &Case) -> Option<f64> {
                 got.angles = got.angles.max(bad as f64 / nn as f64);
                 assert!(bad_q * 20 <= nn, "{what}: {bad_q}/{nn} qualities differ");
             }
-            if std::env::var_os("ACC_MEASURE").is_none() {
+            if !common::measuring() {
                 for (v, w, q) in [
                     (got.max, want.max, "largest |dt|/(1+t)"),
                     (got.mean, want.mean, "mean |dt|/(1+t)"),

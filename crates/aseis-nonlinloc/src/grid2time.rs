@@ -140,9 +140,10 @@ pub const WORK_BYTES_PER_NODE: usize = FMM_BYTES_PER_NODE + ANGLE_BYTES_PER_NODE
 /// * fast marching: [`WORK_BYTES_PER_NODE`] per node, and the source's
 ///   refined grids (their slowness, 8 bytes, and the solver's state),
 ///   which are alive at the same time;
-/// * Podvin-Lecomte: the float32 times and angles (8 bytes per node; a
-///   2D sheet is solved as a slab of two planes) and
-///   [`crate::plfd::work_bytes`] beyond the times.
+/// * Podvin-Lecomte: the angles (4 bytes per node) and
+///   [`crate::plfd::work_bytes`], which counts the float32 times (4 bytes
+///   per node; a 2D sheet is solved as a slab of two planes, so 8 per
+///   sheet node) and the planes.
 pub fn station_bytes(shape: [usize; 3], solver: Solver) -> usize {
     let nodes: usize = shape.iter().product();
     match solver {
@@ -271,6 +272,11 @@ pub fn grid2time_phases_each<R: Send>(
             "travel-time grids require a cubic grid, i.e. dx=dy=dz".into(),
         ));
     }
+    // the extent of a solve: the sheet in 2D
+    let solved = match opts.mode {
+        TimeGridMode::Grid2D => &shape[1..],
+        TimeGridMode::Grid3D => &shape[..],
+    };
     // one standard-layout model per phase for all stations (a strided
     // input is copied once here, not per station)
     let models = models
@@ -282,11 +288,9 @@ pub fn grid2time_phases_each<R: Send>(
                     model.shape()
                 )));
             }
-            if model.iter().any(|v| !v.is_finite() || *v < 0.0) {
-                return Err(NllError::InvalidGrid(
-                    "model values must be finite and >= 0".into(),
-                ));
-            }
+            // the slowness checks of every station's solve, once: a bad
+            // value fails the call, not each station
+            crate::eikonal::check_slowness(model.iter(), solved)?;
             Ok((*phase, model.as_standard_layout()))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -356,17 +360,17 @@ fn station_grid(
         let sheet = [igrid[1], igrid[2]];
         let t = match opts.solver {
             Solver::FastMarching => {
-                crate::fmm::fast_marching_2d(model.slice(s![0, .., ..]), sheet, true)?
+                crate::fmm::fast_marching_2d_checked(model.slice(s![0, .., ..]), sheet, true)?
             }
-            Solver::PodvinLecomte => crate::plfd::slab(model, sheet)?,
+            Solver::PodvinLecomte => crate::plfd::slab_checked(model, sheet)?,
         };
         let mut g = *geometry;
         g.shape[0] = 1;
         (t.insert_axis(ndarray::Axis(0)), g)
     } else {
         let t = match opts.solver {
-            Solver::FastMarching => crate::fmm::fast_marching(model, igrid, true)?,
-            Solver::PodvinLecomte => crate::plfd::podvin_lecomte(model, igrid)?,
+            Solver::FastMarching => crate::fmm::fast_marching_checked(model, igrid, true)?,
+            Solver::PodvinLecomte => crate::plfd::podvin_lecomte_checked(model, igrid)?,
         };
         (t, *geometry)
     };
@@ -606,18 +610,19 @@ mod tests {
         }
     }
 
-    /// The slowness checks of every solver and mode: subnormal values
-    /// fail, and the float32 bound (largest slowness times the nodes per
-    /// axis summed at most `f32::MAX / 16`) holds just inside, with finite
-    /// times, and fails just outside.
+    /// The slowness checks of every solver and mode, made once for the
+    /// call (a bad model is a parameter error, not one error per station):
+    /// subnormal values fail, and the float32 bound (largest slowness
+    /// times the nodes per axis summed at most `f32::MAX / 16`) holds just
+    /// inside, with finite times, and fails just outside.
     #[test]
     fn slowness_limits_for_every_solver() {
-        let sta = [Station {
-            label: "A".into(),
+        let sta = ["A", "B"].map(|label| Station {
+            label: label.into(),
             x: 0.0,
             y: 0.0,
             z: 0.5,
-        }];
+        });
         for mode in [TimeGridMode::Grid2D, TimeGridMode::Grid3D] {
             let shape = match mode {
                 TimeGridMode::Grid2D => [2, 9, 7],
@@ -639,7 +644,7 @@ mod tests {
                 let run = |v: f64| {
                     let mut m = Array3::from_elem((shape[0], shape[1], shape[2]), 0.1);
                     m[[0, 3, 4]] = v;
-                    grid2time(m.view(), &g, "P", &sta, &opts).unwrap().remove(0)
+                    grid2time(m.view(), &g, "P", &sta, &opts)
                 };
                 let what = format!("{mode:?} {solver:?}");
                 for v in [f64::MIN_POSITIVE / 2.0, f64::from_bits(1)] {
@@ -647,8 +652,10 @@ mod tests {
                     assert!(e.to_string().contains("subnormal"), "{what}: {e}");
                 }
                 for v in [0.0, f64::MIN_POSITIVE, limit] {
-                    let t = run(v).unwrap_or_else(|e| panic!("{what}: {v:e}: {e}"));
-                    assert!(t.times.iter().all(|t| t.is_finite()), "{what}: {v:e}");
+                    for t in run(v).unwrap() {
+                        let t = t.unwrap_or_else(|e| panic!("{what}: {v:e}: {e}"));
+                        assert!(t.times.iter().all(|t| t.is_finite()), "{what}: {v:e}");
+                    }
                 }
                 let e = run(limit * (1.0 + 1e-12)).unwrap_err();
                 assert!(e.to_string().contains("too large"), "{what}: {e}");
@@ -685,20 +692,35 @@ mod tests {
             .angles
             .as_ref()
             .map(|a| a.packed.iter().map(|v| v.to_bits()));
-        g.times
-            .iter()
-            .map(|v| v.to_bits())
-            .chain(angles.into_iter().flatten())
-            .flat_map(u32::to_le_bytes)
-            .fold(0xcbf2_9ce4_8422_2325, |h, b| {
-                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-            })
+        crate::testutil::fnv1a(
+            g.times
+                .iter()
+                .map(|v| v.to_bits())
+                .chain(angles.into_iter().flatten())
+                .flat_map(u32::to_le_bytes),
+        )
+    }
+
+    /// Summaries of a grid pinned on every platform: the sum of the times
+    /// and the mean (non-null) take-off azimuth and dip (deg).
+    fn summary(g: &TimeGrid) -> [f64; 3] {
+        let (az, dip, _) = crate::angles::unpack_split(g.angles.as_ref().unwrap().packed.view());
+        let mean = |a: &Array3<f64>| {
+            let v: Vec<f64> = a.iter().copied().filter(|v| v.is_finite()).collect();
+            v.iter().sum::<f64>() / v.len() as f64
+        };
+        [
+            g.times.iter().map(|&t| f64::from(t)).sum(),
+            mean(&az),
+            mean(&dip),
+        ]
     }
 
     /// Golden digests of grids (times and angles) of a layered model with
     /// a gradient, for every solver and mode, the same on any number of
-    /// threads. A change of any value is a deliberate change of the
-    /// digests here.
+    /// threads (`crate::testutil`: the digests on the reference platform,
+    /// the summed times and angles to [`PIN_TOL`] everywhere). A change of
+    /// any value is a deliberate change of the golden values here.
     #[test]
     fn golden_digests_on_any_thread_count() {
         let stas: Vec<Station> = (0..5)
@@ -722,7 +744,7 @@ mod tests {
             Layer::constant(2.0, 6.0, 3.5),
             Layer::constant(5.5, 6.8, 3.9),
         ];
-        let mut got = Vec::new();
+        let mut k = 0;
         for (mode, shape) in [
             (TimeGridMode::Grid2D, [2, 61, 31]),
             (TimeGridMode::Grid3D, [25, 21, 19]),
@@ -735,23 +757,31 @@ mod tests {
                     solver,
                     ..Default::default()
                 };
-                let run = |threads: usize| -> Vec<u64> {
+                let run = |threads: usize| -> Vec<TimeGrid> {
                     rayon::ThreadPoolBuilder::new()
                         .num_threads(threads)
                         .build()
                         .unwrap()
                         .install(|| grid2time(m.view(), &g, "P", &stas, &opts))
                         .unwrap()
-                        .iter()
-                        .map(|r| digest(r.as_ref().unwrap()))
+                        .into_iter()
+                        .map(Result::unwrap)
                         .collect()
                 };
                 let one = run(1);
-                assert_eq!(one, run(4), "{mode:?} {solver:?}");
-                got.push(one.iter().fold(0u64, |h, d| h.rotate_left(7) ^ d));
+                let case = format!("{mode:?} {solver:?}");
+                assert_eq!(one, run(4), "{case}");
+                let d = one.iter().fold(0u64, |h, g| h.rotate_left(7) ^ digest(g));
+                let sums: Vec<[f64; 3]> = one.iter().map(summary).collect();
+                let times: Vec<f64> = sums.iter().map(|s| s[0]).collect();
+                let angles: Vec<f64> = sums.iter().flat_map(|s| [s[1], s[2]]).collect();
+                crate::testutil::check_pinned(&case, &times, PINNED_TIMES[k], PIN_TOL);
+                crate::testutil::check_pinned(&case, &angles, PINNED_ANGLES[k], ANGLE_TOL);
+                // the digest last: a math library change fails only the digest
+                crate::testutil::check_digest(&case, d, GOLDEN[k]);
+                k += 1;
             }
         }
-        assert_eq!(got, GOLDEN, "digests {got:x?}");
     }
 
     /// Several phases in one call give the grids of one call per phase, in
@@ -804,4 +834,103 @@ mod tests {
         0x4ba6_d317_6a19_0a8d,
         0x5359_7a9e_2377_d03f,
     ];
+
+    /// Pinned summaries of [`golden_digests_on_any_thread_count`] (per
+    /// station: summed times; mean azimuth and dip), in the order of
+    /// [`GOLDEN`].
+    const PINNED_TIMES: [&[f64]; 4] = [
+        &[
+            5621.141806483269,
+            5535.003106847405,
+            5451.90551498346,
+            5369.8606211375445,
+            5289.602238509804,
+        ],
+        &[
+            5601.994506321847,
+            5515.454781413078,
+            5429.679363666102,
+            5348.241008793935,
+            5271.460844956338,
+        ],
+        &[
+            15488.032919544727,
+            13634.257059689611,
+            12603.94106287323,
+            12393.399581048638,
+            12956.10864315182,
+        ],
+        &[
+            15365.59840189293,
+            13527.617529880255,
+            12479.193327015266,
+            12269.299556847662,
+            12853.847905248404,
+        ],
+    ];
+    const PINNED_ANGLES: [&[f64]; 4] = [
+        &[
+            1.0,
+            105.25096434833435,
+            1.0,
+            104.42741087083581,
+            1.0,
+            103.54482758620702,
+            1.0,
+            102.66879018118054,
+            1.0,
+            101.85879602571607,
+        ],
+        &[
+            1.0,
+            105.17773232028043,
+            1.0,
+            104.31016949152544,
+            1.0,
+            103.45254237288145,
+            1.0,
+            102.55628287551133,
+            1.0,
+            101.77422559906476,
+        ],
+        &[
+            240.19907120743093,
+            107.48876026383088,
+            217.12626194642615,
+            109.88026652308508,
+            195.3731727015745,
+            108.9528469511373,
+            176.31040516893265,
+            105.53246735765234,
+            157.66749226006252,
+            100.6494413783819,
+        ],
+        &[
+            239.99947503028488,
+            107.44409745591642,
+            217.06042536007547,
+            109.71708170682463,
+            195.36224256292826,
+            108.92934446089666,
+            176.31759321577533,
+            105.54039574639917,
+            157.59578678153267,
+            100.60671692017821,
+        ],
+    ];
+
+    /// Relative tolerance of [`PINNED_TIMES`]. Measured: with the math
+    /// library replaced (`LD_PRELOAD` of functions computed in extended
+    /// precision and rounded toward zero, a valid last bit that often
+    /// differs from glibc's) neither the digests nor the summaries change.
+    /// A time rounded to the other float32 neighbour moves a sum of 5e3 to
+    /// 2e4 s by about 1e-11 relative: the tolerance allows 100 of those.
+    const PIN_TOL: f64 = 1e-9;
+
+    /// Relative tolerance of [`PINNED_ANGLES`] (mean angles of 100-180
+    /// deg): 1e-3 to 2e-3 deg, which 1-2% of the nodes changing their
+    /// angle by one stored step (0.1 deg, `atan2` rounding at a step
+    /// boundary) stay within, while a change of the angles' method moves
+    /// the means by more.
+    const ANGLE_TOL: f64 = 1e-5;
 }

@@ -45,6 +45,7 @@
 pub mod angles;
 mod cfmt;
 pub mod control;
+mod eikonal;
 pub mod error;
 pub mod fmm;
 pub mod geometry;
@@ -59,6 +60,9 @@ pub mod plfd;
 pub mod projection;
 pub mod time;
 pub mod velocity;
+
+#[cfg(test)]
+mod testutil;
 
 pub use error::{NllError, Result};
 pub use geometry::GridGeometry;

@@ -15,8 +15,11 @@ thiserror.workspace = true
 
 [dev-dependencies]
 approx.workspace = true
-libc = "0.2"
 proptest.workspace = true
+
+# the benchmark's thread CPU timer
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
 
 [[bench]]
 name = "nonlinloc"

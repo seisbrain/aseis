@@ -387,7 +387,7 @@ fn check(c: &Case) {
         ep.abs(),
         ec.map_or(f64::NAN, Err::abs)
     );
-    if std::env::var_os("ACC_MEASURE").is_some() {
+    if common::measuring() {
         return;
     }
     let r = recorded(&c.name);
@@ -743,8 +743,8 @@ fn head_wave_cases() {
 /// from front crossings, where the time is not differentiable). For
 /// Podvin-Lecomte only from h 0.5 to 0.25 km: at 1 km the exactly timed
 /// box around the source covers much of the grid (0.0166 s, against 0.0234
-/// s at 0.5 km, as for the original), so its error is not yet in the
-/// asymptotic range.
+/// s at 0.5 km, where the original is also late by 0.023 s), so its error
+/// is not yet in the asymptotic range.
 #[test]
 fn head_wave_convergence() {
     for solver in [Solver::FastMarching, Solver::PodvinLecomte] {

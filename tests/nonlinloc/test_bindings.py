@@ -127,26 +127,26 @@ def test_grid2time_inputs_are_borrowed():
     assert out[-1]["model"] == [_nll._data_address(m) for m in (model, s_model)]
 
 
-def test_grid2time_phases_and_solvers():
+def test_grid2time_phases_and_solvers(tmp_path):
     """
-    Several phases in one call equal one call per phase (phase-major);
-    both solvers are exact in a homogeneous model; bad options raise.
+    Several phases in one call equal one call per phase (phase-major; the
+    phase fan-out does not depend on the solver); both solvers are exact in
+    a homogeneous model; bad options raise.
     """
     shape, origin, spacing = [2, 31, 21], [0.0, 0.0, -1.0], [0.5] * 3
     models = [_nll.vel2grid(LAYERS, shape, origin, spacing, wave=w) for w in ("P", "S")]
     xyz = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 2.0]])
     args = (origin, spacing, ["A", "B"], xyz)
-    for solver in ("fmm", "plfd"):
-        both = _nll.grid2time(models, *args, phase=["P", "S"], solver=solver)
-        one = [
-            r
-            for m, p in zip(models, ("P", "S"), strict=True)
-            for r in _nll.grid2time(m, *args, phase=p, solver=solver)
-        ]
-        assert len(both) == 4
-        for a, b in zip(both, one, strict=True):
-            np.testing.assert_array_equal(a["times"], b["times"])
-            np.testing.assert_array_equal(a["angles"], b["angles"])
+    both = _nll.grid2time(models, *args, phase=["P", "S"], solver="plfd")
+    one = [
+        r
+        for m, p in zip(models, ("P", "S"), strict=True)
+        for r in _nll.grid2time(m, *args, phase=p, solver="plfd")
+    ]
+    assert len(both) == 4
+    for a, b in zip(both, one, strict=True):
+        np.testing.assert_array_equal(a["times"], b["times"])
+        np.testing.assert_array_equal(a["angles"], b["angles"])
     homogeneous = np.full(shape, 0.5 / 5.0)
     exact = np.hypot(*np.meshgrid(np.arange(31), np.arange(21) - 6.0, indexing="ij"))
     for solver in ("fmm", "plfd"):
@@ -164,6 +164,23 @@ def test_grid2time_phases_and_solvers():
             _nll.grid2time(models, *args, **{"phase": ["P", "S"], **bad})
     with pytest.raises(ValueError, match="no models"):
         _nll.grid2time([], *args, phase=[])
+    # grids written to one file root (repeated phase or station names, or
+    # names whose dots join alike) are refused before any is computed
+    for phase, station in [
+        (["P", "P"], ["A", "B"]),
+        (["P", "S"], ["A", "A"]),
+        (["P.A", "P"], ["B", "A.B"]),
+    ]:
+        with pytest.raises(ValueError, match="two grids would be written"):
+            _nll.grid2time(
+                models, origin, spacing, station, xyz, phase=phase, directory=tmp_path
+            )
+    assert not any(tmp_path.iterdir())
+    # a bad slowness value fails the call once, not each station
+    bad = models[0].copy()
+    bad[0, 3, 4] = 1e-310
+    with pytest.raises(ValueError, match="subnormal"):
+        _nll.grid2time(bad, *args, phase="P")
     with pytest.raises(ValueError, match="shape"):
         _nll.grid2time([models[0], models[1][:, :-1]], *args, phase=["P", "S"])
 

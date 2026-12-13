@@ -10,56 +10,77 @@
 
 mod common;
 
+use aseis_core::rng::Rng;
+use aseis_nonlinloc::GridValues;
+use aseis_nonlinloc::io::{FloatType, encode};
 use aseis_nonlinloc::plfd::podvin_lecomte_from_node;
 use ndarray::Array3;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Relative differences |ours - original| / max(original, 1) over the 60
-/// models below. 58 agree to 4e-7 (float32 rounding of our stored times).
-/// Two layered ones (an interface with head waves) differ by up to 2.0e-4
-/// either way: we accept a stencil whose validity is a tie in exact
-/// arithmetic (`TIE` in `plfd::face`; PORTING.md), where the original's
-/// rounding may reject it, and the flags that follow differ. Bounds: the
-/// measured values plus 25%.
-const AGREE: f64 = 5e-7;
-const TIE_DIFF: f64 = 2.5e-4;
-/// Models allowed to differ by more than [`AGREE`] (measured 2).
-const TIE_MODELS: usize = 2;
+/// Relative differences |ours - original| / max(original, 1) agree to this
+/// (float32 rounding of the times) except on layered models with head
+/// waves (kinds 1 and 4 below), where up to [`TIE_DIFF`] either way: we
+/// accept a stencil whose validity is a tie in exact arithmetic (`TIE` in
+/// `plfd::face`; PORTING.md), where the original's rounding may reject it,
+/// and the flags that follow differ (with `TIE` zero every model of
+/// `scheme_matches_original` agrees to 2.5e-7). Bounds: the measured
+/// values (4.5e-7 and 2.9e-5) plus 25%.
+const AGREE: f64 = 5.6e-7;
+const TIE_DIFF: f64 = 3.6e-5;
+/// Kinds of [`model`] whose interfaces can make such ties.
+const LAYERED: [usize; 2] = [1, 4];
 
-fn tempdir() -> PathBuf {
-    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let k = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!("aseis-nll-t3d-{}-{k}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+/// The compiled harness, deleted with its directory when dropped.
+struct Harness {
+    exe: PathBuf,
+    dir: Option<PathBuf>,
 }
 
-/// The harness: `$NLL_TIME3D_SCHEME`, or compiled here.
-fn harness() -> Option<PathBuf> {
-    if let Some(exe) = std::env::var_os("NLL_TIME3D_SCHEME") {
-        return Some(exe.into());
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if let Some(d) = &self.dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+/// The harness: `$NLL_TIME3D_SCHEME`, or compiled here with `$CC` (a
+/// command and its arguments, split on whitespace; default `cc`).
+fn harness() -> Option<Harness> {
+    if let Some(exe) = std::env::var_os("NLL_TIME3D_SCHEME").filter(|v| !v.is_empty()) {
+        return Some(Harness {
+            exe: exe.into(),
+            dir: None,
+        });
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = root.join("../../vendor/nonlinloc/src/Time_3d_NLL.c");
     if !src.exists() {
         return common::skip("vendor/nonlinloc source missing");
     }
-    let exe = tempdir().join("time3d_scheme");
-    let out = Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".into()))
-        .args([
-            "-O2",
-            "-DGRID_FLOAT_TYPE_DOUBLE",
-            "-DNO_IEEE_PROTOCOL",
-            "-w",
-        ])
+    let cc = std::env::var("CC").unwrap_or_default();
+    let mut cc = cc.split_whitespace();
+    // the directory goes with `h`, also when compiling fails
+    let dir = common::workdir("t3d");
+    let exe = dir.join("time3d_scheme");
+    let mut h = Harness {
+        exe: PathBuf::new(),
+        dir: Some(dir),
+    };
+    let out = Command::new(cc.next().unwrap_or("cc"))
+        .args(cc)
+        .args(["-O2", "-DNO_IEEE_PROTOCOL", "-w"])
         .arg(root.join("tests/data/time3d_scheme_harness.c"))
         .arg(&src)
         .args(["-lm", "-o"])
         .arg(&exe)
         .output();
     match out {
-        Ok(o) if o.status.success() => Some(exe),
+        Ok(o) if o.status.success() => {
+            h.exe = exe;
+            Some(h)
+        }
         Ok(o) => common::skip(&format!(
             "cc failed: {}",
             String::from_utf8_lossy(&o.stderr)
@@ -69,28 +90,28 @@ fn harness() -> Option<PathBuf> {
 }
 
 fn write_f64(path: &Path, a: &Array3<f64>) {
-    let bytes: Vec<u8> = a.iter().flat_map(|v| v.to_le_bytes()).collect();
-    std::fs::write(path, bytes).unwrap();
+    std::fs::write(path, encode(&GridValues::F64(a.view()), FloatType::Double)).unwrap();
 }
 
 /// Times of the original from time 0 at `node`.
-fn original_from_node(exe: &Path, m: &Array3<f64>, node: [usize; 3]) -> Array3<f64> {
-    let d = tempdir();
+fn original_from_node(h: &Harness, m: &Array3<f64>, node: [usize; 3]) -> Array3<f64> {
+    let d = common::workdir("t3d-run");
     let (nx, ny, nz) = m.dim();
     let mut t0 = Array3::from_elem((nx, ny, nz), f64::INFINITY);
     t0[node] = 0.0;
     write_f64(&d.join("hs.bin"), m);
     write_f64(&d.join("t0.bin"), &t0);
-    let out = Command::new(exe)
+    let out = Command::new(&h.exe)
         .args([nx.to_string(), ny.to_string(), nz.to_string()])
         .arg(d.join("hs.bin"))
         .arg(d.join("t.bin"))
         .arg(d.join("t0.bin"))
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let b = std::fs::read(d.join("t.bin")).unwrap();
+        .output();
+    let b = std::fs::read(d.join("t.bin"));
     std::fs::remove_dir_all(&d).unwrap();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let b = b.unwrap();
     let v: Vec<f64> = b
         .as_chunks::<8>()
         .0
@@ -100,20 +121,34 @@ fn original_from_node(exe: &Path, m: &Array3<f64>, node: [usize; 3]) -> Array3<f
     Array3::from_shape_vec((nx, ny, nz), v).unwrap()
 }
 
-/// Deterministic pseudo-random numbers in [0, 1).
-struct Lcg(u64);
-impl Lcg {
-    fn next(&mut self) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+/// Largest relative difference |ours - original| / max(original, 1) and
+/// its node, over every node: both times must be finite (every node of a
+/// grid of finite slowness is reached), so a NaN or a missed node fails
+/// rather than dropping out of the maximum.
+fn largest_difference(ours: &Array3<f32>, c: &Array3<f64>, what: &str) -> (f64, [usize; 3]) {
+    assert_eq!(ours.dim(), c.dim(), "{what}");
+    let mut worst = (0.0, [0; 3]);
+    let mut compared = 0;
+    for ((i, j, k), &a) in ours.indexed_iter() {
+        let (a, b) = (f64::from(a), c[[i, j, k]]);
+        assert!(
+            a.is_finite() && b.is_finite(),
+            "{what}: ours {a}, original {b} at {:?}",
+            [i, j, k]
+        );
+        let d = (a - b).abs() / b.max(1.0);
+        if d > worst.0 {
+            worst = (d, [i, j, k]);
+        }
+        compared += 1;
     }
+    assert_eq!(compared, c.len(), "{what}");
+    worst
 }
 
 /// Cell slowness of model `kind`: homogeneous, two layers, a gradient,
-/// cell-by-cell variations, a low-velocity layer.
+/// cell-by-cell variations, a low-velocity layer. Values are float32, as
+/// Grid2Time reads them.
 fn model(kind: usize, n: [usize; 3]) -> Array3<f64> {
     Array3::from_shape_fn((n[0], n[1], n[2]), |(i, j, k)| match kind {
         0 => 0.1,
@@ -134,35 +169,113 @@ fn model(kind: usize, n: [usize; 3]) -> Array3<f64> {
             }
         }
     })
+    .mapv(|v| f64::from(v as f32))
 }
 
 #[test]
 fn scheme_matches_original() {
-    let Some(exe) = harness() else { return };
-    let mut r = Lcg(777);
+    let Some(h) = harness() else { return };
+    let mut r = Rng::for_stream(777, 0);
     let mut worst: f64 = 0.0;
-    let mut ties = 0;
     for case in 0..60 {
         // from 2 nodes per axis (a 2D slab when the first is 2) to 31
-        let n: [usize; 3] = std::array::from_fn(|_| 2 + (r.next() * 30.0) as usize);
+        let n: [usize; 3] = std::array::from_fn(|_| 2 + (r.uniform() * 30.0) as usize);
         let kind = case % 5;
         let m = model(kind, n);
         let node: [usize; 3] =
-            std::array::from_fn(|a| ((n[a] - 1) as f64 * r.next()).round() as usize);
+            std::array::from_fn(|a| ((n[a] - 1) as f64 * r.uniform()).round() as usize);
         let ours = podvin_lecomte_from_node(m.view(), node).unwrap();
-        let c = original_from_node(&exe, &m, node);
-        let (d, at) = ours
-            .indexed_iter()
-            .zip(c.iter())
-            .map(|((idx, a), b)| ((f64::from(*a) - b).abs() / b.max(1.0), idx))
-            .fold((0.0, (0, 0, 0)), |x, y| if y.0 > x.0 { y } else { x });
-        eprintln!("case {case}: n {n:?} node {node:?} kind {kind}: {d:.2e} at {at:?}");
-        assert!(d <= TIE_DIFF, "case {case}: {d:e} at {at:?}");
-        ties += usize::from(d > AGREE);
+        let c = original_from_node(&h, &m, node);
+        let what = format!("case {case}: n {n:?} node {node:?} kind {kind}");
+        let (d, at) = largest_difference(&ours, &c, &what);
+        eprintln!("{what}: {d:.2e} at {at:?}");
+        if d > AGREE {
+            assert!(LAYERED.contains(&kind), "{what}: {d:e} at {at:?}");
+            assert!(d <= TIE_DIFF, "{what}: {d:e} at {at:?}");
+        }
         worst = worst.max(d);
     }
-    eprintln!("worst relative difference {worst:e}, {ties} models beyond {AGREE:e}");
-    assert!(ties <= TIE_MODELS, "{ties} models beyond {AGREE:e}");
+    eprintln!("worst relative difference {worst:e}");
+}
+
+/// Smooth cell slowness in [0.05, 0.2] (float32 values) of a random
+/// sinusoid from `seed`.
+fn smooth(n: [usize; 3], seed: u64) -> Array3<f64> {
+    let mut r = Rng::for_stream(seed, 0);
+    let (a, b, c) = (r.uniform(), r.uniform(), r.uniform());
+    Array3::from_shape_fn((n[0], n[1], n[2]), |(i, j, k)| {
+        let x = 0.5 + 0.5 * (a * i as f64 + b * j as f64 * 0.7 + c * k as f64 * 1.3).sin();
+        f64::from((0.05 + 0.15 * x) as f32)
+    })
+}
+
+/// Models whose first arrivals come back through planes the box has
+/// passed agree with the original to [`AGREE`]:
+///
+/// * fast layers, a channel, a shell and a lattice (1:5) carry head waves
+///   ahead of the box, whose sides send the computation back through the
+///   planes behind (reverse passes); without them these differ by 3-28%;
+/// * two smooth models among the 3000 random ones whose times change most
+///   when a reverse pass does not turn again where a wave runs along its
+///   plane (nested reversals); without them they differ by 2.1e-3 and
+///   1.6e-3.
+///
+/// Not every such model agrees (PORTING.md): the two others of those four
+/// (`smooth` seeds 91 and 796) and a fast lid crossed by a fast dike are
+/// earlier than the original by up to 9.8e-4, 1.1e-5 and 4.7e-6, also
+/// with `face::TIE` zero and against Time_3d built with double grids; the
+/// cause is not identified.
+#[test]
+fn reverse_propagation_matches_original() {
+    let Some(h) = harness() else { return };
+    let (slow, fast) = (0.15f32, 0.03f32);
+    let layered = |n: [usize; 3], is_fast: &dyn Fn(usize, usize, usize) -> bool| {
+        Array3::from_shape_fn((n[0], n[1], n[2]), |(i, j, k)| {
+            f64::from(if is_fast(i, j, k) { fast } else { slow })
+        })
+    };
+    let band = |v: usize, lo: usize| v == lo || v == lo + 1;
+    let cube = |n: usize| [n, n + 1, n - 1];
+    let cases = [
+        (
+            "fast lid",
+            layered([41, 41, 25], &|_, _, k| band(k, 2)),
+            [20, 20, 22],
+        ),
+        (
+            "fast dike",
+            layered([41, 31, 31], &|i, _, _| band(i, 12)),
+            [30, 15, 15],
+        ),
+        (
+            "fast channel",
+            layered([41, 31, 25], &|_, j, k| band(j, 14) && band(k, 6)),
+            [5, 25, 20],
+        ),
+        (
+            "fast shell",
+            layered([31, 31, 31], &|i, j, k| {
+                [i, j, k].iter().any(|&v| band(v, 8) || band(v, 21))
+            }),
+            [15, 15, 15],
+        ),
+        (
+            "fast lattice",
+            layered([37, 37, 37], &|i, j, k| {
+                [i, j, k].iter().filter(|&&v| v % 9 < 2).count() >= 2
+            }),
+            [3, 33, 4],
+        ),
+        ("smooth 579", smooth(cube(22), 579), [17, 17, 3]),
+        ("smooth 78", smooth(cube(19), 78), [1, 10, 15]),
+    ];
+    for (name, m, node) in cases {
+        let ours = podvin_lecomte_from_node(m.view(), node).unwrap();
+        let c = original_from_node(&h, &m, node);
+        let (d, at) = largest_difference(&ours, &c, name);
+        eprintln!("{name}: {d:.2e} at {at:?}");
+        assert!(d <= AGREE, "{name}: {d:e} at {at:?}");
+    }
 }
 
 /// Raising the slowness of some cells can lower a time, in the original
@@ -173,13 +286,8 @@ fn scheme_matches_original() {
 /// (1, 10, 1) by 0.3%.
 #[test]
 fn local_slowness_increase_can_lower_times() {
-    let Some(exe) = harness() else { return };
-    let mut r = aseis_core::rng::Rng::for_stream(0, 0);
-    let (a, b, c) = (r.uniform(), r.uniform(), r.uniform());
-    let m = Array3::from_shape_fn((10, 11, 9), |(i, j, k)| {
-        let x = 0.5 + 0.5 * (a * i as f64 + b * j as f64 * 0.7 + c * k as f64 * 1.3).sin();
-        0.05 + 0.15 * x
-    });
+    let Some(h) = harness() else { return };
+    let m = smooth([10, 11, 9], 0);
     let mut slower = m.clone();
     for (i, v) in slower.iter_mut().enumerate() {
         if i % 2 == 0 {
@@ -188,7 +296,7 @@ fn local_slowness_increase_can_lower_times() {
     }
     let (node, at) = ([1, 10, 1], [4, 3, 6]);
     let ours = |m: &Array3<f64>| f64::from(podvin_lecomte_from_node(m.view(), node).unwrap()[at]);
-    let orig = |m: &Array3<f64>| original_from_node(&exe, m, node)[at];
+    let orig = |m: &Array3<f64>| original_from_node(&h, m, node)[at];
     for (who, before, after) in [
         ("ours", ours(&m), ours(&slower)),
         ("original", orig(&m), orig(&slower)),

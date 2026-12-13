@@ -318,10 +318,28 @@ fn grid2time<'py>(
             if !dir.is_dir() {
                 return err(format!("directory {} does not exist", dir.display()));
             }
+            // one file root per grid (phase-major, as the results): two
+            // grids writing one root would leave one, or a time and an
+            // angle file of different grids
+            let roots: Vec<std::path::PathBuf> = phases
+                .iter()
+                .flat_map(|p| {
+                    let prefix = &prefix;
+                    station.iter().map(move |s| format!("{prefix}.{p}.{s}"))
+                })
+                .map(|name| dir.join(name))
+                .collect();
+            let mut seen = std::collections::HashSet::with_capacity(roots.len());
+            if let Some(dup) = roots.iter().find(|r| !seen.insert(*r)) {
+                return err(format!(
+                    "two grids would be written to {} (repeated phase or station names)",
+                    dup.display()
+                ));
+            }
             each(&|p, i, r| {
-                let root = dir.join(format!("{prefix}.{}.{}", phases[p], station[i]));
+                let root = &roots[p * station.len() + i];
                 let tg = r?;
-                aseis_nonlinloc::io::write_time_grid(&root, &tg, &transform)?;
+                aseis_nonlinloc::io::write_time_grid(root, &tg, &transform)?;
                 Ok(Out::Root(root.to_string_lossy().into_owned()))
             })?
         }

@@ -2,8 +2,9 @@
 //! The Podvin-Lecomte solvers (3D from a point and from a node, 2D) on
 //! small arbitrary models and sources, up to the size where the source
 //! box is refined: a result or an error, never a panic; times are finite
-//! and non-negative, zero at a node source, and exact in homogeneous
-//! models.
+//! and non-negative, zero at a node source, and exact from a point source
+//! in homogeneous models (whose exact box covers the grid: this checks the
+//! initialization, not the finite differences).
 
 #[path = "common.rs"]
 mod common;

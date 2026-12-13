@@ -43,6 +43,7 @@ from aseis.nonlinloc.core import (
     PickSkippedWarning,
     _centre_projection,
     _default,
+    _solver,
     _station_rows,
     _warn,
     locate_arrays,
@@ -346,9 +347,7 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
     margin = float(_default("margin", margin))
     if not (math.isfinite(margin) and margin >= 0):
         raise ValueError(f"margin must be finite and >= 0, got {margin!r}")
-    solver = _default("solver", solver)
-    if solver not in ("fmm", "plfd"):
-        raise ValueError(f"solver must be 'fmm' or 'plfd', got {solver!r}")
+    solver = _solver(solver)
     if max_depth is not None and not math.isfinite(float(max_depth)):
         raise ValueError(f"max_depth must be finite, got {max_depth!r}")
     projection = _projection(grids, as_projection(projection))

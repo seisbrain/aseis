@@ -539,28 +539,30 @@ def test_travel_time_grids_options():
     assert g.projection.origin == pytest.approx((40.0, -120.0), abs=0.05)
 
 
-def test_travel_time_grids_solvers():
+def test_travel_time_grids_solvers(tmp_path):
     """
-    Both solvers give P and S grids in one call equal to one phase at a
-    time; their times agree within the methods' discretization errors.
+    Both solvers give P and S grids in one call (phase-major, each result
+    paired with its station; the binding test compares the fused call with
+    one phase at a time); their times agree within the methods'
+    discretization errors. A bad solver or mode fails before any work.
     """
     sta = stations()
+    labels = [f"XX_S{i:02d}_--" for i in range(8)]
     kw = dict(projection=PROJECTION, grid_spacing=1.0, max_depth=10.0, margin=5.0)
     by_solver = {}
     for solver in ("fmm", "plfd"):
         grids = nll.travel_time_grids(sta, MODEL, solver=solver, **kw)
         assert [g.phase for g in grids] == ["P"] * 8 + ["S"] * 8
-        alone = nll.travel_time_grids(sta, MODEL, solver=solver, phases=["S"], **kw)
-        for a, b in zip(grids[8:], alone, strict=True):
-            assert a.source == b.source
-            np.testing.assert_array_equal(a.data, b.data)
-            np.testing.assert_array_equal(a.angles.data, b.angles.data)
+        assert [g.source[0] for g in grids] == labels * 2
         by_solver[solver] = grids
     for a, b in zip(by_solver["fmm"], by_solver["plfd"], strict=True):
         assert np.max(np.abs(a.data - b.data) / (1 + b.data)) < 0.02
         assert np.any(a.data != b.data)
-    with pytest.raises(ValueError, match="solver"):
-        nll.travel_time_grids(sta, MODEL, solver="podvin", **kw)
+    out = tmp_path / "grids"
+    for bad, match in [({"solver": "PLFD"}, "solver"), ({"mode": "4D"}, "mode")]:
+        with pytest.raises(ValueError, match=match):
+            nll.travel_time_grids(sta, MODEL, directory=out, **kw, **bad)
+        assert not out.exists()
 
 
 def test_correlated_errors(synthetic):

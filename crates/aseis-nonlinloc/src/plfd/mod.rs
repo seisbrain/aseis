@@ -24,8 +24,8 @@
 //! * Source: exact times in the largest box of homogeneous cells around the
 //!   source (within [`HOMOGENEITY`]); if that box reaches less than
 //!   [`INIT_MIN`] cells from the source on some side (inside the grid), the
-//!   cube of `INIT_MIN` cells around the source is first solved on a grid
-//!   twice as fine, whose times seed the cube.
+//!   cube reaching `INIT_MIN` cells from the source node on every side is
+//!   first solved on a grid twice as fine, whose times seed the cube.
 //!
 //! Each side is computed in double precision on contiguous copies of its
 //! two node planes and two cell planes ([`face`]); times are stored
@@ -36,8 +36,8 @@ mod face;
 
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, s};
 
+use crate::eikonal::{check_grid, check_input, other_axes, source_cells};
 use crate::error::Result;
-use crate::fmm::{check_slowness, check_source};
 use face::Face;
 
 /// Relative slowness tolerance of the homogeneous box around the source
@@ -47,7 +47,8 @@ pub const HOMOGENEITY: f64 = 1e-3;
 
 /// Cells that the exact box must reach from the source node on every side
 /// inside the grid; a smaller box is replaced by a solve on a twice finer
-/// grid of this many cells around the source (`INIT_MIN`).
+/// grid reaching this many cells from the source node on every side
+/// (`INIT_MIN`).
 pub const INIT_MIN: usize = 7;
 
 /// Half-width (cells of the finest grid) of the box around the source
@@ -93,9 +94,16 @@ const CHANGE: f64 = 8.0 * f32::EPSILON as f64;
 /// `hs` if it is not in that layout.
 pub fn podvin_lecomte(hs: ArrayView3<f64>, source: [f64; 3]) -> Result<Array3<f32>> {
     let (nx, ny, nz) = hs.dim();
-    check_shape(&[nx, ny, nz])?;
-    check_source(&source, &[nx, ny, nz])?;
-    check_slowness(hs.iter(), &[nx, ny, nz])?;
+    check_input(&[nx, ny, nz], &source, hs.iter())?;
+    podvin_lecomte_checked(hs, source)
+}
+
+/// [`podvin_lecomte`] on a model whose slowness values passed
+/// [`check_slowness`](crate::eikonal::check_slowness) (the travel-time
+/// grids check each model once for all stations).
+pub(crate) fn podvin_lecomte_checked(hs: ArrayView3<f64>, source: [f64; 3]) -> Result<Array3<f32>> {
+    let (nx, ny, nz) = hs.dim();
+    check_grid(&[nx, ny, nz], &source)?;
     let hs = hs.as_standard_layout();
     let t = solve(
         hs.as_slice().expect("standard layout"),
@@ -112,20 +120,11 @@ pub fn podvin_lecomte(hs: ArrayView3<f64>, source: [f64; 3]) -> Result<Array3<f3
 /// against `Time_3d`. `hs` as in [`podvin_lecomte`].
 pub fn podvin_lecomte_from_node(hs: ArrayView3<f64>, node: [usize; 3]) -> Result<Array3<f32>> {
     let (nx, ny, nz) = hs.dim();
-    check_shape(&[nx, ny, nz])?;
-    check_source(&node.map(|v| v as f64), &[nx, ny, nz])?;
-    check_slowness(hs.iter(), &[nx, ny, nz])?;
+    check_input(&[nx, ny, nz], &node.map(|v| v as f64), hs.iter())?;
     let hs = hs.as_standard_layout();
-    let n = [nx, ny, nz];
-    let mut s = Solver {
-        hs: hs.as_slice().expect("standard layout"),
-        n,
-        stride: [ny * nz, nz, 1],
-        t: vec![f32::INFINITY; nx * ny * nz],
-        lo: node,
-        hi: node,
-        face: Face::default(),
-    };
+    let mut s = Solver::new(hs.as_slice().expect("standard layout"), [nx, ny, nz]);
+    s.lo = node;
+    s.hi = node;
     let i = s.node(node);
     s.t[i] = 0.0;
     s.expand();
@@ -143,47 +142,31 @@ pub fn podvin_lecomte_from_node(hs: ArrayView3<f64>, node: [usize; 3]) -> Result
 /// planes of nodes) with the source on one face; its times are returned.
 pub fn podvin_lecomte_2d(hs: ArrayView2<f64>, source: [f64; 2]) -> Result<Array2<f32>> {
     let (ny, nz) = hs.dim();
-    check_shape(&[ny, nz])?;
-    check_source(&source, &[ny, nz])?;
-    check_slowness(hs.iter(), &[ny, nz])?;
+    check_input(&[ny, nz], &source, hs.iter())?;
     let mut slab = Array3::zeros((2, ny, nz));
     slab.slice_mut(s![0, .., ..]).assign(&hs);
-    let t = solve_slab(slab.as_slice().expect("standard layout"), [ny, nz], source);
-    Ok(Array2::from_shape_vec((ny, nz), t).expect("shape kept"))
+    slab_checked(slab.view(), source)
 }
 
 /// Grid2Time's 2D grid: the times of the first plane of a model of two
 /// planes, `hs` of shape `(2, ny, nz)` (its second plane's cells are not
-/// used), from source `(0, y, z)`, without copying the model if it is in
-/// standard layout.
-pub(crate) fn slab(hs: ArrayView3<f64>, source: [f64; 2]) -> Result<Array2<f32>> {
+/// used; the first plane's values passed
+/// [`check_slowness`](crate::eikonal::check_slowness)), from source
+/// `(0, y, z)`, without copying the model if it is in standard layout.
+pub(crate) fn slab_checked(hs: ArrayView3<f64>, source: [f64; 2]) -> Result<Array2<f32>> {
     let (nx, ny, nz) = hs.dim();
     assert_eq!(nx, 2, "a slab has two planes");
-    check_shape(&[ny, nz])?;
-    check_source(&source, &[ny, nz])?;
-    check_slowness(hs.slice(s![0, .., ..]).iter(), &[ny, nz])?;
+    check_grid(&[ny, nz], &source)?;
     let hs = hs.as_standard_layout();
-    let t = solve_slab(hs.as_slice().expect("standard layout"), [ny, nz], source);
-    Ok(Array2::from_shape_vec((ny, nz), t).expect("shape kept"))
-}
-
-/// Times of the first plane of a validated slab model in standard layout.
-fn solve_slab(hs: &[f64], sheet: [usize; 2], source: [f64; 2]) -> Vec<f32> {
-    let [ny, nz] = sheet;
-    let mut t = solve(hs, [2, ny, nz], [0.0, source[0], source[1]], 0);
+    let mut t = solve(
+        hs.as_slice().expect("standard layout"),
+        [2, ny, nz],
+        [0.0, source[0], source[1]],
+        0,
+    );
     t.truncate(ny * nz);
     t.shrink_to_fit();
-    t
-}
-
-fn check_shape(n: &[usize]) -> Result<()> {
-    if n.iter().all(|&n| n >= 2) {
-        Ok(())
-    } else {
-        Err(crate::NllError::Eikonal(format!(
-            "grid {n:?} needs at least 2 nodes per axis"
-        )))
-    }
+    Ok(Array2::from_shape_vec((ny, nz), t).expect("shape kept"))
 }
 
 /// Working memory (bytes) of one solve on a grid of `shape` (a 2D sheet
@@ -209,7 +192,7 @@ fn grid_bytes(n: [usize; 3]) -> usize {
     let face = (0..3)
         .filter(|&a| n[a] > 2)
         .map(|a| {
-            let (u, v) = plane_axes(a);
+            let (u, v) = other_axes(a);
             Face::bytes(n[u], n[v])
         })
         .max()
@@ -229,15 +212,6 @@ struct Solver<'a> {
     face: Face,
 }
 
-/// The in-plane axes `(u, v)` of a side normal to axis `s`.
-const fn plane_axes(s: usize) -> (usize, usize) {
-    match s {
-        0 => (1, 2),
-        1 => (0, 2),
-        _ => (0, 1),
-    }
-}
-
 /// Round half up (`NINT` of a non-negative coordinate).
 fn nearest(x: f64) -> usize {
     (x + 0.5).floor() as usize
@@ -246,15 +220,7 @@ fn nearest(x: f64) -> usize {
 /// Times on a validated grid (`level` 1 for the refined source grid, which
 /// is not refined again).
 fn solve(hs: &[f64], n: [usize; 3], source: [f64; 3], level: u32) -> Vec<f32> {
-    let mut s = Solver {
-        hs,
-        n,
-        stride: [n[1] * n[2], n[2], 1],
-        t: vec![f32::INFINITY; n.iter().product()],
-        lo: [0; 3],
-        hi: [0; 3],
-        face: Face::default(),
-    };
+    let mut s = Solver::new(hs, n);
     s.initialize(source, level);
     // the box spans every axis of 2 nodes, so no side along one is timed
     // (`work_bytes` counts none; the from-node scheme times them)
@@ -263,7 +229,20 @@ fn solve(hs: &[f64], n: [usize; 3], source: [f64; 3], level: u32) -> Vec<f32> {
     s.t
 }
 
-impl Solver<'_> {
+impl<'a> Solver<'a> {
+    /// No times yet, an empty box.
+    fn new(hs: &'a [f64], n: [usize; 3]) -> Self {
+        Self {
+            hs,
+            n,
+            stride: [n[1] * n[2], n[2], 1],
+            t: vec![f32::INFINITY; n.iter().product()],
+            lo: [0; 3],
+            hi: [0; 3],
+            face: Face::default(),
+        }
+    }
+
     #[inline]
     fn node(&self, p: [usize; 3]) -> usize {
         p[0] * self.stride[0] + p[1] * self.stride[1] + p[2] * self.stride[2]
@@ -280,14 +259,7 @@ impl Solver<'_> {
     fn initialize(&mut self, src: [f64; 3], level: u32) {
         let n = self.n;
         // cells containing the source, per axis
-        let cells: [[usize; 2]; 3] = std::array::from_fn(|a| {
-            let k = src[a].floor() as usize;
-            if src[a] == k as f64 {
-                [k.saturating_sub(1), k.min(n[a] - 2)]
-            } else {
-                [k, k]
-            }
-        });
+        let cells: [[usize; 2]; 3] = std::array::from_fn(|a| source_cells(src[a], n[a]));
         // the source cell (on the high side of a source on a face, inside
         // the grid)
         let hs0 = self
@@ -495,8 +467,8 @@ impl Solver<'_> {
         })
     }
 
-    /// Solve the cube of [`INIT_MIN`] cells around source node `xs` on a
-    /// grid twice as fine (reaching half a coarse cell beyond the cube
+    /// Solve the cube reaching [`INIT_MIN`] cells from source node `xs` on
+    /// every side on a grid twice as fine (reaching half a coarse cell beyond the cube
     /// inside the grid) and take its times at the cube's nodes.
     fn refine(&mut self, src: [f64; 3], xs: [usize; 3]) {
         let n = self.n;
@@ -609,7 +581,7 @@ impl Solver<'_> {
     /// Time plane `x` normal to axis `s` over the box's extent from plane
     /// `x - dir`; returns (any time lowered, head waves along the plane).
     fn side(&mut self, s: usize, x: usize, dir: isize) -> (bool, bool) {
-        let (ua, va) = plane_axes(s);
+        let (ua, va) = other_axes(s);
         let (ub, ue, vb, ve) = (self.lo[ua], self.hi[ua], self.lo[va], self.hi[va]);
         let (nu, nv) = (ue - ub + 1, ve - vb + 1);
         let x0 = x.wrapping_add_signed(-dir);

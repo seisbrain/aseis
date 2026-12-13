@@ -8,6 +8,8 @@
 
 use ndarray::{Array2, ArrayView2};
 
+use crate::eikonal::source_cells;
+
 use super::{
     Heap, REFINE, REFINE_HALO, REFINE_RADIUS, Taus, Term, done_term, interface, key, through,
     tie_or_none, time_of,
@@ -176,12 +178,9 @@ impl Plane<'_> {
 
     /// Exact times at the corners of the cells containing the source.
     fn initialize(&mut self) {
-        let mut ranges = [[0i64; 2]; 2];
-        for a in 0..2 {
-            let f = self.src[a];
-            let k = f.floor() as i64;
-            ranges[a] = if f == k as f64 { [k - 1, k] } else { [k, k] };
-        }
+        let ranges: [[i64; 2]; 2] = std::array::from_fn(|a| {
+            source_cells(self.src[a], self.n[a] as usize).map(|c| c as i64)
+        });
         for cy in ranges[0][0]..=ranges[0][1] {
             for cz in ranges[1][0]..=ranges[1][1] {
                 let Some(s) = self.cell([cy, cz]) else {

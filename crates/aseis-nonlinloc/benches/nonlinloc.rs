@@ -3,7 +3,7 @@
 //! `cargo test --benches`) it exits at once.
 //!
 //! Solver times are the calling thread's CPU time (the machine may be
-//! loaded), best of 3, for the bare solve (no angles) of a station near
+//! loaded; wall time where not unix), best of 3, for the bare solve (no angles) of a station near
 //! the centre of a layered model. With `ASEIS_BENCH_DUMP=<dir>` each model
 //! is also written there as raw float32 (`<name>.f32`, with the shape and
 //! source in grid units in `<name>.txt`) for timing the original's solver
@@ -19,6 +19,7 @@ use aseis_nonlinloc::{
 use ndarray::{Array3, s};
 
 /// CPU time (s) of the calling thread.
+#[cfg(unix)]
 fn cpu() -> f64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -28,6 +29,17 @@ fn cpu() -> f64 {
     let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
     assert_eq!(rc, 0);
     ts.tv_sec as f64 + 1e-9 * ts.tv_nsec as f64
+}
+
+/// Elsewhere wall time (s) since the first call, which equals the thread's
+/// CPU time only on an unloaded machine.
+#[cfg(not(unix))]
+fn cpu() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
 }
 
 /// Best thread CPU time (s) of `reps` runs of `f`.

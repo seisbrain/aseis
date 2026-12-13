@@ -16,10 +16,22 @@ pub fn required(value: Option<&str>) -> bool {
     !matches!(value, None | Some("") | Some("0"))
 }
 
+/// True if the environment variable `name` is on: set, and not empty or
+/// "0" (the rule of [`required`]).
+pub fn flag(name: &str) -> bool {
+    required(std::env::var(name).ok().as_deref())
+}
+
+/// True when re-recording measured tolerances (`ACC_MEASURE` on): tests
+/// print their values instead of asserting them.
+pub fn measuring() -> bool {
+    flag("ACC_MEASURE")
+}
+
 /// Skip with `reason`, or fail if the reference is required (see
 /// [`required`]).
 pub fn skip<T>(reason: &str) -> Option<T> {
-    if required(std::env::var("ASEIS_REQUIRE_REFERENCE").ok().as_deref()) {
+    if flag("ASEIS_REQUIRE_REFERENCE") {
         panic!("reference required but missing: {reason}");
     }
     eprintln!("skipping: {reason}");

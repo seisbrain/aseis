@@ -117,6 +117,14 @@ def _default(name: str, value):
     return DEFAULTS[name] if value is None else value
 
 
+def _solver(solver: str | None) -> str:
+    """The travel-time solver, checked before any work."""
+    solver = _default("solver", solver)
+    if solver not in ("fmm", "plfd"):
+        raise ValueError(f"solver must be 'fmm' or 'plfd', got {solver!r}")
+    return solver
+
+
 # ------------------------------------------------------------- grids
 
 
@@ -183,16 +191,18 @@ def travel_time_grids(
       solutions on 0.5 km grids it is the more accurate solver on most
       gradient and layered models; it is early where a head wave overtakes
       the direct wave (up to 0.048 s at a 1:5 contrast, Grid2Time 0.047 s
-      late) and in steep gradients (velocity doubling within 1-2 km).
+      late) and in steep gradients (velocity rising by 0.3 and 1 km/s per
+      km from 1 and 1.5 km/s, over 5% per cell).
       On layered test models it differs from Grid2Time by at most 0.7%
       (2D) and 1.2% (3D) of the travel time, 1.4% with a low-velocity
       zone.
     * ``"plfd"``: Podvin-Lecomte finite differences, Grid2Time's method,
       6-8 times as fast as ``"fmm"`` in 3D and 2.5-3 times in 2D. It is
       never less accurate than Grid2Time on the test models, but late by
-      up to 0.043 s (gradient) and 0.042 s (1:5 contrast) where fast
-      marching errs by 0.017 and 0.025 s. It differs from Grid2Time by at most 1.0%
-      of the travel time (mean 0.1%).
+      up to 0.049 s on gradient models and 0.042 s with the source 0.25 km
+      above a 1:5 contrast, where fast marching errs by up to 0.027 and
+      0.025 s. It differs from Grid2Time by at most 1.0% of the travel
+      time (mean 0.1%).
 
     To reproduce NLLoc numbers, compute the grids with NonLinLoc's
     Grid2Time and read them with :func:`read_grid`.
@@ -239,9 +249,11 @@ def travel_time_grids(
         many stations need not fit in memory.
     max_memory
         Bytes of working memory of the stations computed at the same time
-        (at most 20 bytes per travel-time grid node each, plus 3.6 MB for
-        the refined grid around the station in 3D; at least one station
-        runs).
+        (each counted as 20 bytes per travel-time grid node plus 3.6 MB
+        for the refined grid around the station in 3D with ``"fmm"``, and 8
+        bytes per node, 12 per node of a 2D grid, plus a few MB with
+        ``"plfd"``; at least one station runs). Finished grids are not
+        counted; see ``directory``.
     solver
         ``"fmm"`` (fast marching) or ``"plfd"`` (Podvin-Lecomte); see
         above.
@@ -259,9 +271,11 @@ def travel_time_grids(
     mode = _default("mode", mode)
     angles = _default("angles", angles)
     max_memory = int(_default("max_memory", max_memory))
-    solver = _default("solver", solver)
+    solver = _solver(solver)
     if max_memory < 0:
         raise ValueError(f"max_memory must be >= 0, got {max_memory}")
+    if mode not in ("2D", "3D"):
+        raise ValueError(f"mode must be '2D' or '3D', got {mode!r}")
     if directory is not None:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
@@ -297,15 +311,13 @@ def travel_time_grids(
         ny = math.ceil(float(max_distance) / spacing) + 2
         shape = [2, ny, nz]
         origin = [0.0, 0.0, z_top]
-    elif mode == "3D":
+    else:
         x0 = math.floor((x.min() - margin) / spacing) * spacing
         y0 = math.floor((y.min() - margin) / spacing) * spacing
         nx = math.ceil((x.max() + margin - x0) / spacing) + 1
         ny = math.ceil((y.max() + margin - y0) / spacing) + 1
         shape = [nx, ny, nz]
         origin = [x0, y0, z_top]
-    else:
-        raise ValueError(f"mode must be '2D' or '3D', got {mode!r}")
     layers = _layers(velocity_model, z_top)
     xyz = np.column_stack([x, y, z])
     phases = list(phases)

@@ -70,7 +70,7 @@ pub struct Evaluator {
     ot_ml: Vec<f64>,
     ot_edt_sum: Vec<f64>,
     /// The weight matrix is diagonal (no correlation length): the
-    /// weighted sums skip the zero terms (adding +0 changes no sum).
+    /// weighted sums skip the zero terms (adding a zero changes no sum).
     diag: bool,
 }
 
@@ -304,11 +304,14 @@ impl Evaluator {
         let mut n_ot = 0usize;
         if let Some(g) = self.gauss2 {
             // the diagonal (pick and model variance) of every arrival with
-            // a time, once (the loop below used to set it per pair)
+            // a time, set once before the pair loop below reads it
             for i in 0..n {
                 if self.pred[i] > 0.0 {
                     let tt = self.tt_var(i, &g);
                     self.edt[i * n + i] = self.data.error[i].powi(2) + tt * tt;
+                    if with_otime {
+                        self.tt_error[i] = tt;
+                    }
                 }
             }
         }
@@ -318,12 +321,6 @@ impl Evaluator {
                     self.ot_edt_sum[r] = -1.0;
                 }
                 continue;
-            }
-            if let Some(g) = self.gauss2 {
-                let tt = self.tt_var(r, &g);
-                if with_otime {
-                    self.tt_error[r] = tt;
-                }
             }
             let sigma2_row = self.edt[r * n + r];
             let omp = self.obs_c[r] - self.pred_c[r];
