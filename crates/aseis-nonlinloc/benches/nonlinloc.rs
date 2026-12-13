@@ -1,14 +1,45 @@
-//! Benchmarks of the travel-time solver and the location search on one
+//! Benchmarks of the travel-time solvers and the location search on one
 //! thread: `cargo bench -p aseis-nonlinloc`. Without `--bench` (as under
 //! `cargo test --benches`) it exits at once.
+//!
+//! Solver times are the calling thread's CPU time (the machine may be
+//! loaded), best of 3, for the bare solve (no angles) of a station near
+//! the centre of a layered model. With `ASEIS_BENCH_DUMP=<dir>` each model
+//! is also written there as raw float32 (`<name>.f32`, with the shape and
+//! source in grid units in `<name>.txt`) for timing the original's solver
+//! on the same input.
 
-use std::time::Instant;
-
+use aseis_nonlinloc::fmm::{fast_marching, fast_marching_2d};
+use aseis_nonlinloc::plfd::{podvin_lecomte, podvin_lecomte_2d};
 use aseis_nonlinloc::{
     Events, Gaussian, Gaussian2, GridGeometry, Layer, LocateConfig, Method, ModelGridType,
-    ObsOptions, OctTreeParams, Search, Station, TimeGrid, TimeGridMode, TimeGridOptions,
+    ObsOptions, OctTreeParams, Search, Solver, Station, TimeGrid, TimeGridMode, TimeGridOptions,
     TravelTimeGrid, WaveType, grid2time, locate_events, parse_nlloc_obs, vel2grid,
 };
+use ndarray::{Array3, s};
+
+/// CPU time (s) of the calling thread.
+fn cpu() -> f64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid timespec to write.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    assert_eq!(rc, 0);
+    ts.tv_sec as f64 + 1e-9 * ts.tv_nsec as f64
+}
+
+/// Best thread CPU time (s) of `reps` runs of `f`.
+fn best_cpu(reps: usize, mut f: impl FnMut()) -> f64 {
+    (0..reps)
+        .map(|_| {
+            let t = cpu();
+            f();
+            cpu() - t
+        })
+        .fold(f64::INFINITY, f64::min)
+}
 
 fn layers() -> Vec<Layer> {
     vec![
@@ -19,22 +50,12 @@ fn layers() -> Vec<Layer> {
     ]
 }
 
-/// Best of `reps` runs of `f` (s).
-fn best(reps: usize, mut f: impl FnMut()) -> f64 {
-    (0..reps)
-        .map(|_| {
-            let t = Instant::now();
-            f();
-            t.elapsed().as_secs_f64()
-        })
-        .fold(f64::INFINITY, f64::min)
-}
-
 fn grids(
     shape: [usize; 3],
     mode: TimeGridMode,
     stations: &[Station],
     phase: &str,
+    solver: Solver,
 ) -> Vec<TimeGrid> {
     // 2D grids are indexed by distance from the station
     let origin = if mode == TimeGridMode::Grid2D {
@@ -52,6 +73,7 @@ fn grids(
     let opts = TimeGridOptions {
         mode,
         angles: true,
+        solver,
         ..Default::default()
     };
     grid2time(model.view(), &g, phase, stations, &opts)
@@ -70,6 +92,72 @@ fn main() {
         .build()
         .unwrap();
     pool.install(|| {
+        let dump = std::env::var_os("ASEIS_BENCH_DUMP").map(std::path::PathBuf::from);
+        println!("solver kernels, thread CPU s (ns per node): plfd, fmm");
+        for shape in [
+            [101, 101, 41],
+            [241, 241, 81],
+            [401, 401, 121],
+            [2, 401, 121],
+            [2, 1001, 301],
+        ] {
+            let two_d = shape[0] == 2;
+            let g = GridGeometry::new(shape, [0.0, 0.0, -1.0], [0.5; 3]).unwrap();
+            let m = vel2grid(&layers(), &g, WaveType::P, ModelGridType::SlowLen).unwrap();
+            // station at 1 km depth near the centre (2D: on the sheet's edge)
+            let src = if two_d {
+                [0.0, 0.0, 4.0]
+            } else {
+                [
+                    (shape[0] / 2) as f64 + 0.3,
+                    (shape[1] / 2) as f64 - 0.4,
+                    4.0,
+                ]
+            };
+            let name = format!("{}x{}x{}", shape[0], shape[1], shape[2]);
+            if let Some(dir) = &dump {
+                let bytes: Vec<u8> = m.iter().flat_map(|v| (*v as f32).to_le_bytes()).collect();
+                std::fs::write(dir.join(format!("{name}.f32")), bytes).unwrap();
+                std::fs::write(
+                    dir.join(format!("{name}.txt")),
+                    format!(
+                        "{} {} {} {} {} {}\n",
+                        shape[0], shape[1], shape[2], src[0], src[1], src[2]
+                    ),
+                )
+                .unwrap();
+            }
+            let reps = if shape[1] >= 401 && !two_d { 2 } else { 3 };
+            let (tp, tf) = if two_d {
+                let sheet = m.slice(s![0, .., ..]);
+                (
+                    best_cpu(reps, || {
+                        std::hint::black_box(podvin_lecomte_2d(sheet, [src[1], src[2]]).unwrap());
+                    }),
+                    best_cpu(reps, || {
+                        std::hint::black_box(
+                            fast_marching_2d(sheet, [src[1], src[2]], true).unwrap(),
+                        );
+                    }),
+                )
+            } else {
+                (
+                    best_cpu(reps, || {
+                        std::hint::black_box(podvin_lecomte(m.view(), src).unwrap());
+                    }),
+                    best_cpu(reps, || {
+                        std::hint::black_box(fast_marching(m.view(), src, true).unwrap());
+                    }),
+                )
+            };
+            let nodes = (if two_d { shape[1] * shape[2] } else { shape.iter().product() }) as f64;
+            println!(
+                "  {name}: plfd {tp:.4} s ({:.1} ns), fmm {tf:.4} s ({:.1} ns)",
+                1e9 * tp / nodes,
+                1e9 * tf / nodes
+            );
+            drop::<Array3<f64>>(m);
+        }
         let sta = [Station {
             label: "S".into(),
             x: 1.3,
@@ -80,10 +168,15 @@ fn main() {
             ([101, 101, 41], TimeGridMode::Grid3D, "3D 101x101x41"),
             ([2, 1001, 301], TimeGridMode::Grid2D, "2D 1001x301"),
         ] {
-            let t = best(3, || {
-                std::hint::black_box(grids(shape, mode, &sta, "P"));
-            });
-            println!("grid2time {name}, 1 station with angles: {t:.3} s");
+            for solver in [Solver::PodvinLecomte, Solver::FastMarching] {
+                let t = best_cpu(3, || {
+                    std::hint::black_box(grids(shape, mode, &sta, "P", solver));
+                });
+                println!(
+                    "grid2time {name}, 1 station with angles, {}: {t:.3} s",
+                    solver.name()
+                );
+            }
         }
         // location: 12 stations, P and S 2D grids, 50 events
         let stations: Vec<Station> = (0..12)
@@ -98,8 +191,9 @@ fn main() {
                 }
             })
             .collect();
-        let mut gs = grids([2, 101, 61], TimeGridMode::Grid2D, &stations, "P");
-        gs.extend(grids([2, 101, 61], TimeGridMode::Grid2D, &stations, "S"));
+        let solver = Solver::default();
+        let mut gs = grids([2, 101, 61], TimeGridMode::Grid2D, &stations, "P", solver);
+        gs.extend(grids([2, 101, 61], TimeGridMode::Grid2D, &stations, "S", solver));
         let views: Vec<TravelTimeGrid> = gs.iter().map(TimeGrid::view).collect();
         let mut text = String::new();
         for e in 0..50 {
@@ -153,7 +247,7 @@ fn main() {
                 min: 0.05,
                 max: 2.0,
             });
-            let t = best(3, || {
+            let t = best_cpu(3, || {
                 std::hint::black_box(locate_events(&cols.view(), &ev, &views, &cfg).unwrap());
             });
             println!("locate {name}, 50 events, 24 picks: {t:.3} s ({:.1} ms per event)", t * 20.0);

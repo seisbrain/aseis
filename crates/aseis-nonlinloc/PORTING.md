@@ -8,7 +8,7 @@ Ported:
 
 - `TRANS`: `NONE`, `SIMPLE`, `SDC`, `AZIMUTHAL_EQUIDIST` (`src/projection.rs`), also parsed from the `TRANSFORM` lines of grid headers and hyp files.
 - Vel2Grid: `LAYER` models with gradients; `VGTYPE P/S`; `VGGRID` with `VELOCITY`, `VELOCITY_METERS`, `SLOWNESS`, `VEL2`, `SLOW2`, `SLOW2_METERS` and `SLOW_LEN` (`src/velocity.rs`).
-- Grid2Time: `GTMODE GRID3D/GRID2D ANGLES_YES/ANGLES_NO` with an independent fast-marching solver (below) and take-off angles (`CalcAnglesGradient`). Stations run in parallel under a working-memory budget (`src/fmm/`, `src/grid2time.rs`, `src/angles.rs`).
+- Grid2Time: `GTMODE GRID3D/GRID2D ANGLES_YES/ANGLES_NO` with two solvers (below), an independent fast-marching solver (the default) and Podvin-Lecomte finite differences (Grid2Time's method), and take-off angles (`CalcAnglesGradient`). Stations, and the phases of one call, run in parallel under a working-memory budget (`src/fmm/`, `src/plfd/`, `src/grid2time.rs`, `src/angles.rs`).
 - NLLoc (`src/locate/`):
   - `NLLOC_OBS` observations, `LOCPHASEID`, `LOCQUAL2ERR`, `LOCGAU`, `LOCGAU2`, `LOCANGLES`, `LOCDELAY` and `LOCEXCLUDE`.
   - `LOCMETH`: `EDT`, `EDT_OT_WT`, `EDT_OT_WT_ML` and `GAU_ANALYTIC`, with the arrival-count limits, station-distance limits and the three duplicate-arrival modes.
@@ -25,13 +25,17 @@ Not ported:
 - Projections: `LAMBERT`, `TRANS_MERC`, `GLOBAL` (`MapProjection::parse` returns an error).
 - Other inputs and outputs: velocity formats other than `LAYER`, multi-source and plane-wave Grid2Time sources, observation formats other than `NLLOC_OBS`, magnitudes (written as `Mamp -9.90 0 Mdur -9.90 0`).
 
-## Eikonal solver
+## Travel-time solvers
 
-The travel-time solver (`src/fmm/`) is an independent fast-marching implementation, validated against NonLinLoc's C Grid2Time and analytic solutions. It is built from the published literature:
+`TimeGridOptions::solver` (Python `solver=`) selects `"fmm"`, an independent fast-marching solver (the default), or `"plfd"`, Podvin-Lecomte finite differences, the method of the original's Grid2Time; both take the same inputs and give the same outputs, and both are validated against the C Grid2Time and analytic solutions. The default stays fast marching because it is the more accurate solver on most models of `tests/accuracy.rs` (23 of 43 rows, against 15 for Podvin-Lecomte), although Podvin-Lecomte is 6-8 times as fast in 3D and never less accurate than Grid2Time (see the accuracy table and the Podvin-Lecomte section below).
+
+### Fast marching (`src/fmm/`)
+
+Built from the published literature:
 
 - fast marching ordering: Sethian (1996), PNAS 93, 1591-1595; Sethian (1999), *Level Set Methods and Fast Marching Methods*;
 - multiplicative factorization of the point-source singularity: Fomel, Luo & Zhao (2009), J. Comput. Phys. 228, 6440-6455; Treister & Haber (2016), J. Comput. Phys. 324, 210-225 (doi:10.1016/j.jcp.2016.08.012). Updates are factored where every upwind node's `tau` is within a factor 2.5 of the cell slowness (a front centred on the source) and unfactored second-order Godunov updates elsewhere (fronts refracted through much faster or slower cells, e.g. head waves);
-- second-order upwind differences where two upwind nodes are known: Sethian (1999); Rickett & Fomel (1999), SEP-100. A second-order stencil is used only where its far cell has the slowness of the cell the update goes through (within 5%, `INTERFACE_JUMP`): across an interface the time has a kink, the one-sided second-order difference overstates the gradient, and the node comes out early. Without this rule the first nodes above a fast layer were up to 0.12 s early on whole 2D grids (`layered_whole_grid_cases`: contrast 1:5, source 6 km: −0.1222 s before, −0.0001 / +0.0130 s after; low-velocity layer 3D: −0.0522 s before, −0.0151 s after). Smooth gradients keep second order;
+- second-order upwind differences where two upwind nodes are known: Sethian (1999); Rickett & Fomel (1999), SEP-100. A second-order stencil is used only where its far cell has the slowness of the cell the update goes through (within 5%, `INTERFACE_JUMP`): across an interface the time has a kink, the one-sided second-order difference overstates the gradient, and the node comes out early. Without this rule the first nodes above a fast layer were up to 0.12 s early on whole 2D grids (`layered_whole_grid_cases`: contrast 1:5, source 6 km: −0.1222 s before, −0.0001 / +0.0130 s after; low-velocity layer 3D: −0.0522 s before, −0.0151 s after). Smooth gradients keep second order only while the slowness changes by less than 5% per cell: in steep gradients (v = 1 + 0.3z at 1 km spacing, v = 1.5 + z at 0.5 km) the stencils fall back to first order and fast marching is less accurate than Grid2Time (the `steep gradient` rows below);
 - exact source-cell initialization and one level of local refinement around the source (×4, radius 4 cells, 2 halo cells): Rawlinson & Sambridge (2004), Geophys. J. Int. 156, 631-647. The refined times stay correctable by edge paths from outside the refined grid, so a path around a slow body that leaves the box is found (`fmm::tests::paths_leaving_the_refined_box`);
 - cell slowness as in NonLinLoc's `SLOW_LEN` grids, with through-cell updates and an edge-path bound (a node is never later than its neighbour plus the fastest cell along the edge), which carries head waves along interfaces.
 
@@ -39,39 +43,96 @@ Storage and ordering: each node holds one float32, its factor `tau = T / d` with
 
 2D grids (`GRID2D`) are solved on the station's plane alone (`fmm::fast_marching_2d`, `src/fmm/plane.rs`): the 3D scheme with a zero term across the plane, through the plane's two cells around each edge, and along the edge. Grid2Time solves a slab of two planes; solving it with this scheme let the second plane, accepted before the first where a front refracts, feed back into the station's plane. Against exact layered first arrivals on whole grids (`layered_time` in `tests/accuracy.rs`: the direct ray by bisection on the ray parameter and every head wave along a faster interface; the solver converges toward it at first order), the plane and the slab differ only near a low-velocity layer, by up to 0.006 s either way (before the interface rule above: source 0.25–4 km deep, slab −0.0873 to +0.0366 s, plane −0.0873 to +0.0383 s). On 2×401×121 nodes it takes 0.0079 s where the slab took 0.0283 s with the previous solver.
 
-Accuracy against exact solutions on 0.5 km grids, for both solvers on the same models (`tests/accuracy.rs`, which runs the C Grid2Time from `ASEIS_BIN_DIR`; signed error = computed − exact, s):
+Accuracy against exact solutions (0.5 km grids unless the case says `h 1`), for all three solvers on the same models (`tests/accuracy.rs`, which runs the C Grid2Time from `ASEIS_BIN_DIR`; signed error = computed − exact, s, min / max; the smallest largest |error| of each row, within 1e-4 s, in bold):
 
-| Case | C Grid2Time (min / max) | fast marching (min / max) | Fast marching vs C |
+| Case | C Grid2Time (min / max) | fast marching | Podvin-Lecomte |
 | --- | --- | --- | --- |
-| Homogeneous 3D: interior, node, corner and near-edge sources; 2D | 0 / 0 | 0 / 0 | not worse |
-| Constant gradient 3D | −0.0002 / +0.0591 | −0.0151 / +0.0171 | not worse |
-| Constant gradient 3D, source at a surface corner | −0.0083 / +0.0582 | −0.0141 / +0.0266 | not worse |
-| Constant gradient 2D | −0.0032 / +0.0408 | −0.0222 / +0.0327 | not worse |
-| Two layers, source 0.25 km above the interface (inside the refined box) | 0 / +0.0428 | −0.0190 / +0.0167 | not worse |
-| Two layers, source 1.00 km above | −0.0043 / +0.0349 | −0.0227 / +0.0262 | not worse |
-| Two layers, source 2.00 km above (interface at the box face) | −0.0079 / +0.0300 | −0.0186 / +0.0269 | not worse |
-| Two layers, source 2.25 km above (in the halo) | −0.0085 / +0.0279 | −0.0187 / +0.0253 | not worse |
-| Two layers, source 2.75 km above | −0.0040 / +0.0258 | −0.0188 / +0.0224 | not worse |
-| Two layers, source 3.75 km above | −0.0014 / +0.0234 | −0.0173 / +0.0024 | not worse |
-| Two layers, source 4.75 km above | −0.0001 / +0.0206 | −0.0138 / +0.0026 | not worse |
-| Two layers, source 5.75 km above | 0 / +0.0160 | −0.0114 / +0.0033 | not worse |
-| Two layers, source 8.00 km above | 0 / +0.0076 | −0.0101 / +0.0013 | worse by 0.0025 |
-| Two layers, interface on each face of the refined box (±x, ±y, ±z) | −0.0062 / +0.0282 | −0.0199 / +0.0057 | not worse (all six) |
-| Two layers 2D | −0.0046 / +0.0203 | −0.0152 / +0.0050 | not worse |
-| High contrast 1:5 | 0 / +0.0468 | −0.0481 / +0.0109 | worse by 0.0013 |
-| Low-velocity layer | −0.0092 / +0.0191 | −0.0202 / +0.0196 | worse by 0.0011 |
-| Source in the fast layer near a corner | 0 / +0.0221 | 0 / 0 | not worse |
-| Source in the slow layer near a corner | −0.0088 / +0.0333 | −0.0197 / +0.0054 | not worse |
-| Whole grid, low-velocity layer 2D, source 1 km | −0.0046 / +0.0319 | −0.0157 / 0 | not worse |
-| Whole grid, low-velocity layer 2D, source 4 km | −0.0029 / +0.0329 | −0.0201 / +0.0067 | not worse |
-| Whole grid, contrast 1:5 2D, source 2.25 km (slow layer) | 0 / +0.0224 | −0.0393 / +0.0130 | worse by 0.0169 |
-| Whole grid, contrast 1:5 2D, source 6 km (fast layer) | 0 / +0.0166 | −0.0001 / +0.0130 | not worse |
-| Whole grid, low-velocity layer 3D | 0 / +0.0282 | −0.0151 / 0 | not worse |
-| Whole grid, contrast 1:5 3D, source 6 km | 0 / +0.0124 | −0.0002 / +0.0130 | worse by 0.0007 |
+| contrast 1:5 | **0 / +0.0468** | -0.0481 / +0.0109 | **0 / +0.0468** |
+| two-layer 3D, source 0.25 km above | 0 / +0.0428 | **-0.0190 / +0.0167** | -0.0031 / +0.0224 |
+| gradient 3D | -0.0002 / +0.0591 | **-0.0151 / +0.0171** | -0.0072 / +0.0428 |
+| gradient 3D surface corner | -0.0083 / +0.0582 | **-0.0141 / +0.0266** | -0.0100 / +0.0490 |
+| two-layer 3D, source 1.00 km above | -0.0043 / +0.0349 | -0.0227 / +0.0262 | **-0.0063 / +0.0227** |
+| gradient 2D | -0.0032 / +0.0408 | **-0.0222 / +0.0327** | -0.0098 / +0.0351 |
+| low-velocity layer | -0.0092 / +0.0191 | -0.0202 / +0.0196 | **-0.0092 / +0.0169** |
+| two-layer 3D, source 2.00 km above | -0.0079 / +0.0300 | -0.0186 / +0.0269 | **-0.0080 / +0.0242** |
+| contrast 1:5, source 0.25 km above | -0.0124 / +0.0789 | **-0.0207 / +0.0250** | -0.0177 / +0.0423 |
+| steep gradient 1 + 0.3z 3D, h 1 | -0.1099 / +0.2749 | -0.3037 / +0.2103 | **-0.1245 / +0.1205** |
+| steep gradient 1 + 0.3z 2D, h 1 | -0.1127 / +0.3029 | -0.2936 / +0.4210 | **-0.1230 / +0.2959** |
+| two-layer 3D, source 2.25 km above | -0.0085 / +0.0279 | -0.0187 / +0.0253 | **-0.0090 / +0.0234** |
+| contrast 1:5, source 0.25 km below | 0 / +0.0175 | **0 / 0** | 0 / +0.0094 |
+| source in fast layer, near corner | 0 / +0.0221 | **0 / 0** | 0 / +0.0197 |
+| steep gradient 1.5 + z 3D | -0.0289 / +0.0475 | -0.0942 / +0.0692 | **-0.0358 / +0.0365** |
+| steep gradient 1.5 + z 2D | -0.0313 / +0.2136 | -0.0907 / +0.2306 | **-0.0374 / +0.2129** |
+| two-layer 3D, source 2.75 km above | -0.0040 / +0.0258 | **-0.0188 / +0.0224** | -0.0043 / +0.0234 |
+| source in slow layer, near corner | -0.0088 / +0.0333 | -0.0197 / +0.0054 | **-0.0093 / +0.0164** |
+| homogeneous 3D interior | **0 / 0** | **0 / 0** | **0 / 0** |
+| two-layer 3D, source 3.75 km above | -0.0014 / +0.0234 | **-0.0173 / +0.0024** | -0.0014 / +0.0234 |
+| homogeneous 3D node | **0 / 0** | **0 / 0** | **0 / 0** |
+| homogeneous 3D corner | **0 / 0** | **0 / 0** | **0 / 0** |
+| two-layer 3D, source 4.75 km above | -0.0001 / +0.0206 | -0.0138 / +0.0026 | **-0.0045 / +0.0101** |
+| homogeneous 3D near edge | **0 / 0** | **0 / 0** | **0 / 0** |
+| homogeneous 2D | **0 / 0** | **0 / 0** | **0 / 0** |
+| two-layer 3D, source 5.75 km above | 0 / +0.0160 | -0.0114 / +0.0033 | **-0.0006 / +0.0083** |
+| low-velocity layer 2D, source 1 km | -0.0046 / +0.0319 | **-0.0157 / 0** | -0.0055 / +0.0303 |
+| two-layer 3D, source 8.00 km above | 0 / +0.0076 | -0.0101 / +0.0013 | **0 / +0.0055** |
+| two-layer 3D, interface on box face 0+ | -0.0047 / +0.0277 | **-0.0186 / +0.0057** | -0.0058 / +0.0233 |
+| two-layer 3D, interface on box face 0- | -0.0054 / +0.0267 | **-0.0186 / +0.0057** | -0.0058 / +0.0233 |
+| low-velocity layer 2D, source 4 km | -0.0029 / +0.0329 | **-0.0201 / +0.0067** | -0.0043 / +0.0329 |
+| two-layer 3D, interface on box face 1+ | -0.0056 / +0.0282 | **-0.0199 / +0.0057** | -0.0065 / +0.0238 |
+| two-layer 3D, interface on box face 1- | -0.0060 / +0.0272 | **-0.0199 / +0.0057** | -0.0065 / +0.0238 |
+| two-layer 3D, interface on box face 2+ | -0.0058 / +0.0274 | **-0.0199 / +0.0056** | -0.0065 / +0.0227 |
+| contrast 1:5 2D, source 2.25 km | **0 / +0.0224** | -0.0393 / +0.0130 | **0 / +0.0224** |
+| two-layer 3D, interface on box face 2- | -0.0062 / +0.0253 | **-0.0199 / +0.0056** | -0.0065 / +0.0227 |
+| two-layer 2D | -0.0046 / +0.0203 | **-0.0152 / +0.0050** | -0.0046 / +0.0203 |
+| contrast 1:5 2D, source 6 km | 0 / +0.0166 | **-0.0001 / +0.0130** | 0 / +0.0156 |
+| low-velocity layer 3D | 0 / +0.0282 | **-0.0151 / 0** | 0 / +0.0282 |
+| contrast 1:5 3D, source 6 km | 0 / +0.0124 | -0.0002 / +0.0130 | **0 / +0.0112** |
+| crust 2D, source 2 km | -0.0085 / +0.0322 | **-0.0108 / +0.0099** | -0.0088 / +0.0320 |
+| crust 2D, source 10 km | -0.0044 / +0.0228 | **-0.0090 / +0.0046** | -0.0068 / +0.0183 |
+| crust 3D, source 2 km | -0.0041 / +0.0264 | **-0.0104 / +0.0081** | -0.0043 / +0.0264 |
 
-The rows above the whole-grid ones compare only nodes in the source's layer. "Worse" compares the largest |error|; the 1:5 contrast rows are worse where the head wave overtakes the direct wave (the 2D row 4 km from the source near its depth), the front-crossing bias below. Both solvers converge at first order where wavefronts cross (direct and head wave): on the two-layer head-wave case fast marching is early by 0.036, 0.017 and 0.008 s at 1, 0.5 and 0.25 km spacing, Grid2Time late by 0.034, 0.023 and 0.011 s (`head_wave_convergence`). Second-order updates halve the error (two layers 0.017 vs 0.039 s first order; low-velocity layer 0.020 vs 0.046 s; `second_order_matters`). Take-off angles against analytic rays (degrees, median / p99 / max): homogeneous 0.04 / 0.27 / 0.71 for both; constant gradient 1.69 / 3.85 / 7.27 for Grid2Time and 0.07 / 2.35 / 2.56 for fast marching (`take_off_angles`).
+The `two-layer`, `contrast` (with a source distance), `source in ... layer` and `low-velocity layer` 3D rows compare only nodes in the source's layer; the `2D`, `3D, source ...` and `crust` rows are whole grids. `tests/accuracy.rs` records every value (2% + 1e-4 s margin, both ways) and asserts that Podvin-Lecomte is never worse than Grid2Time, and fast marching never worse except on the rows listed there: the 1:5 contrasts where the head wave overtakes the direct wave (the front-crossing bias below), the low-velocity layer, the two-layer source 8 km above, and the steep gradients. All three converge at first order where wavefronts cross (direct and head wave): on the two-layer head-wave case fast marching is early by 0.036, 0.017 and 0.008 s at 1, 0.5 and 0.25 km spacing, Grid2Time late by 0.034, 0.023 and 0.011 s, and Podvin-Lecomte late by 0.017, 0.023 and 0.008 s (`head_wave_convergence`). Second-order updates halve the error (two layers 0.017 vs 0.039 s first order; low-velocity layer 0.020 vs 0.046 s; `second_order_matters`). Take-off angles against analytic rays (degrees, median / p99 / max): homogeneous 0.04 / 0.27 / 0.71 for both; constant gradient 1.69 / 3.85 / 7.27 for Grid2Time, 1.26 / 2.98 / 3.55 for Podvin-Lecomte and 0.07 / 2.35 / 2.56 for fast marching (`take_off_angles`).
 
 Cost of one solve (CPU time, one thread, minimum of 3, C Grid2Time run back to back on the same machine at a load of 2-3; `cargo bench -p aseis-nonlinloc` runs a smaller set): 101×101×41 nodes 0.029 s for Grid2Time and 0.15-0.16 s for fast marching; 241×241×81 0.33 and 1.64-1.72 s; 401×401×121 1.40 and 8.3 s, so 3D is 5-6 times as long as Grid2Time. 2D (GRID2D) 401×121 is 0.0037 and 0.0079 s, 1001×301 0.022 and 0.051 s (2.1-2.3 times). Fast marching executes about 3 times Grid2Time's instructions per node (heap order, factored second-order solves of several cells per update) and has about 16 times its L1 misses (heap-ordered acceptance scatters over the front, and the ±x neighbours are a y-z plane apart), so a block (two-level) ordering that only improves locality cannot bring it within 2 times. Sixteen 241×241×81 stations with angles take 31 s on one thread (Grid2Time: 14.4 s in one process, its angles costing 4.9 s), 8.2-8.5 s on 8 threads and 5.8 s on 16 (16 Grid2Time processes in parallel: 1.6-1.9 s); peak memory 77 MB on one thread, 618 MB on 16 (the finished grids are kept). Working memory is at most 20 bytes per node per station (typically 12) plus 3.6 MB for the refined grid (`grid2time::station_bytes`); `TimeGridOptions::max_memory` bounds the stations solved at once, and `grid2time_each` hands each grid to a sink (e.g. a file writer) as it finishes.
+
+### Podvin-Lecomte finite differences (`src/plfd/`)
+
+Attribution: the method of P. Podvin's Time_3d (`Time_3d_NLL.c`, "Copyright (C) 1993 Pascal Podvin", incorporated in NonLinLoc by A. Lomax): P. Podvin & I. Lecomte (1991), Finite difference computation of traveltimes in very contrasted velocity models: a massively parallel approach and its associated tools, Geophys. J. Int. 105, 271-284. Time_3d's header says: "Please contact P. Podvin if you intend to use this code for use other than with the NonLinLoc software package". The port implements the method for this NonLinLoc port, written from the paper and from reading Time_3d, not translated; the notice is repeated in the crate's attribution header (`src/lib.rs`).
+
+Method (as Time_3d): cell slowness as in `SLOW_LEN` grids; each node's time is the smallest of the transmitted (1D, 2D, 3D), diffracted and head waves through the cells around it from its timed neighbours, each exact for a locally plane front in a homogeneous cell; a box around the source grows one side (a plane of nodes) at a time, first with the stencils that use the plane behind (explicit step), then with those along the side, scanned in the four in-plane directions that the times call for (implicit step); head waves along a side send the computation back through the earlier planes (reverse propagation) until no time changes. Exact times fill the largest homogeneous box around the source (`HOMOGENEITY` 1e-3, Time_3d's `hs_eps_init`); if it reaches less than `INIT_MIN` = 7 cells from the source on a side inside the grid, the cube of 7 cells around the source is solved on a grid twice as fine first. 2D grids are solved as a slab of two planes, as Grid2Time does.
+
+Design: each side is gathered into contiguous double-precision buffers (its two node planes and the two cell planes around them, `plfd::face::Face`), computed there by direction-specialized (const-generic) scans, and stored back; times are single precision between sides, as in Grid2Time's float grids. Reverse propagation uses an explicit stack instead of recursion, so its depth is not bounded by the call stack. There are no fixed arrays; inputs are validated as for fast marching (shape, source inside the grid, finite non-negative slowness, no subnormals, no times beyond the float32 range) with typed errors. Stations run in parallel; one solve is sequential, so the times do not depend on the thread count.
+
+Differences from Time_3d, each shown by a test:
+
+1. **Straight-ray times near the source** (`EXACT_RADIUS` = 3). Original: `init_point`/`init_nearest`, which time only the source cell's 8 nodes (with that cell's slowness) when the homogeneous box is a single cell. The finite differences continued from that cell are late by about 0.02 s at its neighbours in a 1% per cell gradient, an error carried to the whole grid. The port first times the nodes within 3 cells of the source along straight rays through the cells (`ray_time`; on a cell face the smaller slowness of the cells there). These are upper bounds: the box still grows from the inner box, so its sides and their reverse passes lower them where a refracted path is faster (a source in slow cells just above a fast layer; seeding them as already timed left nodes at the straight-ray time, 1.005 s where a path along the layer takes 0.11 s). Tests: `tests/accuracy.rs` `gradient 3D` (0.0428 s against 0.0591 s for Grid2Time; radius 0, 1, 2, 4 gave 0.0667, 0.0506, 0.0456, 0.0407 s), the layered rows unchanged; `plfd::tests::straight_ray_seeds_are_relaxed`, `plfd::tests::edge_path_bound` (no time exceeds a neighbour's plus the fastest cell along their edge; 9% excess before).
+2. **Faces of the homogeneous box grow independently, up to `BOX_RADIUS` = 21 cells once one meets a heterogeneity.** Original: `init_point` grows all faces together, and a face that meets a heterogeneity limits the extent the others test, so they stop soon after; low faces are tested before they move and high faces after. The port tests the cells beyond each face alike and lets the other faces grow; unbounded, a box spanning a wide 2D grid along a layer sent each later side's head waves back through all of it (1775 reverse passes, 5 times the work on 1001×301), so growth is capped. Tests: `tests/accuracy.rs` `two-layer 3D, source 0.25 km above` (0.0224 s; lockstep growth gave 0.0459 s, Grid2Time 0.0428 s); the 2D kernel times below.
+3. **A side counts as changed only if a time decreased by more than 8 float32 roundings** (`CHANGE`); every decrease is still stored. Original: `x_side` and the scans count every lowered time, so passes whose only changes are rounding continue the reverse propagation. Tests: `tests/plfd.rs::scheme_matches_original` (58 of 60 models within 4e-7 of Time_3d's own scheme), `plfd::tests::times_scale_with_slowness`.
+4. **Stencil validity checks accept ties within 8 float32 roundings** (`face::TIE`). Original: `t_2d`, `diff_2d`, `t_3d` compare time differences exactly, so where a stencil is valid in exact arithmetic (equal paths in blocky models) the choice depends on rounding; scaling all slowness by a constant changed times by up to 1.5%. Tests: `plfd::tests::times_scale_with_slowness` (2000 random models from a node scaled by a constant: median relative change 1.3e-7, one model 1.3e-4), `tests/plfd.rs::scheme_matches_original` (2 of 60 models differ from Time_3d by up to 2.0e-4, either way, because of it).
+
+Found in Time_3d by reading (none affects the port):
+
+- `init_nearest` (source on a cell edge parallel to x) passes `distz` (0 there) where `distx` is meant: `init_cell(distz,0.,1.,x,y,z-1)`, so those nodes are timed from a wrong source position.
+- `init_nearest` (source on a face normal to z) tests `if (y)` where `if (z)` is meant before `init_cell(..., z - 1)`: with `z = 0` and `y > 0` it writes `t[x][y][-1]`, the last node of the previous row, and with `y = 0` it skips the cell. The port does not have `init_nearest` (difference 1).
+- The `z_side` scans do not count the updates on the side's border lines in `updated`; counting them in a patched copy changed no time on the 60 models of `scheme_matches_original`.
+- `scan_x_fb` adds 1 for a sum of three alerts where the other scans add the alerts; only zero or non-zero matters.
+- Head-wave flags: the bulk loops leave a node flagged when both the 1D and the 2D transmissions lowered it, the border loops clear it; the port keeps both rules (its scheme matches Time_3d's, above).
+
+Properties (`plfd::tests`): homogeneous models are exact for any source (`homogeneous_is_exact`, `homogeneous_random_sources`); times lie between the straight-ray bounds of the slowest and fastest cells (`times_within_bounds`). Like Time_3d, the scheme is not monotone in the slowness: raising the slowness of some cells can lower a time, as the stencils take the smaller slowness along a face or edge and are valid only within angular windows (`tests/plfd.rs::local_slowness_increase_can_lower_times`: every second cell 1.8% slower lowers a time by 0.3%, in Time_3d by the same amount). Reciprocity (source and receiver swapped) holds to a median of 0.44%, p99 2.3% and at most 3.4% on 499 random pairs (`reciprocity`).
+
+Cost (one thread, CPU time of the solve alone, minimum of 3-15 runs; Time_3d from Grid2Time's `time_3d_ms` built `-O3` in float, as Grid2Time is, run in alternation on the same machine at a load of 3-8 from other jobs; `cargo bench -p aseis-nonlinloc` prints the port's side; layered model, source near the top centre):
+
+| Grid | Podvin-Lecomte | Time_3d (C) | fast marching | PLFD / C |
+| --- | --- | --- | --- | --- |
+| 101×101×41 | 0.0218 s | 0.0260-0.0271 s | 0.164 s | 0.81-0.84 |
+| 241×241×81 | 0.274 s | 0.319-0.334 s | 1.82 s | 0.82-0.86 |
+| 401×401×121 | 1.13 s | 1.36-1.40 s | 8.79 s | 0.81-0.83 |
+| 2D 401×121 | 0.00339 s | 0.00348-0.00354 s | 0.0087 s | 0.96-0.97 |
+| 2D 1001×301 | 0.0207 s | 0.0205-0.0210 s | 0.050-0.075 s | 0.98-1.01 |
+
+Instructions per node (callgrind, whole program: the port builds the model grid, the C harness reads it from a file; per node of the sheet in 2D): 970, 1049 and 1033 for Podvin-Lecomte at 101, 241 and 401 against 1061, 1166 and 1142 for Time_3d (4506 and 3581 for fast marching at 101 and 241); 2D 401×121 1260 against 1286, 1001×301 1215 against 1252. The tie tolerance (difference 4) cost 54 M instructions at 101 (13%) until the stencils used plain comparisons instead of `f64::min`/`max`, which also order NaN. Peak memory (max RSS) of a solve: 58 MB at 241 and 232 MB at 401 against 40 and 158 MB for Time_3d; the difference is the input model in double precision (8 bytes per node; Time_3d reads float), the port's working memory beyond the model and the float32 times being under 1 MB (`plfd::work_bytes`: the planes of one side and the refined source grid).
+
+Sixteen 241×241×81 stations with angles (`grid2time_each`, each grid dropped as it finishes): 8.2 s on one thread and 1.10-1.44 s on 16 (identical times; peak memory 77 MB and 614 MB), against Grid2Time's 8.7 s CPU in one process and 1.41-1.69 s wall for 16 processes in parallel (both writing their grids); fast marching takes 32.8 s and 6.0 s.
 
 ## Deliberate differences
 
@@ -79,10 +140,10 @@ Each item gives the original location, the reason, and the test that shows it. `
 
 ### Eikonal solver
 
-1. **Independent solver.**
+1. **Two solvers, fast marching by default.**
     - Original: `Time_3d_NLL.c`, `Time_3d_NLL_multiSource.c` (Podvin & Lecomte, 1991).
-    - Reason: the port's solver is an independent fast-marching implementation (see Eikonal solver); its times differ from the original's by the two methods' discretization errors.
-    - Tests: `fmm::tests::homogeneous_is_exact_for_node_face_edge_and_interior_sources`, `fmm::tests::homogeneous_random_sources` (proptest); `tests/accuracy.rs` (both solvers against analytic solutions); `tests/grids.rs` (against the Grid2Time binary) and `tests/nlloc.rs::locations_with_own_grids` (NLLoc locations on fast-marching grids against the original's).
+    - Reason: the default solver is an independent fast-marching implementation (see Travel-time solvers); its times differ from the original's by the two methods' discretization errors. The Podvin-Lecomte solver differs from Time_3d as listed in its section.
+    - Tests: `fmm::tests::homogeneous_is_exact_for_node_face_edge_and_interior_sources`, `fmm::tests::homogeneous_random_sources` (proptest); `tests/accuracy.rs` (both solvers against analytic solutions); `tests/grids.rs` (both solvers against the Grid2Time binary) and `tests/nlloc.rs::locations_with_own_grids` (NLLoc locations on the port's grids of each solver against the original's).
 2. **Null angles are NaN.**
     - Original: `AnglesNULL` (azimuth 400°, dip 200°, quality 0) at grid-edge nodes, which reach hyp files and NLLoc's take-off angles.
     - Reason: "no value" is NaN in the API: unpacked angle grids, interpolated take-off angles and located arrivals report NaN (quality 0) where the original reports the null angles. Packed grids and files keep the original words; packing NaN gives the null word.
@@ -181,27 +242,30 @@ Each item gives the original location, the reason, and the test that shows it. `
 - `locate`'s search volume, projection and default depth come from all the given stations and the parameters, never from the events' picks, epicentres or depths; default travel-time grids (top, reach) likewise. An event gets the same origin alone as in any batch. Tests: `tests/nonlinloc/test_api.py::test_catalog_events_alone_or_together`, `::test_default_grids_ignore_which_stations_are_picked`.
 - A pick's own phase code (`Pn`, `Pg`...) selects grids, phase ids, delays and exclusions when a grid or phase id knows it, else its P/S phase. Picks not used are reported in one `PickSkippedWarning`. Test: `tests/nonlinloc/test_api.py::test_phase_codes_select_grids`.
 - Renamed keywords raise a `TypeError` naming the new keyword. The file parsers take a path or `text=` (exactly one); a missing path raises `FileNotFoundError`. Tests: `tests/nonlinloc/test_api.py::test_invalid_arguments`, `tests/nonlinloc/test_files.py::test_paths_and_text_are_explicit`.
-- Grid files are written to a temporary file and renamed, so a memory-mapped grid can be written back to its own files. Memory-mapped grids hold no file descriptor (the map outlives the closed file) and are read-only. `travel_time_grids(directory=...)` writes each station's grid as it finishes and returns them memory-mapped; rewriting a directory without angles removes the old angle grids. Tests: `tests/nonlinloc/test_grid.py::test_writing_a_mapped_grid`, `::test_failed_write_leaves_no_temporary_file`, `::test_many_mapped_grids_hold_no_file_descriptors`, `tests/nonlinloc/test_api.py::test_travel_time_grids_to_a_directory`, `io::tests::time_grid_round_trip`.
+- Grid files are written to a temporary file and renamed, so a memory-mapped grid can be written back to its own files. Values are streamed through a 64 KiB buffer (`io::WRITE_BUFFER`), not encoded into a copy of the grid, so writing grids as they finish stays within the memory budget (`tests/memory.rs`). Memory-mapped grids hold no file descriptor (the map outlives the closed file) and are read-only. `travel_time_grids(directory=...)` writes each station's grid as it finishes and returns them memory-mapped; rewriting a directory without angles removes the old angle grids. Tests: `tests/nonlinloc/test_grid.py::test_writing_a_mapped_grid`, `::test_failed_write_leaves_no_temporary_file`, `::test_many_mapped_grids_hold_no_file_descriptors`, `tests/nonlinloc/test_api.py::test_travel_time_grids_to_a_directory`, `io::tests::time_grid_round_trip`.
 
 ## Differential tests
 
-`tests/grids.rs`, `tests/accuracy.rs`, `tests/nlloc.rs` (Rust) and `tests/nonlinloc/test_reference.py` (Python) run the original binaries from `ASEIS_BIN_DIR` (Vel2Grid, Grid2Time, NLLoc). They skip with a reason when the binaries are missing, and fail instead with `ASEIS_REQUIRE_REFERENCE` set to anything but empty or `0`. "FMM" is the port's fast-marching solver; "original grids" means the port runs on Grid2Time's own grid files.
+`tests/grids.rs`, `tests/accuracy.rs`, `tests/nlloc.rs` (Rust) and `tests/nonlinloc/test_reference.py` (Python) run the original binaries from `ASEIS_BIN_DIR` (Vel2Grid, Grid2Time, NLLoc). They skip with a reason when the binaries are missing, and fail instead with `ASEIS_REQUIRE_REFERENCE` set to anything but empty or `0`. "FMM" is the port's fast-marching solver, "PLFD" its Podvin-Lecomte solver; "original grids" means the port runs on Grid2Time's own grid files. Caps are the measured values plus the stated margin; `ACC_MEASURE=1` prints the values of `tests/grids.rs`, `tests/accuracy.rs` and `tests/nlloc.rs` to re-record them.
 
 | Quantity | Solver | Tolerance | Measured | Reason |
 | --- | --- | --- | --- | --- |
 | Model grid | - | exact after f32 cast | exact | same arithmetic |
-| Travel times, 2D and 3D | FMM | max \|dt\|/(1+t) ≤ 0.015, mean ≤ 5e-3 | 2D max 4.1e-3–7.1e-3; 3D max 7.1e-3–1.16e-2 (0.072 s), mean ≤ 4.7e-3 | the two methods' discretization errors (table above) |
-| Travel times, low-velocity zone with boreholes | FMM | max ≤ 0.04, mean ≤ 0.012 | max 1.44e-2 (0.055 s), mean ≤ 5.2e-3 | head waves on both faces of the zone, errors of opposite sign |
-| Take-off angles | FMM | ≤ 4% of nodes > 5° (10% in the LVZ); qualities ≤ 5% differ | 2D median 0.2–0.4°, p99 ≤ 2.7°; 3D median ≤ 1.0°, p99 ≤ 3.8°; LVZ p99 ≤ 6.5° | gradients of different times |
+| Travel times, 2D and 3D (max and mean \|dt\|/(1+t)) | FMM | measured + 10% | 2D 7.1e-3, 2.3e-3; 3D 1.16e-2, 4.7e-3 | the two methods' discretization errors (table above) |
+| Travel times, 2D and 3D | PLFD | measured + 10% | 2D 4.6e-3, 1.5e-4; 3D 9.8e-3, 4.6e-4 | the differences from Time_3d (above) |
+| Travel times, low-velocity zone with boreholes | FMM, PLFD | measured + 10% | FMM 1.44e-2, 5.2e-3; PLFD 5.4e-3, 1.0e-3 | head waves on both faces of the zone, errors of opposite sign |
+| Take-off angles off discontinuities (fraction > 5° apart) | FMM, PLFD | measured + 10%; on discontinuities ≤ 8.4°; qualities ≤ 5% differ | FMM ≤ 2.3e-3 (1.1e-2 in the LVZ); PLFD 0; on discontinuities 7.6° and 3.5° | gradients of different times |
 | Take-off angles from Grid2Time's own times | `angles_from_times` | bit-identical words | identical | same algorithm on the same times |
 | Projections (SIMPLE, SDC, AZ_EQ WGS-84/GRS-80, rotated) | - | 1.5e-6 km at 6 stations | | `%f` in the Grid2Time header |
 | Oct-tree 2D ML hypocentre, OT | original grids | 0.175 km, 0.02 s | identical, 0 s | |
 | Oct-tree expectation, variances | original grids | 0.2 σ, 25% | ≤ 0.008 km, ≤ 9% | different random streams |
 | Grid search 3D (GAU_ANALYTIC) | original grids | hypocentre exact; OT, RMS 2e-3; expectation 1e-3 σ; variances 2e-3; Pmax 1e-3 | within 1e-6 | deterministic |
 | Hyp text | original grids | keywords identical, numbers to printed precision (+2e-3 relative) | | |
-| Locations on own grids | FMM | hypocentre 0.1 km, OT 0.05 s, RMS 40%, expectation 0.35 σ | ≤ 0.044 km, ≤ 0.026 s, RMS within 25% | travel-time differences |
-| Python catalog `locate` vs reference `locate` | FMM vs Grid2Time | 0.1 km horizontal, 0.15 km depth, 0.03 s, ellipsoid 35%; horizontal covariance 20% (Frobenius); horizontal-ellipse azimuth 10° (axis) where both axis ratios are ≥ 1.25; major axis direction 8° | covariance 15%, azimuth 7.3° (2 of 6 events) | travel-time differences; the azimuth of a nearly round ellipse (ratios 1.1–1.2: 12° and 23° apart) is ill-defined |
-| Python latitude/longitude errors (deg) | FMM vs Grid2Time | 10% per event, 5% mean \|log ratio\| | | obspy's hyp reader omits cos(latitude) for the longitude error; compared after that factor |
-| Python ellipsoid rotation, `legacy_nonlinloc` | FMM vs Grid2Time | 12° modulo 180 where the major axis plunges < 85° and the intermediate axis is ≥ 1.15 times the minor | 6.9° (1 of 6 events) | rotation and azimuth trade off for steep axes; the rotation orients two nearly equal axes otherwise (31° apart at 1.10) |
+| Locations on own grids | FMM | measured + 50% | hypocentre 0.044 km, OT 0.026 s, RMS 25%, variances 34% + 0.006 km², times 0.053 s, ray angles 1.9° | travel-time differences |
+| Locations on own grids | PLFD | measured + 50% | hypocentre 5e-6 km, OT 0.003 s, RMS 1.7%, expectation 0.027 σ, variances 5.6%, times 0.007 s, ray angles 0.3° | travel-time differences |
+| Python catalog `locate` vs reference `locate`, every event | FMM, PLFD vs Grid2Time | measured + 50% (`test_reference.py` `MEASURED`) | FMM: epicentre 0.029 km, depth 32 m, OT 0.011 s, axes 6.1%, horizontal covariance 15%, normalized azimuth 6.6; PLFD: 0.028 km, 16 m, 0.004 s, 4.2%, 10%, 7.0 | travel-time differences and oct-tree sampling of nearly flat pdfs |
+| Python horizontal-ellipse azimuth (axis), every event | FMM, PLFD vs Grid2Time | difference × (r² − 1) for the axis ratio r: measured + 50% | 3.6–23° raw at ratios 1.10–1.34 | a covariance change turns the axis by about \|dC\| / (a² − b²) (Davis-Kahan): a nearly round ellipse has an ill-defined azimuth |
+| Python latitude/longitude errors (deg) | FMM, PLFD vs Grid2Time | measured + 50% per event and on the mean \|log ratio\| | FMM 9.0%, 3.4%; PLFD 5.5%, 2.7% | obspy's hyp reader omits cos(latitude) for the longitude error; compared after that factor |
+| Python ellipsoid rotation, `legacy_nonlinloc` | FMM, PLFD vs Grid2Time | difference × (d² − 1) for the intermediate/minor ratio d, measured + 50%, where the major axis plunges < 85° (4 of 6 events) | FMM 6.2, PLFD 2.0 | the rotation orients two nearly equal axes; it trades with the azimuth for a steep major axis |
 | Python `locate_arrays` on the original's memory-mapped grids | original grids | hypocentre 1e-3 km, OT 1e-3 s, RMS 1e-3, residuals 2e-3 s, take-off 0.11° | | printed precision |
-| Python travel times at random points | FMM vs Grid2Time | \|dt\|/(1+t) < 8e-3, mean < 2e-3; take-off within 5° at 98% | | interpolation added to the 2D bound |
+| Python travel times at random points | FMM, PLFD vs Grid2Time | measured + 15% (angle fraction + 0.2%) | FMM max 3.5e-3, mean 1.4e-3, 0.45% of angles > 5°; PLFD 3.1e-3, 1.1e-4, none (max 2.1°) | interpolation of the 2D grids |

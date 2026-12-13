@@ -1,7 +1,7 @@
 """
 NonLinLoc (Lomax) probabilistic, non-linear earthquake location, computed
-by the Rust rewrite: travel-time grids (Vel2Grid, Grid2Time with a
-fast-marching eikonal solver), location (NLLoc oct-tree and grid search)
+by the Rust rewrite: travel-time grids (Vel2Grid, Grid2Time with
+fast-marching or Podvin-Lecomte solvers), location (NLLoc oct-tree and grid search)
 and NonLinLoc file formats. See :func:`locate` for ObsPy catalogs,
 :func:`locate_arrays` for plain arrays and :class:`Grid` for grids.
 """

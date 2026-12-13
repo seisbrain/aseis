@@ -70,39 +70,88 @@ pub enum TimeGridMode {
     Grid3D,
 }
 
+/// Travel-time solver of [`grid2time`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Solver {
+    /// Podvin & Lecomte's finite differences ([`crate::plfd`]), the
+    /// method of NonLinLoc's Grid2Time (`GT_PLFD`, with `hs_eps_init`
+    /// [`crate::plfd::HOMOGENEITY`]).
+    PodvinLecomte,
+    /// Factored second-order fast marching ([`crate::fmm`]).
+    #[default]
+    FastMarching,
+}
+
+impl Solver {
+    /// Solver named `name`: `"plfd"` (Podvin-Lecomte) or `"fmm"` (fast
+    /// marching).
+    pub fn parse(name: &str) -> Result<Self> {
+        match name {
+            "plfd" => Ok(Self::PodvinLecomte),
+            "fmm" => Ok(Self::FastMarching),
+            _ => Err(NllError::InvalidParameter(format!(
+                "solver {name:?} is not \"plfd\" or \"fmm\""
+            ))),
+        }
+    }
+
+    /// The name [`Solver::parse`] reads.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PodvinLecomte => "plfd",
+            Self::FastMarching => "fmm",
+        }
+    }
+}
+
 /// Options of [`grid2time`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimeGridOptions {
     /// 2D or 3D grids.
     pub mode: TimeGridMode,
+    /// Travel-time solver.
+    pub solver: Solver,
     /// Also compute take-off angles (`GTMODE ... ANGLES_YES`).
     pub angles: bool,
     /// Budget (bytes) of the working memory of stations computed at the
-    /// same time, [`station_bytes`] each (about [`WORK_BYTES_PER_NODE`]
-    /// per travel-time grid node, plus 3.6 MB for the refined grid around
-    /// the source in 3D);
-    /// at least one station runs. Finished grids are not counted (see
-    /// [`grid2time_each`] to write them out as they finish).
+    /// same time, [`station_bytes`] each; at least one station runs.
+    /// Finished grids are not counted (see [`grid2time_each`] to write them
+    /// out as they finish, which needs [`crate::io::WRITE_BUFFER`] bytes
+    /// more), nor the one copy of a model that is not in standard layout.
     pub max_memory: usize,
 }
 
-/// Working memory of the travel-time solver per node: its float32
-/// factors (4 bytes, which become the output times), heap index (4) and
-/// heap (at most one 8-byte entry per node; typically the front, under 1
-/// byte per node).
-const SOLVER_BYTES_PER_NODE: usize = 16;
+/// Working memory of fast marching per node: its float32 factors (4
+/// bytes, which become the output times), heap index (4) and heap (at
+/// most one 8-byte entry per node; typically the front, under 1 byte per
+/// node).
+const FMM_BYTES_PER_NODE: usize = 16;
 
-/// Working memory per node of one station's grid: the solver's (which
-/// includes the output times) and the angles (4 bytes).
-pub const WORK_BYTES_PER_NODE: usize = SOLVER_BYTES_PER_NODE + 4;
+/// Bytes per node of the take-off angles.
+const ANGLE_BYTES_PER_NODE: usize = 4;
+
+/// Working memory per node of one station's grid with fast marching: the
+/// solver's (which includes the output times) and the angles.
+pub const WORK_BYTES_PER_NODE: usize = FMM_BYTES_PER_NODE + ANGLE_BYTES_PER_NODE;
 
 /// Working memory of one station with a travel-time grid of `shape` (a
-/// sheet, `shape[0] == 1`, for 2D grids): its nodes, and the source's
-/// refined grids (their slowness, 8 bytes, and the solver's state), which
-/// are alive at the same time.
-pub fn station_bytes(shape: [usize; 3]) -> usize {
+/// sheet, `shape[0] == 1`, for 2D grids) and `solver`, angles included:
+///
+/// * fast marching: [`WORK_BYTES_PER_NODE`] per node, and the source's
+///   refined grids (their slowness, 8 bytes, and the solver's state),
+///   which are alive at the same time;
+/// * Podvin-Lecomte: the float32 times and angles (8 bytes per node; a
+///   2D sheet is solved as a slab of two planes) and
+///   [`crate::plfd::work_bytes`] beyond the times.
+pub fn station_bytes(shape: [usize; 3], solver: Solver) -> usize {
     let nodes: usize = shape.iter().product();
-    nodes * WORK_BYTES_PER_NODE + crate::fmm::refined_nodes(shape) * (8 + SOLVER_BYTES_PER_NODE)
+    match solver {
+        Solver::FastMarching => {
+            nodes * WORK_BYTES_PER_NODE
+                + crate::fmm::refined_nodes(shape) * (8 + FMM_BYTES_PER_NODE)
+        }
+        Solver::PodvinLecomte => nodes * ANGLE_BYTES_PER_NODE + crate::plfd::work_bytes(shape),
+    }
 }
 
 /// Default [`TimeGridOptions::max_memory`]: 2 GiB.
@@ -110,10 +159,11 @@ pub const DEFAULT_MAX_MEMORY: usize = 2 << 30;
 
 impl Default for TimeGridOptions {
     /// 2D grids (the model grids of [`crate::vel2grid`] are 1D, so a 3D
-    /// grid repeats the same times), with angles, fast marching.
+    /// grid repeats the same times), with angles, the default [`Solver`].
     fn default() -> Self {
         Self {
             mode: TimeGridMode::Grid2D,
+            solver: Solver::default(),
             angles: true,
             max_memory: DEFAULT_MAX_MEMORY,
         }
@@ -186,15 +236,26 @@ pub fn grid2time_each<R: Send>(
     opts: &TimeGridOptions,
     sink: impl Fn(usize, Result<TimeGrid>) -> R + Sync,
 ) -> Result<Vec<R>> {
+    grid2time_phases_each(&[(phase, model)], geometry, stations, opts, |_, i, r| {
+        sink(i, r)
+    })
+}
+
+/// [`grid2time_each`] for several phases, each with its model on the same
+/// geometry: the grids of all phases and stations run in one parallel
+/// loop, so that a few stations keep all threads busy. `sink` receives the
+/// phase's and the station's index; the results are in phase-major order
+/// (phase `p`, station `i` at `p * stations.len() + i`).
+pub fn grid2time_phases_each<R: Send>(
+    models: &[(&str, ArrayView3<f64>)],
+    geometry: &GridGeometry,
+    stations: &[Station],
+    opts: &TimeGridOptions,
+    sink: impl Fn(usize, usize, Result<TimeGrid>) -> R + Sync,
+) -> Result<Vec<R>> {
     geometry.validate()?;
     check_alloc(geometry.shape, "model")?;
-    let shape = <[usize; 3]>::try_from(model.shape()).expect("3D array");
-    if shape != geometry.shape {
-        return Err(NllError::InvalidGrid(format!(
-            "model shape {shape:?} != geometry {:?}",
-            geometry.shape
-        )));
-    }
+    let shape = geometry.shape;
     if opts.mode == TimeGridMode::Grid2D && shape[0] != 2 {
         return Err(NllError::InvalidGrid(
             "grid xNum must be 2 for gridMode GRID2D".into(),
@@ -210,24 +271,46 @@ pub fn grid2time_each<R: Send>(
             "travel-time grids require a cubic grid, i.e. dx=dy=dz".into(),
         ));
     }
-    if model.iter().any(|v| !v.is_finite() || *v < 0.0) {
-        return Err(NllError::InvalidGrid(
-            "model values must be finite and >= 0".into(),
-        ));
-    }
-    let per_station = station_bytes(if opts.mode == TimeGridMode::Grid2D {
-        [1, shape[1], shape[2]]
-    } else {
-        shape
-    });
+    // one standard-layout model per phase for all stations (a strided
+    // input is copied once here, not per station)
+    let models = models
+        .iter()
+        .map(|(phase, model)| {
+            if model.shape() != shape {
+                return Err(NllError::InvalidGrid(format!(
+                    "model shape {:?} != geometry {shape:?}",
+                    model.shape()
+                )));
+            }
+            if model.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                return Err(NllError::InvalidGrid(
+                    "model values must be finite and >= 0".into(),
+                ));
+            }
+            Ok((*phase, model.as_standard_layout()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let per_station = station_bytes(
+        if opts.mode == TimeGridMode::Grid2D {
+            [1, shape[1], shape[2]]
+        } else {
+            shape
+        },
+        opts.solver,
+    );
+    let n = stations.len();
     let threads = (opts.max_memory / per_station.max(1))
         .clamp(1, rayon::current_num_threads().max(1))
-        .min(stations.len().max(1));
+        .min((models.len() * n).max(1));
     let run = || {
-        stations
-            .par_iter()
-            .enumerate()
-            .map(|(i, sta)| sink(i, station_grid(model, geometry, phase, sta, opts)))
+        (0..models.len() * n)
+            .into_par_iter()
+            .map(|j| {
+                let (p, i) = (j / n, j % n);
+                let (phase, model) = &models[p];
+                let r = station_grid(model.view(), geometry, phase, &stations[i], opts);
+                sink(p, i, r)
+            })
             .collect()
     };
     if threads >= rayon::current_num_threads() {
@@ -270,13 +353,22 @@ fn station_grid(
     let two_d = opts.mode == TimeGridMode::Grid2D;
     let (times, geom) = if two_d {
         // the station's plane x = 0 (the source is on it)
-        let t =
-            crate::fmm::fast_marching_2d(model.slice(s![0, .., ..]), [igrid[1], igrid[2]], true)?;
+        let sheet = [igrid[1], igrid[2]];
+        let t = match opts.solver {
+            Solver::FastMarching => {
+                crate::fmm::fast_marching_2d(model.slice(s![0, .., ..]), sheet, true)?
+            }
+            Solver::PodvinLecomte => crate::plfd::slab(model, sheet)?,
+        };
         let mut g = *geometry;
         g.shape[0] = 1;
         (t.insert_axis(ndarray::Axis(0)), g)
     } else {
-        (crate::fmm::fast_marching(model, igrid, true)?, *geometry)
+        let t = match opts.solver {
+            Solver::FastMarching => crate::fmm::fast_marching(model, igrid, true)?,
+            Solver::PodvinLecomte => crate::plfd::podvin_lecomte(model, igrid)?,
+        };
+        (t, *geometry)
     };
     let angles = opts
         .angles
@@ -396,12 +488,12 @@ mod tests {
         assert!(grid2time(m.view(), &g, "P", &[], &one).unwrap().is_empty());
         // the budget counts the refined grid: on a small model it dominates
         assert_eq!(
-            station_bytes([14, 14, 14]),
-            14 * 14 * 14 * WORK_BYTES_PER_NODE + 53 * 53 * 53 * (8 + SOLVER_BYTES_PER_NODE)
+            station_bytes([14, 14, 14], Solver::FastMarching),
+            14 * 14 * 14 * WORK_BYTES_PER_NODE + 53 * 53 * 53 * (8 + FMM_BYTES_PER_NODE)
         );
         assert_eq!(
-            station_bytes([1, 14, 14]),
-            14 * 14 * WORK_BYTES_PER_NODE + 53 * 53 * (8 + SOLVER_BYTES_PER_NODE)
+            station_bytes([1, 14, 14], Solver::FastMarching),
+            14 * 14 * WORK_BYTES_PER_NODE + 53 * 53 * (8 + FMM_BYTES_PER_NODE)
         );
     }
 
@@ -459,4 +551,257 @@ mod tests {
         let gbig = GridGeometry::new([2, 1 << 14, 1 << 14], [0.0; 3], [0.5; 3]).unwrap();
         assert!(grid2time(m.view(), &gbig, "P", sta, &opts2).is_err());
     }
+
+    #[test]
+    fn solver_names() {
+        for s in [Solver::PodvinLecomte, Solver::FastMarching] {
+            assert_eq!(Solver::parse(s.name()).unwrap(), s);
+        }
+        assert_eq!(Solver::default(), Solver::FastMarching);
+        for bad in ["", "PLFD", "podvin", "fmm "] {
+            assert!(matches!(
+                Solver::parse(bad),
+                Err(NllError::InvalidParameter(_))
+            ));
+        }
+    }
+
+    /// A model in Fortran (or any non-standard) layout gives the same
+    /// grids as in standard layout, for every solver and mode.
+    #[test]
+    fn layouts_and_solvers() {
+        use ndarray::ShapeBuilder;
+        let sta = [Station {
+            label: "A".into(),
+            x: 1.3,
+            y: 2.1,
+            z: 0.7,
+        }];
+        for mode in [TimeGridMode::Grid2D, TimeGridMode::Grid3D] {
+            let shape = match mode {
+                TimeGridMode::Grid2D => [2, 41, 31],
+                TimeGridMode::Grid3D => [13, 11, 9],
+            };
+            let g = GridGeometry::new(shape, [0.0, 0.0, -1.0], [0.5; 3]).unwrap();
+            let layers = [
+                Layer::constant(-1.0, 5.0, 3.0),
+                Layer::constant(2.0, 6.5, 3.7),
+            ];
+            let c = vel2grid(&layers, &g, WaveType::P, ModelGridType::SlowLen).unwrap();
+            let mut f = Array3::zeros((shape[0], shape[1], shape[2]).f());
+            f.assign(&c);
+            assert!(!f.is_standard_layout());
+            for solver in [Solver::PodvinLecomte, Solver::FastMarching] {
+                let opts = TimeGridOptions {
+                    mode,
+                    solver,
+                    ..Default::default()
+                };
+                let a = grid2time(c.view(), &g, "P", &sta, &opts).unwrap();
+                let b = grid2time(f.view(), &g, "P", &sta, &opts).unwrap();
+                let (a, b) = (a[0].as_ref().unwrap(), b[0].as_ref().unwrap());
+                assert_eq!(a, b, "{mode:?} {solver:?}");
+                assert!(a.times.iter().all(|t| t.is_finite() && *t >= 0.0));
+            }
+        }
+    }
+
+    /// The slowness checks of every solver and mode: subnormal values
+    /// fail, and the float32 bound (largest slowness times the nodes per
+    /// axis summed at most `f32::MAX / 16`) holds just inside, with finite
+    /// times, and fails just outside.
+    #[test]
+    fn slowness_limits_for_every_solver() {
+        let sta = [Station {
+            label: "A".into(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.5,
+        }];
+        for mode in [TimeGridMode::Grid2D, TimeGridMode::Grid3D] {
+            let shape = match mode {
+                TimeGridMode::Grid2D => [2, 9, 7],
+                TimeGridMode::Grid3D => [5, 6, 7],
+            };
+            // the sheet's extent in 2D
+            let extent: usize = match mode {
+                TimeGridMode::Grid2D => shape[1] + shape[2],
+                TimeGridMode::Grid3D => shape.iter().sum(),
+            };
+            let g = GridGeometry::new(shape, [0.0; 3], [0.5; 3]).unwrap();
+            let limit = f64::from(f32::MAX) / 16.0 / extent as f64;
+            for solver in [Solver::PodvinLecomte, Solver::FastMarching] {
+                let opts = TimeGridOptions {
+                    mode,
+                    solver,
+                    ..Default::default()
+                };
+                let run = |v: f64| {
+                    let mut m = Array3::from_elem((shape[0], shape[1], shape[2]), 0.1);
+                    m[[0, 3, 4]] = v;
+                    grid2time(m.view(), &g, "P", &sta, &opts).unwrap().remove(0)
+                };
+                let what = format!("{mode:?} {solver:?}");
+                for v in [f64::MIN_POSITIVE / 2.0, f64::from_bits(1)] {
+                    let e = run(v).unwrap_err();
+                    assert!(e.to_string().contains("subnormal"), "{what}: {e}");
+                }
+                for v in [0.0, f64::MIN_POSITIVE, limit] {
+                    let t = run(v).unwrap_or_else(|e| panic!("{what}: {v:e}: {e}"));
+                    assert!(t.times.iter().all(|t| t.is_finite()), "{what}: {v:e}");
+                }
+                let e = run(limit * (1.0 + 1e-12)).unwrap_err();
+                assert!(e.to_string().contains("too large"), "{what}: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn plfd_station_bytes() {
+        // times and angles (8 bytes per node), the planes of the largest
+        // side (z, 40 x 50 nodes) and the refined grid with its slowness
+        let face = |a: usize, b: usize| a * b * 17 + (a + 1) * (b + 1) * 16;
+        let fine = 31 * 31 * 31;
+        assert_eq!(
+            station_bytes([40, 50, 30], Solver::PodvinLecomte),
+            40 * 50 * 30 * 8 + face(40, 50) + fine * (4 + 8) + face(31, 31)
+        );
+        // a 2D sheet: a slab of two planes, whose sides are rows (the
+        // largest, z, of 2 x 50 nodes); the refined grid has 3 planes
+        assert_eq!(
+            station_bytes([1, 50, 30], Solver::PodvinLecomte),
+            50 * 30 * 4 + 2 * 50 * 30 * 4 + face(2, 50) + 3 * 31 * 31 * (4 + 8) + face(31, 31)
+        );
+        // small grids: the refined grid has 2n - 1 nodes per axis
+        assert_eq!(
+            station_bytes([4, 4, 4], Solver::PodvinLecomte),
+            64 * 8 + face(4, 4) + 7 * 7 * 7 * (4 + 8) + face(7, 7)
+        );
+    }
+
+    /// FNV-1a digest of the times' and angles' bits.
+    fn digest(g: &TimeGrid) -> u64 {
+        let angles = g
+            .angles
+            .as_ref()
+            .map(|a| a.packed.iter().map(|v| v.to_bits()));
+        g.times
+            .iter()
+            .map(|v| v.to_bits())
+            .chain(angles.into_iter().flatten())
+            .flat_map(u32::to_le_bytes)
+            .fold(0xcbf2_9ce4_8422_2325, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            })
+    }
+
+    /// Golden digests of grids (times and angles) of a layered model with
+    /// a gradient, for every solver and mode, the same on any number of
+    /// threads. A change of any value is a deliberate change of the
+    /// digests here.
+    #[test]
+    fn golden_digests_on_any_thread_count() {
+        let stas: Vec<Station> = (0..5)
+            .map(|i| Station {
+                label: format!("S{i}"),
+                x: 0.7 + 1.9 * i as f64,
+                y: 2.3 - 0.4 * i as f64,
+                z: 0.3 * i as f64,
+            })
+            .collect();
+        let layers = [
+            Layer {
+                depth: -1.0,
+                vp: 4.5,
+                vp_grad: 0.2,
+                vs: 2.6,
+                vs_grad: 0.1,
+                density: 2.5,
+                density_grad: 0.0,
+            },
+            Layer::constant(2.0, 6.0, 3.5),
+            Layer::constant(5.5, 6.8, 3.9),
+        ];
+        let mut got = Vec::new();
+        for (mode, shape) in [
+            (TimeGridMode::Grid2D, [2, 61, 31]),
+            (TimeGridMode::Grid3D, [25, 21, 19]),
+        ] {
+            let g = GridGeometry::new(shape, [0.0, 0.0, -1.0], [0.5; 3]).unwrap();
+            let m = vel2grid(&layers, &g, WaveType::P, ModelGridType::SlowLen).unwrap();
+            for solver in [Solver::PodvinLecomte, Solver::FastMarching] {
+                let opts = TimeGridOptions {
+                    mode,
+                    solver,
+                    ..Default::default()
+                };
+                let run = |threads: usize| -> Vec<u64> {
+                    rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .unwrap()
+                        .install(|| grid2time(m.view(), &g, "P", &stas, &opts))
+                        .unwrap()
+                        .iter()
+                        .map(|r| digest(r.as_ref().unwrap()))
+                        .collect()
+                };
+                let one = run(1);
+                assert_eq!(one, run(4), "{mode:?} {solver:?}");
+                got.push(one.iter().fold(0u64, |h, d| h.rotate_left(7) ^ d));
+            }
+        }
+        assert_eq!(got, GOLDEN, "digests {got:x?}");
+    }
+
+    /// Several phases in one call give the grids of one call per phase, in
+    /// phase-major order; a bad model of any phase fails the call.
+    #[test]
+    fn phases_in_one_call() {
+        let g = GridGeometry::new([2, 31, 21], [0.0, 0.0, 0.0], [0.5; 3]).unwrap();
+        let p = Array3::from_elem(g.shape, 0.5 / 6.0);
+        let s = Array3::from_shape_fn(g.shape, |(_, _, k)| 0.5 / (3.5 + 0.05 * k as f64));
+        let stas: Vec<Station> = (0..3)
+            .map(|i| Station {
+                label: format!("S{i}"),
+                x: 0.0,
+                y: 0.0,
+                z: 1.0 + 2.0 * i as f64,
+            })
+            .collect();
+        let opts = TimeGridOptions::default();
+        let both = grid2time_phases_each(
+            &[("P", p.view()), ("S", s.view())],
+            &g,
+            &stas,
+            &opts,
+            |ip, i, r| (ip, i, r.unwrap()),
+        )
+        .unwrap();
+        let one = |m: &Array3<f64>, ph| grid2time(m.view(), &g, ph, &stas, &opts).unwrap();
+        let want: Vec<_> = one(&p, "P").into_iter().chain(one(&s, "S")).collect();
+        assert_eq!(both.len(), 6);
+        for (j, ((ip, i, got), w)) in both.into_iter().zip(want).enumerate() {
+            assert_eq!((ip, i), (j / 3, j % 3));
+            assert_eq!(got, w.unwrap());
+        }
+        let mut bad = s.clone();
+        bad[[0, 3, 4]] = f64::NAN;
+        let models = [("P", p.view()), ("S", bad.view())];
+        assert!(grid2time_phases_each(&models, &g, &stas, &opts, |_, _, r| r).is_err());
+        let small = Array3::from_elem([2, 30, 21], 0.1);
+        let models = [("P", p.view()), ("S", small.view())];
+        assert!(grid2time_phases_each(&models, &g, &stas, &opts, |_, _, r| r).is_err());
+        let none = grid2time_phases_each(&[], &g, &stas, &opts, |_, _, r| r).unwrap();
+        assert!(none.is_empty());
+    }
+
+    /// Digests of [`golden_digests_on_any_thread_count`]: 2D PLFD, 2D FMM,
+    /// 3D PLFD, 3D FMM.
+    const GOLDEN: [u64; 4] = [
+        0x7b55_0a16_c5cb_19cf,
+        0x4f1f_1bd6_1e5f_1364,
+        0x4ba6_d317_6a19_0a8d,
+        0x5359_7a9e_2377_d03f,
+    ];
 }

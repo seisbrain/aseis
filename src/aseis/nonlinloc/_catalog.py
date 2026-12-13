@@ -208,6 +208,7 @@ def locate(
     margin: float | None = None,
     max_depth: float | None = None,
     pick_uncertainty: float | None = None,
+    solver: str | None = None,
     search: str | None = None,
     octree=None,
     num_scatter: int | None = None,
@@ -238,7 +239,7 @@ def locate(
     Travel times come from ``grids`` (e.g. :func:`travel_time_grids` or
     :func:`read_grid` of Grid2Time files, labelled ``NET_STA_LOC``) or
     are computed from ``velocity_model`` for the picked stations (2D
-    grids, fast-marching solver; see :func:`travel_time_grids` for how its
+    grids, default solver; see :func:`travel_time_grids` for how its
     times compare with NonLinLoc's). Each event's P and S picks are
     located by oct-tree search on a grid covering all ``stations`` plus
     ``margin`` km, down to ``max_depth`` km. The search grid, projection
@@ -279,6 +280,9 @@ def locate(
         :class:`PickSkippedWarning`.
     pick_uncertainty
         Error (s) of picks without a time uncertainty.
+    solver
+        Solver of computed travel-time grids, ``"fmm"`` or ``"plfd"`` (see
+        :func:`travel_time_grids`).
     search, octree, num_scatter, method, sigma_time, correlation_length, \
 gau2, min_phases, max_phases, min_s_phases, max_station_distance, \
 min_station_distance, duplicates, angles, phase_ids, delays, exclude, \
@@ -342,6 +346,9 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
     margin = float(_default("margin", margin))
     if not (math.isfinite(margin) and margin >= 0):
         raise ValueError(f"margin must be finite and >= 0, got {margin!r}")
+    solver = _default("solver", solver)
+    if solver not in ("fmm", "plfd"):
+        raise ValueError(f"solver must be 'fmm' or 'plfd', got {solver!r}")
     if max_depth is not None and not math.isfinite(float(max_depth)):
         raise ValueError(f"max_depth must be finite, got {max_depth!r}")
     projection = _projection(grids, as_projection(projection))
@@ -408,6 +415,7 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
             top=top,
             mode="2D",
             labels=lab,
+            solver=solver,
         )
 
     order = sorted(events)

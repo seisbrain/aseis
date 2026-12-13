@@ -25,7 +25,7 @@ use aseis_nonlinloc::{
     OctTreeParams, PhaseIds, Picks, Search, Station, StationDelay, TimeGridMode, TimeGridOptions,
     TravelTimeGrid, WaveType,
 };
-use numpy::ndarray::{Array1, Array2, ArrayView, Dimension};
+use numpy::ndarray::{Array1, Array2, ArrayView, ArrayView3, Dimension};
 use numpy::{
     Element, IntoPyArray, PyArray1, PyReadonlyArray, PyReadonlyArray1, PyReadonlyArray2,
     PyReadonlyArray3, PyUntypedArrayMethods,
@@ -177,42 +177,83 @@ fn vel2grid<'py>(
     Ok(m.into_pyarray(py))
 }
 
+type NllResult<T> = Result<T, NllError>;
+
+/// One value or a list of them.
+#[derive(FromPyObject)]
+enum OneOrMany<T> {
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T> OneOrMany<T> {
+    fn into_vec(self) -> Vec<T> {
+        match self {
+            Self::One(v) => vec![v],
+            Self::Many(v) => v,
+        }
+    }
+}
+
 /// Travel-time grids (Grid2Time) of ``SLOW_LEN`` model grid ``model``
 /// (float64, borrowed) for stations ``station`` at ``station_xyz``
 /// ``(n, 3)`` (km), computed in parallel with at most about ``max_memory``
-/// bytes of working memory. Returns one dict per station: ``times`` (s,
-/// float32) and with angles ``angles`` (packed float32 NonLinLoc words),
-/// or ``error`` (a message) for a station that failed. With ``directory``
-/// each grid is written as it finishes, to
+/// bytes of working memory. ``model`` and ``phase`` may also be equal-length
+/// lists (one model per phase, same geometry): the grids of all phases
+/// then run in one parallel loop. Returns one dict per phase and station
+/// (phase-major): ``times`` (s, float32) and with angles ``angles``
+/// (packed float32 NonLinLoc words), or ``error`` (a message) for a station
+/// that failed. With ``directory`` each grid is written as it finishes, to
 /// ``<directory>/<prefix>.<phase>.<station>.time`` (and ``.angle``) with the
 /// header line ``transform``, and the dict holds that ``root`` instead of
-/// arrays.
+/// arrays. ``solver`` is ``"fmm"`` (fast marching, the default) or
+/// ``"plfd"`` (Podvin-Lecomte finite differences, the original's method).
 #[pyfunction]
 #[pyo3(signature = (
     model, origin, spacing, station, station_xyz, *, phase, mode=None, angles=None,
-    max_memory=None, directory=None, prefix=None, transform=None,
+    max_memory=None, directory=None, prefix=None, transform=None, solver=None,
     _debug_input_addresses=false
 ))]
 #[allow(clippy::too_many_arguments)]
 fn grid2time<'py>(
     py: Python<'py>,
-    model: PyReadonlyArray3<'py, f64>,
+    model: OneOrMany<PyReadonlyArray3<'py, f64>>,
     origin: Vec<f64>,
     spacing: Vec<f64>,
     station: Vec<String>,
     station_xyz: PyReadonlyArray2<'py, f64>,
-    phase: &str,
+    phase: OneOrMany<String>,
     mode: Option<&str>,
     angles: Option<bool>,
     max_memory: Option<u64>,
     directory: Option<std::path::PathBuf>,
     prefix: Option<String>,
     transform: Option<String>,
+    solver: Option<&str>,
     _debug_input_addresses: bool,
 ) -> PyResult<Bound<'py, PyList>> {
-    let m = view("model", &model)?;
-    let (nx, ny, nz) = m.dim();
+    let (arrays, phases) = (model.into_vec(), phase.into_vec());
+    if arrays.len() != phases.len() {
+        return err(format!(
+            "{} models for {} phases",
+            arrays.len(),
+            phases.len()
+        ));
+    }
+    let views = arrays
+        .iter()
+        .map(|a| view("model", a))
+        .collect::<PyResult<Vec<_>>>()?;
+    let Some(first) = views.first() else {
+        return err("no models");
+    };
+    let (nx, ny, nz) = first.dim();
     let g = geometry(vec![nx as i64, ny as i64, nz as i64], origin, spacing)?;
+    let models: Vec<(&str, ArrayView3<f64>)> = phases
+        .iter()
+        .map(String::as_str)
+        .zip(views.iter().cloned())
+        .collect();
     let xyz = view("station_xyz", &station_xyz)?;
     if xyz.dim() != (station.len(), 3) {
         return err("station_xyz must be (len(station), 3)");
@@ -237,25 +278,33 @@ fn grid2time<'py>(
     if let Some(b) = max_memory {
         opts.max_memory = usize::try_from(b).unwrap_or(usize::MAX);
     }
+    if let Some(s) = solver {
+        opts.solver = aseis_nonlinloc::Solver::parse(s).map_err(value_error)?;
+    }
     enum Out {
         Grid(Box<aseis_nonlinloc::TimeGrid>),
         Root(String),
     }
-    let out: Vec<Result<Out, NllError>> = match &directory {
-        None => py
-            .detach(|| aseis_nonlinloc::grid2time(m, &g, phase, &stations, &opts))
-            .map_err(value_error)?
-            .into_iter()
-            .map(|r| r.map(|g| Out::Grid(Box::new(g))))
-            .collect(),
+    let each = |sink: &(
+                     dyn Fn(usize, usize, NllResult<aseis_nonlinloc::TimeGrid>) -> NllResult<Out>
+                         + Sync
+                 )| {
+        py.detach(|| {
+            aseis_nonlinloc::grid2time::grid2time_phases_each(&models, &g, &stations, &opts, sink)
+        })
+        .map_err(value_error)
+    };
+    let out: Vec<NllResult<Out>> = match &directory {
+        None => each(&|_, _, r| r.map(|g| Out::Grid(Box::new(g))))?,
         Some(dir) => {
             let prefix = prefix.unwrap_or_else(|| "aseis".into());
             let transform = transform.unwrap_or_else(|| "TRANSFORM  NONE".into());
             if !transform.starts_with("TRANSFORM") || transform.contains('\n') {
                 return err("transform must be one TRANSFORM line");
             }
-            for name in [prefix.as_str(), phase]
+            for name in [prefix.as_str()]
                 .into_iter()
+                .chain(phases.iter().map(String::as_str))
                 .chain(station.iter().map(String::as_str))
             {
                 if name.is_empty()
@@ -269,22 +318,12 @@ fn grid2time<'py>(
             if !dir.is_dir() {
                 return err(format!("directory {} does not exist", dir.display()));
             }
-            py.detach(|| {
-                aseis_nonlinloc::grid2time::grid2time_each(
-                    m,
-                    &g,
-                    phase,
-                    &stations,
-                    &opts,
-                    |i, r| {
-                        let root = dir.join(format!("{prefix}.{phase}.{}", station[i]));
-                        let tg = r?;
-                        aseis_nonlinloc::io::write_time_grid(&root, &tg, &transform)?;
-                        Ok(Out::Root(root.to_string_lossy().into_owned()))
-                    },
-                )
-            })
-            .map_err(value_error)?
+            each(&|p, i, r| {
+                let root = dir.join(format!("{prefix}.{}.{}", phases[p], station[i]));
+                let tg = r?;
+                aseis_nonlinloc::io::write_time_grid(&root, &tg, &transform)?;
+                Ok(Out::Root(root.to_string_lossy().into_owned()))
+            })?
         }
     };
     let list = PyList::empty(py);
@@ -304,7 +343,8 @@ fn grid2time<'py>(
     }
     if _debug_input_addresses {
         let d = PyDict::new(py);
-        d.set_item("model", m.as_ptr() as usize)?;
+        let addresses: Vec<usize> = views.iter().map(|m| m.as_ptr() as usize).collect();
+        d.set_item("model", addresses)?;
         d.set_item("station_xyz", xyz.as_ptr() as usize)?;
         list.append(d)?;
     }
@@ -1507,6 +1547,7 @@ fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         },
     )?;
     d.set_item("max_memory", t.max_memory)?;
+    d.set_item("solver", t.solver.name())?;
     d.set_item("grid_type", "SLOW_LEN")?;
     d.set_item("qual2err", ObsOptions::default().qual2err)?;
     let limits = PyDict::new(py);

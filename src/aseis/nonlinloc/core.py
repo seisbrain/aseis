@@ -1,6 +1,6 @@
 """
 Earthquake location with the Rust rewrite of NonLinLoc: travel-time grids
-(Vel2Grid and Grid2Time, with a fast-marching eikonal solver) and the
+(Vel2Grid and Grid2Time, with fast-marching or Podvin-Lecomte solvers) and the
 probabilistic, non-linear location of NLLoc (oct-tree or grid search).
 
 Catalog functions follow ObsPy/QuakeML conventions: depths in metres
@@ -167,21 +167,35 @@ def travel_time_grids(
     labels: Sequence[str] | None = None,
     directory=None,
     max_memory: int | None = None,
+    solver: str | None = None,
 ) -> list[Grid]:
     """
     Travel-time grids of a 1D velocity model for each station and phase
     (Vel2Grid and Grid2Time).
 
-    The times come from this package's fast-marching eikonal solver (the
-    default and only solver), not from NonLinLoc's Podvin-Lecomte solver
-    (Time_3d). Against exact solutions on 0.5 km grids (homogeneous,
-    gradient, two-layer, 1:5 contrast and low-velocity-layer models) its
-    largest errors are 0.048 s early and 0.033 s late, Grid2Time's 0.009 s
-    early and 0.059 s late; both converge at first order where wavefronts
-    cross (head waves). On layered test models the two differ by at most
-    1.1% of the travel time (3.1% with a low-velocity zone). To reproduce
-    NLLoc numbers, compute the grids with NonLinLoc's Grid2Time and read
-    them with :func:`read_grid`.
+    Two solvers compute the times (``solver``), neither reproducing
+    Grid2Time's numbers exactly:
+
+    * ``"fmm"`` (default): an independent fast-marching eikonal solver.
+      2D grids are solved on the station's plane alone (Grid2Time solves
+      a slab of two planes), and second-order differences are not taken
+      across velocity interfaces, where the time has a kink. Against exact
+      solutions on 0.5 km grids it is the more accurate solver on most
+      gradient and layered models; it is early where a head wave overtakes
+      the direct wave (up to 0.048 s at a 1:5 contrast, Grid2Time 0.047 s
+      late) and in steep gradients (velocity doubling within 1-2 km).
+      On layered test models it differs from Grid2Time by at most 0.7%
+      (2D) and 1.2% (3D) of the travel time, 1.4% with a low-velocity
+      zone.
+    * ``"plfd"``: Podvin-Lecomte finite differences, Grid2Time's method,
+      6-8 times as fast as ``"fmm"`` in 3D and 2.5-3 times in 2D. It is
+      never less accurate than Grid2Time on the test models, but late by
+      up to 0.043 s (gradient) and 0.042 s (1:5 contrast) where fast
+      marching errs by 0.017 and 0.025 s. It differs from Grid2Time by at most 1.0%
+      of the travel time (mean 0.1%).
+
+    To reproduce NLLoc numbers, compute the grids with NonLinLoc's
+    Grid2Time and read them with :func:`read_grid`.
 
     Parameters
     ----------
@@ -228,6 +242,9 @@ def travel_time_grids(
         (at most 20 bytes per travel-time grid node each, plus 3.6 MB for
         the refined grid around the station in 3D; at least one station
         runs).
+    solver
+        ``"fmm"`` (fast marching) or ``"plfd"`` (Podvin-Lecomte); see
+        above.
 
     Returns
     -------
@@ -242,6 +259,7 @@ def travel_time_grids(
     mode = _default("mode", mode)
     angles = _default("angles", angles)
     max_memory = int(_default("max_memory", max_memory))
+    solver = _default("solver", solver)
     if max_memory < 0:
         raise ValueError(f"max_memory must be >= 0, got {max_memory}")
     if directory is not None:
@@ -290,54 +308,66 @@ def travel_time_grids(
         raise ValueError(f"mode must be '2D' or '3D', got {mode!r}")
     layers = _layers(velocity_model, z_top)
     xyz = np.column_stack([x, y, z])
+    phases = list(phases)
+    if not phases:
+        raise ValueError("no phases")
+    # all phases in one call: their stations share the threads
+    models = [
+        _nll.vel2grid(layers, shape, origin, [spacing] * 3, wave=phase)
+        for phase in phases
+    ]
+    res = _nll.grid2time(
+        models,
+        origin,
+        [spacing] * 3,
+        lab,
+        xyz,
+        phase=phases,
+        mode=mode,
+        angles=angles,
+        max_memory=max_memory,
+        directory=None if directory is None else str(directory),
+        transform=projection.transform,
+        solver=solver,
+    )
+    jobs = [
+        (phase, label, sxyz)
+        for phase in phases
+        for label, sxyz in zip(lab, xyz, strict=True)
+    ]
     out, failed = [], []
-    for phase in phases:
-        model = _nll.vel2grid(layers, shape, origin, [spacing] * 3, wave=phase)
-        res = _nll.grid2time(
-            model,
-            origin,
-            [spacing] * 3,
-            lab,
-            xyz,
-            phase=phase,
-            mode=mode,
-            angles=angles,
-            max_memory=max_memory,
-            directory=None if directory is None else str(directory),
-            transform=projection.transform,
-        )
-        for label, sxyz, r in zip(lab, xyz, res, strict=True):
-            if "error" in r:
-                failed.append(f"{label} {phase}: {r['error']}")
-                continue
-            if "root" in r:
-                out.append(read_grid(r["root"] + ".time", phase=phase))
-                continue
-            two = "2D" if mode == "2D" else ""
-            src = (label, *map(float, sxyz))
-            ang = None
-            if angles:
-                ang = Grid(
-                    r["angles"],
-                    origin,
-                    [spacing] * 3,
-                    f"ANGLE{two}",
-                    projection=projection,
-                    source=src,
-                    phase=phase,
-                )
-            out.append(
-                Grid(
-                    r["times"],
-                    origin,
-                    [spacing] * 3,
-                    f"TIME{two}",
-                    projection=projection,
-                    source=src,
-                    phase=phase,
-                    angles=ang,
-                )
+    two = "2D" if mode == "2D" else ""
+    for (phase, label, sxyz), r in zip(jobs, res, strict=True):
+        if "error" in r:
+            failed.append(f"{label} {phase}: {r['error']}")
+            continue
+        if "root" in r:
+            out.append(read_grid(r["root"] + ".time", phase=phase))
+            continue
+        src = (label, *map(float, sxyz))
+        ang = None
+        if angles:
+            ang = Grid(
+                r["angles"],
+                origin,
+                [spacing] * 3,
+                f"ANGLE{two}",
+                projection=projection,
+                source=src,
+                phase=phase,
             )
+        out.append(
+            Grid(
+                r["times"],
+                origin,
+                [spacing] * 3,
+                f"TIME{two}",
+                projection=projection,
+                source=src,
+                phase=phase,
+                angles=ang,
+            )
+        )
     _warn(GridFailedWarning, "travel-time grid(s) failed", failed)
     return out
 

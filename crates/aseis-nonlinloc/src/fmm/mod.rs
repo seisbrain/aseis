@@ -316,7 +316,7 @@ pub fn fast_marching_2d(
     Ok(t)
 }
 
-fn check_source(source: &[f64], n: &[usize]) -> Result<()> {
+pub(crate) fn check_source(source: &[f64], n: &[usize]) -> Result<()> {
     if source
         .iter()
         .zip(n)
@@ -330,17 +330,24 @@ fn check_source(source: &[f64], n: &[usize]) -> Result<()> {
     }
 }
 
-/// Slowness values must be finite and non-negative, and small enough that
-/// times across the grid (at most the largest value times the nodes per
-/// axis summed, along the grid edges) and their factors stay well within
-/// the float32 range.
-fn check_slowness<'a>(hs: impl Iterator<Item = &'a f64>, shape: &[usize]) -> Result<()> {
+/// Slowness values must be finite and non-negative, not subnormal (which
+/// the refined grids' fractions of a cell can round to zero), and small
+/// enough that times across the grid (at most the largest value times the
+/// nodes per axis summed, along the grid edges) and their factors stay
+/// well within the float32 range.
+pub(crate) fn check_slowness<'a>(hs: impl Iterator<Item = &'a f64>, shape: &[usize]) -> Result<()> {
     let mut max: f64 = 0.0;
     for &v in hs {
         if !(v.is_finite() && v >= 0.0) {
             return Err(NllError::Eikonal(
                 "slowness values must be finite and non-negative".into(),
             ));
+        }
+        if v != 0.0 && !v.is_normal() {
+            return Err(NllError::Eikonal(format!(
+                "slowness {v:e} is subnormal (use 0 or at least {:e})",
+                f64::MIN_POSITIVE
+            )));
         }
         max = max.max(v);
     }
@@ -1093,6 +1100,29 @@ mod tests {
         let shortest = 2.0 * (8.0f64 * 8.0 + 1.5 * 1.5).sqrt();
         let v = f64::from(t[[13, 10, 10]]);
         assert!(v >= shortest - 0.5 && v <= 19.0 + 1e-4, "{v}");
+    }
+
+    /// The heap holds each node at most once, and its capacity never
+    /// grows beyond one entry per node (the memory budget counts that):
+    /// pushing every node, also past a growth step, and lowering keys.
+    #[test]
+    fn heap_capacity_is_capped_at_the_nodes() {
+        for n in [1, 10, 1024, 1025, 1500, 3000] {
+            let mut h = Heap::new(n);
+            for i in (0..n).rev() {
+                h.push(key(1.0 + i as f32, i));
+            }
+            for i in 0..n {
+                h.push(key(0.5, i));
+            }
+            assert_eq!(h.keys.len(), n);
+            assert!(h.keys.capacity() <= n, "{n}: {}", h.keys.capacity());
+            let mut last = 0;
+            while let Some(e) = h.pop() {
+                assert!(e >= last);
+                last = e;
+            }
+        }
     }
 
     #[test]

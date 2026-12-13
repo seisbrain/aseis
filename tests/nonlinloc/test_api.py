@@ -524,6 +524,8 @@ def test_travel_time_grids_options():
         nll.travel_time_grids(sta, MODEL, mode="1D")
     with pytest.raises(ValueError, match="no stations"):
         nll.travel_time_grids(sta, MODEL, labels=["nope"])
+    with pytest.raises(ValueError, match="no phases"):
+        nll.travel_time_grids(sta, MODEL, phases=[])
     # a station below the grid fails alone
     deep = sta.assign(depth=[0.0] * 7 + [50000.0])
     with pytest.warns(nll.GridFailedWarning, match="XX_S07_--"):
@@ -535,6 +537,52 @@ def test_travel_time_grids_options():
     )[0]
     assert g.projection.name == "AZIMUTHAL_EQUIDIST"
     assert g.projection.origin == pytest.approx((40.0, -120.0), abs=0.05)
+
+
+def test_travel_time_grids_solvers():
+    """
+    Both solvers give P and S grids in one call equal to one phase at a
+    time; their times agree within the methods' discretization errors.
+    """
+    sta = stations()
+    kw = dict(projection=PROJECTION, grid_spacing=1.0, max_depth=10.0, margin=5.0)
+    by_solver = {}
+    for solver in ("fmm", "plfd"):
+        grids = nll.travel_time_grids(sta, MODEL, solver=solver, **kw)
+        assert [g.phase for g in grids] == ["P"] * 8 + ["S"] * 8
+        alone = nll.travel_time_grids(sta, MODEL, solver=solver, phases=["S"], **kw)
+        for a, b in zip(grids[8:], alone, strict=True):
+            assert a.source == b.source
+            np.testing.assert_array_equal(a.data, b.data)
+            np.testing.assert_array_equal(a.angles.data, b.angles.data)
+        by_solver[solver] = grids
+    for a, b in zip(by_solver["fmm"], by_solver["plfd"], strict=True):
+        assert np.max(np.abs(a.data - b.data) / (1 + b.data)) < 0.02
+        assert np.any(a.data != b.data)
+    with pytest.raises(ValueError, match="solver"):
+        nll.travel_time_grids(sta, MODEL, solver="podvin", **kw)
+
+
+def test_correlated_errors(synthetic):
+    """
+    A correlation length correlates the errors of nearby stations: the
+    weights and the misfit change, the locations stay near the truth.
+    """
+    noisy = make_synthetic_dataset(pick_noise=0.05, seed=3)
+    _, plain = nll.locate(
+        noisy.catalog, noisy.inventory, noisy.model, return_arrays=True
+    )
+    _, corr = nll.locate(
+        noisy.catalog,
+        noisy.inventory,
+        noisy.model,
+        return_arrays=True,
+        correlation_length=20.0,
+    )
+    assert np.all(np.isfinite(corr["hypocenter"]))
+    assert np.any(corr["arrival_weight"] != plain["arrival_weight"])
+    shift = np.hypot(*(corr["hypocenter"] - plain["hypocenter"])[:, :2].T)
+    assert np.all(shift < 2.0) and np.any(shift > 0)
 
 
 def test_travel_time_grids_to_a_directory(tmp_path):
@@ -676,6 +724,8 @@ def test_invalid_arguments(synthetic):
         nll.locate(ds.catalog, ds.inventory, ds.model, method="L1")
     with pytest.raises(ValueError):
         nll.locate(ds.catalog, ds.inventory, ds.model, sigma_time=-1.0)
+    with pytest.raises(ValueError, match="solver"):
+        nll.locate(ds.catalog, ds.inventory, ds.model, solver="podvin")
     with pytest.raises(TypeError):
         nll.locate(ds.catalog, ds.inventory, ds.model, nonsense=1)
     # keywords of aseis.reference.nonlinloc.locate name their replacement

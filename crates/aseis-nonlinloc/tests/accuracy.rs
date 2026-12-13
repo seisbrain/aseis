@@ -1,5 +1,6 @@
-//! Accuracy of the fast-marching travel times against analytic solutions,
-//! next to the original Grid2Time on the same cell models.
+//! Accuracy of the travel-time solvers (fast marching and Podvin-Lecomte)
+//! against analytic solutions, next to the original Grid2Time on the same
+//! cell models.
 //!
 //! Each case builds a cell-slowness model (velocities at cell centres,
 //! rounded to float32 as in NonLinLoc's model files), computes the time
@@ -10,16 +11,21 @@
 //! differs from the continuous one by O(h) where velocities vary, which
 //! both programs share.
 //!
-//! Run with `--nocapture` to print the table. The fast-marching bounds are
-//! asserted always; the comparison with the original is printed and, for
-//! cases where fast marching must not be worse, asserted.
+//! Run with `--nocapture` to print the table. Each case records the
+//! measured largest |error| of each solver and of the original; a solver's
+//! error must stay within [`MARGIN`] of its measured value (so a change in
+//! either direction is a reviewed change of the recorded value). With the
+//! original available, its error must match the recorded one too,
+//! Podvin-Lecomte must not be worse than it, and fast marching must not be
+//! worse unless the recorded values say it is (then its own cap governs).
+//! `ACC_MEASURE=1` prints the table without asserting, to re-record.
 
 mod common;
 
 use aseis_nonlinloc::angles::{AngleValues, TakeOff};
 use aseis_nonlinloc::io::{FloatType, GridData, GridHeader, read_grid, write_grid};
 use aseis_nonlinloc::{
-    GridGeometry, GridValues, Station, TimeGridMode, TimeGridOptions, grid2time,
+    GridGeometry, GridValues, Solver, Station, TimeGridMode, TimeGridOptions, grid2time,
 };
 use common::*;
 use ndarray::Array3;
@@ -39,13 +45,163 @@ struct Case {
     src: [f64; 3],
     vel: Velocity,
     exact: Exact,
-    /// Fast marching: largest allowed |error| (s).
-    fmm_max: f64,
-    /// How much larger (s) fast marching's largest |error| may be than the
-    /// original's, beyond 1e-4 s for float32 storage: 0 except for the
-    /// measured cases where its early bias at front crossings exceeds the
-    /// original's late bias.
-    allow_worse: f64,
+}
+
+/// Largest |error| (s) measured for each solver and the original.
+#[derive(Clone, Copy, Debug)]
+struct Measured {
+    fmm: f64,
+    plfd: f64,
+    original: f64,
+}
+
+/// Measured values `(fast marching, Podvin-Lecomte, original)`.
+const fn m(fmm: f64, plfd: f64, original: f64) -> Measured {
+    Measured {
+        fmm,
+        plfd,
+        original,
+    }
+}
+
+/// Recorded largest |error| (s) of every case: (fast marching,
+/// Podvin-Lecomte, original). Fast marching is worse than the original on
+/// the 1:5 contrasts, the low-velocity layer and the two-layer source 8 km
+/// above (early at front crossings, where the original is late), and on
+/// the steep gradients (its interface rule drops to first order where the
+/// slowness changes by more than 5% per cell); Podvin-Lecomte is nowhere
+/// worse.
+const RECORDED: &[(&str, Measured)] = &[
+    ("contrast 1:5", m(0.0481, 0.0468, 0.0468)),
+    ("contrast 1:5 2D, source 2.25 km", m(0.0393, 0.0224, 0.0224)),
+    ("contrast 1:5 2D, source 6 km", m(0.0130, 0.0156, 0.0166)),
+    ("contrast 1:5 3D, source 6 km", m(0.0130, 0.0112, 0.0124)),
+    (
+        "contrast 1:5, source 0.25 km above",
+        m(0.0250, 0.0423, 0.0789),
+    ),
+    (
+        "contrast 1:5, source 0.25 km below",
+        m(0.0000, 0.0094, 0.0175),
+    ),
+    ("crust 2D, source 10 km", m(0.0090, 0.0183, 0.0228)),
+    ("crust 2D, source 2 km", m(0.0108, 0.0320, 0.0322)),
+    ("crust 3D, source 2 km", m(0.0104, 0.0264, 0.0264)),
+    ("gradient 2D", m(0.0327, 0.0351, 0.0408)),
+    ("gradient 3D", m(0.0171, 0.0428, 0.0591)),
+    ("gradient 3D surface corner", m(0.0266, 0.0490, 0.0582)),
+    ("homogeneous 2D", m(0.0000, 0.0000, 0.0000)),
+    ("homogeneous 3D corner", m(0.0000, 0.0000, 0.0000)),
+    ("homogeneous 3D interior", m(0.0000, 0.0000, 0.0000)),
+    ("homogeneous 3D near edge", m(0.0000, 0.0000, 0.0000)),
+    ("homogeneous 3D node", m(0.0000, 0.0000, 0.0000)),
+    ("low-velocity layer", m(0.0202, 0.0169, 0.0191)),
+    (
+        "low-velocity layer 2D, source 1 km",
+        m(0.0157, 0.0303, 0.0319),
+    ),
+    (
+        "low-velocity layer 2D, source 4 km",
+        m(0.0201, 0.0329, 0.0329),
+    ),
+    ("low-velocity layer 3D", m(0.0151, 0.0282, 0.0282)),
+    (
+        "source in fast layer, near corner",
+        m(0.0000, 0.0197, 0.0221),
+    ),
+    (
+        "source in slow layer, near corner",
+        m(0.0197, 0.0164, 0.0333),
+    ),
+    ("steep gradient 1 + 0.3z 2D, h 1", m(0.4210, 0.2959, 0.3029)),
+    ("steep gradient 1 + 0.3z 3D, h 1", m(0.3037, 0.1245, 0.2749)),
+    ("steep gradient 1.5 + z 2D", m(0.2306, 0.2129, 0.2136)),
+    ("steep gradient 1.5 + z 3D", m(0.0942, 0.0365, 0.0475)),
+    ("two-layer 2D", m(0.0152, 0.0203, 0.0203)),
+    (
+        "two-layer 3D, interface on box face 0+",
+        m(0.0186, 0.0233, 0.0277),
+    ),
+    (
+        "two-layer 3D, interface on box face 0-",
+        m(0.0186, 0.0233, 0.0267),
+    ),
+    (
+        "two-layer 3D, interface on box face 1+",
+        m(0.0199, 0.0238, 0.0282),
+    ),
+    (
+        "two-layer 3D, interface on box face 1-",
+        m(0.0199, 0.0238, 0.0272),
+    ),
+    (
+        "two-layer 3D, interface on box face 2+",
+        m(0.0199, 0.0227, 0.0274),
+    ),
+    (
+        "two-layer 3D, interface on box face 2-",
+        m(0.0199, 0.0227, 0.0253),
+    ),
+    (
+        "two-layer 3D, source 0.25 km above",
+        m(0.0190, 0.0224, 0.0428),
+    ),
+    (
+        "two-layer 3D, source 1.00 km above",
+        m(0.0262, 0.0227, 0.0349),
+    ),
+    (
+        "two-layer 3D, source 2.00 km above",
+        m(0.0269, 0.0242, 0.0300),
+    ),
+    (
+        "two-layer 3D, source 2.25 km above",
+        m(0.0253, 0.0234, 0.0279),
+    ),
+    (
+        "two-layer 3D, source 2.75 km above",
+        m(0.0224, 0.0234, 0.0258),
+    ),
+    (
+        "two-layer 3D, source 3.75 km above",
+        m(0.0173, 0.0234, 0.0234),
+    ),
+    (
+        "two-layer 3D, source 4.75 km above",
+        m(0.0138, 0.0101, 0.0206),
+    ),
+    (
+        "two-layer 3D, source 5.75 km above",
+        m(0.0114, 0.0083, 0.0160),
+    ),
+    (
+        "two-layer 3D, source 8.00 km above",
+        m(0.0101, 0.0055, 0.0076),
+    ),
+];
+
+fn recorded(name: &str) -> Measured {
+    RECORDED
+        .iter()
+        .find(|r| r.0 == name)
+        .unwrap_or_else(|| panic!("{name}: no recorded errors"))
+        .1
+}
+
+/// Allowed deviation (s) of a largest |error| from its measured value: 2%
+/// plus 1e-4 s (float32 storage of the times; the solvers are otherwise
+/// deterministic).
+fn margin(measured: f64) -> f64 {
+    0.02 * measured + 1e-4
+}
+
+/// Assert `got` is the `measured` largest |error| within [`margin`].
+fn assert_measured(name: &str, what: &str, got: f64, measured: f64) {
+    assert!(
+        (got - measured).abs() <= margin(measured),
+        "{name}: {what} largest |error| {got:.4} s, measured {measured:.4} s \
+         (update the recorded value if the change is intended)"
+    );
 }
 
 /// Signed error extremes and the largest absolute error.
@@ -108,11 +264,12 @@ fn station(c: &Case) -> Station {
     }
 }
 
-/// Times and angles of the rewrite.
-fn ours(c: &Case, m: &Array3<f64>, g: &GridGeometry) -> (Array3<f64>, Array3<f32>) {
+/// Times and angles of the rewrite with `solver`.
+fn ours(c: &Case, m: &Array3<f64>, g: &GridGeometry, solver: Solver) -> (Array3<f64>, Array3<f32>) {
     let opts = TimeGridOptions {
         mode: c.mode,
         angles: true,
+        solver,
         ..Default::default()
     };
     let tg = grid2time(m.view(), g, "P", &[station(c)], &opts)
@@ -211,40 +368,46 @@ fn angle_errors(c: &Case, packed: &Array3<f32>) -> (f64, f64, f64) {
     (q(0.5), q(0.99), q(1.0))
 }
 
-/// Run a case: assert the fast-marching bound and, with the original,
-/// print the comparison and assert `not_worse`.
+/// Run a case: print its row and assert the recorded values and the
+/// comparisons with the original.
 fn check(c: &Case) {
     let g = GridGeometry::new(c.shape, [0.0; 3], [c.h; 3]).unwrap();
-    let m = model(c);
-    let (t, _) = ours(c, &m, &g);
-    let (e, n) = errors(c, &t);
-    let row = match original(c, &m, &g) {
-        Some((tc, _)) => {
-            let (ec, _) = errors(c, &tc);
-            let verdict = if e.abs() <= ec.abs() + 1e-4 {
-                "not worse".to_string()
-            } else {
-                format!("WORSE by {:.4} s", e.abs() - ec.abs())
-            };
+    let md = model(c);
+    let (ef, n) = errors(c, &ours(c, &md, &g, Solver::FastMarching).0);
+    let (ep, _) = errors(c, &ours(c, &md, &g, Solver::PodvinLecomte).0);
+    let ec = original(c, &md, &g).map(|(t, _)| errors(c, &t).0);
+    let fmt = |e: Err| format!("{:+.4} / {:+.4}", e.lo, e.hi);
+    eprintln!(
+        "| {} | {} | {} | {} |  ({n} nodes; measured fmm {:.4} plfd {:.4} original {:.4})",
+        c.name,
+        ec.map_or("-".into(), fmt),
+        fmt(ef),
+        fmt(ep),
+        ef.abs(),
+        ep.abs(),
+        ec.map_or(f64::NAN, Err::abs)
+    );
+    if std::env::var_os("ACC_MEASURE").is_some() {
+        return;
+    }
+    let r = recorded(&c.name);
+    assert_measured(&c.name, "fast marching", ef.abs(), r.fmm);
+    assert_measured(&c.name, "Podvin-Lecomte", ep.abs(), r.plfd);
+    if let Some(ec) = ec {
+        assert_measured(&c.name, "original", ec.abs(), r.original);
+        assert!(
+            ep.abs() <= ec.abs() + 1e-4,
+            "{}: Podvin-Lecomte {ep:?} worse than the original {ec:?}",
+            c.name
+        );
+        if r.fmm <= r.original + 1e-4 {
             assert!(
-                e.abs() <= ec.abs() + 1e-4 + c.allow_worse,
-                "{}: fmm {e:?} vs original {ec:?}",
+                ef.abs() <= ec.abs() + 1e-4,
+                "{}: fast marching {ef:?} worse than the original {ec:?}",
                 c.name
             );
-            format!(
-                "| {} | {:+.4} / {:+.4} | {:+.4} / {:+.4} | {verdict} |",
-                c.name, ec.lo, ec.hi, e.lo, e.hi
-            )
         }
-        None => format!("| {} | - | {:+.4} / {:+.4} | - |", c.name, e.lo, e.hi),
-    };
-    eprintln!("{row}  ({n} nodes)");
-    assert!(
-        e.abs() <= c.fmm_max,
-        "{}: fmm error {e:?} > {}",
-        c.name,
-        c.fmm_max
-    );
+    }
 }
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -261,13 +424,19 @@ fn homogeneous(name: &str, mode: TimeGridMode, shape: [usize; 3], h: f64, src: [
         src,
         vel: Box::new(move |_| v),
         exact: Box::new(move |p| Some(dist(p, src) / v)),
-        fmm_max: 1e-5,
-        allow_worse: 0.0,
     }
 }
 
-fn gradient(name: &str, mode: TimeGridMode, shape: [usize; 3], h: f64, src: [f64; 3]) -> Case {
-    let (v0, k) = (4.0, 0.08);
+/// Velocity `v0 + k z` (km/s, z in km).
+#[allow(clippy::too_many_arguments)]
+fn gradient(
+    name: &str,
+    mode: TimeGridMode,
+    shape: [usize; 3],
+    h: f64,
+    src: [f64; 3],
+    (v0, k): (f64, f64),
+) -> Case {
     let v = move |z: f64| v0 + k * z;
     Case {
         name: name.into(),
@@ -280,8 +449,6 @@ fn gradient(name: &str, mode: TimeGridMode, shape: [usize; 3], h: f64, src: [f64
             let r = dist(p, src);
             Some((1.0 + k * k * r * r / (2.0 * v(src[2]) * v(p[2]))).acosh() / k)
         }),
-        fmm_max: 0.04,
-        allow_worse: 0.0,
     }
 }
 
@@ -299,7 +466,6 @@ fn layered(
     axis: usize,
     flip: bool,
     layers: Vec<(f64, f64)>,
-    fmm_max: f64,
 ) -> Case {
     let extent = (shape[axis] - 1) as f64 * h;
     let u = move |p: [f64; 3]| if flip { extent - p[axis] } else { p[axis] };
@@ -346,8 +512,6 @@ fn layered(
         src,
         vel: Box::new(move |p| vel_of(u(p))),
         exact: Box::new(exact),
-        fmm_max,
-        allow_worse: 0.0,
     }
 }
 
@@ -433,7 +597,6 @@ fn layered_1d(
     h: f64,
     src: [f64; 3],
     layers: Vec<(f64, f64)>,
-    fmm_max: f64,
 ) -> Case {
     let l = layers.clone();
     Case {
@@ -447,8 +610,6 @@ fn layered_1d(
             let x = (p[0] - src[0]).hypot(p[1] - src[1]);
             Some(layered_time(&layers, src[2], x, p[2]))
         }),
-        fmm_max,
-        allow_worse: 0.0,
     }
 }
 
@@ -474,30 +635,67 @@ fn homogeneous_cases() {
     }
 }
 
+/// Linear gradients: gentle (1% per cell) and steep (up to 30% per cell
+/// near the top, where fast marching's interface rule stops second-order
+/// stencils as at an interface).
 #[test]
 fn gradient_cases() {
+    let gentle = (4.0, 0.08);
     for c in [
-        gradient("gradient 3D", G3, [41; 3], 0.5, [10.3, 10.1, 2.2]),
+        gradient("gradient 3D", G3, [41; 3], 0.5, [10.3, 10.1, 2.2], gentle),
         gradient(
             "gradient 3D surface corner",
             G3,
             [41; 3],
             0.5,
             [0.0, 0.0, 0.0],
+            gentle,
         ),
-        gradient("gradient 2D", G2, [2, 81, 41], 0.5, [0.0, 0.0, 2.2]),
+        gradient("gradient 2D", G2, [2, 81, 41], 0.5, [0.0, 0.0, 2.2], gentle),
+        gradient(
+            "steep gradient 1 + 0.3z 3D, h 1",
+            G3,
+            [41; 3],
+            1.0,
+            [10.3, 10.1, 2.2],
+            (1.0, 0.3),
+        ),
+        gradient(
+            "steep gradient 1 + 0.3z 2D, h 1",
+            G2,
+            [2, 81, 41],
+            1.0,
+            [0.0, 0.0, 2.2],
+            (1.0, 0.3),
+        ),
+        gradient(
+            "steep gradient 1.5 + z 3D",
+            G3,
+            [41; 3],
+            0.5,
+            [10.3, 10.1, 1.2],
+            (1.5, 1.0),
+        ),
+        gradient(
+            "steep gradient 1.5 + z 2D",
+            G2,
+            [2, 201, 81],
+            0.5,
+            [0.0, 0.0, 1.2],
+            (1.5, 1.0),
+        ),
     ] {
         check(&c);
     }
 }
 
 /// Two layers (4 over 6.5 km/s at 10 km), source in the slow layer, with
-/// the interface at every position relative to the refined box around the
-/// source cell (inside, on its face, in its halo, beyond it).
+/// the interface at every position relative to the box around the source
+/// (inside, on its face, in its halo, beyond it).
 #[test]
 fn head_wave_cases() {
     for zs in [9.75, 9.0, 8.0, 7.75, 7.25, 6.25, 5.25, 4.25, 2.0] {
-        let mut c = layered(
+        check(&layered(
             &format!("two-layer 3D, source {:.2} km above", 10.0 - zs),
             G3,
             [41, 41, 31],
@@ -506,22 +704,15 @@ fn head_wave_cases() {
             2,
             false,
             vec![(0.0, 4.0), (10.0, 6.5)],
-            // 0.041 s without the refined source box
-            0.03,
-        );
-        if zs == 2.0 {
-            // measured: 0.0101 s early vs 0.0076 s late
-            c.allow_worse = 0.003;
-        }
-        check(&c);
+        ));
     }
-    // the interface on each face of the refined box (4.75 cells from the
-    // source), every axis and side
+    // the interface on each face of fast marching's refined box (4.75
+    // cells from the source), every axis and side
     for axis in 0..3 {
         for flip in [false, true] {
             let mut src = [10.1, 10.2, 10.3];
             src[axis] = if flip { 20.0 - 7.625 } else { 7.625 };
-            let c = layered(
+            check(&layered(
                 &format!(
                     "two-layer 3D, interface on box face {axis}{}",
                     if flip { "-" } else { "+" }
@@ -533,9 +724,7 @@ fn head_wave_cases() {
                 axis,
                 flip,
                 vec![(0.0, 4.0), (10.0, 6.5)],
-                0.05,
-            );
-            check(&c);
+            ));
         }
     }
     check(&layered(
@@ -547,44 +736,62 @@ fn head_wave_cases() {
         2,
         false,
         vec![(0.0, 4.0), (10.0, 6.5)],
-        0.05,
     ));
 }
 
 /// Head-wave errors converge at first order in the cell size (they come
-/// from front crossings, where the time is not differentiable).
+/// from front crossings, where the time is not differentiable). For
+/// Podvin-Lecomte only from h 0.5 to 0.25 km: at 1 km the exactly timed
+/// box around the source covers much of the grid (0.0166 s, against 0.0234
+/// s at 0.5 km, as for the original), so its error is not yet in the
+/// asymptotic range.
 #[test]
 fn head_wave_convergence() {
-    let mut errs = Vec::new();
-    for h in [1.0, 0.5, 0.25] {
-        let n = (20.0 / h) as usize + 1;
-        let c = layered(
-            &format!("two-layer h {h}"),
-            G3,
-            [n, n, (15.0 / h) as usize + 1],
-            h,
-            [10.0, 10.25, 6.25],
-            2,
-            false,
-            vec![(0.0, 4.0), (10.0, 6.5)],
-            0.05,
-        );
-        let g = GridGeometry::new(c.shape, [0.0; 3], [c.h; 3]).unwrap();
-        let m = model(&c);
-        let (e, _) = errors(&c, &ours(&c, &m, &g).0);
-        let orig = original(&c, &m, &g).map(|(t, _)| errors(&c, &t).0);
-        eprintln!("head-wave convergence h {h}: fmm {e:?}, original {orig:?}");
-        errs.push(e.abs());
-    }
-    for w in errs.windows(2) {
-        assert!(w[1] < 0.65 * w[0], "not first order: {errs:?}");
+    for solver in [Solver::FastMarching, Solver::PodvinLecomte] {
+        let mut errs = Vec::new();
+        for h in [1.0, 0.5, 0.25] {
+            let n = (20.0 / h) as usize + 1;
+            let c = layered(
+                &format!("two-layer h {h}"),
+                G3,
+                [n, n, (15.0 / h) as usize + 1],
+                h,
+                [10.0, 10.25, 6.25],
+                2,
+                false,
+                vec![(0.0, 4.0), (10.0, 6.5)],
+            );
+            let g = GridGeometry::new(c.shape, [0.0; 3], [c.h; 3]).unwrap();
+            let md = model(&c);
+            let (e, _) = errors(&c, &ours(&c, &md, &g, solver).0);
+            let orig = original(&c, &md, &g).map(|(t, _)| errors(&c, &t).0);
+            eprintln!(
+                "head-wave convergence h {h}: {} {e:?}, original {orig:?}",
+                solver.name()
+            );
+            if let (Solver::PodvinLecomte, Some(o)) = (solver, orig) {
+                assert!(e.abs() <= o.abs() + 1e-4, "h {h}: {e:?} vs {o:?}");
+            }
+            errs.push(e.abs());
+        }
+        let from = match solver {
+            Solver::FastMarching => 0,
+            Solver::PodvinLecomte => 1,
+        };
+        for w in errs[from..].windows(2) {
+            assert!(
+                w[1] < 0.65 * w[0],
+                "{}: not first order: {errs:?}",
+                solver.name()
+            );
+        }
     }
 }
 
 #[test]
 fn contrast_cases() {
-    // high contrast 1:5; measured 0.0481 s early vs 0.0468 s late
-    let mut c = layered(
+    // high contrast 1:5
+    check(&layered(
         "contrast 1:5",
         G3,
         [41, 41, 31],
@@ -593,13 +800,9 @@ fn contrast_cases() {
         2,
         false,
         vec![(0.0, 2.0), (10.0, 10.0)],
-        0.06,
-    );
-    c.allow_worse = 0.002;
-    check(&c);
-    // low-velocity layer, source inside it; measured 0.0202 s early vs
-    // 0.0191 s late
-    let mut c = layered(
+    ));
+    // low-velocity layer, source inside it
+    check(&layered(
         "low-velocity layer",
         G3,
         [41, 41, 41],
@@ -608,10 +811,20 @@ fn contrast_cases() {
         2,
         false,
         vec![(0.0, 6.0), (6.0, 4.0), (12.0, 7.0)],
-        0.05,
-    );
-    c.allow_worse = 0.002;
-    check(&c);
+    ));
+    // the source next to a 1:5 contrast, above (slow side) and below
+    for (name, zs) in [("above", 9.75), ("below", 10.25)] {
+        check(&layered(
+            &format!("contrast 1:5, source 0.25 km {name}"),
+            G3,
+            [41, 41, 31],
+            0.5,
+            [10.0, 10.25, zs],
+            2,
+            false,
+            vec![(0.0, 2.0), (10.0, 10.0)],
+        ));
+    }
     // source in the fast layer near a grid corner: direct wave only
     check(&layered(
         "source in fast layer, near corner",
@@ -622,7 +835,6 @@ fn contrast_cases() {
         2,
         false,
         vec![(0.0, 4.0), (10.0, 6.5)],
-        0.05,
     ));
     // source in the slow layer near a grid corner
     check(&layered(
@@ -634,42 +846,35 @@ fn contrast_cases() {
         2,
         false,
         vec![(0.0, 4.0), (10.0, 6.5)],
-        0.05,
     ));
 }
 
-/// Whole grids of three and two flat layers against exact first arrivals
-/// (direct and head waves in every layer): 2D 150 x 40 km, 3D 20 km cubes.
-/// Before second-order stencils stopped at interfaces, fast marching was
-/// up to 0.12 s early above a fast layer (`INTERFACE_JUMP` in `fmm`).
+/// Whole grids of flat layers against exact first arrivals (direct and
+/// head waves in every layer): 2D 150 x 40 km, 3D 20 km cubes. Before
+/// second-order stencils stopped at interfaces, fast marching was up to
+/// 0.12 s early above a fast layer (`INTERFACE_JUMP` in `fmm`); the
+/// crustal model (jumps of 10-21%) pins that rule at realistic contrasts.
 #[test]
 fn layered_whole_grid_cases() {
     let lvz = vec![(0.0, 6.0), (3.0, 3.5), (5.0, 6.5)];
     let contrast = vec![(0.0, 2.0), (4.0, 10.0)];
-    // (name, layers, source, mode, nodes, cap, allow_worse); measured
-    // largest |error| (fast marching, original) in each comment
+    let crust = vec![(0.0, 5.0), (5.0, 6.0), (16.0, 6.6), (31.0, 8.0)];
     let cases = [
-        // 0.0157, 0.0319
         (
             "low-velocity layer 2D, source 1 km",
             &lvz,
             [0.0, 0.0, 1.0],
             G2,
             [2, 301, 81],
-            0.02,
-            0.0,
         ),
-        // 0.0201, 0.0329
         (
             "low-velocity layer 2D, source 4 km",
             &lvz,
             [0.0, 0.0, 4.0],
             G2,
             [2, 301, 81],
-            0.025,
-            0.0,
         ),
-        // 0.0393, 0.0224: early where the head wave overtakes the direct
+        // fast marching is early where the head wave overtakes the direct
         // wave (4 km from the source, near its depth), the front-crossing
         // bias of `contrast_cases`
         (
@@ -678,44 +883,46 @@ fn layered_whole_grid_cases() {
             [0.0, 0.0, 2.25],
             G2,
             [2, 301, 81],
-            0.045,
-            0.02,
         ),
-        // 0.0130, 0.0166
         (
             "contrast 1:5 2D, source 6 km",
             &contrast,
             [0.0, 0.0, 6.0],
             G2,
             [2, 301, 81],
-            0.02,
-            0.0,
         ),
-        // 0.0151, 0.0282
-        (
-            "low-velocity layer 3D",
-            &lvz,
-            [7.3, 9.6, 1.0],
-            G3,
-            [41; 3],
-            0.02,
-            0.0,
-        ),
-        // 0.0130, 0.0124: late by 0.0007 s more than the original
+        ("low-velocity layer 3D", &lvz, [7.3, 9.6, 1.0], G3, [41; 3]),
         (
             "contrast 1:5 3D, source 6 km",
             &contrast,
             [7.3, 9.6, 6.0],
             G3,
             [41; 3],
-            0.02,
-            0.002,
+        ),
+        (
+            "crust 2D, source 2 km",
+            &crust,
+            [0.0, 0.0, 2.0],
+            G2,
+            [2, 301, 81],
+        ),
+        (
+            "crust 2D, source 10 km",
+            &crust,
+            [0.0, 0.0, 10.0],
+            G2,
+            [2, 301, 81],
+        ),
+        (
+            "crust 3D, source 2 km",
+            &crust,
+            [7.3, 9.6, 2.0],
+            G3,
+            [41; 3],
         ),
     ];
-    for (name, layers, src, mode, shape, fmm_max, allow_worse) in cases {
-        let mut c = layered_1d(name, mode, shape, 0.5, src, layers.clone(), fmm_max);
-        c.allow_worse = allow_worse;
-        check(&c);
+    for (name, layers, src, mode, shape) in cases {
+        check(&layered_1d(name, mode, shape, 0.5, src, layers.clone()));
     }
 }
 
@@ -725,40 +932,72 @@ fn layered_whole_grid_cases() {
 #[test]
 fn very_fast_half_space() {
     let m = Array3::from_shape_fn((25, 25, 25), |(_, _, k)| if k >= 16 { 0.01 } else { 1.0 });
-    let t = aseis_nonlinloc::fmm::fast_marching(m.view(), [10.0; 3], true).unwrap();
     let head = 6.0 + 0.01 * 50f64.sqrt() + 1.0;
-    let v = f64::from(t[[15, 15, 15]]);
-    eprintln!("very fast half-space: t(15,15,15) = {v:.5}, head wave {head:.5}");
-    assert!((v - head).abs() < 2e-3, "{v} vs {head}");
+    for (name, t) in [
+        (
+            "fmm",
+            aseis_nonlinloc::fmm::fast_marching(m.view(), [10.0; 3], true).unwrap(),
+        ),
+        (
+            "plfd",
+            aseis_nonlinloc::plfd::podvin_lecomte(m.view(), [10.0; 3]).unwrap(),
+        ),
+    ] {
+        let v = f64::from(t[[15, 15, 15]]);
+        eprintln!("very fast half-space, {name}: t(15,15,15) = {v:.5}, head wave {head:.5}");
+        assert!((v - head).abs() < 2e-3, "{name}: {v} vs {head}");
+    }
 }
 
 /// Take-off angles against the exact ray directions, for the rewrite's
-/// angles (from its times) and the original's.
+/// angles (from either solver's times) and the original's.
 #[test]
 fn take_off_angles() {
     for c in [
         homogeneous("homogeneous 3D interior", G3, [31; 3], 0.5, [7.3, 7.6, 5.2]),
-        gradient("gradient 3D", G3, [41; 3], 0.5, [10.3, 10.1, 2.2]),
+        gradient(
+            "gradient 3D",
+            G3,
+            [41; 3],
+            0.5,
+            [10.3, 10.1, 2.2],
+            (4.0, 0.08),
+        ),
     ] {
         let g = GridGeometry::new(c.shape, [0.0; 3], [c.h; 3]).unwrap();
-        let m = model(&c);
-        let (_, a) = ours(&c, &m, &g);
-        let e = angle_errors(&c, &a);
-        let orig = original(&c, &m, &g).map(|(_, ac)| angle_errors(&c, &ac));
-        eprintln!(
-            "angles {}: original (median, p99, max) {orig:?} deg, fmm {e:?} deg",
-            c.name
-        );
-        // Angles are quantized to 0.1 deg and come from centred
-        // differences of the times (the original's method), whose error
-        // near the source dominates the maximum.
-        assert!(e.0 < 0.2 && e.1 < 3.0 && e.2 < 4.0, "{}: {e:?}", c.name);
-        if let Some(o) = orig {
-            assert!(
-                e.1 <= o.1 + 0.1 && e.2 <= o.2 + 0.1,
-                "{}: {e:?} vs {o:?}",
-                c.name
+        let md = model(&c);
+        let orig = original(&c, &md, &g).map(|(_, ac)| angle_errors(&c, &ac));
+        for solver in [Solver::FastMarching, Solver::PodvinLecomte] {
+            let (_, a) = ours(&c, &md, &g, solver);
+            let e = angle_errors(&c, &a);
+            eprintln!(
+                "angles {}: original (median, p99, max) {orig:?} deg, {} {e:?} deg",
+                c.name,
+                solver.name()
             );
+            // Angles are quantized to 0.1 deg and come from centred
+            // differences of the times (the original's method), whose
+            // error near the source dominates the maximum. Podvin-Lecomte's
+            // times, late by up to 0.04 s in the gradient, turn the rays by
+            // 1.25 deg (median; measured, as the original's 1.69 deg).
+            let median = match solver {
+                Solver::FastMarching => 0.2,
+                Solver::PodvinLecomte => 1.3,
+            };
+            assert!(
+                e.0 < median && e.1 < 3.0 && e.2 < 4.0,
+                "{} {}: {e:?}",
+                c.name,
+                solver.name()
+            );
+            if let Some(o) = orig {
+                assert!(
+                    e.0 <= o.0 + 0.01 && e.1 <= o.1 + 0.1 && e.2 <= o.2 + 0.1,
+                    "{} {}: {e:?} vs {o:?}",
+                    c.name,
+                    solver.name()
+                );
+            }
         }
     }
 }
@@ -791,7 +1030,6 @@ fn second_order_matters() {
             2,
             false,
             vec![(0.0, 4.0), (10.0, 6.5)],
-            0.05,
         ),
         layered(
             "low-velocity layer",
@@ -802,7 +1040,6 @@ fn second_order_matters() {
             2,
             false,
             vec![(0.0, 6.0), (6.0, 4.0), (12.0, 7.0)],
-            0.05,
         ),
     ] {
         let m = model(&c);

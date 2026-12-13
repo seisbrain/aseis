@@ -1,41 +1,46 @@
 //! Differential tests of Vel2Grid and Grid2Time against the original
 //! programs. Skipped unless `ASEIS_BIN_DIR` is set (see `common`).
 //!
-//! The solver (fast marching, `aseis_nonlinloc::fmm`) is a different
-//! discretization of the eikonal equation than the original's, so their
-//! travel times agree to the discretization error of the two methods, not
-//! to rounding: see `TOL_FMM` (and `accuracy.rs` for both against analytic
-//! solutions). Take-off angles computed by [`angles_from_times`] from the
-//! original's own time grids equal the original's angle grids.
+//! Both solvers run on the same models. Podvin-Lecomte (`plfd`) is the
+//! original's method and agrees with it closely; fast marching (`fmm`) is
+//! a different discretization, so its times agree to the discretization
+//! errors of the two methods, not to rounding (`accuracy.rs` measures both
+//! against analytic solutions). Take-off angles computed by
+//! [`angles_from_times`] from the original's own time grids equal the
+//! original's angle grids.
 
 mod common;
 
 use aseis_nonlinloc::angles::{AngleValues, angles_from_times};
 use aseis_nonlinloc::io::{GridData, read_grid};
 use aseis_nonlinloc::{
-    GridGeometry, Layer, MapProjection, ModelGridType, Station, TimeGridMode, TimeGridOptions,
-    WaveType, grid2time, vel2grid,
+    GridGeometry, Layer, MapProjection, ModelGridType, Solver, Station, TimeGridMode,
+    TimeGridOptions, WaveType, grid2time, vel2grid,
 };
 use common::*;
 
-/// Fast marching vs the original: largest |dt| / (1 + t). The two methods
-/// differ by their discretization errors, which `accuracy.rs` measures
-/// against analytic solutions at 0.02-0.05 s on a 0.5 km grid for layered
-/// and gradient models (first order in the cell size where fronts cross:
-/// fast marching early, the original late). Times here reach 10-25 s;
-/// the measured worst is 1.12e-2. The difference is dominated by the two
-/// methods' errors, so it does not separate first- from second-order fast
-/// marching (mean 1.19e-3 vs 1.17e-3 for g2d P STA1); `accuracy.rs` does
-/// (`second_order_matters`).
-const TOL_FMM: f64 = 0.015;
-/// Fast marching vs the original for a model with a low-velocity zone and
-/// sources (boreholes) inside and below it: head waves along both
-/// boundaries of the zone, where the two methods' errors have opposite
-/// signs. Measured: worst 3.1e-2, mean 9.6e-3.
-const TOL_FMM_LVZ: (f64, f64) = (0.04, 0.012);
-/// Fast marching vs the original: mean |dt| / (1 + t)
-/// over all nodes (the typical difference is much smaller than the worst).
-const TOL_FMM_MEAN: f64 = 5e-3;
+/// Measured differences from the original over a case's phases and
+/// stations: the largest |dt| / (1 + t), the largest mean |dt| / (1 + t)
+/// over all nodes, and the largest fraction of nodes off discontinuities
+/// whose ray directions differ by more than [`ANGLE_TOL`].
+#[derive(Clone, Copy, Debug)]
+struct Measured {
+    max: f64,
+    mean: f64,
+    angles: f64,
+}
+
+/// Measured values `(largest, mean, angle fraction)`.
+const fn m(max: f64, mean: f64, angles: f64) -> Measured {
+    Measured { max, mean, angles }
+}
+
+/// Caps: the measured values plus 10% (the solvers are deterministic; the
+/// margin absorbs platform rounding of the original's float32 times).
+/// `ACC_MEASURE=1` prints the values without asserting, to re-record.
+fn cap(v: f64) -> f64 {
+    1.1 * v + 1e-6
+}
 
 struct Case {
     name: &'static str,
@@ -44,11 +49,9 @@ struct Case {
     mode: TimeGridMode,
     layers: Vec<Layer>,
     stations: Vec<Sta>,
-    /// Fast marching tolerances on the largest and the mean |dt| / (1 + t).
-    tol_fmm: (f64, f64),
-    /// Fast marching: at most 1 / `angle_frac_fmm` of the nodes off
-    /// discontinuities may have ray directions more than 5 deg apart.
-    angle_frac_fmm: usize,
+    /// Measured differences of fast marching and Podvin-Lecomte.
+    fmm: Measured,
+    plfd: Measured,
 }
 
 fn cases() -> Vec<Case> {
@@ -60,8 +63,8 @@ fn cases() -> Vec<Case> {
             mode: TimeGridMode::Grid2D,
             layers: layers(),
             stations: stations(),
-            tol_fmm: (TOL_FMM, TOL_FMM_MEAN),
-            angle_frac_fmm: 25,
+            fmm: m(7.124e-3, 2.295e-3, 0.0),
+            plfd: m(4.595e-3, 1.539e-4, 0.0),
         },
         Case {
             name: "g3d",
@@ -70,8 +73,8 @@ fn cases() -> Vec<Case> {
             mode: TimeGridMode::Grid3D,
             layers: layers(),
             stations: stations(),
-            tol_fmm: (TOL_FMM, TOL_FMM_MEAN),
-            angle_frac_fmm: 25,
+            fmm: m(1.1552e-2, 4.713e-3, 2.328e-3),
+            plfd: m(9.813e-3, 4.566e-4, 0.0),
         },
         Case {
             name: "lvz3d",
@@ -80,9 +83,8 @@ fn cases() -> Vec<Case> {
             mode: TimeGridMode::Grid3D,
             layers: layers_lvz(),
             stations: stations_lvz(),
-            tol_fmm: TOL_FMM_LVZ,
-            // measured: 4.7% for the source inside the zone (BH1 P)
-            angle_frac_fmm: 10,
+            fmm: m(1.4395e-2, 5.179e-3, 1.0739e-2),
+            plfd: m(5.352e-3, 1.0021e-3, 0.0),
         },
     ]
 }
@@ -103,6 +105,7 @@ fn check(case: &Case) -> Option<f64> {
     let proj = MapProjection::parse(&ctl.trans).unwrap();
     let name = case.name;
     let mut worst: f64 = 0.0;
+    let mut measured = Vec::new();
     for (phase, wave) in [("P", WaveType::P), ("S", WaveType::S)] {
         let (h, model_ref) = read_grid(&dir.join(format!("model/layer.{phase}.mod"))).unwrap();
         let GridData::F32(model_ref) = model_ref else {
@@ -120,162 +123,173 @@ fn check(case: &Case) -> Option<f64> {
             .iter()
             .map(|s| Station::from_latlon(s.label, s.lat, s.lon, s.depth, s.elev, &proj))
             .collect();
-        let opts = TimeGridOptions {
-            mode: case.mode,
-            angles: true,
-            ..Default::default()
-        };
-        let grids = grid2time(model.view(), &g, phase, &stas, &opts).unwrap();
-        // Nodes within two nodes of a slowness change of more than 2%
-        // (a velocity discontinuity): angles come from centred differences
-        // of the times, and the fast marching times use first-order
-        // stencils at discontinuities (see `fmm`).
-        let interface = ndarray::Array3::from_shape_fn(model.dim(), |(i, j, k)| {
-            let v = model[[i, j, k]];
-            let near = |a: usize, b: usize, c: usize| {
-                model
-                    .get((a, b, c))
-                    .is_some_and(|&w| (w - v).abs() > 0.02 * v)
+        for (solver, want) in [
+            (Solver::FastMarching, case.fmm),
+            (Solver::PodvinLecomte, case.plfd),
+        ] {
+            let sname = solver.name();
+            let opts = TimeGridOptions {
+                mode: case.mode,
+                angles: true,
+                solver,
+                ..Default::default()
             };
-            (1..=2).any(|d| {
-                near(i + d, j, k)
-                    || near(i.wrapping_sub(d), j, k)
-                    || near(i, j + d, k)
-                    || near(i, j.wrapping_sub(d), k)
-                    || near(i, j, k + d)
-                    || near(i, j, k.wrapping_sub(d))
-            })
-        });
-        assert_eq!(grids.len(), stas.len());
-        for tg in grids {
-            let tg = tg.unwrap();
-            let label = &tg.station.label;
-            let (th, tref) =
-                read_grid(&dir.join(format!("time/layer.{phase}.{label}.time"))).unwrap();
-            assert_eq!(th.geometry.shape, tg.geometry.shape);
-            let src = th.source.unwrap();
-            assert!((src.x - tg.station.x).abs() < 1e-5, "{label} x");
-            assert!((src.y - tg.station.y).abs() < 1e-5, "{label} y");
-            assert!((src.z - tg.station.z).abs() < 1e-5, "{label} z");
-            let GridData::F32(tref32) = tref else {
-                panic!("FLOAT times")
-            };
-            let tref = tref32.mapv(f64::from);
-            let times = tg.times.mapv(f64::from);
-            let (max_rel, n_loose, n) = rel_diff(times.iter().copied(), tref.iter().copied(), 4e-6);
-            let max_abs = times
-                .iter()
-                .zip(tref.iter())
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0, f64::max);
-            assert_eq!(n, tref.len());
-            let mean: f64 = times
-                .iter()
-                .zip(tref.iter())
-                .map(|(a, b)| (a - b).abs() / (1.0 + b.abs()))
-                .sum::<f64>()
-                / n as f64;
-            eprintln!(
-                "{name} {phase} {label}: max |dt| = {max_abs:.3} s, max |dt|/(1+t) = {max_rel:.3e}, mean {mean:.3e}, {n_loose}/{n} nodes > 4e-6"
-            );
-            worst = worst.max(max_rel);
-            assert!(
-                max_rel < case.tol_fmm.0,
-                "{name} {phase} {label}: {max_rel}"
-            );
-            assert!(mean < case.tol_fmm.1, "{name} {phase} {label}: mean {mean}");
-            // Angles: quantized to 0.1 deg in the original files.
-            let (_, packed) =
-                read_grid(&dir.join(format!("time/layer.{phase}.{label}.angle"))).unwrap();
-            let GridData::F32(packed) = packed else {
-                panic!("FLOAT angles")
-            };
-            let aref = AngleValues::Packed(packed.view());
-            // The original's angles from its own times: identical words.
-            let two_d = case.mode == TimeGridMode::Grid2D;
-            let from_ref = angles_from_times(tref32.view(), th.geometry.spacing, two_d);
-            let differ = from_ref
-                .packed
-                .iter()
-                .zip(packed.iter())
-                .filter(|(a, b)| a.to_bits() != b.to_bits())
-                .count();
-            assert_eq!(differ, 0, "{name} {phase} {label}: angle words differ");
-            let ours = tg.angles.as_ref().unwrap().view();
-            let s = tg.geometry.shape;
-            let (mut bad, mut bad_q, mut nn) = (0usize, 0usize, 0usize);
-            let (mut n_iface, mut worst_iface) = (0usize, 0.0f64);
-            let mut diffs = Vec::with_capacity(tref.len());
-            for i in 0..s[0] {
-                for j in 0..s[1] {
-                    for k in 0..s[2] {
-                        let (a, b) = (ours.get([i, j, k]), aref.get([i, j, k]));
-                        nn += 1;
-                        let d = if case.mode == TimeGridMode::Grid2D {
-                            // 2D grids store only the side of the ray
-                            // (azimuth sign) and the dip
-                            let side = (a.azimuth < 0.0) == (b.azimuth < 0.0) || a.quality == 0;
-                            if side { (a.dip - b.dip).abs() } else { 180.0 }
-                        } else {
-                            ray_angle(a.azimuth, a.dip, b.azimuth, b.dip)
-                        };
-                        if interface[[i, j, k]] {
-                            // Snell's law: the ray direction jumps across
-                            // a velocity discontinuity, and centred
-                            // differences of the times on and next to it
-                            // mix the two directions differently for the
-                            // two discretizations.
-                            n_iface += 1;
-                            worst_iface = worst_iface.max(d);
-                            continue;
+            let grids = grid2time(model.view(), &g, phase, &stas, &opts).unwrap();
+            // Nodes within two nodes of a slowness change of more than 2%
+            // (a velocity discontinuity): angles come from centred differences
+            // of the times, and the fast marching times use first-order
+            // stencils at discontinuities (see `fmm`).
+            let interface = ndarray::Array3::from_shape_fn(model.dim(), |(i, j, k)| {
+                let v = model[[i, j, k]];
+                let near = |a: usize, b: usize, c: usize| {
+                    model
+                        .get((a, b, c))
+                        .is_some_and(|&w| (w - v).abs() > 0.02 * v)
+                };
+                (1..=2).any(|d| {
+                    near(i + d, j, k)
+                        || near(i.wrapping_sub(d), j, k)
+                        || near(i, j + d, k)
+                        || near(i, j.wrapping_sub(d), k)
+                        || near(i, j, k + d)
+                        || near(i, j, k.wrapping_sub(d))
+                })
+            });
+            assert_eq!(grids.len(), stas.len());
+            let mut got = m(0.0, 0.0, 0.0);
+            for tg in grids {
+                let tg = tg.unwrap();
+                let label = &tg.station.label;
+                let (th, tref) =
+                    read_grid(&dir.join(format!("time/layer.{phase}.{label}.time"))).unwrap();
+                assert_eq!(th.geometry.shape, tg.geometry.shape);
+                let src = th.source.unwrap();
+                assert!((src.x - tg.station.x).abs() < 1e-5, "{label} x");
+                assert!((src.y - tg.station.y).abs() < 1e-5, "{label} y");
+                assert!((src.z - tg.station.z).abs() < 1e-5, "{label} z");
+                let GridData::F32(tref32) = tref else {
+                    panic!("FLOAT times")
+                };
+                let tref = tref32.mapv(f64::from);
+                let times = tg.times.mapv(f64::from);
+                let (max_rel, n_loose, n) =
+                    rel_diff(times.iter().copied(), tref.iter().copied(), 4e-6);
+                let max_abs = times
+                    .iter()
+                    .zip(tref.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                assert_eq!(n, tref.len());
+                let mean: f64 = times
+                    .iter()
+                    .zip(tref.iter())
+                    .map(|(a, b)| (a - b).abs() / (1.0 + b.abs()))
+                    .sum::<f64>()
+                    / n as f64;
+                eprintln!(
+                    "{name} {sname} {phase} {label}: max |dt| = {max_abs:.3} s, max |dt|/(1+t) = {max_rel:.3e}, mean {mean:.3e}, {n_loose}/{n} nodes > 4e-6"
+                );
+                worst = worst.max(max_rel);
+                let what = format!("{name} {sname} {phase} {label}");
+                got.max = got.max.max(max_rel);
+                got.mean = got.mean.max(mean);
+                // Angles: quantized to 0.1 deg in the original files.
+                let (_, packed) =
+                    read_grid(&dir.join(format!("time/layer.{phase}.{label}.angle"))).unwrap();
+                let GridData::F32(packed) = packed else {
+                    panic!("FLOAT angles")
+                };
+                let aref = AngleValues::Packed(packed.view());
+                // The original's angles from its own times: identical words.
+                let two_d = case.mode == TimeGridMode::Grid2D;
+                let from_ref = angles_from_times(tref32.view(), th.geometry.spacing, two_d);
+                let differ = from_ref
+                    .packed
+                    .iter()
+                    .zip(packed.iter())
+                    .filter(|(a, b)| a.to_bits() != b.to_bits())
+                    .count();
+                assert_eq!(differ, 0, "{name} {phase} {label}: angle words differ");
+                let ours = tg.angles.as_ref().unwrap().view();
+                let s = tg.geometry.shape;
+                let (mut bad, mut bad_q, mut nn) = (0usize, 0usize, 0usize);
+                let (mut n_iface, mut worst_iface) = (0usize, 0.0f64);
+                let mut diffs = Vec::with_capacity(tref.len());
+                for i in 0..s[0] {
+                    for j in 0..s[1] {
+                        for k in 0..s[2] {
+                            let (a, b) = (ours.get([i, j, k]), aref.get([i, j, k]));
+                            nn += 1;
+                            let d = if case.mode == TimeGridMode::Grid2D {
+                                // 2D grids store only the side of the ray
+                                // (azimuth sign) and the dip
+                                let side = (a.azimuth < 0.0) == (b.azimuth < 0.0) || a.quality == 0;
+                                if side { (a.dip - b.dip).abs() } else { 180.0 }
+                            } else {
+                                ray_angle(a.azimuth, a.dip, b.azimuth, b.dip)
+                            };
+                            if interface[[i, j, k]] {
+                                // Snell's law: the ray direction jumps across
+                                // a velocity discontinuity, and centred
+                                // differences of the times on and next to it
+                                // mix the two directions differently for the
+                                // two discretizations.
+                                n_iface += 1;
+                                worst_iface = worst_iface.max(d);
+                                continue;
+                            }
+                            diffs.push(d);
+                            bad += usize::from(d > ANGLE_TOL);
+                            bad_q += usize::from((a.quality - b.quality).abs() > 1);
                         }
-                        diffs.push(d);
-                        bad += usize::from(d > ANGLE_TOL);
-                        bad_q += usize::from((a.quality - b.quality).abs() > 1);
                     }
                 }
+                assert_eq!(nn, tref.len());
+                assert_eq!(diffs.len() + n_iface, nn);
+                let nn = diffs.len();
+                diffs.sort_by(f64::total_cmp);
+                let q = |f: f64| diffs[((nn - 1) as f64 * f) as usize];
+                eprintln!(
+                    "{name} {sname} {phase} {label}: ray angle diff median {:.2} p99 {:.2} max {:.1} deg; {bad}/{nn} > {} deg, {bad_q} qualities differ; {n_iface} interface nodes, max {worst_iface:.1} deg",
+                    q(0.5),
+                    q(0.99),
+                    q(1.0),
+                    ANGLE_TOL
+                );
+                assert!(worst_iface <= IFACE_TOL, "{what}: {worst_iface}");
+                // Off discontinuities the larger direction differences sit where
+                // two branches (direct and head wave) cross, where the
+                // direction jumps and the crossing moves with the time
+                // differences, and next to the source.
+                got.angles = got.angles.max(bad as f64 / nn as f64);
+                assert!(bad_q * 20 <= nn, "{what}: {bad_q}/{nn} qualities differ");
             }
-            assert_eq!(nn, tref.len());
-            assert_eq!(diffs.len() + n_iface, nn);
-            let nn = diffs.len();
-            diffs.sort_by(f64::total_cmp);
-            let q = |f: f64| diffs[((nn - 1) as f64 * f) as usize];
-            eprintln!(
-                "{name} {phase} {label}: ray angle diff median {:.2} p99 {:.2} max {:.1} deg; {bad}/{nn} > {} deg, {bad_q} qualities differ; {n_iface} interface nodes, max {worst_iface:.1} deg",
-                q(0.5),
-                q(0.99),
-                q(1.0),
-                ANGLE_TOL
-            );
-            assert!(
-                worst_iface <= 2.0 * IFACE_TOL,
-                "{name} {phase} {label}: {worst_iface}"
-            );
-            // Off discontinuities the directions differ by < 5 deg at > 96%
-            // of the nodes (> 95% for a source inside the low-velocity
-            // zone); the larger differences sit where two branches (direct
-            // and head wave) cross, where the direction jumps and the
-            // crossing moves with the ~1% time differences, and next to the
-            // source.
-            let (frac_a, frac_q) = (case.angle_frac_fmm, 20);
-            assert!(
-                bad * frac_a <= nn,
-                "{name} {phase} {label}: {bad}/{nn} angles differ"
-            );
-            assert!(
-                bad_q * frac_q <= nn,
-                "{name} {phase} {label}: {bad_q}/{nn} qualities differ"
-            );
+            if std::env::var_os("ACC_MEASURE").is_none() {
+                for (v, w, q) in [
+                    (got.max, want.max, "largest |dt|/(1+t)"),
+                    (got.mean, want.mean, "mean |dt|/(1+t)"),
+                    (got.angles, want.angles, "fraction of angles > 5 deg"),
+                ] {
+                    assert!(
+                        v <= cap(w),
+                        "{name} {sname} {phase}: {q} {v:e} > measured {w:e} + 10%"
+                    );
+                }
+            }
+            measured.push(format!("{name} {sname} {phase}: {got:?}"));
         }
+    }
+    for l in &measured {
+        eprintln!("MEASURED {l}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
     Some(worst)
 }
 
 /// Ray-direction tolerance (deg) on velocity discontinuities, where the
-/// direction is undefined (it jumps by the refraction angle): the measured
-/// worst difference there is 16 deg; the assertion allows twice this.
-const IFACE_TOL: f64 = 10.0;
+/// direction is undefined (it jumps by the refraction angle): measured
+/// worst 7.6 deg (fast marching) and 3.5 deg (Podvin-Lecomte), plus 10%.
+const IFACE_TOL: f64 = 8.4;
 
 /// Angle (deg) between two rays given by azimuth and dip (takeoff angle
 /// from the downward vertical).

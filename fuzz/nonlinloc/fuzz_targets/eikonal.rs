@@ -1,5 +1,5 @@
 #![no_main]
-//! The fast-marching eikonal solvers (3D and 2D) and Grid2Time on small arbitrary
+//! The fast-marching eikonal solvers (3D and 2D) and Grid2Time (both solvers) on small arbitrary
 //! models and sources: a result or an error, never a panic; times are
 //! finite and non-negative.
 
@@ -7,7 +7,9 @@
 mod common;
 
 use aseis_nonlinloc::fmm::{fast_marching, fast_marching_2d};
-use aseis_nonlinloc::{GridGeometry, Station, TimeGridMode, TimeGridOptions, grid2time};
+use aseis_nonlinloc::{
+    GridGeometry, Solver, Station, TimeGridMode, TimeGridOptions, grid2time,
+};
 use common::Bytes;
 use libfuzzer_sys::fuzz_target;
 use ndarray::Array3;
@@ -56,6 +58,11 @@ fuzz_target!(|data: &[u8]| {
         angles: b.bool(),
         // 1 byte: one station at a time (a dedicated thread pool)
         max_memory: if b.bool() { 1 } else { usize::MAX },
+        solver: if b.bool() {
+            Solver::PodvinLecomte
+        } else {
+            Solver::FastMarching
+        },
     };
     let sta = Station {
         label: "S".into(),

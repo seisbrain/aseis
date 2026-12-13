@@ -12,7 +12,7 @@ use aseis_nonlinloc::control::Control as Ctl;
 use aseis_nonlinloc::hyp::{HypMeta, format_hyp, parse_hyp, value};
 use aseis_nonlinloc::io::{read_scatter, read_time_grid};
 use aseis_nonlinloc::{
-    EventLocation, Events, MapProjection, ModelGridType, ObsOptions, Observations, Station,
+    EventLocation, Events, MapProjection, ModelGridType, ObsOptions, Observations, Solver, Station,
     TimeGrid, TimeGridOptions, TravelTimeGrid, WaveType, grid2time, locate_events, parse_nlloc_obs,
     vel2grid,
 };
@@ -195,6 +195,11 @@ fn close(what: &str, a: f64, b: f64, tol: f64) {
         a.is_finite() && b.is_finite(),
         "{what}: non-finite {a} vs {b}"
     );
+    if std::env::var_os("ACC_MEASURE").is_some() {
+        // re-recording the tolerances: print every difference
+        eprintln!("CLOSE {what}|{}|{tol}", (a - b).abs());
+        return;
+    }
     assert!((a - b).abs() <= tol, "{what}: {a} vs {b} (tol {tol})");
 }
 
@@ -575,7 +580,7 @@ fn canonical_axes(line: &str) -> String {
 
 /// Grids from this crate's fast marching solver at the reference's
 /// geometry and stations.
-fn own_grids(r: &Reference) -> Vec<TimeGrid> {
+fn own_grids(r: &Reference, solver: Solver) -> Vec<TimeGrid> {
     let (geo, _) = r.control.model_grid().unwrap();
     let (mode, angles) = r.control.time_mode().unwrap();
     let stations: Vec<Station> = r.control.stations().unwrap();
@@ -583,6 +588,7 @@ fn own_grids(r: &Reference) -> Vec<TimeGrid> {
     let opts = TimeGridOptions {
         mode,
         angles,
+        solver,
         ..Default::default()
     };
     let mut out = Vec::new();
@@ -595,25 +601,42 @@ fn own_grids(r: &Reference) -> Vec<TimeGrid> {
     out
 }
 
-/// Locations with fast-marching grids against NLLoc with Grid2Time grids.
-/// The grids differ by up to 0.09 s (|dt|/(1+t) < 1.2e-2, see grids.rs).
-/// Measured: hypocenters within 0.044 km, origin times within 0.021 s,
-/// RMS within 22%, expectations within 0.17 sd, variances within 40% or
-/// 0.003 km^2; the tolerances are about twice that.
+/// Locations with the port's grids of each solver against NLLoc with
+/// Grid2Time grids (the grids differ by up to |dt|/(1+t) = 1.2e-2 for
+/// fast marching and 1.0e-2 for Podvin-Lecomte, see grids.rs). Each
+/// tolerance is the measured value over both cases (2D oct-tree and 3D
+/// grid search) plus 50%; `ACC_MEASURE=1` prints every difference to
+/// re-record them. Measured, fast marching: hypocentres 0.044 km (the
+/// expectations within that, 0.052 km), origin times 0.026 s, RMS 25%,
+/// variances 34% beyond 0.006 km^2 (grid search on 1 km nodes with sd <
+/// 0.1 km: the variance is the pdf on the neighbours of the best node,
+/// exponentially sensitive to the times), travel times 0.053 s, ray
+/// angles 1.9 deg. Podvin-Lecomte (Grid2Time's method): hypocentres 5e-6
+/// km, expectations 0.027 sd, origin times 0.0030 s, RMS 1.7%, variances
+/// 5.6%, travel times 0.0070 s, ray angles 0.3 deg.
 #[test]
 fn locations_with_own_grids() {
-    let tol = Tol {
-        hypo: 0.1,
-        ot: 0.05,
-        rms: 0.4,
-        expect_sd: 0.35,
-        var: 0.8,
-        // grid search on 1 km nodes with sd < 0.1 km: the variance is the
-        // pdf on the neighbours of the best node, exponentially sensitive
-        // to the times
-        var_abs: 0.006,
-        tt: 0.1,
-        angle: 6.0,
+    let tol = |solver| match solver {
+        Solver::FastMarching => Tol {
+            hypo: 0.066,
+            ot: 0.039,
+            rms: 0.37,
+            expect_sd: 0.0,
+            var: 0.5,
+            var_abs: 0.006,
+            tt: 0.08,
+            angle: 2.9,
+        },
+        Solver::PodvinLecomte => Tol {
+            hypo: 0.001,
+            ot: 0.0045,
+            rms: 0.025,
+            expect_sd: 0.04,
+            var: 0.083,
+            var_abs: 0.0,
+            tt: 0.0105,
+            angle: 0.45,
+        },
     };
     for (name, vggrid, mode, loc) in [
         (
@@ -632,11 +655,14 @@ fn locations_with_own_grids() {
         let Some(r) = run_reference(name, vggrid, mode, loc) else {
             return;
         };
-        let grids = own_grids(&r);
-        assert_eq!(grids.len(), r.grids.len());
-        let locs = locate_with(&r, &grids, false);
-        for (i, (l, h)) in locs.iter().zip(&r.hyp).enumerate() {
-            compare(&format!("{name} ev{i}"), h, &r.obs, l, &tol);
+        for solver in [Solver::FastMarching, Solver::PodvinLecomte] {
+            let grids = own_grids(&r, solver);
+            assert_eq!(grids.len(), r.grids.len());
+            let locs = locate_with(&r, &grids, false);
+            for (i, (l, h)) in locs.iter().zip(&r.hyp).enumerate() {
+                let what = format!("{name} {} ev{i}", solver.name());
+                compare(&what, h, &r.obs, l, &tol(solver));
+            }
         }
         std::fs::remove_dir_all(&r.dir).unwrap();
     }

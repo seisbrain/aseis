@@ -294,19 +294,50 @@ pub fn write_grid(root: &Path, header: &GridHeader, data: &GridValues) -> Result
         )));
     }
     replace_file(&with_ext(root, ".hdr"), header.format().as_bytes())?;
-    replace_file(&with_ext(root, ".buf"), &encode(data, header.float_type))?;
-    Ok(())
+    // streamed through a buffer: no encoded copy of the whole grid
+    let ft = header.float_type;
+    replace_file_with(&with_ext(root, ".buf"), |w| {
+        let mut put = |v: f64| match ft {
+            FloatType::Float => w.write_all(&(v as f32).to_le_bytes()),
+            FloatType::Double => w.write_all(&v.to_le_bytes()),
+        };
+        match data {
+            GridValues::F32(a) => a.iter().try_for_each(|&v| put(f64::from(v))),
+            GridValues::F64(a) => a.iter().try_for_each(|&v| put(v)),
+        }
+    })
 }
+
+/// Size (bytes) of the buffer that [`write_grid`] writes values through,
+/// the only memory it needs beyond the grid.
+pub const WRITE_BUFFER: usize = 64 << 10;
 
 /// Write `bytes` to a new file next to `path` and rename it over `path`,
 /// so maps of the old file (e.g. the grid being written) stay valid.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace_file_with(path, |w| w.write_all(bytes))
+}
+
+/// [`replace_file`] with the contents written by `write` through a
+/// [`WRITE_BUFFER`]-byte buffer.
+fn replace_file_with(
+    path: &Path,
+    write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> Result<()> {
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let k = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".tmp{}-{k}", std::process::id()));
     let tmp = path.with_file_name(name);
-    let out = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let out = std::fs::File::create(&tmp)
+        .and_then(|f| {
+            let mut w = std::io::BufWriter::with_capacity(WRITE_BUFFER, f);
+            write(&mut w)?;
+            w.into_inner()
+                .map_err(std::io::IntoInnerError::into_error)?;
+            Ok(())
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
     if out.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

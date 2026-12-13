@@ -4,8 +4,10 @@ locations, travel-time grids and every file the original programs write
 (grids, control file, observations, hyp and scatter files), read and
 written back by :mod:`aseis.nonlinloc`.
 
-All rewrite travel times here come from the default fast-marching solver;
-the original's come from Grid2Time (Podvin-Lecomte).
+The rewrite's travel times come from both of its solvers (fast marching,
+the default, and Podvin-Lecomte); the original's from Grid2Time
+(Podvin-Lecomte). Caps are the measured values per solver plus a stated
+margin; events are excused from a check only by a per-event cause.
 """
 
 from __future__ import annotations
@@ -44,67 +46,126 @@ def hyp_files(wd: Path) -> list[Path]:
     return files
 
 
-def test_catalog_locations_match(run):
-    """``locate`` with its own grids (fast marching) against the original
-    (Grid2Time) on the same picks: within 0.1 km horizontally, 0.15 km in
-    depth (measured: 0.112 km for the shallowest event) and 0.03 s. Oct-tree
+#: Measured differences from the original per solver (all six events):
+#: epicentre (km), depth (m), origin time (s), azimuthal gap (deg),
+#: minimum distance (deg), RMS (s); ellipsoid axes, depth error and the
+#: horizontal covariance (relative); major-axis direction (deg); the
+#: normalized ellipse azimuth and ellipsoid rotation (see
+#: :func:`test_catalog_locations_match`, :func:`test_catalog_errors_match`)
+#: and the latitude/longitude errors (relative, largest and mean |log|).
+MEASURED = {
+    "fmm": dict(
+        epicentre=0.0292,
+        depth=32.0,
+        time=0.0111,
+        gap=0.0316,
+        min_distance=3e-4,
+        rms=0.0066,
+        axes=0.0608,
+        depth_error=0.0463,
+        covariance=0.148,
+        axis=3.20,
+        azimuth=6.63,
+        rotation=6.17,
+        errors=0.090,
+        errors_mean=0.0344,
+    ),
+    "plfd": dict(
+        epicentre=0.0276,
+        depth=16.0,
+        time=0.0039,
+        gap=0.0287,
+        min_distance=1e-4,
+        rms=0.0013,
+        axes=0.0416,
+        depth_error=0.0429,
+        covariance=0.102,
+        axis=4.32,
+        azimuth=6.97,
+        rotation=2.00,
+        errors=0.0545,
+        errors_mean=0.0267,
+    ),
+}
+
+
+def cap(solver: str, name: str) -> float:
+    """
+    Measured value plus 50%: the oct-tree samples nearly flat pdfs, and a
+    small change of the times moves the sampled cells and with them the
+    maximum-likelihood point and the ellipsoid by a sizeable fraction of
+    their difference from the original's.
+    """
+    return 1.5 * MEASURED[solver][name]
+
+
+@pytest.fixture(scope="module", params=["fmm", "plfd"])
+def located(run, request):
+    """The rewrite's locations with its own grids of each solver, and with
+    ``legacy_nonlinloc``."""
+    ds, _, _ = run
+    solver = request.param
+    new = nll.locate(ds.catalog, ds.inventory, ds.model, solver=solver)
+    legacy = nll.locate(
+        ds.catalog, ds.inventory, ds.model, legacy_nonlinloc=True, solver=solver
+    )
+    return solver, new, legacy
+
+
+def test_catalog_locations_match(run, located):
+    """``locate`` with its own grids against the original on the same picks,
+    every event within the solver's caps (:data:`MEASURED`): oct-tree
     sampling of nearly flat pdfs and the solvers' travel-time differences
-    (up to 6e-3 relative in 2D grids, see grids.rs) bound the agreement."""
-    ds, ref, _ = run
-    new = nll.locate(ds.catalog, ds.inventory, ds.model)
-    oriented = 0
+    bound the agreement.
+
+    The ellipse azimuth (an axis, modulo 180 deg) of a nearly round ellipse
+    is ill-defined: a covariance change ``dC`` turns the major axis by
+    about ``|dC| / (a^2 - b^2)`` (Davis-Kahan), so the azimuth difference
+    is compared normalized by the eigenvalue gap, times ``r^2 - 1`` for the
+    axis ratio ``r`` (the smaller of the two ellipses'). Measured
+    3.6-23 deg raw at ratios 1.10-1.34."""
+    _, ref, _ = run
+    solver, new, _ = located
     for a, b in zip(ref, new, strict=True):
         oa, ob = a.preferred_origin(), b.preferred_origin()
         assert ob.comments[0].text.startswith("NonLinLoc (aseis)")
-        assert epicentral_km(oa.latitude, oa.longitude, ob.latitude, ob.longitude) < 0.1
-        assert abs(oa.depth - ob.depth) < 150.0
-        assert abs(oa.time - ob.time) < 0.03
+        dist = epicentral_km(oa.latitude, oa.longitude, ob.latitude, ob.longitude)
+        assert dist <= cap(solver, "epicentre")
+        assert abs(oa.depth - ob.depth) <= cap(solver, "depth")
+        assert abs(oa.time - ob.time) <= cap(solver, "time")
         assert len(oa.arrivals) == len(ob.arrivals) == 32
         assert {x.pick_id for x in oa.arrivals} == {x.pick_id for x in ob.arrivals}
         assert ob.quality.used_phase_count == oa.quality.used_phase_count
         assert ob.quality.used_station_count == oa.quality.used_station_count
-        assert ob.quality.azimuthal_gap == pytest.approx(
-            oa.quality.azimuthal_gap, abs=1.0
+        qa, qb = oa.quality, ob.quality
+        assert abs(qb.azimuthal_gap - qa.azimuthal_gap) <= cap(solver, "gap")
+        assert abs(qb.minimum_distance - qa.minimum_distance) <= cap(
+            solver, "min_distance"
         )
-        assert ob.quality.minimum_distance == pytest.approx(
-            oa.quality.minimum_distance, abs=2e-3
-        )
-        assert ob.quality.standard_error == pytest.approx(
-            oa.quality.standard_error, abs=0.01
-        )
+        assert abs(qb.standard_error - qa.standard_error) <= cap(solver, "rms")
         ea = oa.origin_uncertainty.confidence_ellipsoid
         eb = ob.origin_uncertainty.confidence_ellipsoid
         # obspy's hyp reader (used by the reference wrapper) leaves the
         # ellipsoid in km; QuakeML and the rewrite use m.
-        assert eb.semi_major_axis_length == pytest.approx(
-            1000 * ea.semi_major_axis_length, rel=0.35
-        )
-        assert eb.semi_minor_axis_length == pytest.approx(
-            1000 * ea.semi_minor_axis_length, rel=0.35
-        )
-        assert ob.depth_errors.uncertainty == pytest.approx(
-            oa.depth_errors.uncertainty, rel=0.35
-        )
-        # horizontal ellipse: its covariance within 20% (Frobenius norm,
-        # measured 15%); its azimuth (an axis: modulo 180 deg) within 10
-        # deg where both ellipses have axis ratios of at least 1.25
-        # (measured 7.3 deg). Rounder ellipses (ratios 1.1-1.2 here) turn
-        # a covariance change of a few percent into tens of degrees.
+        for axis in ("semi_major_axis_length", "semi_minor_axis_length"):
+            ratio = getattr(eb, axis) / (1000 * getattr(ea, axis))
+            assert abs(ratio - 1) <= cap(solver, "axes"), axis
+        depth_error = ob.depth_errors.uncertainty / oa.depth_errors.uncertainty
+        assert abs(depth_error - 1) <= cap(solver, "depth_error")
+        # horizontal ellipse: its covariance (Frobenius norm) and its
+        # azimuth normalized by the axis ratio (above)
         ua, ub = oa.origin_uncertainty, ob.origin_uncertainty
         ca, cb = _horizontal_covariance(ua), _horizontal_covariance(ub)
-        assert np.linalg.norm(cb - ca) < 0.2 * np.linalg.norm(ca)
-        if min(_axis_ratio(ua), _axis_ratio(ub)) >= 1.25:
-            oriented += 1
-            assert (
-                _axial(
-                    ua.azimuth_max_horizontal_uncertainty,
-                    ub.azimuth_max_horizontal_uncertainty,
-                )
-                < 10.0
-            )
-        # major axis direction (an axis), measured within 5 deg
-        assert _axis_angle(ea, eb) < 8.0
-    assert oriented == 2
+        cov = np.linalg.norm(cb - ca) / np.linalg.norm(ca)
+        assert cov <= cap(solver, "covariance")
+        ratio = min(_axis_ratio(ua), _axis_ratio(ub))
+        azimuth = _axial(
+            ua.azimuth_max_horizontal_uncertainty,
+            ub.azimuth_max_horizontal_uncertainty,
+        )
+        assert azimuth * (ratio**2 - 1) <= cap(solver, "azimuth"), (azimuth, ratio)
+        # major axis direction (an axis)
+        assert _axis_angle(ea, eb) <= cap(solver, "axis")
 
 
 def _axis_ratio(u) -> float:
@@ -136,21 +197,21 @@ def _axis_angle(ea, eb) -> float:
     return math.degrees(math.acos(min(1.0, abs(float(axis(ea) @ axis(eb))))))
 
 
-def test_catalog_errors_match(run):
-    """Latitude and longitude errors in degrees against the original's:
-    within 10% per event and 5% on average (measured 9.0% and 3.4%; the
-    swapped axis differs by 14% and 7.3%). obspy's hyp reader divides the
-    longitude error by km per degree without cos(latitude), so the
-    original's value is compared with ours times cos(latitude). The
-    ellipsoid rotation of ``legacy_nonlinloc`` (the original's formula)
-    matches within 12 deg modulo 180 (measured 6.9) where it is defined
-    well: the major axis is not within 5 deg of vertical (there rotation
-    trades with azimuth) and the intermediate axis is at least 15% longer
-    than the minor one (the rotation orients those two; measured 31 deg
-    apart at 10%)."""
-    ds, ref, _ = run
-    new = nll.locate(ds.catalog, ds.inventory, ds.model)
-    legacy = nll.locate(ds.catalog, ds.inventory, ds.model, legacy_nonlinloc=True)
+def test_catalog_errors_match(run, located):
+    """Latitude and longitude errors in degrees against the original's,
+    within the solver's caps per event and on average (:data:`MEASURED`).
+    obspy's hyp reader divides the longitude error by km per degree without
+    cos(latitude), so the original's value is compared with ours times
+    cos(latitude).
+
+    The ellipsoid rotation of ``legacy_nonlinloc`` (the original's formula)
+    orients the intermediate and minor axes about the major one: normalized
+    like the ellipse azimuth by ``d^2 - 1`` for the intermediate-to-minor
+    axis ratio ``d``. Where the major axis is within 5 deg of vertical the
+    rotation trades with the azimuth (gimbal lock), and it is not compared
+    (two events here, plunge 85.8 and 86.3 deg)."""
+    _, ref, _ = run
+    solver, new, legacy = located
     logs = []
     checked = 0
     for a, b, c in zip(ref, new, legacy, strict=True):
@@ -161,18 +222,20 @@ def test_catalog_errors_match(run):
             (oa.longitude_errors.uncertainty, ob.longitude_errors.uncertainty * cos),
         ]
         for x, y in pairs:
-            assert y == pytest.approx(x, rel=0.1)
+            assert abs(y / x - 1) <= cap(solver, "errors")
             logs.append(abs(math.log(y / x)))
         ea = oa.origin_uncertainty.confidence_ellipsoid
         ec = oc.origin_uncertainty.confidence_ellipsoid
-        distinct = min(
-            e.semi_intermediate_axis_length / e.semi_minor_axis_length for e in (ea, ec)
-        )
-        if abs(ea.major_axis_plunge) < 85.0 and distinct >= 1.15:
+        if abs(ea.major_axis_plunge) < 85.0:
             checked += 1
-            assert _axial(ea.major_axis_rotation, ec.major_axis_rotation) < 12.0
-    assert np.mean(logs) < 0.05
-    assert checked == 1
+            d = min(
+                e.semi_intermediate_axis_length / e.semi_minor_axis_length
+                for e in (ea, ec)
+            )
+            rotation = _axial(ea.major_axis_rotation, ec.major_axis_rotation)
+            assert rotation * (d**2 - 1) <= cap(solver, "rotation"), (rotation, d)
+    assert np.mean(logs) <= cap(solver, "errors_mean")
+    assert checked == 4
 
 
 def test_locations_with_the_original_files_match_the_hyp_files(run):
@@ -242,12 +305,20 @@ def test_locations_with_the_original_files_match_the_hyp_files(run):
         np.testing.assert_allclose(dip, ph["takeoff_angle"], atol=0.11)
 
 
-def test_travel_times_match_grid2time(run):
-    """Fast-marching 2D grids against Grid2Time's at random points of the
-    search volume: ``|dt| / (1 + t) < 8e-3`` (the 2D bound of grids.rs,
-    6e-3, plus interpolation), mean below 2e-3; take-off angles within 5
-    degrees at 98% of the points (angles at layer interfaces differ more,
-    see PORTING.md)."""
+@pytest.mark.parametrize(
+    ("solver", "measured"),
+    [
+        # largest and mean |dt| / (1 + t), fraction of take-off angles
+        # more than 5 deg apart, largest angle difference (deg)
+        ("fmm", (3.46e-3, 1.39e-3, 0.0045, 7.53)),
+        ("plfd", (3.05e-3, 1.14e-4, 0.0, 2.09)),
+    ],
+)
+def test_travel_times_match_grid2time(run, solver, measured):
+    """2D grids of each solver against Grid2Time's at random points of the
+    search volume, within the measured values plus 15% (0.2% of the points
+    for the angle fraction; angles at layer interfaces differ most, see
+    PORTING.md)."""
     ds, _, wd = run
     ref = {
         (g.source.label, g.phase): g
@@ -261,6 +332,7 @@ def test_travel_times_match_grid2time(run):
         max_distance=130.0,
         top=-1.0,
         max_depth=40.0,
+        solver=solver,
     )
     assert {(g.source.label, g.phase) for g in new} == set(ref)
     rng = np.random.default_rng(0)
@@ -279,9 +351,11 @@ def test_travel_times_match_grid2time(run):
         rel.append(np.abs(a["time"] - b["time"]) / (1 + b["time"]))
         dangle.append(np.abs(a["takeoff_angle"] - b["takeoff_angle"]))
     rel, dangle = np.concatenate(rel), np.concatenate(dangle)
-    assert rel.max() < 8e-3 and rel.mean() < 2e-3, (rel.max(), rel.mean())
     assert np.all(np.isfinite(dangle))
-    assert np.mean(dangle < 5.0) > 0.98, np.percentile(dangle, [50, 98, 100])
+    got = (rel.max(), rel.mean(), np.mean(dangle >= 5.0), dangle.max())
+    caps = (1.15 * measured[0], 1.15 * measured[1], measured[2] + 0.002)
+    caps += (1.15 * measured[3],)
+    assert all(g <= c for g, c in zip(got, caps, strict=True)), (got, caps)
 
 
 def test_grid_files_round_trip(run, tmp_path):

@@ -612,4 +612,106 @@ mod tests {
         let q = e.evaluate(true);
         assert!(q.value.is_finite() && (q.otime - (9.0 + 1e15)).abs() < 1.0);
     }
+
+    fn methods() -> [Method; 4] {
+        [
+            Method::Edt,
+            Method::EdtOtWt,
+            Method::EdtOtWtMl,
+            Method::GauAnalytic,
+        ]
+    }
+
+    fn gauss2() -> Option<Gaussian2> {
+        Some(Gaussian2 {
+            fraction: 0.02,
+            min: 0.05,
+            max: 2.0,
+        })
+    }
+
+    /// Predicted times of trial `k`: near the observed, one missing.
+    fn trial(e: &mut Evaluator, k: usize) {
+        let n = e.pred.len();
+        for (i, p) in e.pred.iter_mut().enumerate() {
+            *p = 3.0 + i as f64 + 0.05 * ((i * 7 + k * 3) % 5) as f64;
+        }
+        if k.is_multiple_of(3) {
+            e.pred[k % n] = -1.0;
+        }
+    }
+
+    /// Without a correlation length the weight matrix is diagonal and the
+    /// fast path (skipping its zero terms) gives bit-identical results to
+    /// the general one, for every method.
+    #[test]
+    fn diagonal_fast_path_is_bit_identical() {
+        let g = Gaussian {
+            sigma_t: 0.2,
+            corr_len: 0.0,
+        };
+        for method in methods() {
+            let d = || {
+                let mut d = data(6);
+                d.abs_time[2] = false;
+                d.prior[4] = 0.5;
+                d
+            };
+            let mut fast = Evaluator::new(d(), method, g, gauss2(), true).unwrap();
+            let mut general = Evaluator::new(d(), method, g, gauss2(), true).unwrap();
+            assert!(fast.diag);
+            general.diag = false;
+            for k in 0..6 {
+                trial(&mut fast, k);
+                trial(&mut general, k);
+                for with_otime in [false, true] {
+                    let (a, b) = (fast.evaluate(with_otime), general.evaluate(with_otime));
+                    let bits =
+                        |q: Quality| [q.value, q.misfit, q.otime, q.otime_var].map(f64::to_bits);
+                    assert_eq!(bits(a), bits(b), "{method:?} trial {k}");
+                    assert_eq!(fast.weight, general.weight);
+                    assert_eq!(fast.tt_error, general.tt_error);
+                }
+            }
+        }
+    }
+
+    /// Stations closer than the correlation length correlate their errors:
+    /// the weight matrix is full, and the misfit is its whole quadratic
+    /// form (the diagonal alone differs by far more than rounding).
+    #[test]
+    fn correlated_weights() {
+        let g = Gaussian {
+            sigma_t: 0.2,
+            corr_len: 1.5,
+        };
+        let mut e = Evaluator::new(data(4), Method::GauAnalytic, g, None, false).unwrap();
+        assert!(!e.diag);
+        let n = 4;
+        trial(&mut e, 1);
+        let q = e.evaluate(false);
+        let mean = e.centre_pred();
+        let r: Vec<f64> = (0..n).map(|i| e.obs_c[i] - (e.pred[i] - mean)).collect();
+        let quad = |full: bool| -> f64 {
+            let mut m = 0.0;
+            for a in 0..n {
+                for b in 0..n {
+                    if full || a == b {
+                        m += e.wt[a * n + b] * r[a] * r[b];
+                    }
+                }
+            }
+            -0.5 * m
+        };
+        let (full, diag) = (quad(true), quad(false));
+        assert!(
+            (q.value - full).abs() <= 1e-9 * full.abs(),
+            "{} vs {full}",
+            q.value
+        );
+        assert!((full - diag).abs() > 0.1 * full.abs(), "{full} vs {diag}");
+        // the arrival weights see the correlations too: the inner stations
+        // (two neighbours each) weigh less than the outer ones
+        assert!(e.weight[1] < e.weight[0] && e.weight[2] < e.weight[3]);
+    }
 }

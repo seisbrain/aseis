@@ -332,6 +332,19 @@ fn deterministic_across_thread_counts_and_batches() {
         assert_eq!(a.hypocenter, b.hypocenter);
         assert_eq!(a.covariance, b.covariance);
     }
+    // golden digest of every location (hypocentre, covariance, scatter;
+    // floats as their shortest round-trip text): a change of any value is
+    // a deliberate change of the digest here
+    let text = format!(
+        "{:?}",
+        one.iter()
+            .map(|l| (&l.hypocenter, &l.covariance, &l.scatter))
+            .collect::<Vec<_>>()
+    );
+    let digest = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    assert_eq!(digest, 0x8ab3_a0ee_5620_e100, "location digest {digest:#x}");
     // an event with its own stream id gives the same result alone
     let alone = run_events(&events[3..4], g, &cfg, Some(&[3])).unwrap();
     assert_eq!(alone[0].scatter, one[3].scatter);

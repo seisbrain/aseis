@@ -109,10 +109,63 @@ def test_grid2time_inputs_are_borrowed():
         _debug_input_addresses=True,
     )
     assert out[-1] == {
-        "model": _nll._data_address(model),
+        "model": [_nll._data_address(model)],
         "station_xyz": _nll._data_address(xyz),
     }
     assert len(out) == 3 and out[0]["times"].shape == (1, 21, 15)
+    # one model per phase, all borrowed
+    s_model = _nll.vel2grid(LAYERS, [2, 21, 15], [0.0, 0.0, -1.0], [0.5] * 3, wave="S")
+    out = _nll.grid2time(
+        [model, s_model],
+        [0.0, 0.0, -1.0],
+        [0.5] * 3,
+        ["A", "B"],
+        xyz,
+        phase=["P", "S"],
+        _debug_input_addresses=True,
+    )
+    assert out[-1]["model"] == [_nll._data_address(m) for m in (model, s_model)]
+
+
+def test_grid2time_phases_and_solvers():
+    """
+    Several phases in one call equal one call per phase (phase-major);
+    both solvers are exact in a homogeneous model; bad options raise.
+    """
+    shape, origin, spacing = [2, 31, 21], [0.0, 0.0, -1.0], [0.5] * 3
+    models = [_nll.vel2grid(LAYERS, shape, origin, spacing, wave=w) for w in ("P", "S")]
+    xyz = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 2.0]])
+    args = (origin, spacing, ["A", "B"], xyz)
+    for solver in ("fmm", "plfd"):
+        both = _nll.grid2time(models, *args, phase=["P", "S"], solver=solver)
+        one = [
+            r
+            for m, p in zip(models, ("P", "S"), strict=True)
+            for r in _nll.grid2time(m, *args, phase=p, solver=solver)
+        ]
+        assert len(both) == 4
+        for a, b in zip(both, one, strict=True):
+            np.testing.assert_array_equal(a["times"], b["times"])
+            np.testing.assert_array_equal(a["angles"], b["angles"])
+    homogeneous = np.full(shape, 0.5 / 5.0)
+    exact = np.hypot(*np.meshgrid(np.arange(31), np.arange(21) - 6.0, indexing="ij"))
+    for solver in ("fmm", "plfd"):
+        (r,) = _nll.grid2time(
+            homogeneous, origin, spacing, ["A"], xyz[1:], phase="P", solver=solver
+        )
+        np.testing.assert_allclose(r["times"][0], exact * 0.5 / 5.0, rtol=1e-6)
+    assert _nll.DEFAULTS["solver"] == "fmm"
+    for bad, match in [
+        ({"solver": "podvin"}, "solver"),
+        ({"phase": ["P"]}, "2 models for 1 phases"),
+        ({"phase": "P"}, "2 models for 1 phases"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            _nll.grid2time(models, *args, **{"phase": ["P", "S"], **bad})
+    with pytest.raises(ValueError, match="no models"):
+        _nll.grid2time([], *args, phase=[])
+    with pytest.raises(ValueError, match="shape"):
+        _nll.grid2time([models[0], models[1][:, :-1]], *args, phase=["P", "S"])
 
 
 def test_outputs_are_moved_not_copied(grids, picks):
