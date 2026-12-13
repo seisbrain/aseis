@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 aseis-core = { path = "../aseis-core" }
+nalgebra = { version = "0.33", default-features = false, features = ["std"] }
 ndarray.workspace = true
 rayon.workspace = true
 thiserror.workspace = true

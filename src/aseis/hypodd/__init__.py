@@ -1,0 +1,60 @@
+"""
+HypoDD (Waldhauser & Ellsworth, 2000) double-difference relocation and
+the ph2dt selection of catalog differential times, computed by a
+clean-room Rust rewrite. See :func:`relocate` and
+:func:`catalog_differential_times` for ObsPy catalogs (or obsplus
+event, pick and station tables), :func:`relocate_df` for a table of the
+new origins,
+:func:`relocate_arrays`, :func:`ph2dt` and :func:`travel_times` for
+arrays, and :mod:`aseis.hypodd.io` for the HypoDD files.
+"""
+
+from aseis.hypodd import io
+from aseis.hypodd._catalog import (
+    DataDroppedWarning,
+    EventSkippedWarning,
+    HypoddWarning,
+    NotRelocatedWarning,
+)
+from aseis.hypodd.core import (
+    DEFAULTS,
+    EVENT_RESULT_COLUMNS,
+    EVENT_STATUS,
+    MAX_DIFF_TIMES,
+    MAX_EVENTS,
+    MAX_PICKS,
+    MAX_STATIONS,
+    ORIGIN_COLUMNS,
+    PH2DT_STATUS,
+    RELOCATE_KEYWORDS,
+    catalog_differential_times,
+    ph2dt,
+    relocate,
+    relocate_arrays,
+    relocate_df,
+    travel_times,
+)
+
+__all__ = [
+    "DEFAULTS",
+    "EVENT_RESULT_COLUMNS",
+    "EVENT_STATUS",
+    "MAX_DIFF_TIMES",
+    "MAX_EVENTS",
+    "MAX_PICKS",
+    "MAX_STATIONS",
+    "ORIGIN_COLUMNS",
+    "PH2DT_STATUS",
+    "RELOCATE_KEYWORDS",
+    "DataDroppedWarning",
+    "EventSkippedWarning",
+    "HypoddWarning",
+    "NotRelocatedWarning",
+    "catalog_differential_times",
+    "io",
+    "ph2dt",
+    "relocate",
+    "relocate_arrays",
+    "relocate_df",
+    "travel_times",
+]

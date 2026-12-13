@@ -1,0 +1,234 @@
+# aseis-hypodd porting notes
+
+## Clean-room statement
+
+HypoDD has no license, and its author asks that modified code not be redistributed. This crate is therefore a clean-room implementation. No HypoDD or ph2dt source code (Fortran or C, including `include/` and `util/`) was read, searched or translated while writing it. `scripts/build_reference.sh` downloads and compiles that source under `build/` for the oracle; of what it produces, only the binaries in `$ASEIS_BIN_DIR` were run and the example data listed below were read. The example data come from the `examples` directory of that download (`build/reference/cmake/_deps/hypodd_upstream-src/examples`).
+
+A second copy of the HypoDD repository was downloaded to the session scratchpad (`dl/HypoDD`). Of it, a directory listing of the top level and of `doc/` was taken; the top-level `README`, `examples/README` and `examples/example1/README` were read; the two PDFs in `doc/` (the user guide and the 2000 BSSA paper) were converted to text and read; and the example files were read. Its `include/`, `src/` and `util/` and its Dockerfile were never opened; they, and the clone's `.git` directory that also held them, have since been deleted. The READMEs and section B.2 of the user guide name `hypoDD.inc` (in `include/`) as where the array sizes are set; that is documentation, and the file itself was not opened.
+
+Sources used:
+
+- Waldhauser, F., and W. L. Ellsworth (2000). A double-difference earthquake location algorithm: method and application to the northern Hayward fault, California. BSSA 90(6), 1353-1368. This gives the method: equations 1-15, column scaling, the mean-shift constraint, damping, the SVD error estimate and biweight reweighting.
+- Waldhauser, F. (06/2012). User Guide to HypoDD Version 2.1b, extending USGS Open-File Report 01-113 (2001) (the user guide). This gives the file formats, the control parameters, the ph2dt selection rules, clustering, air quakes and the output columns.
+- Paige, C. C., and M. A. Saunders (1982). LSQR: an algorithm for sparse linear equations and sparse least squares. ACM TOMS 8(1), 43-71, and Algorithm 583, ACM TOMS 8(2), 195-209. The LSQR implementation and its standard errors follow these papers.
+- Snyder, J. P. (1987). Map Projections: A Working Manual. USGS Professional Paper 1395. This gives the ellipsoidal polyconic projection.
+- The HypoDD example data: the inputs, plus the outputs and logs that ship with it (examples 1-4 and their READMEs).
+- The compiled `hypoDD` and `ph2dt` binaries in `$ASEIS_BIN_DIR`, used only as black boxes: inputs in, outputs and logs compared.
+
+Items under *Black-box findings* were inferred or confirmed this way. The outlier test, strong neighbours and x/y/z relative to the centroid restate the guide; the black box confirmed or refined them. Items that name the guide alone were not probed. The probes used purpose-built inputs, for example LSQR with a huge damping so that events do not move, which exposes the residuals and weights.
+
+## Scope
+
+Implemented:
+
+- **ph2dt.** MINWGHT, MAXDIST, MAXSEP, MAXNGH, MINLNK, MINOBS and MAXOBS; the outlier test; flagged (negative-weight) picks; duplicate picks; statistics.
+- **Clustering.** OBSCC and OBSCT, by connected components.
+- **1-D layered model.** IMOD 0 (constant Vp/Vs) and IMOD 1 (per-layer ratio). Direct and head waves, with partial derivatives, takeoff angle and azimuth.
+- **The double-difference system.**
+  - Data handling: the IDAT, IPHA, DIST, MINDS, MAXDS and MAXGAP selections; ISTART; CID and the ID list.
+  - Weighting: iteration sets, a-priori weights per data type, dynamic and static residual cutoffs (MAD), and hard distance cutoffs.
+  - Event handling: permanent removal of rejected data; removal of events that lose all their data; air quakes for IAQ 0 and 1.
+- **Solvers.**
+  - SVD with four mean-shift constraint rows and least-squares errors. It is a parallel, thread-count-independent TSQR followed by the nalgebra SVD.
+  - Damped LSQR with the condition number estimate and Paige–Saunders standard errors.
+- **File formats.**
+  - Readers and writers: phase.dat, station.dat (decimal degrees or degrees:minutes), event.dat, dt.ct, dt.cc, ph2dt.inp and hypoDD.inp (version 2).
+  - Writers for hypoDD.loc, .reloc, .res and .sta, plus readers for them.
+- **Parallelism.** Rayon is used per event in ph2dt, per ray, per G row, per cluster, and in the matrix products and the TSQR chunks. All reductions run in a fixed order, so results are bit-identical for any thread count, and a test checks this.
+
+Out of scope:
+
+- 3-D models and IMOD 2-5. Example 4 uses IMOD 5, and example 3 can also run with a 3-D model.
+- The hypoDD.inp version 1 format and hypoDD.src.
+- The intermediate `hypoDD.reloc.CCC.III` files.
+- Station corrections.
+
+## Black-box findings
+
+### ph2dt
+
+- **Weights.** The output weight is (|w1| + |w2|) / 2. A pick is *flagged* when either weight is negative. Flagged observations are always kept and written first. The others are sorted by the distance from the station to the pair midpoint and capped at MAXOBS.
+- **Ties at the MAXOBS cap.** When P and S at the same station tie at the cap, the oracle keeps S. The port does the same; example 3 needs this (`example_ph2dt_matches_oracle`).
+- **Outliers.** An observation is an outlier when |tt1 − tt2| > sep/v + 0.5 s, with v = 4 km/s for P and 2.3 km/s for S.
+- **Separation formula.** Inter-event separations use a spherical Earth: a flat projection with 111.195 km per degree at the pair's mean latitude. It is computed from latitude, longitude and depth rounded to single precision. With that rounding the port reproduces every separation the oracle logs, to the printed 1 m, on 1478 outliers of example 2; without it, 10% of them differ by up to 1 m. The rounding matters because neighbour ranking at near-ties of a few centimetres decides which pairs are linked.
+- **Strong neighbours.** A strong neighbour is a pair with at least max(MINLNK, MINOBS, 1) observations. Each event scans its neighbours, nearest first, until it has MAXNGH strong ones.
+- **Duplicate picks.** For the same station and phase, the oracle uses every duplicate when the event leads a pair, which writes repeated observations, and only the first when the event is second. The port keeps the first, always.
+- **MINOBS above MAXOBS.** Flagged picks let a pair hold more than MAXOBS observations, so MINOBS > MAXOBS can still keep pairs. The port applies MINOBS to the number of observations written. With every second pick of example 1 flagged and MAXOBS 5, MINOBS 4, 6 and 8 give output identical to the oracle (101 pairs, 1925 observations; `ph2dt_min_obs_above_max_obs_matches_oracle`). From MINOBS 20 on the oracle is not consistent with any count: it keeps pairs with 18-19 observations and drops some with 20-21, and it orients 6 pairs the other way. The port does not reproduce that.
+
+Results: example 1 and example 2 are identical to the oracle (2012 observations in 101 pairs, and 66456 in 2956). The synthetic test is identical too. Example 3 is identical in its 112378 observations and 6689 pairs, except for the 3 duplicate-pick observations described above.
+
+### Forward model
+
+- **Station elevation.** The receiver depth is −elevation/1000 km. The oracle sets negative elevations to 0 (its log says so), and the port does the same. A probe with six stations 6 km below the datum under a velocity inversion (8 km/s over 4 km/s from 5 km) confirms that the oracle traces them from the top of the model: its log reports the six as set to 0, and its residuals match the port's to a median of 0.7 ms, where moving the stations to 6 km changes the times by more than 0.1 s (`test_borehole_stations_under_a_velocity_inversion`). Receivers are therefore never below a layer top in relocation, and the port has no ray tracer for that case. The Python `travel_times` traces receivers where they are given, considers refractions only along layer tops below both ends, and says so in its docstring.
+- **Projection.** Positions use a projection that is polyconic-like, implemented as the WGS-84 polyconic about the cluster centroid. A spherical or mid-latitude projection mismatched far east–west stations by up to 6.8 ms. With polyconic the residual floor is about 0.13 ms RMS, which is consistent with single-precision coordinates in the oracle.
+- **Sources on layer boundaries.** A source within 1e-4 km of a layer top is traced from 0.001 km above it. Probes pin both numbers: sources at 2.49991 and 2.50009 km (top at 2.5 km) are shifted, sources at 2.49989 and 2.50011 km are not. A head wave from a source on a boundary leaves it in the layer above. Receivers are not shifted. Sources shallower than 0.01 km are moved down to 0.01 km, and the move persists into the next iteration (`velocity::tests::source_on_boundary_and_above_datum`, `relocate::tests::shallow_and_boundary_sources`). With this rule, iteration 1 of example 2 agrees to 0.26 m horizontally and 0.46 m vertically (RMS; max 0.71 / 1.0 m), where it previously differed by 2.6 m RMS and up to 22 m in depth at boundary events. Iteration 1 of example 3 agrees to 0.32 / 0.59 m (max 1.86 / 5 m). `example2_hypodd_lsqr_statistics` and `example3_hypodd_removal_rules` check these first iterations event by event; without the rule the example 2 check fails.
+- **S velocity.** vs = vp/ratio in each layer.
+
+### hypoDD weighting and solution
+
+- **Differential times.** Catalog dt = TT1 − TT2. Cross-correlation dt = DT − OTC, with the sign verified.
+  - An OTC of −999 (unknown) means the observation is dropped when IDAT = 3; otherwise the OTC is taken as 0. The guide says only that cc data with unknown OTC cannot be combined with catalog data and that OTC is 0 when only cc data are used; the rest is inferred, and the black box was not probed on it.
+- **Type weights.** A type weight (WTCCP, WTCCS, WTCTP, WTCTS) of −9 is read as −999 ("not used").
+  - A negative weight is used with its magnitude, except that with residual reweighting on, data of a negative type weight are removed. The weighted RMS divides by Σ|w|.
+  - A weight of 0 without reweighting leaves the data alive but unused, and later sets use them again. With reweighting on, data of weight 0 are removed permanently (`relocate::tests::zero_type_weights_suspend_data_for_one_set`).
+  - CT% and CC% are alive data over all data. An event is removed only when it has no alive observations left.
+- **Misfit weight.** The misfit weight is the tricube (1 − (|r|/c)³)³ applied to the *uncentred* residual, and is 0 for |r| ≥ c. The paper names a biweight function, but the binary's weights match this tricube form (`relocate::tests::weighting_functions`, `reweighting_uses_uncentred_residuals`).
+- **Cutoff c.** c = WR seconds if WR < 1. Otherwise c = WR · MAD / 0.67449, where the MAD is taken about the median of the residuals in the class (cc or ct, P and S together) that still carry weight. This was verified to the printed 1 ms (`relocate::tests::reweighting_cutoff_ignores_unweighted_rows`).
+- **Distance cutoff.** It is a hard cutoff on the 3-D inter-event distance at the current locations, with no taper (`relocate::tests::distance_cutoff_removal_is_permanent`).
+- **Final weight.** The final weight is WGHT · WT(type) · misfit.
+- **Permanent removal.** Data removed by a cutoff are removed for the rest of the run, as the logs' shrinking "# obs" counts show. With residual reweighting on, so are data whose final weight drops below 1e-5. Without reweighting, a weight of 1e-6 (WTCT 1e-6) keeps the data (`relocate::tests::residual_removal_threshold_is_permanent`). The 1e-5 threshold reproduces the oracle's removal counts in example 3: 4656 vs 4654, and 0.84% vs 0.8%. Without it the port removed 4532 and 0.26%.
+- **Unlinked events.** Events that lose all their data are removed.
+- **System scaling.**
+  - Columns of WG are scaled to unit L2 norm.
+  - SVD appends four constraint rows, with each row weighted by the mean column norm of its component.
+  - **LSQR damping.** LSQR has no constraint rows. The oracle's damping acts on columns scaled to unit RMS, not unit norm; with unit-norm columns this is DAMP / sqrt(M), where M is the number of data rows. This reproduces the oracle's first LSQR iteration in example 1 to all printed digits: the shifts, the RMS changes, OS, and CND (28.7 vs 29). It also reproduces the log's anorm, arnorm and xnorm once multiplied by sqrt(M) and 1000.
+- **Errors.**
+  - The reported errors are 1.96 σ, not the 2σ of the guide's Figure 2 ("2σ error bars").
+  - σ² = C_ii · var, with var = Σ(r − r̄)² / (M − 4N) over the weighted residuals of the data rows. This var matches the log's "weighted variance" exactly (0.5284e-3 s² in example 1, iteration 1).
+  - Evidence: after one iteration of example 1, the 48 ratios of the oracle's errors (all above 5 m) to the port's unrounded errors are 1 within 0.2%, which separates 1.96 from 2 and M − 4N from M (`example1_svd_error_scale`). After the full five sets the ratios spread over 0.98-1.16 (median 1.009), because the locations themselves differ by then; that comparison cannot pin the scale.
+  - LSQR errors are the Paige–Saunders standard errors × 1.96. They do **not** reproduce the oracle's LSQR errors. Those are several times larger: in example 1, iteration 1, they are 7-15 times our LSQR estimates and 3-5 times the exact damped covariance errors. They are not proportional to any covariance we tried. The user guide states that LSQR errors are "NOT MEANINGFUL".
+- **Logs.** The weighted RMS in the logs (RMSCT, RMSCC) is sqrt(n · Σ(w r)²) / Σ|w|, computed after the update with the linearized prediction.
+- **Output files.**
+  - hypoDD.res lists only observations used in the last iteration, with residuals in ms at the final locations.
+  - hypoDD.sta lists stations with data. Stations without data are written with counts 0 and DIST and AZ 0.
+  - reloc NCCP…NCTS are used-observation counts. RCC and RCT are unweighted RMS values over those observations, and −9 without data.
+  - x, y and z are in m relative to the cluster centroid. That centroid is the mean of the catalog latitude, longitude and depth.
+  - **Origin-time precision.** The oracle prints seconds to hundredths, and from hour 17 on only even hundredths (the time of day as HHMMSSss is held in single precision). The port writes milliseconds. Tests allow half the oracle's resolution: 0.005 s, or 0.01 s at hour 17 or later.
+  - **Column formats.** The writers reproduce lines of the local oracle byte for byte: hypoDD.reloc, .loc (magnitude with two decimals), .res and .sta, and ph2dt's event.dat, station.sel and dt.ct (`output::tests::writers_reproduce_oracle_lines`, `io::tests::writers_reproduce_oracle_lines`). The shipped example outputs, written by an older build, print the magnitude with one decimal.
+- **Origin times.** The relocated origin time is the catalog time plus the origin-time adjustment (`relocate::tests::origin_times_follow_the_data`).
+
+## Deliberate differences
+
+- **Moves beyond the projection.** An under-determined system can move an event thousands of kilometres, beyond where the local projection maps back to a latitude and longitude. The port then fails the cluster with a message ("beyond the range of the local projection") instead of reporting a relocated event without coordinates (`relocate::tests::events_leaving_the_projection_fail_their_cluster`; found by the `relocate` fuzz target).
+- **Overflowing systems.** Finite but huge matrix or data values that overflow the QR factorization are an error, not a NaN solution (`solver::tests::overflowing_systems_are_errors`; `solvers` fuzz target).
+- **Badly scaled SVD input.** Before the dense SVD, R is divided by the power of two at or below its largest entry (exact), and entries below 1e-100 of the largest are set to 0 (far below the SVD's own rounding). Both only matter for fuzzed inputs, on which nalgebra otherwise panicked on a NaN singular value (`solver::tests::badly_scaled_systems_end`).
+- **SVD that does not converge.** The dense SVD gets at most 1000 iterations per column; a badly scaled system that needs more is an error (the default of nalgebra never gives up and looped forever on one fuzz input; `solver::tests::badly_scaled_systems_end`).
+- **Velocity range.** Layer velocities must lie between 1e-3 and 1e3 km/s and layer tops within 1e4 km of the datum; outside, travel times overflow (`velocity::tests`, fuzz regression).
+- **Nearly horizontal rays.** When the direct ray needs a ray angle whose tangent exceeds 1e150 (a fast layer far thinner than the distance), the search stops there, and the time is computed as T = p X + Σ h cos / v, which is exact on the ray and gives the horizontal limit (`velocity::tests`, `rays` fuzz regression).
+
+## Differential results and tolerances
+
+These were run with `ASEIS_BIN_DIR` set to the local build of the original programs and `ASEIS_HYPODD_EXAMPLES` set to the example data:
+
+```bash
+ASEIS_REQUIRE_REFERENCE=1 cargo test -p aseis-hypodd --release -- --include-ignored
+```
+
+**Oracle reproducibility.** The shipped example outputs, built elsewhere, and the local oracle agree to a few metres at most:
+
+| Example | RMS horizontal | RMS vertical | Maximum |
+| --- | --- | --- | --- |
+| 1 | 0.4 m | 0.2 m | 1 m |
+| 2 | 0.4 m | 0.6 m | 6 m |
+| 3 | 0.4 m | 0.3 m | 4 m |
+
+**Port versus oracle, relocations.** Differences are of latitude, longitude and depth for the same events:
+
+| Case | Solver | Median h / z | RMS h / z | Max h / z | Test tolerance |
+| --- | --- | --- | --- | --- | --- |
+| Example 1 (16 events) | SVD | | 2.1 / 4.0 m | 3.5 / 11 m | rms < 3 / 6 m; max < 6 / 15 m; error ratios within 0.8–1.25, and within 0.5% after one iteration; iterations 1-4 rms < 0.72 / 1.22 m |
+| Example 1 | LSQR | | 1.7 / 2.6 m | 5.1 / 6.0 m | rms < 3 / 6 m; max < 8 / 12 m |
+| Synthetic (25 events, 10 ms noise, ph2dt + 2 sets) | SVD | | 0.4 / 0.0 m (relative) | 0.6 / 0.0 m | centroid < 1 m; rms < 1 / 2 m; max < 3 / 5 m |
+| Synthetic | LSQR | | 0.4 / 0.4 m (relative) | 0.7 / 0.8 m | centroid < 5 m; rms < 1 / 2 m; max < 3 / 5 m |
+| Example 2 (308 events) | LSQR | 11.3 / 47.0 m | 17.5 / 66.7 m | 206 / 479 m | median < 15 / 60 m; iteration 1 rms < 0.35 / 0.62 m |
+| Example 3 (517 events) | LSQR | 36 / 57 m | 214 / 110 m | 1788 / 1126 m | CT% and CC% within 1 point in all 25 iterations; used-observation counts by type within 1.5%; iterations 1-3 rms < 0.51 / 0.8 m |
+
+For example 1 the other columns also agree: origin times within 6 ms, observation counts within 5%, and the RMS columns within 1.5 ms.
+
+**Example 1.** The per-iteration log of the port follows the oracle's closely:
+
+- iteration 1 is identical in every printed column (RMSCT 52 −36.1, RMSCC 31 −64.8, DX/DY/DZ 172/290/231);
+- residual cutoffs agree to 1 ms in every iteration;
+- the kept-data percentages agree within 1%.
+
+The first iteration's locations agree to 0.4 m, near the print precision (0.1 m horizontally at 6 decimals of a degree, 1 m in depth); iterations 1-4 agree to at most 0.53 m horizontally and 0.90 m in depth (RMS), and `example1_hypodd_svd_matches_oracle` checks them with bounds 35% above. The x/y/z columns differ by a further ≤ 1 m because the oracle averages the centroid in single precision; tests therefore compare latitude, longitude and depth. The final differences come from path dependence across 13 iterations. One event (48565, reported depth error 15 m) temporarily differs by 140 m at iteration 8, then converges to within 11 m.
+
+**Synthetic catalogs.** Relative locations agree to the 1 m print precision. LSQR has no mean-shift constraint, so its centroid depth is free and differs by up to 2 m.
+
+**Example 2.**
+
+- Iteration 1 agrees to 0.26 m horizontally and 0.46 m vertically (RMS; see *Sources on layer boundaries*).
+- In LSQR the depths keep drifting by several metres per iteration in both programs (OS ≈ 50 m), and over 25 iterations they diverge to a median of 47 m.
+- The iteration logs still agree to the printed digits on most columns.
+
+**Example 3.** These figures come from a clean probe: the current crate run with the iteration sets cut to N iterations, for N = 1 to 25, against the per-iteration `hypoDD.reloc.001.NNN` files of a fresh oracle run.
+
+- Iterations 1-3 agree to 0.32-0.38 m horizontally and 0.40-0.59 m vertically (RMS; max 1.9 m and 5 m).
+- Individual events part from iteration 4 on, while the printed log columns still agree through iteration 10:
+  - At iteration 4 event 21315554 differs by 45 m in depth. At iteration 5 event 21310384 differs by 36 m horizontally and 52 m in depth; it agreed to under 1 m up to iteration 4.
+  - Event 30225300 sits near the 2.25 km layer top. At iteration 6, the first with WRCT 7 and WDCT 10, the port moves it 323 m up and the oracle 12 m down, a 341 m difference. By iteration 10 they differ by 862 m, and the RMS over all events is 5.7 m horizontally and 40 m vertically.
+- At iteration 11 the cross-correlation weights jump to 1.0. That data has 154 ms RMS residuals with no residual cutoff, and a 2 km distance cutoff. In that iteration the oracle keeps 96% of the cc data (printed as an integer) and the port 96.6%. The RMS difference jumps to 181 m horizontally and 97 m vertically.
+- After 25 iterations: median 36 / 57 m, RMS 214 / 110 m, max 1788 / 1126 m.
+- Used observations of the last iteration by type (ct P, ct S, cc P, cc S): oracle 24920, 20020, 93524, 4924; port 25141, 20085, 93261, 4951 (from `example3_hypodd_removal_rules`, which runs the real binaries).
+
+**Python API.** `tests/hypodd/test_reference.py` compares `aseis.hypodd.relocate` with the reference wrapper `aseis.reference.hypodd.relocate`, which passes the same parameters and defaults (`aseis.hypodd.DEFAULTS`) to the binaries:
+
+- On a noisy synthetic catalog (12 iterations, SVD and LSQR, catalog and cross-correlation data) the relocations agree within 2.5 m horizontally and 5 m in depth, and the SVD errors within 2%.
+- Origin times. The wrapper writes event.dat times to hundredths, and the oracle reads HHMMSSss in single precision (only even hundredths from 17 h on) and prints hundredths. The tests therefore round the catalog times to 20 ms, which both programs read exactly. What remains is half the print resolution plus 3.5 ms; the largest measured excess is 2.9 ms, from the origin-time updates where the locations differ by a metre or two. A +4 ms bias in the port's times fails three of the four cases, and a −4 ms bias two.
+- A call with every parameter left at its default (`test_defaults_match_the_reference`, 12 events, 32 stations within 160 km) agrees within 8 m horizontally and 5 m in depth (measured 5.7 and 3.1 m). DIST defaults to 150 km, the value of the user guide's example hypoDD.inp, and MAXDIST to 500 km.
+- Depths are relative to the top of the velocity model (its datum), layer tops relative to that top, and station elevations are heights above it; a test with the model top at −1.5 km checks this, and the borehole probe above checks stations below it.
+- Errors are 1.96σ and are written to the catalog as 95% confidence levels (`OriginUncertainty.horizontal_uncertainty` and the min/max ellipse, `depth_errors` and `time_errors`).
+- A differential-time DataFrame is used through its `dt` column: travel-time columns, when present, must agree with it within 2 µs, else a `ValueError` asks to drop them; rows are matched by position, so frames with repeated index labels (from `pd.concat`) work (`test_dt_is_the_data`).
+
+## Limits
+
+The port has no fixed array sizes, but bounds every table before allocating for it, so that a malformed or broadcast input is an error instead of an attempt to allocate terabytes: 10 million events, 1 million stations, 100 million picks and 50 million differential times (`data::tests::table_limits`, `test_broadcast_tables_are_bounded` with 2^32-row broadcast arrays). Relocation needs a few hundred bytes of working memory per differential time.
+
+**ph2dt memory.** ph2dt keeps only the selected pairs and the outliers; rejected pairs leave only their counts. It stops with an error once it would keep more than 50 million rows (`ph2dt::tests::output_limit`). Peak memory with colocated events, one P pick each, default parameters:
+
+| Events | Before (all candidate pairs kept) | After |
+| --- | --- | --- |
+| 800 | 162 MiB above the baseline | no measurable increase (RSS 2.9 MB) |
+| 10,000 | 24.8 GB, 10.7 s | 8 MB RSS, 4.4 s |
+
+**SVD cluster size.** SVD time grows with the cube of the cluster size. Single-core times on a synthetic catalog (30 stations, the default 12 iterations; `RAYON_NUM_THREADS=1`):
+
+| Events | Differential times | SVD | LSQR |
+| --- | --- | --- | --- |
+| 25 | 6,799 | 0.19 s | 0.04 s |
+| 50 | 15,678 | 2.4 s | 0.16 s |
+| 100 | 31,395 | 10.0 s | 0.35 s |
+| 150 | 46,300 | 82 s | 0.77 s |
+| 200 | 60,934 | 88 s | 0.70 s |
+| 250 | 75,142 | 208 s | 0.95 s |
+
+The SVD solver therefore takes at most 200 events per cluster (`MAX_SVD_EVENTS`; the original's own limit, MAXEVE0 in its log, is 215 in this build) and returns an error above that (`relocate::tests::oversized_svd_clusters_are_errors`). The Python layer picks SVD automatically up to 50 events (`DEFAULTS["auto_svd_events"]`, a few seconds) and LSQR above.
+
+## Tests that kill seeded mutations
+
+Each of these source mutations was applied in turn and made at least the listed tests fail:
+
+| Mutation | Killed by |
+| --- | --- |
+| SVD constraint rows 0..4 → 0..0 | `relocate::tests::zero_type_weights_suspend_data_for_one_set` |
+| LSQR damping × 2 | example 1 LSQR, example 2, example 3, synthetic |
+| LSQR damping × 0.5 | example 1 LSQR, example 2, synthetic |
+| Hard residual cutoff instead of the tricube | `relocate::tests::weighting_functions` |
+| Origin-time correction sign | example 1 LSQR and SVD, example 2, example 3 |
+| P/S tie at MAXOBS reversed | `example_ph2dt_matches_oracle` |
+| Origin time = catalog − tau | `relocate::tests::origin_times_follow_the_data` |
+| SVD constraint rows 0..3 | example 1 SVD |
+| Error scale 2.5 | example 1 SVD, `example1_svd_error_scale` |
+| Degrees of freedom M instead of M − 4N | `example1_svd_error_scale` |
+| Removal threshold `weight <= 0` | `relocate::tests::residual_removal_threshold_is_permanent` |
+| Distance cutoff not permanent | `relocate::tests::distance_cutoff_removal_is_permanent`, `distance_cutoff_removes_unlinked_events` |
+| SVD rank cut `s == 0` | `solver::tests::rank_cutoff_bounds_the_solution`, `rank_cutoff_truncates_small_singular_values` |
+| Error scale 2.0 | `example1_svd_error_scale` |
+| Sources not moved off layer tops (`source_depth` call removed) | `example2_hypodd_lsqr_statistics` (iteration 1) |
+| Tricube of the residual minus the class median | `relocate::tests::reweighting_uses_uncentred_residuals`, `reweighting_cutoff_ignores_unweighted_rows` |
+| MAD over all residuals of the class, weighted or not | `relocate::tests::reweighting_cutoff_ignores_unweighted_rows` |
+| Shallowest source depth 0.02 km | `relocate::tests::shallow_and_boundary_sources` |
+| hypoDD.res a-priori and final weights swapped; separation in km | `output::tests::writers_reproduce_oracle_lines` |
+| dt.ct travel times swapped; event.dat EH and EZ swapped | `io::tests::writers_reproduce_oracle_lines` |
+| hypoDD.loc EZ in km; hypoDD.sta RCC and RCT swapped | `output::tests::writers_reproduce_oracle_lines` |
+| Binding copies `events['time']` (relocate), `stations['latitude']` (ph2dt) or `cross_dt['dt']` | `test_relocate_borrows_inputs_and_moves_outputs`, `test_ph2dt_borrows_inputs_and_moves_outputs` |
+
+## Unknowns and deviations
+
+- **Example 3 divergence.** The individual-event differences listed above, from iteration 4 on, and the difference in cc data kept at iteration 11 (96% printed vs 96.6%), are not explained.
+- **LSQR errors.** They do not match the oracle (see above).
+- **Duplicate picks in ph2dt.** The port does not reproduce the oracle's repeated observations.
+- **MINOBS from 20 with flagged picks.** The port does not reproduce the oracle's inconsistent selection (see above).
+- **Diagnostic columns.** RMSST (the largest station RMS) agrees in most iterations but not all. The oracle's exact definition is not known.
+- **Single vs double precision.** The oracle works in single precision. Bitwise agreement is therefore impossible, and near-ties (neighbour ranking, cutoffs) can flip. The port is double precision throughout.
+- **Chosen, not observed.** The SVD rank threshold (1e-10 of the largest singular value) and the constraint-row weighting. Scaling the constraint weight by 10 or 100 changes example 1 by < 1 m; scaling it by 0.1 changes it by 90 m.
