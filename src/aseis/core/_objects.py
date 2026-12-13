@@ -13,14 +13,17 @@ either kind into either kind the same way, never through obsplus's
 validators (which write into ObsPy inputs and reject valid QuakeML).
 
 An object without a resource id gets :func:`generated_id`, made from its
-parent's id and its position, so every reading of the same objects gives
-the same ids, and outputs can carry them.
+parent's id and its position (made unique among its siblings by
+:func:`child_ids`), so every reading of the same objects gives the same
+ids, and outputs can carry them. An event without one gets an id from its
+content (:func:`content_digest`), not its position.
 """
 
 from __future__ import annotations
 
 import datetime as _dt
 import gc
+import hashlib
 import re
 from contextlib import contextmanager
 from operator import itemgetter
@@ -35,6 +38,7 @@ from aseis.core import warnings as aw
 from aseis.core._keys import isin, obsplus_schema
 from aseis.core.schema import OBJECT_CLASSES, SCHEMAS
 from aseis.core.times import (
+    _scalar_ns,
     checked_ns,
     from_ints,
     pydatetime,
@@ -132,7 +136,7 @@ def _models(values, column: str, parents: list) -> np.ndarray:
     if not any(values):
         return np.fromiter((() for _ in values), dtype=object, count=len(values))
     name = OBJECT_CLASSES[column]
-    convert = Converter(kit("pydantic")).obj
+    convert = Converter(kit("pydantic")).value
 
     def row(v, parent):
         if not v:
@@ -141,7 +145,8 @@ def _models(values, column: str, parents: list) -> np.ndarray:
         for x in items:
             if type(x).__name__ != name:
                 raise TypeError(f"{column} holds {type(x).__name__}, not {name}")
-        return tuple(convert(x, parent, i) for i, x in enumerate(items))
+        # (as a list: siblings get their ids from child_ids)
+        return tuple(convert(list(items), parent))
 
     return np.fromiter(
         (row(v, p) for v, p in zip(values, parents, strict=True)),
@@ -217,29 +222,88 @@ def _nslc(objs, out: dict, wids=None) -> None:
     out["waveform_resource_uri"] = _rids(uris)
 
 
+#: The prefix of the key of an event without a resource id, followed by
+#: 16 hex digits of :func:`content_digest`.
+CONTENT_KEY_PREFIX = "smi:local/aseis/event/"
+
+
+def _us(t) -> int | None:
+    """Microseconds since 1970 of a time of either kind, rounded as
+    :func:`aseis.core.times.pydatetime` rounds (so both kinds agree)."""
+    ns = _scalar_ns(t)
+    return None if ns is None else ns // 1000 + (ns % 1000 >= 500)
+
+
+def _float(x) -> float | None:
+    return None if x is None else float(x)
+
+
+def content_digest(event) -> str:
+    """
+    16 hex digits of a BLAKE2b digest (``digest_size=8``) of an event's
+    content: the resource id, time (to the microsecond), latitude,
+    longitude and depth of each origin; the resource id, time, network,
+    station, location and channel codes and phase hint of each pick; the
+    resource id, value and type of each magnitude; in their order. It
+    depends on nothing else (not the event's position, the rest of the
+    catalog or the object kind): an ObsPy event and a pydantic copy with
+    times rounded to the microsecond as aseis rounds them (half up) get the
+    same digest. (obsplus itself refuses an event without a resource id.)
+    """
+    parts = []
+    for o in event.origins:
+        parts.append(
+            (
+                "o",
+                _rid(o.resource_id),
+                _us(o.time),
+                _float(o.latitude),
+                _float(o.longitude),
+                _float(o.depth),
+            )
+        )
+    for p in event.picks:
+        w = p.waveform_id
+        codes = (
+            ("", "", "", "")
+            if w is None
+            else tuple(
+                _text(getattr(w, f"{c}_code"))
+                for c in ("network", "station", "location", "channel")
+            )
+        )
+        parts.append(
+            ("p", _rid(p.resource_id), _us(p.time), *codes, _text(p.phase_hint))
+        )
+    for m in event.magnitudes:
+        parts.append(("m", _rid(m.resource_id), _float(m.mag), _text(m.magnitude_type)))
+    data = repr(parts).encode("utf-8")
+    return hashlib.blake2b(data, digest_size=8).hexdigest()
+
+
 def event_keys(events) -> list[str]:
     """
     The event id of each event in the tables: its resource id, made unique
     where events repeat one (``cat + cat.copy()``): the second event with
     id ``x`` becomes ``x#2``, the third ``x#3`` (skipping ids in use). An
-    event without an id gets ``smi:local/aseis/event/<position>``.
+    event without an id gets ``smi:local/aseis/event/<content_digest>``
+    (:func:`content_digest`), which does not depend on its position.
     """
     ids = [
-        _rid(e.resource_id) or f"smi:local/aseis/event/{i}"
-        for i, e in enumerate(events)
+        _rid(e.resource_id) or CONTENT_KEY_PREFIX + content_digest(e) for e in events
     ]
     if len(set(ids)) == len(ids):
         return ids
     used, seen, out = set(ids), {}, []
-    for rid in ids:
-        n = seen.get(rid, 0) + 1
-        seen[rid] = n
-        key = rid
+    for base in ids:
+        n = seen.get(base, 0) + 1
+        seen[base] = n
+        key = base
         if n > 1:
             while key in used:
-                key = f"{rid}#{n}"
+                key = f"{base}#{n}"
                 n += 1
-            seen[rid] = n - 1
+            seen[base] = n - 1
             used.add(key)
         out.append(key)
     return out
@@ -249,9 +313,34 @@ def generated_id(parent: str, kind: str, i: int) -> str:
     """
     The resource id of the ``i``-th ``kind`` object (``"pick"``,
     ``"arrival"``, ...) of a parent (an event id of the tables, or the id
-    of the object holding it) that has none: ``<parent>/<kind>/<i>``.
+    of the object holding it) that has none: ``<parent>/<kind>/<i>``
+    (:func:`child_ids` makes it unique among its siblings).
     """
     return f"{parent}/{kind}/{i}"
+
+
+def child_ids(objs, parent: str, kind: str) -> list[str]:
+    """
+    The resource id of each of a list of sibling objects (an event's picks,
+    an origin's arrivals, ...): its own, else :func:`generated_id`, or,
+    when a sibling already has that id, the generated id with ``#2``
+    (``#3``, ...) appended. The reader, the converter and the output all
+    use this, so they give the same ids.
+    """
+    ids = [_rid(o.__dict__.get("resource_id")) for o in objs]
+    if all(ids):
+        return ids
+    used = set(ids)
+    for i, rid in enumerate(ids):
+        if not rid:
+            rid = base = generated_id(parent, kind, i)
+            n = 2
+            while rid in used:
+                rid = f"{base}#{n}"
+                n += 1
+            used.add(rid)
+            ids[i] = rid
+    return ids
 
 
 def _flatten(events, keys, attr):
@@ -263,10 +352,7 @@ def _flatten(events, keys, attr):
         if children:
             objs.extend(children)
             ids.extend([key] * len(children))
-            rids.extend(
-                _rid(o.resource_id) or generated_id(key, kind, i)
-                for i, o in enumerate(children)
-            )
+            rids.extend(child_ids(children, key, kind))
     return objs, ids, rids
 
 
@@ -467,18 +553,16 @@ def _blank(kind: str, n: int):
 def _arrival_columns(events, keys) -> dict:
     objs, ids, origin_ids, rids = [], [], [], []
     for e, eid in zip(events, keys, strict=True):
-        for j, o in enumerate(e.origins):
+        if not any(o.arrivals for o in e.origins):
+            continue
+        # The origins' ids as the origins table holds them.
+        for o, oid in zip(e.origins, child_ids(e.origins, eid, "origin"), strict=True):
             arrivals = o.arrivals
             if arrivals:
-                # The origin's id as the origins table holds it.
-                oid = _rid(o.resource_id) or generated_id(eid, "origin", j)
                 objs.extend(arrivals)
                 ids.extend([eid] * len(arrivals))
                 origin_ids.extend([oid] * len(arrivals))
-                rids.extend(
-                    _rid(a.resource_id) or generated_id(oid, "arrival", i)
-                    for i, a in enumerate(arrivals)
-                )
+                rids.extend(child_ids(arrivals, oid, "arrival"))
     out = {
         "event_id": ids,
         "origin_id": origin_ids,
@@ -855,9 +939,10 @@ class Converter:
     ):
         """
         ``x`` as the target kind; ``parent`` and ``i`` make its id when it
-        has none (``rid`` overrides it). The ids made for its children
-        start with its id, or with ``key`` when given (an event's id in the
-        tables, ``x#2`` for a copy, as the reader makes them).
+        has none (``rid`` overrides it; a list's items get theirs from
+        :func:`child_ids`). The ids made for its children start with its
+        id, or with ``key`` when given (an event's id in the tables, ``x#2``
+        for a copy, as the reader makes them).
         """
         name = type(x).__name__
         if name == "ResourceIdentifier":
@@ -891,18 +976,23 @@ class Converter:
         if t in _PLAIN:
             return v
         if t is list or t is tuple:
+            rids = None
+            if v and "resource_id" in getattr(v[0], "__dict__", ()):
+                rids = child_ids(v, parent, _snake(type(v[0]).__name__))
             return [
-                e if type(e) in _PLAIN else self.value_at(e, parent, j)
+                e
+                if type(e) in _PLAIN
+                else self.value_at(e, parent, j, None if rids is None else rids[j])
                 for j, e in enumerate(v)
             ]
         return self.value_at(v, parent, 0)
 
-    def value_at(self, v, parent: str, i: int):
+    def value_at(self, v, parent: str, i: int, rid: str | None = None):
         if isinstance(v, UTCDateTime | _dt.datetime):
             return self.k.time(v)
         if isinstance(v, np.generic):  # (ObsPy's QuantityError keeps them)
             return v.item()
-        return self.obj(v, parent, i)
+        return self.obj(v, parent, i, rid)
 
 
 def _snake(name: str) -> str:
@@ -996,40 +1086,46 @@ def with_ids(event, key: str, k, inplace: bool) -> dict[str, list]:
     tables gave them, so that outputs can refer to them; an event without
     an id also takes its id of the tables (``resource_id``).
     """
-    out = {} if event.resource_id is not None else {"resource_id": k.rid(key)}
+    out = {} if _rid(event.resource_id) else {"resource_id": k.rid(key)}
     for attr, kind in KINDS.items():
         if attr == "arrivals":
             continue
         objs = getattr(event, attr)
         if all(
-            o.resource_id is not None
-            and (
-                attr != "origins" or all(a.resource_id is not None for a in o.arrivals)
-            )
+            _rid(o.resource_id)
+            and (attr != "origins" or all(_rid(a.resource_id) for a in o.arrivals))
             for o in objs
         ):
             continue
         new = []
-        for i, o in enumerate(objs):
+        for o, rid in zip(objs, child_ids(objs, key, kind), strict=True):
             changes = {}
-            rid = _rid(o.resource_id)
-            if not rid:
-                rid = generated_id(key, kind, i)
+            if not _rid(o.resource_id):
                 changes["resource_id"] = k.rid(rid)
-            if attr == "origins" and any(a.resource_id is None for a in o.arrivals):
+            if attr == "origins" and not all(_rid(a.resource_id) for a in o.arrivals):
                 changes["arrivals"] = [
                     a
-                    if a.resource_id is not None
-                    else updated(
-                        a,
-                        {"resource_id": k.rid(generated_id(rid, "arrival", j))},
-                        inplace,
+                    if _rid(a.resource_id)
+                    else updated(a, {"resource_id": k.rid(arrival_id)}, inplace)
+                    for a, arrival_id in zip(
+                        o.arrivals, child_ids(o.arrivals, rid, "arrival"), strict=True
                     )
-                    for j, a in enumerate(o.arrivals)
                 ]
             new.append(updated(o, changes, inplace) if changes else o)
         out[attr] = new
     return out
+
+
+def keeps_id_when_copied(event) -> bool:
+    """
+    Whether :func:`with_ids` copies an object of ``event`` that has a
+    resource id (an origin with an id whose arrivals lack one), so that
+    references to that id must be bound to the copy in the output.
+    """
+    return any(
+        _rid(o.resource_id) and not all(_rid(a.resource_id) for a in o.arrivals)
+        for o in event.origins
+    )
 
 
 @contextmanager
@@ -1667,8 +1763,11 @@ __all__ = [
     "build_catalog",
     "build_children",
     "build_events",
+    "child_ids",
+    "content_digest",
     "convert_events",
     "generated_id",
+    "keeps_id_when_copied",
     "kit",
     "paused_gc",
     "read_events",

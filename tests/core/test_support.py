@@ -8,10 +8,13 @@ from __future__ import annotations
 import itertools
 import math
 import time
+import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
+from conftest import requires_reference
+from obsplus.events import schema as sc
 from obspy import UTCDateTime
 from obspy.core import event as ev
 
@@ -508,11 +511,25 @@ class TestDifferentialTimeWeights:
         assert dt["weight"].tolist() == pytest.approx(expected)
         assert dt["cc"].isna().all()
 
+    def test_pick_weight_rule(self):
+        # A pick's weight is its arrival's time_weight where set and finite,
+        # else 1.0; a row's weight is the mean of its two picks' weights.
+        cat = self._catalog()
+        given = [np.nan, np.inf, -np.inf, 0.0, 0.25, None]
+        for arrival, w in zip(cat[1].origins[0].arrivals, given, strict=True):
+            arrival.__dict__["time_weight"] = w  # (ObsPy's setter refuses NaN)
+        dt = relative.catalog_differential_times(cat)
+        first = self.WEIGHTS[0]
+        second = [1.0, 1.0, 1.0, 0.0, 0.25, 1.0]
+        expected = [0.5 * (a + b) for a, b in zip(first, second, strict=True)]
+        assert dt["weight"].tolist() == pytest.approx(expected)
+        # A pick without an arrival weighs 1.0.
+        del cat[1].origins[0].arrivals[:]
+        dt = relative.catalog_differential_times(cat)
+        assert dt["weight"].tolist() == pytest.approx([0.5 * (a + 1.0) for a in first])
+
+    @requires_reference("ph2dt")
     def test_agrees_with_ph2dt(self, tmp_path):
-        try:
-            programs.program_path("ph2dt")
-        except programs.ProgramNotFoundError:
-            pytest.skip("ph2dt reference binary not built")
         theirs = _ph2dt_weights(tmp_path, self.WEIGHTS)
         dt = relative.catalog_differential_times(self._catalog())
         ours = dict(zip(dt["station"], dt["weight"], strict=True))
@@ -523,8 +540,52 @@ class TestDifferentialTimeWeights:
 
 class TestGrowClustInputs:
     def test_rxcor(self):
-        dt = pd.DataFrame({"cc": [0.9, np.nan, 0.4], "weight": [0.1, 0.2, 0.3]})
-        assert relative.growclust_rxcor(dt).tolist() == [0.9, 1.0, 0.4]
+        dt = pd.DataFrame(
+            {
+                "cc": [0.9, np.nan, 0.4, np.inf, -np.inf],
+                "weight": [0.1, 0.2, 0.3, 0.4, 0.5],
+            }
+        )
+        assert relative.growclust_rxcor(dt).tolist() == [0.9, 1.0, 0.4, 1.0, 1.0]
+
+    @staticmethod
+    def _table(**extra):
+        return pd.DataFrame(
+            {"event_id_1": ["a", "a"], "event_id_2": ["b", "b"]}
+            | {"network": ["XX", "XX"], "station": ["A", "B"], "phase": ["P", "S"]}
+            | {"dt": [0.5, 0.7], "weight": [0.6, 0.9]}
+            | extra
+        )
+
+    def test_missing_cc_warns_when_read(self):
+        with pytest.warns(aw.MissingCorrelationWarning, match=r"rxcor is set to 1\.0"):
+            out = relative.check_differential_times(self._table(), reads_cc=True)
+        assert relative.growclust_rxcor(out).tolist() == [1.0, 1.0]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            relative.check_differential_times(
+                self._table(cc=[0.8, np.nan]), reads_cc=True
+            )
+            relative.check_differential_times(self._table())  # (not read)
+            relative.check_differential_times(self._table().iloc[:0], reads_cc=True)
+
+    def test_growclust_reference_warns(self, synthetic, tmp_path):
+        from aseis.reference.growclust.core import write_inputs
+
+        dt = relative.catalog_differential_times(synthetic.catalog).drop(columns="cc")
+        with pytest.warns(aw.MissingCorrelationWarning, match="no cc column"):
+            write_inputs(
+                tmp_path, synthetic.catalog, synthetic.inventory, dt, synthetic.model
+            )
+
+    def test_ids_as_text(self):
+        # astype(str) of a pydantic id is its repr; the ids must come back.
+        table = self._table(cc=[0.8, 0.9]).astype({"event_id_1": object})
+        table["event_id_1"] = [sc.ResourceIdentifier(id="smi:a")] * 2
+        table["event_id_2"] = [ev.ResourceIdentifier("smi:b"), "smi:b"]
+        out = relative.check_differential_times(table)
+        assert out["event_id_1"].tolist() == ["smi:a", "smi:a"]
+        assert out["event_id_2"].tolist() == ["smi:b", "smi:b"]
 
     def test_cc_is_optional(self):
         dt = pd.DataFrame(

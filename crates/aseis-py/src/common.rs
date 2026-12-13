@@ -33,8 +33,8 @@ use std::collections::HashMap;
 use std::fmt::Display;
 
 use arrow_array::cast::AsArray;
-use arrow_array::ffi::from_ffi;
-use arrow_array::ffi_stream::{ArrayStreamReader, FFI_ArrowArrayStream};
+use arrow_array::ffi::from_ffi_and_data_type;
+use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use arrow_array::types::{Float64Type, Int64Type};
 use arrow_array::{Array, ArrayRef, ArrowPrimitiveType, LargeStringArray, make_array};
 use arrow_buffer::{ArrowNativeType, ScalarBuffer};
@@ -178,16 +178,177 @@ fn capsule_ptr<T>(capsule: &Bound<'_, PyAny>, name: &std::ffi::CStr) -> PyResult
     Ok(capsule.pointer_checked(Some(name))?.as_ptr().cast())
 }
 
+/// The C data interface's ``ArrowArray`` struct, field for field as the
+/// Arrow specification lays it out (``arrow_data::ffi::FFI_ArrowArray`` is
+/// the same ``repr(C)`` struct with private fields). [`check_array`] reads
+/// it to refuse a malformed struct before arrow-rs imports it, since
+/// arrow-rs asserts (panics) on, e.g., a buffer count that disagrees with
+/// the type.
+#[repr(C)]
+struct RawArray {
+    length: i64,
+    null_count: i64,
+    offset: i64,
+    n_buffers: i64,
+    n_children: i64,
+    buffers: *const *const u8,
+    children: *const *const RawArray,
+    dictionary: *const RawArray,
+    release: Option<unsafe extern "C" fn(*mut RawArray)>,
+    private_data: *mut std::ffi::c_void,
+}
+
+const _: () = assert!(std::mem::size_of::<RawArray>() == std::mem::size_of::<FFI_ArrowArray>());
+
+/// Largest ``length + offset`` of an imported array: arrow-rs multiplies it
+/// by an item size of up to 32 bytes, which must not overflow.
+const MAX_ARROW_LEN: i64 = i64::MAX >> 8;
+
+/// The type of an Arrow schema struct if it is a flat array type (numbers,
+/// times, text: no children, no dictionary), which is all aseis reads.
+fn flat_type(schema: &FFI_ArrowSchema) -> Result<DataType, String> {
+    if schema.release().is_none() {
+        return Err("its schema was already released".into());
+    }
+    let dt = DataType::try_from(schema).map_err(|e| e.to_string())?;
+    if dt.is_nested() || matches!(dt, DataType::Dictionary(..) | DataType::RunEndEncoded(..)) {
+        return Err(format!(
+            "Arrow type {dt} is not supported (only flat arrays of numbers, times \
+             or text)"
+        ));
+    }
+    Ok(dt)
+}
+
+/// Why the array struct `array` cannot be imported as the flat type `dt`
+/// (from [`flat_type`]), if it cannot: it is released (e.g. a capsule read
+/// a second time), or its lengths, buffer count, buffer pointers, children
+/// or dictionary disagree with `dt`. What remains (buffer contents and
+/// sizes, offsets, UTF-8) is checked by ``validate_full`` after the import.
+fn check_array(array: &FFI_ArrowArray, dt: &DataType) -> Result<(), String> {
+    if array.is_released() {
+        return Err("the array was already released (was its capsule read before?)".into());
+    }
+    // SAFETY: `FFI_ArrowArray` is the specification's `repr(C)` struct,
+    // which `RawArray` mirrors field for field (same size, checked above).
+    let raw = unsafe { &*std::ptr::from_ref(array).cast::<RawArray>() };
+    if raw.length < 0 || raw.offset < 0 || raw.null_count < -1 || raw.n_buffers < 0 {
+        return Err(format!(
+            "negative length ({}), offset ({}), null count ({}) or buffer count ({})",
+            raw.length, raw.offset, raw.null_count, raw.n_buffers
+        ));
+    }
+    let Some(end) = raw
+        .length
+        .checked_add(raw.offset)
+        .filter(|&e| e <= MAX_ARROW_LEN)
+    else {
+        return Err(format!(
+            "length {} plus offset {} is too large",
+            raw.length, raw.offset
+        ));
+    };
+    if raw.n_children != 0 || !raw.dictionary.is_null() {
+        return Err(format!(
+            "it has children or a dictionary, which type {dt} does not"
+        ));
+    }
+    let layout = arrow_data::layout(dt);
+    let null_mask = usize::from(layout.can_contain_null_mask);
+    // The validity bitmap, the type's buffers, and for a view type any
+    // number of data buffers followed by their lengths.
+    let fixed = null_mask + layout.buffers.len();
+    let n = raw.n_buffers as usize;
+    if (layout.variadic && n <= fixed) || (!layout.variadic && n != fixed) {
+        let at_least = if layout.variadic { "at least " } else { "" };
+        let want = fixed + usize::from(layout.variadic);
+        return Err(format!(
+            "it has {n} buffers, but type {dt} has {at_least}{want}"
+        ));
+    }
+    if n > 0 && raw.buffers.is_null() {
+        return Err("its buffer list is null".into());
+    }
+    // SAFETY: a non-null `buffers` holds `n_buffers` pointers.
+    let buffer = |i: usize| unsafe { raw.buffers.add(i).read_unaligned() };
+    let mut required: Vec<usize> = if end > 0 {
+        (null_mask..fixed).collect()
+    } else {
+        Vec::new()
+    };
+    if layout.variadic && n > fixed + 1 {
+        required.push(n - 1);
+    }
+    if let Some(i) = required.into_iter().find(|&i| buffer(i).is_null()) {
+        return Err(format!("its buffer {i} is null"));
+    }
+    Ok(())
+}
+
+/// Import the array struct `array` as `dt` (from [`flat_type`]): checked
+/// with [`check_array`] first, then validated in full (offsets, UTF-8 of
+/// text) before an array is built from it, because arrow-rs imports
+/// without validation and its array constructors assert. The null count
+/// is counted from the validity bitmap, not taken from the producer (a
+/// wrong count would let a null be read as a value). No buffer is copied.
+fn import_array(mut array: FFI_ArrowArray, dt: &DataType) -> Result<ArrayRef, String> {
+    // A refused `array` is dropped here, which releases it.
+    check_array(&array, dt)?;
+    // SAFETY: as in `check_array`; -1 is the interface's "not computed".
+    unsafe { (*std::ptr::from_mut(&mut array).cast::<RawArray>()).null_count = -1 };
+    // SAFETY: `array` is an unreleased struct of the C data interface
+    // whose shape agrees with `dt` (checked above); it is moved in and
+    // released when the last buffer referring to it is dropped.
+    let data = unsafe { from_ffi_and_data_type(array, dt.clone()) }.map_err(|e| e.to_string())?;
+    data.validate_full().map_err(|e| e.to_string())?;
+    Ok(make_array(data))
+}
+
+/// The arrays of the C stream struct moved into `stream`.
+fn import_stream(mut stream: FFI_ArrowArrayStream) -> Result<Vec<ArrayRef>, String> {
+    if stream.release().is_none() {
+        return Err("the stream was already released (was its capsule read before?)".into());
+    }
+    let (Some(get_schema), Some(get_next)) = (stream.get_schema(), stream.get_next()) else {
+        return Err("the stream has no get_schema or get_next callback".into());
+    };
+    let mut schema = FFI_ArrowSchema::empty();
+    // SAFETY: the callbacks of an unreleased stream, called on it.
+    let code = unsafe { get_schema(&raw mut stream, &raw mut schema) };
+    if code != 0 {
+        return Err(format!("its get_schema failed with code {code}"));
+    }
+    let dt = flat_type(&schema)?;
+    let mut chunks = Vec::new();
+    loop {
+        let mut array = FFI_ArrowArray::empty();
+        // SAFETY: as above.
+        let code = unsafe { get_next(&raw mut stream, &raw mut array) };
+        if code != 0 {
+            return Err(format!("its get_next failed with code {code}"));
+        }
+        if array.is_released() {
+            // The end of the stream.
+            return Ok(chunks);
+        }
+        chunks.push(import_array(array, &dt)?);
+    }
+}
+
 /// The chunks of an Arrow array (``__arrow_c_array__``) or stream
 /// (``__arrow_c_stream__``, e.g. a pandas Series or a pyarrow
 /// ChunkedArray), imported through the C data interface without copying
 /// any buffer and validated in full (offsets, and UTF-8 of text, so text
 /// can be read as ``&str``); ``None`` for an object that is neither.
+///
+/// Only flat types are read (numbers, times, text). A malformed or reused
+/// provider (a released capsule, a schema that disagrees with the array, a
+/// wrong buffer count) raises ``ValueError``; nothing on this path panics.
 pub(crate) fn arrow_chunks(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<Vec<ArrayRef>>> {
     let unreadable = |e: &dyn Display| {
         PyValueError::new_err(format!("{name} is not a readable Arrow array: {e}"))
     };
-    let chunks = if obj.hasattr("__arrow_c_array__")? {
+    if obj.hasattr("__arrow_c_array__")? {
         // The capsules stay alive until the import is done: their
         // destructors release whatever has not been moved out.
         let (schema, array): (Bound<'_, PyAny>, Bound<'_, PyAny>) = obj
@@ -198,12 +359,14 @@ pub(crate) fn arrow_chunks(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Optio
             capsule_ptr::<FFI_ArrowSchema>(&schema, c"arrow_schema").map_err(|e| unreadable(&e))?;
         let array_ptr =
             capsule_ptr::<FFI_ArrowArray>(&array, c"arrow_array").map_err(|e| unreadable(&e))?;
-        // SAFETY: the capsules (alive here) hold C data interface structs,
-        // as their checked names say; `from_raw` moves the array out and
+        // SAFETY: the capsule (alive here) holds a schema struct, as its
+        // checked name says; it stays owned (and released) by the capsule.
+        let dt = flat_type(unsafe { &*schema_ptr }).map_err(|e| unreadable(&e))?;
+        // SAFETY: as above for the array struct; `from_raw` moves it out and
         // marks the capsule's struct released, so nothing is freed twice.
-        let data = unsafe { from_ffi(FFI_ArrowArray::from_raw(array_ptr), &*schema_ptr) }
-            .map_err(|e| unreadable(&e))?;
-        vec![make_array(data)]
+        let array = unsafe { FFI_ArrowArray::from_raw(array_ptr) };
+        let chunk = import_array(array, &dt).map_err(|e| unreadable(&e))?;
+        Ok(Some(vec![chunk]))
     } else if obj.hasattr("__arrow_c_stream__")? {
         let capsule = obj
             .call_method0("__arrow_c_stream__")
@@ -211,17 +374,11 @@ pub(crate) fn arrow_chunks(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Optio
         let stream = capsule_ptr::<FFI_ArrowArrayStream>(&capsule, c"arrow_array_stream")
             .map_err(|e| unreadable(&e))?;
         // SAFETY: as above, for the stream struct of the live capsule.
-        let reader = unsafe { ArrayStreamReader::from_raw(stream) }.map_err(|e| unreadable(&e))?;
-        reader
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| unreadable(&e))?
+        let stream = unsafe { FFI_ArrowArrayStream::from_raw(stream) };
+        import_stream(stream).map(Some).map_err(|e| unreadable(&e))
     } else {
-        return Ok(None);
-    };
-    for c in &chunks {
-        c.to_data().validate_full().map_err(|e| unreadable(&e))?;
+        Ok(None)
     }
-    Ok(Some(chunks))
 }
 
 /// A numeric column from a numpy array (the default path) or an Arrow

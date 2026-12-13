@@ -1,6 +1,8 @@
 """Tests of the shared Rust bindings and the zero-copy contract (numpy and Arrow)."""
 
+import ctypes
 import datetime as dt
+import gc
 import math
 
 import numpy as np
@@ -61,6 +63,14 @@ def test_auxiliary_plane():
         np.array([30.0]), np.array([60.0]), np.array([90.0])
     )
     np.testing.assert_allclose([s[0], d[0], r[0]], [210.0, 30.0, 90.0], atol=1e-9)
+    # A vertical plane with rake -90: the auxiliary plane is horizontal with
+    # a downward normal, the same double couple as (210, 0, -90).
+    s, d, r = common.auxiliary_plane(
+        np.array([30.0, 0.0]), np.array([90.0, 90.0]), np.array([-90.0, -90.0])
+    )
+    np.testing.assert_allclose(
+        np.c_[s, d, r], [[210.0, 0.0, -90.0], [180.0, 0.0, -90.0]], atol=1e-9
+    )
 
 
 def test_length_mismatch():
@@ -183,7 +193,8 @@ class TestArrowNumeric:
     def test_zero_copy(self):
         a = pa.array([1.0, 2.0, 3.0])
         out = testing._civil_times(a, _debug_input_addresses=True)
-        assert out["_input_addresses"]["time"] == a.buffers()[1].address
+        # Rust reads from the array's offset (0 here; see TestArrowSlices).
+        assert out["_input_addresses"]["time"] == a.buffers()[1].address + 8 * a.offset
         s = pd.Series([1.0, 2.0])
         assert testing._civil_times(s)["second"].tolist() == [1.0, 2.0]
         chunked = pa.chunked_array([[5.0, 6.0]])
@@ -274,7 +285,7 @@ class TestArrowStrings:
             testing._factorize_strings(np.array(["a"]))
         with pytest.raises(ValueError, match="not a string type"):
             testing._factorize_strings(pa.array([1, 2]))
-        with pytest.raises(ValueError, match="not a string type"):
+        with pytest.raises(ValueError, match=r"Arrow type Dictionary.*not supported"):
             testing._factorize_strings(pa.array(["a", "a"]).dictionary_encode())
 
     def test_bad_capsule(self):
@@ -305,3 +316,279 @@ class TestArrowStrings:
         out = testing._factorize_strings(pa.array(values, type=pa.string()))
         assert out["codes"].tolist() == codes.tolist()
         assert out["uniques"].to_pylist() == list(uniques)
+
+
+# The C data interface structs (Arrow specification), to build providers
+# that count releases or break one rule of the interface.
+_RELEASE = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+
+
+class _ArrowArray(ctypes.Structure):
+    _fields_ = [
+        ("length", ctypes.c_int64),
+        ("null_count", ctypes.c_int64),
+        ("offset", ctypes.c_int64),
+        ("n_buffers", ctypes.c_int64),
+        ("n_children", ctypes.c_int64),
+        ("buffers", ctypes.c_void_p),
+        ("children", ctypes.c_void_p),
+        ("dictionary", ctypes.c_void_p),
+        ("release", ctypes.c_void_p),
+        ("private_data", ctypes.c_void_p),
+    ]
+
+
+_capsule_new = ctypes.pythonapi.PyCapsule_New
+_capsule_new.restype = ctypes.py_object
+_capsule_new.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+_ARRAY_NAME = b"arrow_array"
+
+
+class CountingProvider:
+    """
+    An ``__arrow_c_array__`` provider of a pyarrow array whose release
+    callback is counted (and chained to pyarrow's), so a test sees whether
+    the consumer released what it imported. ``break_struct`` edits the
+    exported struct before it is handed over (and the edit is undone before
+    pyarrow's release runs).
+    """
+
+    def __init__(self, array, break_struct=None):
+        self.array = array
+        self.break_struct = break_struct
+        self.released = 0
+        self._keep = []
+
+    def __arrow_c_array__(self, requested_schema=None):
+        struct = _ArrowArray()
+        schema = self.array.type.__arrow_c_schema__()
+        self.array._export_to_c(ctypes.addressof(struct))
+        original = dict((k, getattr(struct, k)) for k, _ in _ArrowArray._fields_)
+        chained = ctypes.cast(original["release"], _RELEASE)
+
+        def release(ptr):
+            s = _ArrowArray.from_address(ptr)
+            for k, v in original.items():
+                setattr(s, k, v)
+            chained(ptr)
+            s.release = None
+            self.released += 1
+
+        callback = _RELEASE(release)
+        self._keep += [struct, callback]
+        struct.release = ctypes.cast(callback, ctypes.c_void_p).value
+        if self.break_struct is not None:
+            self.break_struct(struct, self._keep)
+        return schema, _capsule_new(ctypes.addressof(struct), _ARRAY_NAME, None)
+
+
+class _Cached:
+    """A provider that hands out the same capsules every time."""
+
+    def __init__(self, obj, stream=False):
+        self.stream = stream
+        self.capsules = obj.__arrow_c_stream__() if stream else obj.__arrow_c_array__()
+
+    def __getattr__(self, name):
+        if name == ("__arrow_c_stream__" if self.stream else "__arrow_c_array__"):
+            return lambda requested_schema=None: self.capsules
+        raise AttributeError(name)
+
+
+class _Pair:
+    """A provider of a given schema capsule and array capsule."""
+
+    def __init__(self, schema, array):
+        self.pair = (schema, array)
+
+    def __arrow_c_array__(self, requested_schema=None):
+        return self.pair
+
+
+def _null_buffer(index):
+    def edit(struct, keep):
+        buffers = (ctypes.c_void_p * struct.n_buffers).from_address(struct.buffers)
+        mine = (ctypes.c_void_p * struct.n_buffers)(*buffers)
+        mine[index] = None
+        keep.append(mine)
+        struct.buffers = ctypes.addressof(mine)
+
+    return edit
+
+
+def _set(**fields):
+    def edit(struct, keep):
+        for k, v in fields.items():
+            setattr(struct, k, v)
+
+    return edit
+
+
+class TestArrowMalformed:
+    """A malformed or reused provider raises ValueError, never a panic."""
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_reused_capsule(self, stream):
+        numbers = pa.chunked_array([[1.0, 2.0]]) if stream else pa.array([1.0, 2.0])
+        cached = _Cached(numbers, stream)
+        assert testing._civil_times(cached)["second"].tolist() == [1.0, 2.0]
+        with pytest.raises(ValueError, match="already released"):
+            testing._civil_times(cached)
+        text = pa.chunked_array([["a", "b"]]) if stream else pa.array(["a", "b"])
+        cached = _Cached(text, stream)
+        assert testing._factorize_strings(cached)["codes"].tolist() == [0, 1]
+        with pytest.raises(ValueError, match="already released"):
+            testing._factorize_strings(cached)
+
+    def test_released_schema(self):
+        schema = pa.int64().__arrow_c_schema__()
+        pa.DataType._import_from_c_capsule(schema)  # moves (releases) it
+        _, array = pa.array([0]).__arrow_c_array__()
+        with pytest.raises(ValueError, match="schema was already released"):
+            testing._check_offsets(_Pair(schema, array), 0, 1)
+
+    @pytest.mark.parametrize(
+        "schema_of, array, match",
+        [
+            (pa.array(["a"]), pa.array([1]), "2 buffers, but type Utf8 has 3"),
+            (pa.array([1]), pa.array(["a"]), "3 buffers, but type Int64 has 2"),
+            (pa.array(["a"]), pa.array([1.0]), "2 buffers, but type Utf8 has 3"),
+            (
+                pa.array(["a"], pa.string_view()),
+                pa.array([True]),
+                "2 buffers, but type Utf8View has at least 3",
+            ),
+        ],
+    )
+    def test_schema_disagrees_with_array(self, schema_of, array, match):
+        schema, _ = schema_of.__arrow_c_array__()
+        _, data = array.__arrow_c_array__()
+        call = (
+            testing._factorize_strings
+            if pa.types.is_string(schema_of.type)
+            or pa.types.is_string_view(schema_of.type)
+            else lambda x: testing._check_offsets(x, 0, 1)
+        )
+        with pytest.raises(ValueError, match=match):
+            call(_Pair(schema, data))
+
+    @pytest.mark.parametrize(
+        "edit, match",
+        [
+            (_set(n_buffers=1), "1 buffers, but type Int64 has 2"),
+            (_set(n_buffers=0, buffers=None), "0 buffers"),
+            (_set(buffers=None), "buffer list is null"),
+            (_null_buffer(1), "buffer 1 is null"),
+            (_set(length=-1), "negative length"),
+            (_set(offset=2**62), "too large"),
+            (_set(n_children=1), "children or a dictionary"),
+        ],
+    )
+    def test_broken_struct_is_refused_and_released(self, edit, match):
+        provider = CountingProvider(pa.array([0, 1, 2]), edit)
+        with pytest.raises(ValueError, match=match):
+            testing._check_offsets(provider, 2, 5)
+        gc.collect()
+        assert provider.released == 1
+
+    def test_null_count_comes_from_the_bitmap(self):
+        # A producer's wrong null count does not turn a null into a value.
+        provider = CountingProvider(pa.array([0.0, None, 2.0]), _set(null_count=0))
+        got = testing._civil_times(provider)["second"]
+        np.testing.assert_array_equal(got, [0.0, np.nan, 2.0])
+        assert provider.released == 1
+
+    def test_broken_string_struct(self):
+        provider = CountingProvider(pa.array(["a", None]), _null_buffer(2))
+        with pytest.raises(ValueError, match="buffer 2 is null"):
+            testing._factorize_strings(provider)
+        assert provider.released == 1
+        # Even an empty string array has an offsets buffer (arrow-rs's own
+        # check, an error too).
+        empty = CountingProvider(pa.array([], pa.string()), _null_buffer(1))
+        with pytest.raises(ValueError, match="position 1 is null"):
+            testing._factorize_strings(empty)
+        views = pa.array(["a" * 20, "b"], pa.string_view())
+        assert len(views.buffers()) == 3  # validity, views, one data buffer
+        provider = CountingProvider(views, _null_buffer(1))
+        with pytest.raises(ValueError, match="buffer 1 is null"):
+            testing._factorize_strings(provider)
+
+
+class TestArrowRelease:
+    """Every imported struct is released once the import is dropped."""
+
+    def test_release_callback_runs(self):
+        numbers = CountingProvider(pa.array([1.0, 2.0, 3.0]))
+        text = CountingProvider(pa.array(["a", None, "b"]))
+        for k in range(1, 6):
+            testing._civil_times(numbers)
+            testing._factorize_strings(text)
+            # An error after the import releases too.
+            with pytest.raises(ValueError, match=r"dtype|Arrow type"):
+                testing._check_offsets(numbers, 0, 1)
+            assert numbers.released == 2 * k and text.released == k
+
+    def test_pool_returns_to_start(self):
+        def round_trip():
+            a = pa.array(np.arange(10_000.0))
+            s = pa.array([f"s{k}" for k in range(10_000)])
+            testing._civil_times(a)
+            testing._civil_times(pa.chunked_array([a]))
+            testing._factorize_strings(s)
+            testing._factorize_strings(pa.chunked_array([s, s]))
+            testing._factorize_strings(pd.Series(s.to_pylist(), dtype="str"))
+
+        round_trip()
+        gc.collect()
+        start = pa.total_allocated_bytes()
+        for _ in range(20):
+            round_trip()
+        gc.collect()
+        assert pa.total_allocated_bytes() == start
+
+
+class TestArrowSlices:
+    """Arrays with a nonzero offset are read from that offset, in place."""
+
+    def test_numeric(self):
+        whole = pa.array([1.0, 2.0, 3.0, 4.0, 5.0])
+        a = whole.slice(1, 3)
+        out = testing._civil_times(a, _debug_input_addresses=True)
+        assert out["second"].tolist() == [2.0, 3.0, 4.0]
+        assert out["_input_addresses"]["time"] == a.buffers()[1].address + 8 * a.offset
+        ints = pa.array([9, 0, 2, 5]).slice(1)
+        assert testing._check_offsets(ints, 5, 10) == 2
+
+    def test_numeric_with_nulls(self):
+        # The validity bitmap is read at an offset that is not a multiple of 8.
+        values = [None if k % 3 == 0 else float(k) for k in range(30)]
+        a = pa.array(values).slice(11, 13)
+        assert a.offset == 11
+        got = testing._civil_times(a)["second"]
+        want = [np.nan if v is None else float(v) for v in values[11:24]]
+        np.testing.assert_array_equal(got, want)
+
+    @pytest.mark.parametrize("kind", [pa.string(), pa.large_string(), pa.string_view()])
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_strings(self, kind, stream):
+        values = [None if k % 4 == 0 else f"value-{k % 5}-{'x' * k}" for k in range(30)]
+        a = pa.array(values, type=kind).slice(5, 19)
+        source = pa.chunked_array([a]) if stream else a
+        out = testing._factorize_strings(source, _debug_input_addresses=True)
+        codes, uniques = pd.factorize(pd.Series(values[5:24], dtype=object))
+        assert out["codes"].tolist() == codes.tolist()
+        assert out["uniques"].to_pylist() == list(uniques)
+        addresses = out["_input_addresses"]
+        item = {pa.string(): 4, pa.large_string(): 8, pa.string_view(): 16}[kind]
+        first = "values[0].views" if kind == pa.string_view() else "values[0].offsets"
+        assert addresses[first] == a.buffers()[1].address + item * a.offset
+        assert addresses[
+            "values[0].data" + ("0" if kind == pa.string_view() else "")
+        ] == (a.buffers()[2].address)
+
+    def test_pandas_slice(self):
+        s = pd.Series(["a", "b", None, "c", "b"], dtype="str").iloc[2:]
+        out = testing._factorize_strings(s)
+        assert out["codes"].tolist() == [-1, 0, 1]
+        assert out["uniques"].to_pylist() == ["c", "b"]

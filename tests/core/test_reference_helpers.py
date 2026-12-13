@@ -71,3 +71,49 @@ class TestWorkdir:
         with workdir.working_directory(kept) as path:
             assert path == kept and kept.is_dir()
         assert kept.is_dir()
+
+
+class TestHypoDDInputs:
+    """The HypoDD wrapper numbers events by position, keyed as the tables
+    name events (``x#2`` for a repeated id, a content id without one)."""
+
+    @staticmethod
+    def _written(path):
+        event = [int(line.split()[-1]) for line in (path / "event.dat").open()]
+        phase = [
+            int(line.split()[-1])
+            for line in (path / "phase.dat").open()
+            if line[0] == "#"
+        ]
+        pairs = {
+            tuple(int(x) for x in line.split()[1:3])
+            for line in (path / "dt.cc").open()
+            if line[0] == "#"
+        }
+        return event, phase, pairs
+
+    def _check(self, cat, inventory, path):
+        from aseis.core.relative import catalog_differential_times
+        from aseis.reference.hypodd.core import write_inputs
+
+        dt = catalog_differential_times(cat, max_separation_km=100.0)
+        numbers, have_ct, have_cc = write_inputs(path, cat, inventory, dt, True, 0.1)
+        n = len(cat)
+        assert list(numbers.values()) == list(range(1, n + 1))
+        assert have_ct and have_cc
+        event, phase, pairs = self._written(path)
+        assert event == phase == list(range(1, n + 1))
+        assert {x for pair in pairs for x in pair} == set(event)
+        assert len(pairs) == len(dt[["event_id_1", "event_id_2"]].drop_duplicates())
+        return numbers
+
+    def test_repeated_ids(self, synthetic, tmp_path):
+        cat = synthetic.catalog[:2] + synthetic.catalog[:1].copy()
+        numbers = self._check(cat, synthetic.inventory, tmp_path)
+        assert list(numbers)[2] == f"{cat[0].resource_id.id}#2"
+
+    def test_event_without_id(self, synthetic, tmp_path):
+        cat = synthetic.catalog.copy()
+        cat.events[1].resource_id = None
+        numbers = self._check(cat, synthetic.inventory, tmp_path)
+        assert list(numbers)[1].startswith("smi:local/aseis/event/")

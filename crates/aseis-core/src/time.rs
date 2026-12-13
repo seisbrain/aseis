@@ -599,6 +599,34 @@ mod tests {
         ]
     }
 
+    /// Whether two splits of a negative `t` name the same instant: ours
+    /// rounds `t` to the precision of a day's seconds, GrowClust's to a
+    /// minute's, so the two may differ by a carry across a minute boundary
+    /// (t = -3e-13 s: 1970-01-01 00:00:00 and 1969-12-31 23:59:59.9999999999997).
+    fn same_instant(
+        a: (i64, i64, i64, i64, i64, f64),
+        b: (i64, i64, i64, i64, i64, f64),
+        t: f64,
+    ) -> bool {
+        let minute = |c: (i64, i64, i64, i64, i64, f64)| {
+            days_from_civil(c.0, c.1, c.2) * 1440 + c.3 * 60 + c.4
+        };
+        let carry = minute(a) - minute(b);
+        let tol = 2e-11 * (1.0 + t.abs().min(1e14) / 86_400.0);
+        carry.abs() <= 1 && (a.5 + 60.0 * carry as f64 - b.5).abs() < tol
+    }
+
+    #[test]
+    fn negative_split_may_carry_a_minute() {
+        let t = -3.1016326812272566e-13;
+        let ours = fields(CivilTime::from_epoch(t));
+        assert_eq!(ours, original::hypodd_epoch_to_civil(t));
+        let g = original::growclust_calendar(t);
+        assert_eq!((ours.4, g.4), (0, 59));
+        assert!(same_instant(ours, g, t));
+        assert!(!same_instant(ours, (g.0, g.1, g.2, g.3, g.4, g.5 - 1.0), t));
+    }
+
     proptest! {
         #[test]
         fn days_round_trip(days in -1_000_000_000i64..1_000_000_000) {
@@ -652,11 +680,7 @@ mod tests {
                     prop_assert_eq!(ours, g);
                 }
             } else {
-                prop_assert_eq!(
-                    (clamped.0, clamped.1, clamped.2, clamped.3, clamped.4),
-                    (g.0, g.1, g.2, g.3, g.4)
-                );
-                prop_assert!((clamped.5 - g.5).abs() < 2e-11 * (1.0 + t.abs().min(1e14) / 86_400.0));
+                prop_assert!(same_instant(clamped, g, t), "{:?} {:?}", clamped, g);
             }
         }
 

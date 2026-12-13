@@ -54,6 +54,14 @@ class DepthClampedWarning(AseisWarning):
     """Source depths outside a model or table, moved to its edge."""
 
 
+class MissingCorrelationWarning(AseisWarning):
+    """
+    Differential times without a ``cc`` column given to a program that
+    reads the cross-correlation coefficient (GrowClust's rxcor, which
+    ``min_cc`` selects on): every coefficient is taken as 1.0.
+    """
+
+
 class TimeOutOfRangeWarning(AseisWarning):
     """
     Times outside the ``datetime64[ns]`` range (1677-09-21 to 2262-04-11)
@@ -106,13 +114,22 @@ def warn_events(
     items = list(items)
     if not items:
         return False
-    _warnings.warn(
-        warning_message(what, items, noun=noun, limit=limit, count=count),
+    warn(
         category,
+        warning_message(what, items, noun=noun, limit=limit, count=count),
         stacklevel=stacklevel,
-        skip_file_prefixes=(_PACKAGE,),
     )
     return True
+
+
+def warn(category: type[Warning], message: str, *, stacklevel: int = 2) -> None:
+    """
+    Emit one warning of ``category`` pointing at the first caller outside
+    the aseis package (``stacklevel`` as in :func:`warn_events`).
+    """
+    _warnings.warn(
+        message, category, stacklevel=stacklevel, skip_file_prefixes=(_PACKAGE,)
+    )
 
 
 __all__ = [
@@ -122,8 +139,10 @@ __all__ = [
     "DuplicatePickWarning",
     "EventSkippedWarning",
     "LocationFailedWarning",
+    "MissingCorrelationWarning",
     "MissingStationWarning",
     "TimeOutOfRangeWarning",
+    "warn",
     "warn_events",
     "warning_message",
 ]

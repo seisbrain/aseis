@@ -66,12 +66,20 @@ pub fn sdr_to_vectors(strike: f64, dip: f64, rake: f64) -> (Vec3, Vec3) {
 /// Strike, dip and rake (degrees) of a fault normal and slip vector.
 ///
 /// Strike is in [0, 360), dip in [0, 90] and rake in (-180, 180]. For a
-/// horizontal plane the strike is set from the slip direction.
+/// horizontal plane the strike is set from the slip direction. A
+/// downward normal describes the same double couple as the upward normal
+/// with the slip reversed, and is converted that way (HASH's FPCOOR keeps
+/// the slip of a horizontal plane as it is and so reverses the mechanism).
 pub fn vectors_to_sdr(normal: &Vec3, slip: &Vec3) -> (f64, f64, f64) {
     use std::f64::consts::PI;
     let (mut phi, mut del, mut lam);
     if 1.0 - normal[2].abs() <= 1e-7 {
         del = 0.0;
+        let slip = if normal[2] > 0.0 {
+            slip.map(|x| -x)
+        } else {
+            *slip
+        };
         phi = (-slip[0]).atan2(slip[1]);
         let clam = phi.cos() * slip[0] + phi.sin() * slip[1];
         let slam = phi.sin() * slip[0] - phi.cos() * slip[1];
@@ -156,6 +164,55 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_plane_with_downward_normal() {
+        // Normal down and slip north is the same double couple as normal
+        // up and slip south; the conversion must keep the polarity pattern.
+        let (n, s) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let (st, d, r) = vectors_to_sdr(&n, &s);
+        let (n2, s2) = sdr_to_vectors(st, d, r);
+        assert_abs_diff_eq!(d, 0.0, epsilon = 1e-12);
+        let ray = ray_vector(135.0, 0.0);
+        let before = dot(&ray, &n) * dot(&ray, &s);
+        let after = dot(&ray, &n2) * dot(&ray, &s2);
+        assert!(before * after > 0.0, "{before} {after}");
+        for k in 0..3 {
+            assert_abs_diff_eq!(n2[k], -n[k], epsilon = 1e-12);
+            assert_abs_diff_eq!(s2[k], -s[k], epsilon = 1e-12);
+        }
+    }
+
+    /// The moment tensor ``n s^T + s n^T`` of a mechanism, which both of
+    /// its planes share.
+    fn moment_tensor(strike: f64, dip: f64, rake: f64) -> [[f64; 3]; 3] {
+        let (n, s) = sdr_to_vectors(strike, dip, rake);
+        std::array::from_fn(|i| std::array::from_fn(|j| n[i] * s[j] + n[j] * s[i]))
+    }
+
+    fn tensor_difference(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
+        let (ma, mb) = (moment_tensor(a.0, a.1, a.2), moment_tensor(b.0, b.1, b.2));
+        (0..9)
+            .map(|k| (ma[k / 3][k % 3] - mb[k / 3][k % 3]).abs())
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn vertical_plane_with_rake_minus_90() {
+        // Its auxiliary plane is horizontal with a downward normal.
+        for (input, want) in [
+            ((30.0, 90.0, -90.0), (210.0, 0.0, -90.0)),
+            ((0.0, 90.0, -90.0), (180.0, 0.0, -90.0)),
+            // An upward normal (unchanged by the fix).
+            ((30.0, 90.0, 90.0), (30.0, 0.0, -90.0)),
+        ] {
+            let got = auxiliary_plane(input.0, input.1, input.2);
+            assert_abs_diff_eq!(got.0, want.0, epsilon = 1e-9);
+            assert_abs_diff_eq!(got.1, want.1, epsilon = 1e-9);
+            assert_abs_diff_eq!(got.2, want.2, epsilon = 1e-9);
+            assert!(tensor_difference(input, got) < 1e-12, "{input:?} {got:?}");
+        }
+    }
+
+    #[test]
     fn ray_vector_conventions() {
         let up = ray_vector(0.0, 123.0);
         assert_abs_diff_eq!(up[2], -1.0, epsilon = 1e-12);
@@ -173,6 +230,21 @@ mod tests {
             let dst = ((st - strike + 540.0) % 360.0 - 180.0).abs();
             let dr = ((r - rake + 540.0) % 360.0 - 180.0).abs();
             prop_assert!(dst < 1e-7 && (d - dip).abs() < 1e-7 && dr < 1e-7);
+        }
+
+        #[test]
+        fn auxiliary_plane_keeps_the_moment_tensor(
+            strike in 0.0f64..360.0,
+            dip in prop_oneof![Just(0.0f64), Just(90.0f64), 0.0f64..=90.0],
+            rake in prop_oneof![Just(-90.0f64), Just(90.0f64), -179.9f64..180.0],
+        ) {
+            // Exact horizontal planes are exact; normals tilted within the
+            // horizontal band (1e-7 of vertical) are off by up to ~6e-4.
+            let aux = auxiliary_plane(strike, dip, rake);
+            let err = tensor_difference((strike, dip, rake), aux);
+            prop_assert!(err < 1e-3, "{:?} -> {:?}: {}", (strike, dip, rake), aux, err);
+            let back = auxiliary_plane(aux.0, aux.1, aux.2);
+            prop_assert!(tensor_difference((strike, dip, rake), back) < 1e-3);
         }
 
         #[test]

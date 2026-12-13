@@ -88,7 +88,7 @@ def write_inputs(
     tables.
     """
     numbers = event_numbers(catalog)
-    dt = check_differential_times(differential_times)
+    dt = check_differential_times(differential_times, reads_cc=True)
     stas = station_table(stations)
     used = set(zip(dt["network"], dt["station"], strict=True))
     stas = stas[

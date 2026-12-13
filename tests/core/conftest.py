@@ -2,12 +2,29 @@
 
 from __future__ import annotations
 
+import importlib.util
 import warnings
+from pathlib import Path
 
 import pytest
 from obspy import read_events
 
 from aseis.testing import make_synthetic_dataset
+
+
+def _root_conftest():
+    """``tests/conftest.py`` as a module of its own: ``import conftest``
+    from a test here finds this file, not that one."""
+    path = Path(__file__).resolve().parents[1] / "conftest.py"
+    spec = importlib.util.spec_from_file_location("_aseis_tests_conftest", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+#: The shared rule (``ASEIS_REQUIRE_REFERENCE``), re-exported for the
+#: tests here (``from conftest import requires_reference``).
+requires_reference = _root_conftest().requires_reference
 
 
 @pytest.fixture(scope="session")

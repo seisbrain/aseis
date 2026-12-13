@@ -20,13 +20,27 @@ import pandas as pd
 def id_string(resource_id) -> str:
     """
     The id string of a str, an ObsPy or an obsplus pydantic resource
-    identifier (whose ``str()`` is a repr, never the id); ``""`` for None.
+    identifier (whose ``str()`` is a repr, never the id); ``""`` for None;
+    ``str()`` of anything else (e.g. an integer event number).
     """
     if resource_id is None:
         return ""
     if isinstance(resource_id, str):
         return resource_id
-    return str(resource_id.id)
+    return str(getattr(resource_id, "id", resource_id))
+
+
+def id_strings(values: pd.Series) -> pd.Series:
+    """
+    A column of ids as text: a str column as ``astype(str)`` gives it, any
+    other column through :func:`id_string` per value (``astype(str)`` of
+    an obsplus pydantic id is its repr, ``"id='smi:...'"``).
+    """
+    if isinstance(values.dtype, pd.StringDtype) or (
+        pd.api.types.infer_dtype(values, skipna=False) == "string"
+    ):
+        return values.astype("str")  # (no Python call per value)
+    return values.map(id_string).astype("str")
 
 
 def keys(df: pd.DataFrame, *columns: str) -> np.ndarray:
@@ -65,4 +79,11 @@ def is_pydantic(obj, *names: str) -> bool:
     return sc is not None and isinstance(obj, tuple(getattr(sc, n) for n in names))
 
 
-__all__ = ["id_string", "is_pydantic", "isin", "keys", "obsplus_schema"]
+__all__ = [
+    "id_string",
+    "id_strings",
+    "is_pydantic",
+    "isin",
+    "keys",
+    "obsplus_schema",
+]

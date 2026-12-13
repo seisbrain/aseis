@@ -12,6 +12,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tokenize
 import warnings
 
 import numpy as np
@@ -324,25 +325,98 @@ class TestStreams:
         assert len(set(streams[:n])) == n
 
 
+#: Ways an id becomes text without ``id_string``: ``str(x.resource_id)``,
+#: an f-string field ``{x.resource_id}``, and ``.astype(str)`` (or
+#: ``.map(str)``) of an id column; ``str`` of an obsplus id is its repr.
+_ID_TEXT = {
+    "str": re.compile(r"\bstr\([^()]*(resource_id|_id\b|\brid\b)"),
+    "f-string": re.compile(
+        r"(?<!\{)\{\s*[\w.]*(resource_id|_id|\brid)\s*(![rsa])?(:[^{}]*)?\}"
+    ),
+    "astype": re.compile(
+        r"(resource_id|_id(_\d)?|\brid)\b[^=\n]*?\.(astype|map|apply)\(\s*[\"']?str\b"
+    ),
+}
+
+
+def _fstrings(source: str) -> list[tuple[int, str]]:
+    """(line, text) of each f-string of a module's source."""
+    lines = source.splitlines(keepends=True)
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+    out, begin = [], []
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        if tok.type == tokenize.FSTRING_START:
+            begin.append(tok.start)
+        elif tok.type == tokenize.FSTRING_END:
+            (row, col) = begin.pop()
+            a = starts[row - 1] + col
+            b = starts[tok.end[0] - 1] + tok.end[1]
+            out.append((row, source[a:b]))
+    return out
+
+
+def _id_text_hits(path: pathlib.Path) -> list[str]:
+    source = path.read_text()
+    hits = [
+        f"{path.name}:{i}: {kind}: {line.strip()}"
+        for i, line in enumerate(source.splitlines(), 1)
+        for kind in ("str", "astype")
+        if _ID_TEXT[kind].search(line)
+    ]
+    hits += [
+        f"{path.name}:{i}: f-string: {text}"
+        for i, text in _fstrings(source)
+        if _ID_TEXT["f-string"].search(text)
+    ]
+    return hits
+
+
 class TestIdStrings:
     def test_no_str_of_ids_in_core(self):
-        """Ids become text through ``id_string`` (``str`` of an obsplus id is
-        its repr)."""
-        pattern = re.compile(r"\bstr\([^()]*(resource_id|_id\b|\brid\b)")
+        """Ids become text through ``id_string`` or ``id_strings``."""
         hits = [
-            f"{path.name}:{i}: {line.strip()}"
+            hit
             for path in [*CORE.glob("*.py"), CORE.parent / "testing.py"]
-            for i, line in enumerate(path.read_text().splitlines(), 1)
-            if pattern.search(line) and "def id_string" not in line
+            for hit in _id_text_hits(path)
         ]
-        assert hits == ["_keys.py:29: return str(resource_id.id)"]
+        assert hits == []
+
+    @pytest.mark.parametrize(
+        "line, kind",
+        [
+            ("x = str(e.resource_id)", "str"),
+            ('x = f"{e.resource_id}"', "f-string"),
+            ('x = f"a {row.event_id!s:>10} b"', "f-string"),
+            ("x = f'{rid}'", "f-string"),
+            ('out["event_id_1"] = out["event_id_1"].astype(str)', "astype"),
+            ('ids = ev["event_id"].astype("str")', "astype"),
+            ("x = arrival_id[keep].astype(str)", "astype"),
+            ("x = df.pick_id.map(str)", "astype"),
+        ],
+    )
+    def test_lint_catches(self, tmp_path, line, kind):
+        path = tmp_path / "m.py"
+        path.write_text(f"{line}\nok = f'{{{{rid}}}} {{name}}'\n")
+        hits = _id_text_hits(path)
+        assert len(hits) == 1 and f": {kind}: " in hits[0], hits
 
     def test_id_string(self):
-        from aseis.core._keys import id_string
+        from aseis.core._keys import id_string, id_strings
 
         assert id_string(None) == "" and id_string("smi:x") == "smi:x"
         assert id_string(ev.ResourceIdentifier("smi:x")) == "smi:x"
         assert id_string(sc.ResourceIdentifier(id="smi:x")) == "smi:x"
+        assert id_string(7) == "7"
+        mixed = pd.Series(
+            [ev.ResourceIdentifier("smi:a"), sc.ResourceIdentifier(id="smi:b"), "c", 4]
+        )
+        assert id_strings(mixed).tolist() == ["smi:a", "smi:b", "c", "4"]
+        for dtype in ("str", object):
+            text = pd.Series(["smi:a", "b"], dtype=dtype)
+            assert id_strings(text).tolist() == ["smi:a", "b"]
+            assert str(id_strings(text).dtype) == "str"
 
 
 def test_reading_tables_imports_no_obsplus():

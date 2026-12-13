@@ -116,7 +116,7 @@ def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataF
     out["phase"] = pd.array(kind[keep].astype(str), dtype="str")
     if arrivals:
         out["time_weight"] = weight[keep]
-        out["arrival_id"] = pd.array(arrival_id[keep].astype(str), dtype="str")
+        out["arrival_id"] = pd.array(arrival_id[keep], dtype="str")
     return out.reset_index(drop=True)
 
 

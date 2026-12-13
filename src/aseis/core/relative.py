@@ -9,7 +9,8 @@ import pandas as pd
 from scipy.spatial import cKDTree
 
 from aseis.core import _objects, geo, select, tables
-from aseis.core._keys import isin
+from aseis.core import warnings as aw
+from aseis.core._keys import id_strings, isin
 from aseis.core.checks import require_columns
 
 #: Required columns of a differential time table. dt is the travel time at
@@ -28,8 +29,8 @@ DT_ALL_COLUMNS = [*DT_COLUMNS, "cc"]
 def growclust_rxcor(dt: pd.DataFrame) -> np.ndarray:
     """
     GrowClust's rxcor of each differential time: ``cc`` where finite, 1.0
-    where NaN (a catalog differential time counts as fully correlated, as
-    the catalog weight 1.0 did).
+    where NaN or infinite (a catalog differential time counts as fully
+    correlated, as the catalog weight 1.0 did).
     """
     cc = dt["cc"].to_numpy(dtype=np.float64)
     return np.where(np.isfinite(cc), cc, 1.0)
@@ -64,18 +65,35 @@ def station_codes(keys, max_length: int) -> dict[tuple[str, str], str]:
     return codes
 
 
-def check_differential_times(dt: pd.DataFrame) -> pd.DataFrame:
+def check_differential_times(
+    dt: pd.DataFrame, *, reads_cc: bool = False
+) -> pd.DataFrame:
     """
     Validate a differential time table and normalize it to
-    :data:`DT_ALL_COLUMNS`: ids as text, ``phase`` P or S
+    :data:`DT_ALL_COLUMNS`: ids as text (:func:`aseis.core._keys.id_strings`,
+    so ObsPy and pydantic resource ids give their id), ``phase`` P or S
     (:func:`aseis.core.select.phase_kind`), ``cc`` NaN when not given.
+
+    ``reads_cc`` is for callers that read ``cc`` (GrowClust's rxcor,
+    :func:`growclust_rxcor`): a table without a ``cc`` column then raises
+    one :class:`aseis.core.warnings.MissingCorrelationWarning`, since every
+    rxcor becomes 1.0 and ``min_cc`` selects nothing out (``weight`` is not
+    read as a correlation).
     """
     require_columns(dt, DT_COLUMNS, "differential times")
     if "cc" not in dt.columns:
+        if reads_cc and len(dt):
+            aw.warn(
+                aw.MissingCorrelationWarning,
+                f"the {len(dt)} differential time(s) have no cc column, so "
+                "GrowClust's rxcor is set to 1.0 for all of them and min_cc "
+                "removes none (weight is not read as a correlation); give cc, "
+                "NaN where unknown",
+            )
         dt = dt.assign(cc=np.nan)
     out = dt[DT_ALL_COLUMNS].copy()
-    out["event_id_1"] = out["event_id_1"].astype(str)
-    out["event_id_2"] = out["event_id_2"].astype(str)
+    out["event_id_1"] = id_strings(out["event_id_1"])
+    out["event_id_2"] = id_strings(out["event_id_2"])
     out["phase"] = select.phase_kind(out["phase"])
     if (out["phase"] == "").any():
         raise ValueError("differential time phases must be P or S")
@@ -87,6 +105,12 @@ def _located(t) -> pd.DataFrame:
     origins = select.preferred_origins(t)
     ok = origins["time"].notna() & origins["latitude"].notna()
     return origins[ok & origins["longitude"].notna()]
+
+
+def _pick_weights(time_weight) -> np.ndarray:
+    """A pick's weight: its arrival's ``time_weight`` where finite, else 1.0."""
+    w = np.asarray(time_weight, dtype=np.float64)
+    return np.where(np.isfinite(w), w, 1.0)
 
 
 def catalog_differential_times(
@@ -106,9 +130,10 @@ def catalog_differential_times(
     before the conversion to float) of the P and S phases picked at the
     same station by both events are returned; the first pick of a station
     and phase in an event counts. ``weight`` is the mean of the two picks'
-    weights, as HypoDD's ph2dt writes it (checked against the binary), a
-    pick's weight being its arrival's ``time_weight`` (1 when missing);
-    ``cc`` is NaN.
+    weights, a pick's weight being its arrival's ``time_weight`` where that
+    is set and finite and 1.0 otherwise. Only the averaging was checked
+    against HypoDD's ph2dt (which reads its per-pick weights from its input
+    file); this is aseis's one catalog weight rule. ``cc`` is NaN.
     Pairs with fewer than ``min_links`` observations are dropped. Rows are
     ordered by the events' order, then network, station and phase. This is
     the catalog counterpart of waveform cross-correlation differential
@@ -129,7 +154,7 @@ def catalog_differential_times(
             "station": picks["station"].to_numpy(dtype=object),
             "phase": picks["phase"].to_numpy(dtype=object),
             "travel": travel,
-            "weight": np.nan_to_num(picks["time_weight"].to_numpy(), nan=1.0),
+            "weight": _pick_weights(picks["time_weight"]),
         }
     )
     obs = obs[np.isfinite(obs["travel"])]
@@ -169,9 +194,9 @@ def event_numbers(catalog) -> dict[str, int]:
     """
     1-based event numbers (catalog order) by event id of the tables: the
     resource id, ``x#2`` for the second event with id ``x`` (as the
-    differential time tables name events), ``smi:local/aseis/event/<i>``
-    for an event without one. ``catalog`` is an ObsPy or pydantic catalog
-    or event.
+    differential time tables name events), and
+    ``smi:local/aseis/event/<digest>`` (from its content) for an event
+    without one. ``catalog`` is an ObsPy or pydantic catalog or event.
     """
     keys = _objects.event_keys(tables.events_of(catalog))
     return {key: i + 1 for i, key in enumerate(keys)}

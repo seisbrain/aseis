@@ -46,8 +46,9 @@ in the tables and in pydantic objects. Text that is empty or None becomes
 ``""`` in the tables and None in objects. Times are exact to the
 nanosecond in tables, from ObsPy and in ObsPy outputs, and rounded to the
 microsecond in pydantic objects (Python ``datetime``). Objects without a
-resource id get one (:func:`aseis.core._objects.generated_id`), which
-object outputs carry too.
+resource id get one (:func:`aseis.core._objects.child_ids`, never one a
+sibling has), which object outputs carry too; an event without one gets
+an id from its content (:func:`aseis.core._objects.content_digest`).
 
 One bad event never aborts a catalog: an event whose origin or pick times
 lie outside 1677-09-21 to 2262-04-11, or that repeats a resource id within
@@ -61,6 +62,8 @@ from __future__ import annotations
 
 import datetime as _dt
 import hashlib
+import re
+import warnings
 from collections.abc import Mapping
 
 import numpy as np
@@ -70,7 +73,7 @@ from obspy.core import event as _ev
 import aseis
 from aseis.core import _objects
 from aseis.core import warnings as aw
-from aseis.core._keys import id_string, is_pydantic, isin, keys
+from aseis.core._keys import id_string, id_strings, is_pydantic, isin, keys
 from aseis.core.schema import ENUMS, OBJECT_CLASSES, SCHEMAS, TABLES, empty_table
 from aseis.core.times import checked_ns, to_datetime64
 
@@ -281,7 +284,7 @@ def _derive_from_summary(frames: dict) -> dict:
     if ev is None or "event_id" not in ev.columns:
         return frames
     frames = dict(frames)
-    ids = ev["event_id"].astype(str).reset_index(drop=True)
+    ids = id_strings(ev["event_id"]).reset_index(drop=True)
     if frames.get("origins") is None and {"time", "latitude", "longitude"} <= set(
         ev.columns
     ):
@@ -891,6 +894,21 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
         )
         for name, column in PREFERRED.items()
     }
+    # Copies of objects that keep their id (origins whose arrivals get ids)
+    # need the output's references bound to them; the caller's references,
+    # in every event (objects may be shared), are bound first.
+    relinking = (
+        output == "obspy"
+        and not inplace
+        and any(
+            _objects.keeps_id_when_copied(e)
+            for e, key in zip(events, event_keys, strict=True)
+            if key in affected
+        )
+    )
+    if relinking:
+        for event in events:
+            _pin_references(event)
     out_events = []
     for event, key in zip(events, event_keys, strict=True):
         if key not in affected:
@@ -900,6 +918,8 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
             n: by_event[key] for n, by_event in children.items() if key in by_event
         }
         updates = _objects.with_ids(event, key, k, inplace)
+        if relinking and _objects.keeps_id_when_copied(event):
+            _relink(event, updates)
         for n, v in added.items():
             updates[n] = updates.get(n, list(getattr(event, n))) + v
         if key in notes:
@@ -958,21 +978,28 @@ _REFERENCE_TARGETS = {
 _PLANS: dict = {}
 
 
-def _plan(cls) -> tuple:
+def _plan(cls, _outer: tuple = ()) -> tuple:
     """
     (reference attributes, nested attributes that may hold references,
-    containers) of an ObsPy event class, worked out once per class.
+    containers) of an ObsPy event class, worked out once per class. A plan
+    is published to the cache only when complete, so a call from another
+    thread meanwhile works out its own instead of reading a partial one.
     """
     plan = _PLANS.get(cls)
     if plan is None:
-        _PLANS[cls] = ((), (), ())  # (a guard against recursive types)
+        # QuakeML types nest as a tree; a cycle would recurse forever.
+        assert cls not in _outer, f"recursive ObsPy event type {cls.__name__}"
+        outer = (*_outer, cls)
         refs = tuple(n for n, _ in cls._properties if n in _REFERENCE_TARGETS)
         nested = tuple(
             n
             for n, t in cls._properties
-            if isinstance(t, type) and hasattr(t, "_properties") and any(_plan(t))
+            if isinstance(t, type)
+            and hasattr(t, "_properties")
+            and any(_plan(t, outer))
         )
-        plan = _PLANS[cls] = (refs, nested, tuple(cls._containers))
+        plan = (refs, nested, tuple(cls._containers))
+        _PLANS[cls] = plan
     return plan
 
 
@@ -990,6 +1017,101 @@ def _walk_references(obj, bind) -> None:
         for value in d.get(name) or ():
             if hasattr(value, "_properties"):
                 _walk_references(value, bind)
+
+
+def _event_references(event, visit) -> None:
+    """``visit(rid, event list)`` for every reference within an ObsPy
+    event's objects and its preferred ids."""
+    for attr in _RELINK_ORDER:
+        for obj in getattr(event, attr):
+            _walk_references(obj, visit)
+    for name, column in PREFERRED.items():
+        visit(getattr(event, column), name)
+
+
+def _pin_references(event) -> None:
+    """
+    Bind each reference of the caller's ObsPy ``event`` to the object it
+    resolves to now, before copies with the same ids are made: an unbound
+    reference resolves to the newest object with its id, which would
+    otherwise become the output's copy.
+    """
+
+    def pin(rid, attr):
+        if rid is not None:
+            rid.get_referred_object()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # (ObsPy's "object no longer exists")
+        _event_references(event, pin)
+
+
+#: The event lists in an order in which objects refer only to objects of
+#: earlier lists (arrivals, held by origins, to picks; station magnitudes
+#: to origins and amplitudes; magnitudes to origins and station
+#: magnitudes; focal mechanisms to origins and magnitudes).
+_RELINK_ORDER = (
+    "picks",
+    "amplitudes",
+    "origins",
+    "station_magnitudes",
+    "magnitudes",
+    "focal_mechanisms",
+)
+
+
+def _relinked(obj, copies: dict):
+    """
+    ``obj``, or a shallow copy of it (with copies of the nested objects on
+    the way) whose references to the ids of ``copies`` (event list name to
+    {id: object}) are new resource ids bound to those objects.
+    """
+    refs, nested, containers = _plan(type(obj))
+    d = obj.__dict__
+    changes = {}
+    for name in refs:
+        rid = d.get(name)
+        target = None if rid is None else copies[_REFERENCE_TARGETS[name]].get(rid.id)
+        if target is not None:
+            changes[name] = _ev.ResourceIdentifier(rid.id)
+            changes[name].set_referred_object(target, warn=False)
+    for name in nested:
+        value = d.get(name)
+        if value is not None:
+            new = _relinked(value, copies)
+            if new is not value:
+                changes[name] = new
+    for name in containers:
+        values = d.get(name) or []
+        new = [_relinked(v, copies) if hasattr(v, "_properties") else v for v in values]
+        if any(a is not b for a, b in zip(new, values, strict=True)):
+            changes[name] = new
+    return _objects.updated(obj, changes, False) if changes else obj
+
+
+def _relink(event, updates: dict) -> None:
+    """
+    Make the output's references name the output's objects: where
+    ``updates`` (from :func:`aseis.core._objects.with_ids`) replace objects
+    of the caller's ObsPy ``event`` that have an id by copies, every
+    object referring to such a copy (a magnitude to its origin, a focal
+    mechanism to its triggering origin, ...) is copied in turn with a
+    reference bound to the copy, list by list, so the caller's objects
+    keep their own references.
+    """
+    copies = {name: {} for name in _RELINK_ORDER}
+    for attr in _RELINK_ORDER:
+        old = getattr(event, attr)
+        current = updates.get(attr, old)
+        new = [_relinked(o, copies) for o in current]
+        if any(a is not b for a, b in zip(new, current, strict=True)):
+            updates[attr] = new
+        originals = {id(o) for o in old}
+        copies[attr] = {
+            o.resource_id.id: o
+            for o in new
+            if id(o) not in originals and o.resource_id is not None
+        }
 
 
 def _bind_references(event, updates: dict, added: dict) -> None:
@@ -1043,12 +1165,29 @@ def stream_id(resource_id) -> int:
     return int.from_bytes(digest, "little", signed=True)
 
 
+#: An event id the tables gave an event without a resource id (from its
+#: content), and the ``#n`` of a repeat.
+_CONTENT_KEY = re.compile(
+    re.escape(_objects.CONTENT_KEY_PREFIX) + r"([0-9a-f]{16})(#[0-9]+)?"
+)
+
+
+def _stream_key(event_id: str) -> str:
+    m = _CONTENT_KEY.fullmatch(event_id)
+    return event_id if m is None else _objects.CONTENT_KEY_PREFIX + m[1]
+
+
 def stream_ids(events) -> np.ndarray:
     """
     :func:`stream_id` of each event (int64 array): of an events table, the
-    stream of each row's ``source_id`` (its ``event_id`` without one), so
-    an event and its copy (``x`` and ``x#2``) share a stream; else of each
-    of a sequence of ids.
+    stream of each row's ``source_id``, so an event and its copy (``x`` and
+    ``x#2``) share a stream. A row without a ``source_id`` takes its
+    ``event_id``: for an event read without a resource id that is
+    ``smi:local/aseis/event/<digest>`` of its content
+    (:func:`aseis.core._objects.content_digest`), so its stream does not
+    depend on its position either. The ``#n`` of a repeat is dropped from
+    such content ids wherever they appear (also as the resource id an
+    output gave the event). Of a sequence of ids, the stream of each.
     """
     if isinstance(events, pd.DataFrame):
         source = events["source_id"].to_numpy(dtype=object)
@@ -1056,7 +1195,7 @@ def stream_ids(events) -> np.ndarray:
     else:  # (as stream_id reads each: None is "")
         ids = np.array([id_string(x) for x in events], dtype=object)
     codes, uniques = pd.factorize(pd.Series(ids, dtype=object))
-    values = np.array([stream_id(u) for u in uniques], dtype=np.int64)
+    values = np.array([stream_id(_stream_key(u)) for u in uniques], dtype=np.int64)
     return values[codes] if len(codes) else np.zeros(0, dtype=np.int64)
 
 
