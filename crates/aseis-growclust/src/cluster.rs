@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::data::PairData;
 use crate::error::{GrowClustError, Result};
 use crate::geo::{DEGKM, flat_km};
+use crate::links::PairLists;
 use crate::relocate::{LinkObs, Lookups, Scratch, SearchParams, difclust};
 use crate::stats::indexx;
 use crate::velocity::TravelTimeTables;
@@ -161,26 +162,18 @@ pub(crate) fn grow_clusters(
     let mut tdep = qdep.clone();
     let mut torg = vec![0.0; nq];
 
+    // `indexx` sorts ascending and the loop runs from the best pair down:
+    // pair `order[kraw]` has key `npair - 1 - kraw` (lower is better).
     let order = indexx(rfactor);
-    let mut rank = vec![0usize; npair];
-    for (r, &ip) in order.iter().enumerate() {
-        rank[ip] = r;
-    }
-    // Usable pairs touching each event, as (rank, pair), best first (u32:
-    // pairs are at most `crate::data::MAX_DIFF_TIMES`).
-    let mut pairs_of: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nq];
-    for ip in 0..npair {
-        if rfactor[ip] >= 0.0 {
-            let entry = (rank[ip] as u32, ip as u32);
-            pairs_of[pairs.ev1[ip]].push(entry);
-            if pairs.ev2[ip] != pairs.ev1[ip] {
-                pairs_of[pairs.ev2[ip]].push(entry);
-            }
-        }
-    }
-    for p in &mut pairs_of {
-        p.sort_unstable_by_key(|&(r, _)| std::cmp::Reverse(r));
-    }
+    let lists = PairLists::new(
+        nq,
+        pairs,
+        order
+            .iter()
+            .enumerate()
+            .filter(|&(_, &ip)| rfactor[ip] >= 0.0)
+            .map(|(r, &ip)| (npair - 1 - r, ip)),
+    );
 
     let params = SearchParams {
         boxwid: cfg.boxwid,
@@ -191,7 +184,7 @@ pub(crate) fn grow_clusters(
     let lookups = Lookups::new(tables);
     let mut scratch = Scratch::default();
     let mut links: Vec<LinkObs> = Vec::new();
-    let mut candidates: Vec<(usize, usize, bool)> = Vec::new();
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
     let mut merges = Vec::new();
     let min_dep = cat.min_dep.min(0.0);
 
@@ -227,35 +220,27 @@ pub(crate) fn grow_clusters(
         }
 
         // The (at most ten) best-ranked pairs linking the two clusters, not
-        // ranked above the current pair, best first (ranks are distinct).
-        // Each linking pair has exactly one event in the smaller cluster.
-        candidates.clear();
-        let (small, other) = if members[ti].len() <= members[tj].len() {
-            (ti, tj)
+        // ranked above the current pair, best first, searched from the
+        // smaller cluster.
+        let small = if members[ti].len() <= members[tj].len() {
+            ti
         } else {
-            (tj, ti)
+            tj
         };
-        for &e in &members[small] {
-            let list = &pairs_of[e];
-            let first = list.partition_point(|&(r, _)| r as usize > kraw);
-            for &(r, ip8) in &list[first..] {
-                let (r, ip8) = (r as usize, ip8 as usize);
-                // The rest of the list ranks below the ten found so far.
-                if candidates.len() == MAX_LINK_PAIRS && r < candidates[MAX_LINK_PAIRS - 1].0 {
-                    break;
-                }
-                let (t1, t2) = (tree[pairs.ev1[ip8]], tree[pairs.ev2[ip8]]);
-                if (t1 == small && t2 == other) || (t1 == other && t2 == small) {
-                    let at = candidates.partition_point(|c| c.0 > r);
-                    candidates.insert(at, (r, ip8, t1 == ti));
-                    candidates.truncate(MAX_LINK_PAIRS);
-                }
-            }
-        }
+        lists.best_links(
+            &members[small],
+            &tree,
+            pairs,
+            (ti, tj),
+            npair - 1 - kraw,
+            MAX_LINK_PAIRS,
+            &mut candidates,
+        );
         debug_assert!(!candidates.is_empty());
 
         links.clear();
-        for &(_, ip8, forward) in &candidates {
+        for &(_, ip8) in &candidates {
+            let forward = tree[pairs.ev1[ip8]] == ti;
             let (a, b) = if forward {
                 (pairs.ev1[ip8], pairs.ev2[ip8])
             } else {

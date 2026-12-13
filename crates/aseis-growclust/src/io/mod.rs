@@ -85,6 +85,7 @@ pub fn read_control_inputs(
     // Unknown events and stations are reported after model errors.
     let dts = scan_xcor(
         std::io::BufReader::with_capacity(1 << 20, xcor_file),
+        &xcor_path,
         &ctl.xcordat,
         &events,
         &stations,
@@ -306,5 +307,56 @@ mod tests {
             Err(GrowClustError::Io { .. })
         ));
         assert!(write_text(&d.path().join("no/such/file"), "").is_err());
+    }
+
+    /// The order of input errors is that of reading each file whole: a
+    /// read error of dt.cc, then its parse errors, then those of the
+    /// velocity model, then unknown events and stations. Read errors name
+    /// the resolved path, parse errors the path in the control file.
+    #[test]
+    fn input_error_order() {
+        let d = tempfile::tempdir().unwrap();
+        let ctl = small_example(d.path(), |_| {});
+        let (xcor, vz) = (
+            d.path().join("IN/xcordata.txt"),
+            d.path().join("IN/vzmodel.txt"),
+        );
+        let read = || read_control_inputs(&ctl, None, d.path()).unwrap_err();
+        let parse_path = |e: GrowClustError| match e {
+            GrowClustError::Parse { path, .. } => path,
+            e => panic!("{e}"),
+        };
+        // an unknown station and a bad model: the model error
+        std::fs::write(
+            &xcor,
+            "# 1 2
+NOSUCH 0.1 0.9 P
+",
+        )
+        .unwrap();
+        std::fs::write(
+            &vz, "0 x
+",
+        )
+        .unwrap();
+        assert_eq!(parse_path(read()), "IN/vzmodel.txt");
+        // a bad dt.cc line (after an unknown station) and a bad model: the
+        // dt.cc error
+        std::fs::write(
+            &xcor,
+            "# 1 2
+NOSUCH 0.1 0.9 P
+PAH 0.1
+",
+        )
+        .unwrap();
+        assert_eq!(parse_path(read()), "IN/xcordata.txt");
+        // dt.cc a directory: a read error naming the resolved path
+        std::fs::remove_file(&xcor).unwrap();
+        std::fs::create_dir(&xcor).unwrap();
+        match read() {
+            GrowClustError::Io { path, .. } => assert_eq!(path, xcor),
+            e => panic!("{e}"),
+        }
     }
 }

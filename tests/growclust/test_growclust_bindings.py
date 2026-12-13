@@ -618,8 +618,17 @@ except ValueError as exc:
 @pytest.mark.parametrize("case", sorted(BROADCAST_CASES))
 def test_broadcast_inputs_are_bounded_before_allocation(case):
     code = BROADCAST_SETUP.format(call=BROADCAST_CASES[case])
+    # The test is about allocations sized by the inputs, not about threads:
+    # every rayon worker reserves a stack and a glibc malloc arena, which on
+    # a many-core machine can take the process past the 3 GiB limit, so the
+    # thread pool cannot start. Two threads and two arenas keep it well under.
+    env = dict(os.environ, RAYON_NUM_THREADS="2", MALLOC_ARENA_MAX="2")
     proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert proc.stdout.startswith("ValueError"), proc.stdout

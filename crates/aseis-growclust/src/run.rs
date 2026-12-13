@@ -3,6 +3,7 @@
 use aseis_core::rng::Rng;
 use ndarray::ArrayView1;
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::cluster::{Catalog, ClusterResult, Merge, grow_clusters, similarity};
 use crate::config::{Config, Datum, MAX_BOOT_VALUES, SampleType};
@@ -245,6 +246,8 @@ pub fn relocate(
     model: &VelocityModel,
     config: &Config,
 ) -> Result<Output> {
+    // The inputs are checked before the (parallel) table build.
+    check_run_inputs(events, stations, dts, config)?;
     let tables = TravelTimeTables::build(model, config)?;
     relocate_with_tables(events, stations, dts, &tables, config)
 }
@@ -494,6 +497,18 @@ pub fn relocate_with_tables(
     tables: &TravelTimeTables,
     config: &Config,
 ) -> Result<Output> {
+    relocate_cancellable(events, stations, dts, tables, config, &Cancel::default())
+}
+
+/// [`relocate_with_tables`] with the bootstrap's cancellation flag.
+fn relocate_cancellable(
+    events: &Events,
+    stations: &Stations,
+    dts: &DiffTimes,
+    tables: &TravelTimeTables,
+    config: &Config,
+    cancel: &Cancel,
+) -> Result<Output> {
     let cfg = config;
     tables.validate()?;
     check_run_inputs(events, stations, dts, cfg)?;
@@ -535,10 +550,15 @@ pub fn relocate_with_tables(
         min_dep,
     };
     let rfactor = similarity(&pairs, None, cfg, 1);
-    // The resamples do not depend on the main run: run them alongside it.
+    // The resamples do not depend on the main run: run them alongside it
+    // (and stop starting them if it fails).
     let (main, resamples) = rayon::join(
-        || grow_clusters(&cat, &pairs, None, &rfactor, tables, cfg, true),
-        || (nb > 0).then(|| resample_all(&cat, &pairs, tables, cfg, datum)),
+        || {
+            cancel.main(grow_clusters(
+                &cat, &pairs, None, &rfactor, tables, cfg, true,
+            ))
+        },
+        || (nb > 0).then(|| resample_all(&cat, &pairs, tables, cfg, datum, cancel)),
     );
     let main = main?;
     let resid = residual_stats(&main, &pairs, tables, cfg);
@@ -608,15 +628,42 @@ pub(crate) struct ResampleRow<'a> {
     pub size: &'a mut [i64],
 }
 
+/// Lets a failed main pass stop the bootstrap that runs alongside it: a
+/// resample that has not started when the main pass fails is skipped
+/// (its row is left at zero; the run returns the main pass's error).
+#[derive(Default)]
+pub(crate) struct Cancel {
+    stop: AtomicBool,
+    started: AtomicUsize,
+}
+
+impl Cancel {
+    /// `main`, noting its failure.
+    pub fn main<T>(&self, main: Result<T>) -> Result<T> {
+        if main.is_err() {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        main
+    }
+
+    /// Number of resamples started.
+    #[cfg(test)]
+    pub fn started(&self) -> usize {
+        self.started.load(Ordering::Relaxed)
+    }
+}
+
 /// Run the `cfg.nboot` resamples in parallel: resample `ib` draws its
 /// counts from stream `ib + 1` of `cfg.seed` and writes its row through
 /// `resample`, so the result does not depend on the number of threads. If
 /// resamples fail, the error of the lowest-numbered one is returned. The
-/// horizontal coordinates are left in `lat` (h1) and `lon` (h2).
+/// horizontal coordinates are left in `lat` (h1) and `lon` (h2). Resamples
+/// not started when `cancel` is set are skipped.
 pub(crate) fn run_resamples(
     nq: usize,
     pairs: &PairData,
     cfg: &Config,
+    cancel: &Cancel,
     resample: impl Fn(&[u32], ResampleRow<'_>) -> Result<()> + Sync,
 ) -> Result<Bootstrap> {
     let nb = cfg.nboot;
@@ -643,6 +690,10 @@ pub(crate) fn run_resamples(
         .zip(b.cluster_size.par_chunks_mut(nq))
         .enumerate()
         .map(|(ib, (((((h1, h2), depth), time), cluster), size))| {
+            if cancel.stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            cancel.started.fetch_add(1, Ordering::Relaxed);
             let mut rng = Rng::for_stream(cfg.seed, ib as u64 + 1);
             let counts = resample_counts(pairs, cfg.samp_type, &mut rng);
             resample(
@@ -714,9 +765,10 @@ fn resample_all(
     tables: &TravelTimeTables,
     cfg: &Config,
     datum: f64,
+    cancel: &Cancel,
 ) -> Result<Bootstrap> {
     let nq = cat.lat.len();
-    run_resamples(nq, pairs, cfg, |counts, row| {
+    run_resamples(nq, pairs, cfg, cancel, |counts, row| {
         let rf = similarity(pairs, Some(counts), cfg, MIN_BOOT_PAIR_OBS);
         let r = grow_clusters(cat, pairs, Some(counts), &rf, tables, cfg, false)?;
         row.h1.copy_from_slice(&r.lat);
@@ -757,12 +809,12 @@ fn bootstrap_stats(mut b: Bootstrap, cfg: &Config, ev: &mut RelocatedEvents) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Four events in two pairs plus one isolated event, eight stations,
     /// exact differential times from `tables`.
-    struct Data {
+    pub(crate) struct Data {
         time: Vec<f64>,
         lat: Vec<f64>,
         lon: Vec<f64>,
@@ -779,7 +831,7 @@ mod tests {
     }
 
     impl Data {
-        fn new(tables: &TravelTimeTables, depth: f64) -> Self {
+        pub(crate) fn new(tables: &TravelTimeTables, depth: f64) -> Self {
             let lat = vec![36.0, 36.002, 36.04, 36.041, 36.3];
             let lon = vec![-117.0, -117.003, -117.0, -117.001, -117.0];
             let dep = vec![depth, depth + 0.3, depth, depth - 0.2, depth];
@@ -827,6 +879,15 @@ mod tests {
         }
 
         fn run(&self, tables: &TravelTimeTables, cfg: &Config) -> Result<Output> {
+            self.run_with(|ev, st, dts| relocate_with_tables(ev, st, dts, tables, cfg))
+        }
+
+        /// `relocate` applied to the data's events, stations and
+        /// differential times.
+        pub(crate) fn run_with(
+            &self,
+            relocate: impl FnOnce(&Events, &Stations, &DiffTimes) -> Result<Output>,
+        ) -> Result<Output> {
             let ev = Events {
                 time: (&self.time[..]).into(),
                 lat: (&self.lat[..]).into(),
@@ -846,22 +907,74 @@ mod tests {
                 dt: (&self.dt[..]).into(),
                 weight: (&self.w[..]).into(),
             };
-            relocate_with_tables(&ev, &st, &dts, tables, cfg)
+            relocate(&ev, &st, &dts)
         }
     }
 
-    fn setup(cfg: &Config) -> TravelTimeTables {
+    pub(crate) fn setup(cfg: &Config) -> TravelTimeTables {
         let depth = [0.0, 4.0, 4.0, 30.0];
         let vp = [5.0, 5.5, 6.2, 6.8];
         let vs = [0.0; 4];
         TravelTimeTables::build(&VelocityModel::from_slices(&depth, &vp, &vs), cfg).unwrap()
     }
 
-    fn cfg() -> Config {
+    pub(crate) fn cfg() -> Config {
         Config {
             tt_dep1: 20.0,
             tt_del1: 100.0,
             ..Config::default()
+        }
+    }
+
+    /// `relocate` checks the events, stations and differential times
+    /// before it builds (in parallel) the travel-time tables: with a bad
+    /// event and an unusable model the event error is reported.
+    #[test]
+    fn relocate_checks_inputs_before_the_tables() {
+        let cfg = cfg();
+        let tables = setup(&cfg);
+        let mut d = Data::new(&tables, 6.0);
+        d.dep[0] = f64::NAN;
+        let model = VelocityModel::from_slices(&[0.0], &[-1.0], &[0.0]);
+        let err = d
+            .run_with(|ev, st, dts| relocate(ev, st, dts, &model, &cfg))
+            .unwrap_err();
+        let want = d
+            .run_with(|ev, st, dts| relocate_with_tables(ev, st, dts, &tables, &cfg))
+            .unwrap_err();
+        assert_eq!(err.to_string(), want.to_string());
+        assert!(TravelTimeTables::build(&model, &cfg).is_err());
+    }
+
+    /// A main pass that fails (its 3 km search box reaches below the 20 km
+    /// table) stops the bootstrap: on one thread `rayon::join` runs the
+    /// main pass first, so no resample starts. With a main pass that
+    /// succeeds all 100 run.
+    #[test]
+    fn failed_main_pass_cancels_the_bootstrap() {
+        let cfg = Config {
+            nboot: 100,
+            ..cfg()
+        };
+        let tables = setup(&cfg);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        for (depth, ok, started) in [(19.5, false, 0), (6.0, true, 100)] {
+            let d = Data::new(&tables, depth);
+            let cancel = Cancel::default();
+            let out = pool.install(|| {
+                d.run_with(|ev, st, dts| relocate_cancellable(ev, st, dts, &tables, &cfg, &cancel))
+            });
+            match out {
+                Ok(_) => assert!(ok, "depth {depth}"),
+                Err(e) => {
+                    assert!(!ok, "depth {depth}");
+                    assert!(matches!(e, GrowClustError::OutsideTable { .. }), "{e}");
+                }
+            }
+            assert_eq!(cancel.started(), started, "depth {depth}");
         }
     }
 

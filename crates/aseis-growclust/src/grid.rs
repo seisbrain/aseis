@@ -515,43 +515,85 @@ mod tests {
     }
 
     proptest! {
-        /// The interior fast path returns the bits of the general path.
+        /// The interior fast path returns the bits of the general path, for
+        /// spacings and origins that are not powers of two, any station,
+        /// every shallow mode and one to four nodes per axis.
         #[test]
         fn inside_fast_path_is_bit_identical(
-            n in (1usize..4, 1usize..4, 2usize..5),
+            n in (1usize..4, 1usize..4, 1usize..5),
             values in prop::collection::vec(
                 prop_oneof![-3.0..3.0f64, Just(0.0), Just(-0.0)],
                 36,
             ),
-            p in (-2.5..2.5f64, -1.0..7.0f64, -0.5..2.5f64),
+            dyadic in any::<bool>(),
+            origin in (-2.0..2.0f64, -2.0..2.0f64, -1.0..1.0f64),
+            p in (-0.4..1.4f64, -0.4..1.4f64, -0.4..1.4f64),
             node in any::<bool>(),
             single in any::<bool>(),
+            station in (-1.5..1.5f64, -1.5..1.5f64),
+            mode in 0usize..4,
             scale in 0.5..2.0f64,
         ) {
             let shape = (n.0, n.1, n.2);
             let a = Array3::from_shape_fn(shape, |(i, j, k)| values[(i * 12 + j * 3 + k) % 36]);
             let a32 = a.mapv(|v| v as f32);
-            // Nodes (exact grid coordinates) and points between them.
-            let (x, y, z) = if node {
-                (-1.0 + p.0.round(), 2.0 * p.1.round(), 0.5 * p.2.round())
+            let (origin, spacing) = if dyadic {
+                ([-1.0, 0.0, 0.0], [1.0, 2.0, 0.5])
             } else {
-                p
+                ([origin.0, origin.1, origin.2], [1.1, 2.3, 0.7])
             };
+            // Points as fractions of the grid's extent (a little beyond it),
+            // rounded to nodes (exact grid coordinates) or not.
+            let at = |d: usize, f: f64| {
+                let m = (shape_of(shape)[d].max(2) - 1) as f64;
+                let k = if node { (f * m).round() } else { f * m };
+                origin[d] + k * spacing[d]
+            };
+            let (x, y, z) = (at(0, p.0), at(1, p.1), at(2, p.2));
+            let (sx, sy) = station;
+            let shallow = [
+                ShallowMode::Flat,
+                ShallowMode::Reflect,
+                ShallowMode::Linear,
+                ShallowMode::Error,
+            ][mode];
             for values in [GridValues::F64(a.view()), GridValues::F32(a32.view())] {
-                let g = TravelTimeGrid {
-                    scale,
-                    ..grid(values, if single { GridKind::Distance } else { GridKind::Volume })
-                };
                 if single && n.0 != 1 {
                     continue;
                 }
-                let u0 = if single { g.origin[0] } else { x };
-                let u1 = if single { x.hypot(y) } else { y };
-                let fast = g.time(x, y, z, 0.0, 0.0, ShallowMode::Linear).unwrap();
-                let general = g.interpolate([u0, u1, z], false) * scale;
-                prop_assert_eq!(fast.to_bits(), general.to_bits(), "{} {}", fast, general);
+                let g = TravelTimeGrid {
+                    values,
+                    kind: if single { GridKind::Distance } else { GridKind::Volume },
+                    origin,
+                    spacing,
+                    scale,
+                };
+                let u0 = if single { origin[0] } else { x };
+                let u1 = if single { (x - sx).hypot(y - sy) } else { y };
+                // The general path, as `time` chooses its depth.
+                let z0 = origin[2];
+                let general = if z < z0 {
+                    match shallow {
+                        ShallowMode::Flat => Some(g.interpolate([u0, u1, z0], true)),
+                        ShallowMode::Reflect => {
+                            let bottom = z0 + spacing[2] * (n.2 - 1) as f64;
+                            Some(g.interpolate([u0, u1, reflect(z, z0, bottom)], false))
+                        }
+                        ShallowMode::Linear => Some(g.interpolate([u0, u1, z], false)),
+                        ShallowMode::Error => None,
+                    }
+                } else {
+                    Some(g.interpolate([u0, u1, z], false))
+                }
+                .map(|t| t * scale);
+                let fast = g.time(x, y, z, sx, sy, shallow);
+                prop_assert_eq!(fast.map(f64::to_bits), general.map(f64::to_bits));
             }
         }
+    }
+
+    fn shape_of(s: (usize, usize, usize)) -> [usize; 3] {
+        [s.0, s.1, s.2]
     }
 
     #[test]

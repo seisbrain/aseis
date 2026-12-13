@@ -483,8 +483,8 @@ impl<'a> Resolver<'a> {
         })
     }
 
-    /// Append one observation, resolved, with phase code `phase` to `out`.
-    fn push(&self, o: &XcorObs, phase: i64, out: &mut DiffTimeArrays) -> Result<()> {
+    /// Append one observation, resolved, to `out`.
+    fn push(&self, o: &XcorObs, out: &mut DiffTimeArrays) -> Result<()> {
         let e1 = *self
             .events
             .get(&o.id1)
@@ -500,7 +500,7 @@ impl<'a> Resolver<'a> {
         out.ev1.push(e1 as i64);
         out.ev2.push(e2 as i64);
         out.station.push(s as i64);
-        out.phase.push(phase);
+        out.phase.push(o.phase);
         out.dt.push(o.dt);
         out.weight.push(o.weight);
         Ok(())
@@ -508,7 +508,10 @@ impl<'a> Resolver<'a> {
 }
 
 impl XcorData {
-    /// Resolve event IDs and station names to indices.
+    /// Resolve event IDs and station names to indices. With [`parse_xcor`]
+    /// this is the in-memory form of [`read_xcor`], kept for data built in
+    /// memory, for [`format_xcor`] round trips and as the reference that
+    /// tests and the fuzz target compare [`read_xcor`] with.
     pub fn resolve(&self, events: &EventList, stations: &StationList) -> Result<DiffTimeArrays> {
         let r = Resolver::new(events, stations)?;
         let mut out = DiffTimeArrays::with_capacity(self.dt.len());
@@ -519,9 +522,9 @@ impl XcorData {
                 station: &self.station[k],
                 dt: self.dt[k],
                 weight: self.weight[k],
-                phase: Phase::P,
+                phase: self.phase[k],
             };
-            r.push(&o, self.phase[k], &mut out)?;
+            r.push(&o, &mut out)?;
         }
         Ok(out)
     }
@@ -534,7 +537,8 @@ struct XcorObs<'l> {
     station: &'l str,
     dt: f64,
     weight: f64,
-    phase: Phase,
+    /// Phase code.
+    phase: i64,
 }
 
 /// The line-by-line reader of dt.cc files: `# id1 id2 [otc]` pair lines
@@ -582,7 +586,8 @@ impl XcorScanner {
             Phase::S
         } else {
             Phase::P
-        };
+        }
+        .code();
         Ok(Some(XcorObs {
             id1,
             id2,
@@ -596,7 +601,8 @@ impl XcorScanner {
 
 /// Parse a dt.cc file: `# id1 id2 [otc]` pair lines followed by
 /// `sta dt rxcor phase` lines. Phases other than `S`/`s` are P, as in the
-/// original.
+/// original. The driver reads dt.cc with [`read_xcor`] instead; see
+/// [`XcorData::resolve`] for the uses of this form.
 pub fn parse_xcor(text: &str, path: &str) -> Result<XcorData> {
     let mut x = XcorData::default();
     let mut scan = XcorScanner::default();
@@ -607,7 +613,7 @@ pub fn parse_xcor(text: &str, path: &str) -> Result<XcorData> {
             x.station.push(o.station.to_string());
             x.dt.push(o.dt);
             x.weight.push(o.weight);
-            x.phase.push(o.phase.code());
+            x.phase.push(o.phase);
         }
     }
     Ok(x)
@@ -615,28 +621,33 @@ pub fn parse_xcor(text: &str, path: &str) -> Result<XcorData> {
 
 /// [`parse_xcor`] then [`XcorData::resolve`] in one pass over `reader`,
 /// without holding the file or the station names in memory. Invalid UTF-8
-/// is replaced as by [`super::read_text`]. Errors are those of the two
-/// steps: the first parse error, else the first resolution error.
+/// is replaced as by [`super::read_text`]. Errors are those of reading the
+/// whole text and then the two steps: a read error, else the first parse
+/// error, else the first resolution error. `path` names the file in all
+/// errors.
 pub fn read_xcor(
     reader: impl std::io::BufRead,
     path: &str,
     events: &EventList,
     stations: &StationList,
 ) -> Result<DiffTimeArrays> {
-    scan_xcor(reader, path, events, stations)?
+    scan_xcor(reader, std::path::Path::new(path), path, events, stations)?
 }
 
 /// [`read_xcor`] with the read and parse errors (outer) apart from the
-/// resolution errors (inner).
+/// resolution errors (inner). Read errors name `file`, parse errors `name`.
 pub(super) fn scan_xcor(
     mut reader: impl std::io::BufRead,
-    path: &str,
+    file: &std::path::Path,
+    name: &str,
     events: &EventList,
     stations: &StationList,
 ) -> Result<Result<DiffTimeArrays>> {
-    // Resolution errors wait for the parse errors, which take precedence.
+    // Read errors take precedence over parse errors, which take precedence
+    // over resolution errors: after a parse error the rest is only read.
     let resolver = Resolver::new(events, stations);
     let mut unresolved: Option<GrowClustError> = None;
+    let mut unparsed: Option<GrowClustError> = None;
     let mut out = DiffTimeArrays::default();
     let mut scan = XcorScanner::default();
     let mut buf = Vec::new();
@@ -645,11 +656,14 @@ pub(super) fn scan_xcor(
         buf.clear();
         let n = reader
             .read_until(b'\n', &mut buf)
-            .map_err(|e| GrowClustError::io(std::path::Path::new(path), e))?;
+            .map_err(|e| GrowClustError::io(file, e))?;
         if n == 0 {
             break;
         }
         ln += 1;
+        if unparsed.is_some() {
+            continue;
+        }
         // As `str::lines`: drop "\n" or "\r\n".
         if buf.last() == Some(&b'\n') {
             buf.pop();
@@ -658,12 +672,20 @@ pub(super) fn scan_xcor(
             }
         }
         let line = String::from_utf8_lossy(&buf);
-        if let Some(o) = scan.line(&line, ln, path)?
-            && let (Ok(r), None) = (&resolver, &unresolved)
-            && let Err(e) = r.push(&o, o.phase.code(), &mut out)
-        {
-            unresolved = Some(e);
+        match scan.line(&line, ln, name) {
+            Err(e) => unparsed = Some(e),
+            Ok(Some(o)) => {
+                if let (Ok(r), None) = (&resolver, &unresolved)
+                    && let Err(e) = r.push(&o, &mut out)
+                {
+                    unresolved = Some(e);
+                }
+            }
+            Ok(None) => {}
         }
+    }
+    if let Some(e) = unparsed {
+        return Err(e);
     }
     Ok(match (resolver, unresolved) {
         (Err(e), _) | (Ok(_), Some(e)) => Err(e),
@@ -1040,6 +1062,30 @@ mod tests {
             // duplicate event ids come after parse errors, before unknown ones
             both(text, &dup);
         }
+    }
+
+    /// A read error after a bad line is reported, as when the file is read
+    /// whole before it is parsed.
+    #[test]
+    fn streamed_xcor_read_error_beats_parse_error() {
+        struct Fail;
+        impl std::io::Read for Fail {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk"))
+            }
+        }
+        let st = parse_station_list("PAH 39.7 -119.4\n", 1, "x").unwrap();
+        let reader = std::io::BufReader::new(std::io::Read::chain(&b"# 1\n"[..], Fail));
+        match read_xcor(reader, "dt.cc", &events(), &st) {
+            Err(GrowClustError::Io { path, .. }) => assert_eq!(path, std::path::Path::new("dt.cc")),
+            r => panic!("{r:?}"),
+        }
+        // without the read error, the parse error
+        let err = read_xcor(&b"# 1\n"[..], "dt.cc", &events(), &st).unwrap_err();
+        assert!(
+            matches!(err, GrowClustError::Parse { line: 1, .. }),
+            "{err}"
+        );
     }
 
     #[test]

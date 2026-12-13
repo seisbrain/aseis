@@ -13,6 +13,9 @@ pub const EARTH_RADIUS_KM: f64 = 6371.0;
 /// Number of rays shot per table (the original's `nray`; one more ray with
 /// the maximum ray parameter is added).
 pub const N_RAYS: usize = 10_000;
+/// Most table values held besides the table while it is traced in parallel
+/// (32 MiB).
+const COLUMN_BUFFER: usize = 1 << 22;
 
 /// Sanity limits replacing the original's fixed array sizes. They only
 /// guard against absurd parameters exhausting memory.
@@ -376,13 +379,22 @@ impl TravelTimeTable {
         dep: (f64, f64, f64),
         del: (f64, f64, f64),
     ) -> Result<Self> {
+        Self::build_buffered(fine, phase, plongcut, dep, del, COLUMN_BUFFER)
+    }
+
+    /// Validate the inputs of [`TravelTimeTable::build`] without
+    /// allocating: the table's numbers of depths and distances.
+    fn check_inputs(
+        fine: &FineModel,
+        plongcut: f64,
+        dep: (f64, f64, f64),
+        del: (f64, f64, f64),
+    ) -> Result<(usize, usize)> {
         fine.validate()?;
-        let (dep0, dep1, ddep) = dep;
-        let (del0, del1, ddel) = del;
         if !plongcut.is_finite() {
             return Err(GrowClustError::param("rayparam_min", "must be finite"));
         }
-        let axis = |name: &'static str, lo: f64, hi: f64, step: f64| {
+        let axis = |name: &'static str, (lo, hi, step): (f64, f64, f64)| {
             if !(lo.is_finite() && step > 0.0 && lo >= 0.0) {
                 return Err(GrowClustError::param(
                     name,
@@ -393,8 +405,32 @@ impl TravelTimeTable {
                 GrowClustError::param(name, "table needs 2 or more nodes and not too many")
             })
         };
-        let ndep = axis("tt_dep0, tt_dep1, tt_ddep", dep0, dep1, ddep)?;
-        let ndel = axis("tt_del0, tt_del1, tt_ddel", del0, del1, ddel)?;
+        let ndep = axis("tt_dep0, tt_dep1, tt_ddep", dep)?;
+        let ndel = axis("tt_del0, tt_del1, tt_ddel", del)?;
+        if ndep.saturating_mul(N_RAYS + 1) > MAX_RAY_DEPTH_NODES
+            || ndel.saturating_mul(ndep) > MAX_TABLE_NODES
+        {
+            return Err(GrowClustError::param(
+                "tt_dep*, tt_del*",
+                "travel-time table is too large",
+            ));
+        }
+        Ok((ndep, ndel))
+    }
+
+    /// [`TravelTimeTable::build`] holding at most `buffer` values besides
+    /// the table.
+    fn build_buffered(
+        fine: &FineModel,
+        phase: Phase,
+        plongcut: f64,
+        dep: (f64, f64, f64),
+        del: (f64, f64, f64),
+        buffer: usize,
+    ) -> Result<Self> {
+        let (ndep, ndel) = Self::check_inputs(fine, plongcut, dep, del)?;
+        let (dep0, _, ddep) = dep;
+        let (del0, _, ddel) = del;
         // Flattened model with a dummy interface at the bottom.
         let mut z_s: Vec<f64> = Vec::with_capacity(fine.depth.len() + 1);
         let mut z = Vec::with_capacity(fine.depth.len() + 1);
@@ -416,14 +452,6 @@ impl TravelTimeTable {
         slow.push(slow[last]);
         let npts = z.len();
 
-        if ndep.saturating_mul(N_RAYS + 1) > MAX_RAY_DEPTH_NODES
-            || ndel.saturating_mul(ndep) > MAX_TABLE_NODES
-        {
-            return Err(GrowClustError::param(
-                "tt_dep*, tt_del*",
-                "travel-time table is too large",
-            ));
-        }
         let qdeptab: Vec<f64> = (0..ndep).map(|k| dep0 + k as f64 * ddep).collect();
         // Table depths sampled at each model point (the last match wins).
         let tol = ddep / 1.99;
@@ -476,9 +504,9 @@ impl TravelTimeTable {
         }
 
         let distance: Vec<f64> = (0..ndel).map(|k| del0 + k as f64 * ddel).collect();
-        // The times at table depth `j` (one per distance); depths are
-        // independent.
-        let column = |j: usize| {
+        // The times at table depth `j`, written to `out[k * stride]` for
+        // distance `k`; depths are independent.
+        let column = |j: usize, out: &mut [f64], stride: usize| {
             let (mut xs, mut ts, mut ps) = (Vec::new(), Vec::new(), Vec::new());
             let xr = &xcor[j * nr..(j + 1) * nr];
             let tr = &tcor[j * nr..(j + 1) * nr];
@@ -513,7 +541,9 @@ impl TravelTimeTable {
             // span it, in segment order. Distances are sorted, so the
             // distances a segment spans are a range (empty if it decreases;
             // a NaN end gives NaN times, which never win).
-            let mut best = vec![f64::INFINITY; ndel];
+            for k in 0..ndel {
+                out[k * stride] = f64::INFINITY;
+            }
             for i in 1..xs.len() {
                 let (x1, x2) = (xs[i - 1], xs[i]);
                 if ps[i] > 0.0 && ps[i] < plongcut {
@@ -525,20 +555,39 @@ impl TravelTimeTable {
                     let dl = distance[k];
                     let frac = (dl - x1) / (x2 - x1);
                     let tb = ts[i - 1] + frac * (ts[i] - ts[i - 1]);
-                    if tb < best[k] {
-                        best[k] = tb;
+                    if tb < out[k * stride] {
+                        out[k * stride] = tb;
                     }
                 }
             }
-            best.into_iter()
-                .map(|b| if b.is_finite() { b } else { 0.0 })
-                .collect::<Vec<f64>>()
+            for k in 0..ndel {
+                if !out[k * stride].is_finite() {
+                    out[k * stride] = 0.0;
+                }
+            }
         };
-        let columns: Vec<Vec<f64>> = (0..ndep).into_par_iter().map(column).collect();
         let mut time = vec![0.0; ndel * ndep];
-        for (j, col) in columns.iter().enumerate() {
-            for (k, &t) in col.iter().enumerate() {
-                time[k * ndep + j] = t;
+        // Depths in parallel, a block of columns at a time, so that at most
+        // `buffer` values are held besides the table; one depth at a
+        // time, in place, when not even one column fits.
+        let block = (buffer / ndel).min(ndep).min(rayon::current_num_threads());
+        if block == 0 {
+            for j in 0..ndep {
+                column(j, &mut time[j..], ndep);
+            }
+        } else {
+            let mut buf = vec![0.0; block * ndel];
+            for j0 in (0..ndep).step_by(block) {
+                let nb = block.min(ndep - j0);
+                buf[..nb * ndel]
+                    .par_chunks_mut(ndel)
+                    .enumerate()
+                    .for_each(|(b, col)| column(j0 + b, col, 1));
+                for (b, col) in buf[..nb * ndel].chunks(ndel).enumerate() {
+                    for (k, &t) in col.iter().enumerate() {
+                        time[k * ndep + j0 + b] = t;
+                    }
+                }
             }
         }
         if distance[0] == 0.0 && qdeptab[0] == 0.0 {
@@ -774,6 +823,9 @@ impl TravelTimeTables {
         let (pcut, scut) = config.ray_parameter_cuts();
         let dep = (config.tt_dep0, config.tt_dep1, config.tt_ddep);
         let del = (config.tt_del0, config.tt_del1, config.tt_ddel);
+        // Every input error is found before the thread pool is used.
+        TravelTimeTable::check_inputs(&fine, pcut, dep, del)?;
+        TravelTimeTable::check_inputs(&fine, scut, dep, del)?;
         let (p, s) = rayon::join(
             || TravelTimeTable::build(&fine, Phase::P, pcut, dep, del),
             || TravelTimeTable::build(&fine, Phase::S, scut, dep, del),
@@ -945,33 +997,89 @@ mod tests {
 
     proptest! {
         /// The precomputed lookup of the grid search returns the bits of
-        /// `travel_time`, on nodes, between them, outside the table, above
-        /// depth 0, at NaN and next to zero (no-arrival) entries.
+        /// `travel_time`, on a table with power-of-two steps (1 km, 2 km)
+        /// and one without (1.05 km, 2.1 km from 0.5 km): on nodes, between
+        /// them, outside the table, above depth 0 and at NaN, with any
+        /// subset of the queried cell's corners set to zero (no arrival).
         #[test]
         fn table_lookup_is_bit_identical(
+            dyadic in any::<bool>(),
             del in prop_oneof![
-                -5.0..110.0f64,
-                (0usize..51).prop_map(|k| 2.0 * k as f64),
+                -0.1..1.1f64,
+                (0usize..=50).prop_map(|k| k as f64 / 50.0),
                 Just(f64::NAN),
             ],
             depth in prop_oneof![
-                -2.0..22.0f64,
-                (0usize..21).prop_map(|j| j as f64),
+                -0.1..1.1f64,
+                (0usize..=20).prop_map(|j| j as f64 / 20.0),
                 Just(-0.0),
                 Just(f64::NAN),
             ],
-            zeros in prop::collection::vec(0usize..51 * 21, 0..4),
+            zeros in 0usize..16,
         ) {
-            static TABLE: std::sync::OnceLock<TravelTimeTable> = std::sync::OnceLock::new();
-            let mut t = TABLE.get_or_init(|| halfspace_tables(6.0)).clone();
-            for z in zeros {
-                t.time[z] = 0.0;
+            static TABLES: std::sync::OnceLock<[TravelTimeTable; 2]> = std::sync::OnceLock::new();
+            let tables = TABLES.get_or_init(|| {
+                let fine = model(&[0.0, 30.0], &[6.0, 6.0]);
+                let other = (0.0, 21.0, 1.05);
+                let other =
+                    TravelTimeTable::build(&fine, Phase::P, 0.0, other, (0.5, 105.5, 2.1)).unwrap();
+                [halfspace_tables(6.0), other]
+            });
+            let mut t = tables[usize::from(!dyadic)].clone();
+            let (nx, nz) = (t.n_del(), t.n_dep());
+            // As fractions of the table's extent (NaN and -0.0 kept).
+            let (x0, z0) = (t.distance[0], t.depth[0]);
+            let (dx, dz) = (t.distance[1] - x0, t.depth[1] - z0);
+            let del = x0 + del * (nx - 1) as f64 * dx;
+            let depth = if depth == 0.0 { depth } else { z0 + depth * (nz - 1) as f64 * dz };
+            // Zero the chosen corners of the cell holding the query.
+            let cell = |v: f64, v0: f64, dv: f64, n: usize| {
+                if v.is_nan() { 0 } else { (((v - v0) / dv).floor().max(0.0) as usize).min(n - 2) }
+            };
+            let (ix, iz) = (cell(del, x0, dx, nx), cell(depth, z0, dz, nz));
+            for (c, (a, b)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                if zeros & (1 << c) != 0 {
+                    t.time[(ix + a) * nz + iz + b] = 0.0;
+                }
             }
             let bits = |v: Option<f64>| v.map(f64::to_bits);
             prop_assert_eq!(
                 bits(TableLookup::new(&t).travel_time(del, depth)),
                 bits(t.travel_time(del, depth))
             );
+        }
+    }
+
+    /// The columns traced in place, one at a time and in blocks (with a
+    /// partial last block) give the same table, on any thread count.
+    #[test]
+    fn column_buffer_does_not_change_the_table() {
+        let fine = model(&[0.0, 10.0, 30.0], &[5.0, 6.0, 7.0]);
+        let build = |buffer| {
+            TravelTimeTable::build_buffered(
+                &fine,
+                Phase::P,
+                0.0,
+                (0.0, 20.0, 0.7),
+                (0.0, 80.0, 1.3),
+                buffer,
+            )
+            .unwrap()
+        };
+        let want = build(COLUMN_BUFFER);
+        let ndel = want.n_del();
+        for threads in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            for buffer in [0, ndel, 3 * ndel, COLUMN_BUFFER] {
+                assert_eq!(
+                    pool.install(|| build(buffer)),
+                    want,
+                    "{threads} threads, buffer {buffer}"
+                );
+            }
         }
     }
 

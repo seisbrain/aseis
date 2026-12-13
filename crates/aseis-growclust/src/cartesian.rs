@@ -15,11 +15,12 @@ use crate::config::Config;
 use crate::data::{DiffTimes, Events, PairData, Stations, select_pairs_by};
 use crate::error::{GrowClustError, Result};
 use crate::grid::{GridKind, ShallowMode, TravelTimeGrid, reflect};
+use crate::links::PairLists;
 use crate::projection::{Projection, wrap};
 use crate::relocate::{Lookups, Scratch, box_search, misfit, zboxwid};
 use crate::run::{
-    Bootstrap, Clusters, Merges, Output, RelocatedEvents, Summary, check_pairs, check_run_inputs,
-    check_table_extent, event_stats, n_clusters_min, rms_or_nan, run_resamples,
+    Bootstrap, Cancel, Clusters, Merges, Output, RelocatedEvents, Summary, check_pairs,
+    check_run_inputs, check_table_extent, event_stats, n_clusters_min, rms_or_nan, run_resamples,
 };
 use crate::stats::{mad, mean};
 use crate::velocity::{Phase, TableLookup, TravelTimeTables};
@@ -368,16 +369,8 @@ fn cluster_tree(
     let (mut tx, mut ty, mut tz) = (rx.clone(), ry.clone(), rz.clone());
     let mut tree: Vec<usize> = (0..nq).collect();
     let mut members: Vec<Vec<usize>> = (0..nq).map(|i| vec![i]).collect();
-    // The pairs touching each event, as (rank, pair), best first (u32:
-    // pairs are at most `crate::data::MAX_DIFF_TIMES`).
-    let mut pairs_of: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nq];
-    for (r, &ip) in order.iter().enumerate() {
-        let entry = (r as u32, ip as u32);
-        pairs_of[pairs.ev1[ip]].push(entry);
-        if pairs.ev2[ip] != pairs.ev1[ip] {
-            pairs_of[pairs.ev2[ip]].push(entry);
-        }
-    }
+    // The key of a pair is its position in `order` (lower is better).
+    let lists = PairLists::new(nq, pairs, order.iter().copied().enumerate());
     let mut candidates: Vec<(usize, usize)> = Vec::new();
     let mut links: Vec<Link> = Vec::new();
     let mut merges = Vec::new();
@@ -400,25 +393,16 @@ fn cluster_tree(
         if nb1 == 1 && nb2 == 1 {
             candidates.push((r, ip));
         } else {
-            // Ranks are distinct; `candidates` stays sorted.
-            let (small, max) = (if nb1 <= nb2 { c1 } else { c2 }, opts.maxlink);
-            for &e in &members[small] {
-                let list = &pairs_of[e];
-                let first = list.partition_point(|&(r8, _)| (r8 as usize) < r);
-                for &(r8, ip8) in &list[first..] {
-                    let (r8, ip8) = (r8 as usize, ip8 as usize);
-                    // The rest of the list ranks below the best found so far.
-                    if candidates.len() == max && r8 > candidates[max - 1].0 {
-                        break;
-                    }
-                    let (t1, t2) = (tree[pairs.ev1[ip8]], tree[pairs.ev2[ip8]]);
-                    if (t1 == c1 && t2 == c2) || (t1 == c2 && t2 == c1) {
-                        let at = candidates.partition_point(|c| c.0 < r8);
-                        candidates.insert(at, (r8, ip8));
-                        candidates.truncate(max);
-                    }
-                }
-            }
+            let small = if nb1 <= nb2 { c1 } else { c2 };
+            lists.best_links(
+                &members[small],
+                &tree,
+                pairs,
+                (c1, c2),
+                r,
+                opts.maxlink,
+                &mut candidates,
+            );
         }
         links.clear();
         for &(_, ip8) in &candidates {
@@ -648,6 +632,24 @@ pub fn relocate_3d(
     config: &Config,
     options: &GrowClust3DOptions,
 ) -> Result<Output> {
+    let cancel = Cancel::default();
+    relocate_3d_cancellable(
+        events, stations, dts, model, projection, config, options, &cancel,
+    )
+}
+
+/// [`relocate_3d`] with the bootstrap's cancellation flag.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn relocate_3d_cancellable(
+    events: &Events,
+    stations: &Stations,
+    dts: &DiffTimes,
+    model: TravelTimeModel,
+    projection: &Projection,
+    config: &Config,
+    options: &GrowClust3DOptions,
+    cancel: &Cancel,
+) -> Result<Output> {
     let cfg = config;
     options.validate()?;
     if cfg.datum != crate::Datum::Zero {
@@ -776,10 +778,18 @@ pub fn relocate_3d(
 
     let order = ranked_pairs(&pairs, None, cfg, options);
     let q = (&qx[..], &qy[..], &qz[..]);
-    // The resamples do not depend on the main run: run them alongside it.
+    // The resamples do not depend on the main run: run them alongside it
+    // (and stop starting them if it fails).
     let (main, resamples) = rayon::join(
-        || cluster_tree(q, &pairs, &order, None, &times, cfg, options, true),
-        || (cfg.nboot > 0).then(|| resample_all(q, &pairs, &times, projection, cfg, options)),
+        || {
+            cancel.main(cluster_tree(
+                q, &pairs, &order, None, &times, cfg, options, true,
+            ))
+        },
+        || {
+            (cfg.nboot > 0)
+                .then(|| resample_all(q, &pairs, &times, projection, cfg, options, cancel))
+        },
     );
     let main = main?;
     let fit = misfits(&main, &pairs, &times, cfg)?;
@@ -917,10 +927,11 @@ fn resample_all(
     projection: &Projection,
     cfg: &Config,
     opts: &GrowClust3DOptions,
+    cancel: &Cancel,
 ) -> Result<Bootstrap> {
     let nq = q.0.len();
     // h1 and h2 are the projection's north and east (unrotated).
-    run_resamples(nq, pairs, cfg, |counts, row| {
+    run_resamples(nq, pairs, cfg, cancel, |counts, row| {
         let order = ranked_pairs(pairs, Some(counts), cfg, opts);
         let r = cluster_tree(q, pairs, &order, Some(counts), times, cfg, opts, false)?;
         for e in 0..nq {
@@ -986,6 +997,42 @@ fn bootstrap_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As `run::tests::failed_main_pass_cancels_the_bootstrap`, for the
+    /// GrowClust3D driver with table travel times.
+    #[test]
+    fn failed_main_pass_cancels_the_bootstrap() {
+        use crate::run::tests::{Data, cfg, setup};
+        let cfg = Config {
+            nboot: 100,
+            ..cfg()
+        };
+        let tables = setup(&cfg);
+        let proj = Projection::from_names("tmerc", "WGS84", 36.0, -117.0, 0.0, None).unwrap();
+        let opts = GrowClust3DOptions::default();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        for (depth, ok, started) in [(19.5, false, 0), (6.0, true, 100)] {
+            let d = Data::new(&tables, depth);
+            let cancel = Cancel::default();
+            let out = pool.install(|| {
+                d.run_with(|ev, st, dts| {
+                    let model = TravelTimeModel::Tables(&tables);
+                    relocate_3d_cancellable(ev, st, dts, model, &proj, &cfg, &opts, &cancel)
+                })
+            });
+            match out {
+                Ok(_) => assert!(ok, "depth {depth}"),
+                Err(e) => {
+                    assert!(!ok, "depth {depth}");
+                    assert!(matches!(e, GrowClustError::OutsideGrid { .. }), "{e}");
+                }
+            }
+            assert_eq!(cancel.started(), started, "depth {depth}");
+        }
+    }
 
     #[test]
     fn top_n_mean_pads_and_truncates() {

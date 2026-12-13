@@ -70,33 +70,45 @@ fn reorder_pairs(x: &XcorData, perm: &[usize]) -> XcorData {
     out
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
-
-    /// With exact differential times (rounded to 0.1 ms) a cluster is
-    /// relocated close to the true relative positions. The search is a
-    /// greedy shrinking-box grid search started with both clusters at
-    /// their common centroid, so it can stop short of the exact solution,
-    /// mostly in depth (which trades off with origin time); the
-    /// double-precision build of the original lands on the same points.
-    /// Over 1000 seeds the worst errors were 20 m horizontally and 132 m in
-    /// depth; the bounds are about twice that.
-    #[test]
-    fn exact_data_recover_relative_positions(seed in 0u64..100_000) {
+/// With exact differential times (rounded to 0.1 ms) a cluster is
+/// relocated close to the true relative positions. The search is a greedy
+/// shrinking-box grid search started with both clusters at their common
+/// centroid, so it can stop short of the exact solution, mostly in depth
+/// (which trades off with origin time); the double-precision build of the
+/// original lands on the same points. The seeds are fixed (0 to 31); their
+/// worst errors are 17.6 m horizontally (seed 22) and 89 m in depth (seed
+/// 8), and the caps add 7 m and 31 m. Over seeds 0 to 99 999 the errors
+/// have a long tail: 0.1 % of the seeds exceed 250 m in depth (worst 1.24
+/// km, seed 41568) and the worst horizontal error is 70 m (seed 96506), so
+/// a cap that holds for any seed would not test the recovery.
+#[test]
+fn exact_data_recover_relative_positions() {
+    for seed in 0..32 {
         let syn = synthetic(&small(seed, 0.0));
         let d = syn.dts();
         let out = run(&syn.events, &syn, &d, &Config::default());
         let e = &out.events;
-        prop_assert!(e.cluster_size.iter().all(|&s| s == 6), "{:?}", e.cluster_size);
+        assert!(
+            e.cluster_size.iter().all(|&s| s == 6),
+            "seed {seed}: {:?}",
+            e.cluster_size
+        );
         let c = syn.true_lat[0].to_radians().cos();
         // relative to event 0
         for k in 1..6 {
             let dx = ((e.lon[k] - e.lon[0]) - (syn.true_lon[k] - syn.true_lon[0])) * c * DEGKM;
             let dy = ((e.lat[k] - e.lat[0]) - (syn.true_lat[k] - syn.true_lat[0])) * DEGKM;
             let dz = (e.depth[k] - e.depth[0]) - (syn.true_dep[k] - syn.true_dep[0]);
-            prop_assert!(dx.hypot(dy) < 0.04 && dz.abs() < 0.25, "event {k}: {dx} {dy} {dz}");
+            assert!(
+                dx.hypot(dy) < 0.025 && dz.abs() < 0.12,
+                "seed {seed}, event {k}: {dx} {dy} {dz}"
+            );
         }
     }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
 
     /// The result does not depend on the order of the event pairs when
     /// their similarity values are distinct (ties are broken by position,
