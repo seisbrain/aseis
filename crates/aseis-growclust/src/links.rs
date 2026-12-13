@@ -9,6 +9,8 @@ use crate::data::PairData;
 /// [`crate::data::MAX_DIFF_TIMES`].
 pub(crate) struct PairLists {
     lists: Vec<Vec<(u32, u32)>>,
+    /// Number of pairs in the lists.
+    n_pairs: usize,
 }
 
 impl PairLists {
@@ -20,7 +22,9 @@ impl PairLists {
         entries: impl IntoIterator<Item = (usize, usize)>,
     ) -> Self {
         let mut lists: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n_events];
+        let mut n_pairs = 0;
         for (key, ip) in entries {
+            n_pairs += 1;
             let entry = (key as u32, ip as u32);
             lists[pairs.ev1[ip]].push(entry);
             if pairs.ev2[ip] != pairs.ev1[ip] {
@@ -30,7 +34,7 @@ impl PairLists {
         for l in &mut lists {
             l.sort_unstable();
         }
-        Self { lists }
+        Self { lists, n_pairs }
     }
 
     /// The (at most) `max` best pairs with key at least `from` that link
@@ -41,7 +45,8 @@ impl PairLists {
     /// the first `max`. Returns the work done, as the number of list
     /// entries read plus the number of elements handled by the selections
     /// and the final sort, and the most candidates held at once (at most
-    /// `2 * max`). The work is linear in the entries read, and the early
+    /// twice `max` capped at the number of pairs; any `max`, up to
+    /// `usize::MAX`, is accepted). The work is linear in the entries read, and the early
     /// exit stops reading a list at the first entry worse than the
     /// `max`-th best found (bounds the tests check).
     #[allow(clippy::too_many_arguments)]
@@ -56,6 +61,9 @@ impl PairLists {
         out: &mut Vec<(usize, usize)>,
     ) -> (usize, usize) {
         assert!(max >= 1, "at least one linking pair is kept");
+        // No more than all pairs can be kept, so `2 * max` cannot overflow
+        // (pairs are at most `MAX_DIFF_TIMES`).
+        let max = max.min(self.n_pairs.max(1));
         out.clear();
         let (mut work, mut peak) = (0, 0);
         // A key no better than the max-th best found so far, once `max` are
@@ -146,7 +154,15 @@ mod tests {
             tree_raw in prop::collection::vec(0usize..4, 2..30),
             raw in prop::collection::vec((0usize..30, 0usize..30, any::<u32>()), 1..120),
             from_frac in 0.0..1.0f64,
-            max in prop_oneof![Just(1usize), Just(2), Just(10), Just(12), Just(10_000)],
+            max in prop_oneof![
+                Just(1usize),
+                Just(2),
+                Just(10),
+                Just(12),
+                Just(10_000),
+                Just(usize::MAX / 2 + 2),
+                Just(usize::MAX),
+            ],
         ) {
             let n = tree_raw.len();
             let tree: Vec<usize> = tree_raw;
@@ -203,7 +219,7 @@ mod tests {
             };
             let keys: Vec<usize> = (0..n).map(|ip| block(ip / m) * m + ip % m).collect();
             let lists = PairLists::new(2 * m, &pairs, (0..n).map(|ip| (keys[ip], ip)));
-            for max in [1, 10, 12, 1000, n] {
+            for max in [1, 10, 12, 1000, n, usize::MAX / 2 + 2, usize::MAX] {
                 let (work, peak) =
                     lists.best_links(&members, &tree, &pairs, (0, 1), 0, max, &mut out);
                 assert_eq!(
@@ -211,7 +227,7 @@ mod tests {
                     brute(&pairs, &keys, &tree, (0, 1), 0, max),
                     "max {max}"
                 );
-                assert!(peak <= 2 * max, "{order}, max {max}: peak {peak}");
+                assert!(peak <= 2 * max.min(n), "{order}, max {max}: peak {peak}");
                 // Entries read: all of them in reverse order; otherwise the
                 // first block or two whole, then one entry per member.
                 let reads = if order == "reverse" || max >= m {
@@ -221,7 +237,7 @@ mod tests {
                 };
                 // Each entry read, two selected per entry kept past `max`,
                 // `max` for the first bound and `2 * max` sorted at the end.
-                let cap = 3 * reads + 3 * max;
+                let cap = 3 * reads + 3 * max.min(n);
                 assert!(work <= cap, "{order}, max {max}: work {work} > {cap}");
             }
         }
