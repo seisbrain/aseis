@@ -1,0 +1,625 @@
+"""The ``aseis._aseis.growclust`` bindings: zero copy, validation, fuzzing
+and thread-count determinism."""
+
+from __future__ import annotations
+
+import os
+import pickle
+import subprocess
+import sys
+from collections import Counter
+
+import numpy as np
+import pytest
+from aseis._aseis import growclust as _gc
+from growclust_helpers import cluster_arrays, small_tables
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from hypothesis.extra.numpy import arrays
+
+from aseis.growclust import TravelTimeTables, relocate_arrays
+from aseis.testing import DEFAULT_MODEL
+
+EVENT_COLUMNS = {
+    "event_index",
+    "latitude",
+    "longitude",
+    "depth",
+    "time",
+    "time_offset",
+    "cluster",
+    "cluster_size",
+    "x_km",
+    "y_km",
+    "z_km",
+    "n_pairs",
+    "n_dt_p",
+    "n_dt_s",
+    "rms",
+    "rms_p",
+    "rms_s",
+    "mad_h",
+    "mad_z",
+    "mad_t",
+    "se_h",
+    "se_z",
+    "se_t",
+}
+
+
+@pytest.fixture(scope="module")
+def tables():
+    return small_tables()
+
+
+@pytest.fixture(scope="module")
+def data():
+    return cluster_arrays()[0]
+
+
+def positional(a):
+    """Arguments of the raw binding, in order."""
+    keys = [
+        "time",
+        "latitude",
+        "longitude",
+        "depth",
+        "station_latitude",
+        "station_longitude",
+        "station_elevation",
+        "event1",
+        "event2",
+        "station",
+        "phase",
+        "dt",
+        "weight",
+    ]
+    return [a[k] for k in keys]
+
+
+def run(a, tables, **kw):
+    return _gc.relocate(*positional(a), tables=tables, **kw)
+
+
+def test_inputs_are_not_copied(data, tables):
+    for a in (np.arange(5.0), np.arange(5)):
+        assert _gc._data_address(a) == a.ctypes.data
+    with pytest.raises(TypeError):
+        _gc._data_address(np.zeros(3, np.float32))
+    # Through the real entry points: the pointers Rust reads are the
+    # caller's arrays, also when strided.
+    strided = {k: np.repeat(v, 2)[::2] for k, v in data.items()}
+    for given_arrays in (data, strided):
+        seen = relocate_arrays(
+            **given_arrays, tables=tables, _debug_input_addresses=True
+        )
+        assert seen == {k: v.ctypes.data for k, v in given_arrays.items()}
+        raw = run(given_arrays, tables, _debug_input_addresses=True)
+        assert raw == seen
+
+
+def test_unrepresentable_layouts_are_rejected(data, tables):
+    """A field of a structured array has strides that are not a multiple of
+    the item size; Rust must not misread it."""
+    rec = np.zeros(len(data["dt"]), dtype=[("a", "i1"), ("dt", "f8")])
+    rec["dt"] = data["dt"]
+    field = rec["dt"]
+    assert field.strides[0] % 8 != 0
+    with pytest.raises(ValueError, match="ascontiguousarray"):
+        run(dict(data, dt=field), tables)
+    unaligned = np.frombuffer(np.zeros(8 * len(data["time"]) + 1, np.uint8)[1:], "f8")
+    assert not unaligned.flags.aligned
+    with pytest.raises(ValueError, match="ascontiguousarray"):
+        run(dict(data, time=unaligned), tables)
+    np.testing.assert_array_equal(
+        run(dict(data, dt=np.ascontiguousarray(field)), tables)["events"]["depth"],
+        run(data, tables)["events"]["depth"],
+    )
+
+
+def test_outputs_are_moved_not_copied(data, tables):
+    out = run(data, tables, nboot=3)
+    assert set(out["events"]) == EVENT_COLUMNS
+    groups = ["events", "clusters", "merges", "bootstrap"]
+    for group in groups:
+        for key, arr in out[group].items():
+            assert arr.flags.owndata is False, (group, key)
+            assert arr.base is not None, (group, key)
+    assert out["summary"]["n_clusters_min"].flags.owndata is False
+    assert out["bootstrap"]["latitude"].shape == (3, len(data["time"]))
+    assert set(out["clusters"]) == {
+        "size",
+        "latitude",
+        "longitude",
+        "depth",
+        "time_offset",
+    }
+    assert {"delta_latitude", "delta_longitude", "delta_depth"} <= set(out["merges"])
+    assert out["bootstrap"]["cluster"].dtype == np.int64
+    assert len(out["merges"]["event1"]) == len(data["time"]) - 1
+
+
+def test_tables_are_lent_read_only(tables):
+    t = small_tables()
+    for arr in (t.p, t.s, t.distance, t.depth, *t.fine_model):
+        assert arr.flags.owndata is False
+        assert arr.base is t
+        assert not arr.flags.writeable
+        with pytest.raises(ValueError):
+            arr[0] = 1.0
+    assert t.p.shape == (len(t.distance), len(t.depth)) == t.s.shape
+    p = t.p
+    del t
+    assert np.all(p[1:, :] > 0)
+    # The P table is consistent with a 5 km/s top layer near the source
+    # (within the earth-flattening correction).
+    assert tables.p[1, 0] == pytest.approx(tables.distance[1] / 5.0, rel=1e-4)
+
+
+def test_strided_inputs_match_contiguous(data, tables):
+    strided = {k: np.repeat(v, 2)[::2] for k, v in data.items()}
+    assert not strided["dt"].flags.c_contiguous
+    a = run(data, tables, nboot=3, seed=4)
+    b = run(strided, tables, nboot=3, seed=4)
+    for group in ("events", "merges", "bootstrap"):
+        for key in a[group]:
+            np.testing.assert_array_equal(a[group][key], b[group][key], err_msg=key)
+
+
+def test_model_and_tables_give_the_same_result(data, tables):
+    depth, vp = DEFAULT_MODEL.nodes(60.0, "P")
+    _, vs = DEFAULT_MODEL.nodes(60.0, "S")
+    grid = dict(tt_dep1=30.0, tt_ddep=1.0, tt_del1=60.0, tt_ddel=2.0)
+    a = run(data, tables, **grid)
+    b = _gc.relocate(
+        *positional(data), model_depth=depth, model_vp=vp, model_vs=vs, **grid
+    )
+    for key in a["events"]:
+        np.testing.assert_array_equal(a["events"][key], b["events"][key], err_msg=key)
+
+
+def test_config_parameters(data, tables):
+    out = run(
+        data,
+        tables,
+        rmsmax=0.5,
+        rmin=0.5,
+        delmax=100.0,
+        rpsavgmin=0.1,
+        rmincut=0.1,
+        ngoodmin=2,
+        p_only=True,
+        nbranch_min=2,
+        distmax=5.0,
+        distmax2=3.0,
+        nclustshiftmin=10,
+        hshiftmax=2.0,
+        vshiftmax=2.0,
+        rmedmax=0.1,
+        boxwid=2.0,
+        nit=8,
+        norm=2,
+        tdifmax=1.0,
+        seed=7,
+        samp_type=2,
+        vzmodel_type=1,
+        tdif_fmt=12,
+        datum=0.1,
+        vpvs_factor=1.75,
+        rayparam_min=0.0,
+        tt_dep0=0.0,
+        tt_dep1=30.0,
+        tt_ddep=1.0,
+        tt_del0=0.0,
+        tt_del1=60.0,
+        tt_ddel=2.0,
+        nboot=0,
+    )
+    assert out["summary"]["n_dt_s"] == 0
+    assert out["datum_km"] == 0.1
+    assert out["bootstrap"] is None
+    assert np.isnan(out["events"]["mad_h"]).all()
+    stations = run(data, tables, datum="stations")
+    assert stations["datum_km"] == 0.0
+    # None (and "zero") give the Rust default.
+    for default in (None, "zero"):
+        same = run(data, tables, datum=default, rmsmax=None)
+        assert same["datum_km"] == 0.0
+        np.testing.assert_array_equal(
+            same["events"]["depth"], stations["events"]["depth"]
+        )
+
+
+def test_sign_convention(data, tables):
+    """dt = t1 - t2 by default; tdif_fmt=21 takes t2 - t1."""
+    a = run(data, tables)
+    flipped = dict(data, dt=-data["dt"])
+    b = run(flipped, tables, tdif_fmt=21)
+    for key in a["events"]:
+        np.testing.assert_array_equal(a["events"][key], b["events"][key], err_msg=key)
+    c = run(flipped, tables)
+    assert not np.allclose(a["events"]["depth"], c["events"]["depth"])
+
+
+BAD_PARAMS = [
+    ({"rmsmax": "x"}, "rmsmax"),
+    ({"nboot": -1}, "nboot"),
+    ({"nboot": True}, "nboot"),
+    ({"nboot": 1.5}, "nboot"),
+    ({"p_only": "yes"}, "p_only"),
+    ({"norm": 4}, "norm"),
+    ({"samp_type": 0}, "samp_type"),
+    ({"vzmodel_type": 5}, "vzmodel_type"),
+    ({"tdif_fmt": 11}, "tdif"),
+    ({"datum": "sea"}, "datum"),
+    ({"datum": [1]}, "datum"),
+    ({"datum": float("nan")}, "datum"),
+    ({"nit": 0}, "nit"),
+    ({"nboot": 10**9}, "nboot"),
+    ({"bogus": 1}, "bogus"),
+    ({"rms_nan": -1.0}, "rms_nan"),
+    ({"rmin": float("nan")}, "rmin"),
+    ({"maxlink": 3}, "maxlink"),
+]
+
+
+@pytest.mark.parametrize(("params", "match"), BAD_PARAMS)
+def test_invalid_parameters(data, tables, params, match):
+    with pytest.raises(ValueError, match=match):
+        run(data, tables, **params)
+
+
+def test_invalid_inputs(data, tables):
+    def bad(match, **changes):
+        with pytest.raises(ValueError, match=match):
+            run(dict(data, **changes), tables)
+
+    bad("length|len", dt=data["dt"][:-1])
+    bad("length|len", latitude=data["latitude"][:-1])
+    bad("length|len", station_elevation=data["station_elevation"][:-1])
+    bad("event|index", event1=data["event1"] + 100)
+    bad("event|index", event2=-data["event2"] - 1)
+    bad("station|index", station=data["station"] + 100)
+    bad("phase", phase=data["phase"] + 5)
+    nan = data["latitude"].copy()
+    nan[0] = np.nan
+    bad("lat|finite|NaN", latitude=nan)
+    with pytest.raises(ValueError, match="tables, or model"):
+        _gc.relocate(*positional(data))
+    with pytest.raises(ValueError, match="tables, or model"):
+        _gc.relocate(*positional(data), tables=tables, model_depth=np.zeros(2))
+    with pytest.raises(TypeError):
+        _gc.relocate(*positional(data)[:-1], tables=tables)
+
+
+def test_invalid_tables():
+    depth, vp = DEFAULT_MODEL.nodes(60.0, "P")
+    _, vs = DEFAULT_MODEL.nodes(60.0, "S")
+    for kw in (
+        dict(tt_ddep=0.0),
+        dict(tt_ddel=-1.0),
+        dict(tt_dep1=1e12, tt_ddep=1e-6),
+        dict(vpvs_factor=float("nan")),
+    ):
+        with pytest.raises(ValueError):
+            TravelTimeTables(depth, vp, vs, **kw)
+    with pytest.raises(ValueError):
+        TravelTimeTables(depth[:-1], vp, vs)
+    with pytest.raises(ValueError):
+        TravelTimeTables(np.array([]), np.array([]), np.array([]))
+    with pytest.raises(ValueError):
+        TravelTimeTables(depth, -vp, vs)
+    with pytest.raises(ValueError):
+        TravelTimeTables(depth[::-1].copy(), vp, vs)
+
+
+def test_lower_level_function_converts_types(data, tables):
+    as_lists = {k: v.tolist() for k, v in data.items()}
+    a = relocate_arrays(**as_lists, tables=tables)
+    b = relocate_arrays(**data, tables=tables)
+    np.testing.assert_array_equal(a["events"]["latitude"], b["events"]["latitude"])
+
+
+def test_empty_inputs(tables):
+    e = np.zeros(0)
+    i = np.zeros(0, np.int64)
+    out = _gc.relocate(e, e, e, e, e, e, e, i, i, i, i, e, e, tables=tables)
+    assert len(out["events"]["latitude"]) == 0
+    assert out["summary"]["n_events"] == 0
+    one = np.ones(1)
+    out = _gc.relocate(one, one, one, one * 5, e, e, e, i, i, i, i, e, e, tables=tables)
+    assert out["events"]["cluster_size"].tolist() == [1]
+    assert np.isnan(out["events"]["rms"][0])
+
+
+any_float = st.floats(allow_nan=True, allow_infinity=True, width=64)
+
+PERTURBATIONS = [
+    None,
+    None,
+    None,
+    None,
+    "nan",
+    "inf",
+    "length",
+    "event index",
+    "station index",
+    "phase",
+    "latitude",
+    "empty",
+]
+
+
+@st.composite
+def relocation_inputs(draw):
+    """Valid inputs (events near 35 N 117 W, stations within 30 km, small
+    differential times), then at most one aspect broken."""
+    nq = draw(st.integers(1, 6))
+    ns = draw(st.integers(1, 4))
+    nd = draw(st.integers(0, 40))
+
+    def f(n, lo, hi):
+        return draw(arrays(np.float64, n, elements=st.floats(lo, hi)))
+
+    def i(n, lo, hi):
+        return draw(arrays(np.int64, n, elements=st.integers(lo, hi)))
+
+    kw = dict(
+        time=f(nq, 0.0, 1e9),
+        latitude=35.0 + f(nq, -0.02, 0.02),
+        longitude=-117.0 + f(nq, -0.02, 0.02),
+        depth=f(nq, 0.0, 20.0),
+        station_latitude=35.0 + f(ns, -0.2, 0.2),
+        station_longitude=-117.0 + f(ns, -0.2, 0.2),
+        station_elevation=f(ns, 0.0, 2000.0),
+        event1=i(nd, 0, nq - 1),
+        event2=i(nd, 0, nq - 1),
+        station=i(nd, 0, ns - 1),
+        phase=i(nd, 1, 2),
+        dt=f(nd, -1.0, 1.0),
+        weight=f(nd, 0.0, 1.0),
+    )
+    what = draw(st.sampled_from(PERTURBATIONS))
+    key = draw(st.sampled_from(sorted(kw)))
+    if what in ("nan", "inf") and kw[key].dtype == np.float64 and len(kw[key]):
+        kw[key] = kw[key].copy()
+        kw[key][draw(st.integers(0, len(kw[key]) - 1))] = (
+            np.nan if what == "nan" else -np.inf
+        )
+    elif what == "length":
+        a = kw[key]
+        kw[key] = a[:-1] if len(a) else np.zeros(1, a.dtype)
+    elif what == "event index" and nd:
+        kw["event1"] = kw["event1"] + draw(st.sampled_from([-nq - 1, nq, 2**62]))
+    elif what == "station index" and nd:
+        kw["station"] = kw["station"] + draw(st.sampled_from([-ns - 1, ns]))
+    elif what == "phase" and nd:
+        kw["phase"] = kw["phase"] * draw(st.sampled_from([0, 3, -1]))
+    elif what == "latitude":
+        kw["latitude"] = kw["latitude"] + draw(st.sampled_from([60.0, -200.0]))
+    elif what == "empty":
+        kw = {k: v[:0] for k, v in kw.items()}
+    return kw
+
+
+RELOCATE_PARAMS = st.fixed_dictionaries(
+    {},
+    optional={
+        "nboot": st.integers(0, 4),
+        "rmin": st.floats(-1, 2),
+        "boxwid": st.one_of(st.floats(0.1, 5.0), any_float),
+        "datum": st.one_of(st.none(), st.just("stations"), st.floats(-1, 1)),
+        "norm": st.integers(0, 4),
+        "tdifmax": st.one_of(st.floats(0.5, 30.0), any_float),
+    },
+)
+FUZZ = settings(deadline=None, suppress_health_check=[HealthCheck.too_slow])
+
+
+def relocate_outcome(kw, params) -> str:
+    """Run one fuzz case: "ok" or "error" (ValueError); anything else
+    fails."""
+    try:
+        out = _gc.relocate(*positional(kw), tables=small_tables(), **params)
+    except ValueError:
+        return "error"
+    n = len(kw["time"])
+    assert len(out["events"]["latitude"]) == n
+    assert out["summary"]["n_events"] == n
+    assert np.isfinite(out["events"]["latitude"]).all()
+    return "ok"
+
+
+@settings(FUZZ, max_examples=200)
+@given(relocation_inputs(), RELOCATE_PARAMS)
+def test_fuzz_relocate(kw, params):
+    """Unseeded: a ValueError or a result, never a crash."""
+    relocate_outcome(kw, params)
+
+
+@st.composite
+def model_arrays(draw):
+    """A valid layered model (increasing depths, positive speeds), or one
+    with arbitrary values."""
+    n = draw(st.integers(0, 6))
+    if draw(st.booleans()):
+        depth = np.cumsum(draw(arrays(np.float64, n, elements=st.floats(0.0, 10.0))))
+        vp = draw(arrays(np.float64, n, elements=st.floats(2.0, 8.0)))
+        vs = draw(arrays(np.float64, n, elements=st.sampled_from([0.0, 1.0, 3.0])))
+        return depth, vp, vs
+    return tuple(
+        draw(arrays(np.float64, st.integers(0, 6), elements=any_float))
+        for _ in range(3)
+    )
+
+
+TABLE_PARAMS = st.fixed_dictionaries(
+    {},
+    optional={
+        "tt_ddep": st.one_of(st.floats(0.5, 5.0), any_float),
+        "tt_ddel": st.one_of(st.floats(1.0, 10.0), any_float),
+        "tt_dep1": st.floats(-10, 100),
+        "tt_del1": st.floats(-10, 200),
+        "rayparam_min": st.one_of(st.floats(0.0, 0.2), any_float),
+        "vpvs_factor": st.one_of(st.floats(1.5, 2.0), any_float),
+        "vzmodel_type": st.integers(0, 3),
+    },
+)
+
+
+def tables_outcome(model, params) -> str:
+    depth, vp, vs = model
+    params = {"tt_ddep": 2.0, "tt_ddel": 5.0, **params}
+    try:
+        t = TravelTimeTables(depth, vp, vs, **params)
+    except ValueError:
+        return "error"
+    assert t.p.shape == t.s.shape
+    return "ok"
+
+
+@settings(FUZZ, max_examples=60)
+@given(model_arrays(), TABLE_PARAMS)
+def test_fuzz_tables(model, params):
+    """Unseeded: a ValueError or tables, never a crash."""
+    tables_outcome(model, params)
+
+
+def test_fuzzing_reaches_the_success_path():
+    """With fixed example sequences (derandomized, no example database, so
+    independent of test order and earlier runs), enough examples succeed
+    that the fuzzing exercises more than input checks. Measured with
+    hypothesis 6.173: 116 of 200 relocations (58 %) and 46 of 120 tables
+    (38 %); checked against 40 % and 25 %."""
+    outcomes = Counter()
+
+    @settings(FUZZ, max_examples=200, derandomize=True, database=None)
+    @given(relocation_inputs(), RELOCATE_PARAMS)
+    def relocations(kw, params):
+        outcomes["relocate " + relocate_outcome(kw, params)] += 1
+
+    @settings(FUZZ, max_examples=120, derandomize=True, database=None)
+    @given(model_arrays(), TABLE_PARAMS)
+    def tables(model, params):
+        outcomes["tables " + tables_outcome(model, params)] += 1
+
+    relocations()
+    tables()
+    print(dict(outcomes))
+    n_relocate = outcomes["relocate ok"] + outcomes["relocate error"]
+    n_tables = outcomes["tables ok"] + outcomes["tables error"]
+    assert n_relocate >= 150 and n_tables >= 90, dict(outcomes)
+    assert outcomes["relocate ok"] >= 0.4 * n_relocate, dict(outcomes)
+    assert outcomes["tables ok"] >= 0.25 * n_tables, dict(outcomes)
+
+
+SCRIPT = """
+import pickle, sys
+sys.path.insert(0, {here!r})
+from growclust_helpers import cluster_arrays, heterogeneous_dataset, small_tables
+from aseis.growclust import relocate, relocate_arrays
+a, _ = cluster_arrays(n_events=12, seed=3)
+out = []
+for samp in (1, 2):
+    r = relocate_arrays(**a, tables=small_tables(), nboot=6, samp_type=samp, seed=9)
+    out.append((r["events"], r["merges"], r["bootstrap"]))
+d = heterogeneous_dataset(n_events=8, n_stations=6)
+_, r = relocate(d["catalog"], d["stations"], d["dts"], grids=d["grids"],
+                n_bootstrap=5, seed=4, return_results=True)
+out.append((r["events"], r["merges"], r["bootstrap"]))
+sys.stdout.buffer.write(pickle.dumps(out))
+"""
+
+
+def test_thread_count_does_not_change_results():
+    """GrowClust (both resampling schemes) and GrowClust3D with 1 and 4
+    threads: identical arrays."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    results = []
+    for threads in ("1", "4"):
+        env = dict(os.environ, RAYON_NUM_THREADS=threads)
+        proc = subprocess.run(
+            [sys.executable, "-c", SCRIPT.format(here=here)],
+            env=env,
+            capture_output=True,
+            check=True,
+        )
+        results.append(pickle.loads(proc.stdout))
+    for one, four in zip(*results, strict=True):
+        for a, b in zip(one, four, strict=True):
+            assert a.keys() == b.keys()
+            for key in a:
+                np.testing.assert_array_equal(a[key], b[key], err_msg=key)
+    # The bootstrap clustered something in most resamples.
+    for run in results[0]:
+        assert (run[2]["cluster_size"] > 1).mean() > 0.5
+
+
+#: Binding entry points, each with one input broadcast (stride 0) to far
+#: more entries than any limit: each must fail with ValueError before
+#: allocating anything sized by it (run under a 3 GB address-space limit).
+BROADCAST_CASES = {
+    "relocate events": "g.relocate(B, B, B, B, s, s, s, i, i, i, i, f, f, tables=T)",
+    "relocate dts": "g.relocate(e, e, e, e, s, s, s, BI, BI, BI, BI, B, B, tables=T)",
+    "relocate stations": "g.relocate(e, e, e, e, B, B, B, i, i, i, i, f, f, tables=T)",
+    "relocate model": (
+        "g.relocate(e, e, e, e, s, s, s, i, i, i, i, f, f, "
+        "model_depth=B, model_vp=B6, model_vs=B3)"
+    ),
+    "tables model": "g.TravelTimeTables(B, B6, B3, tt_dep1=5.0)",
+    "projection forward": "P.forward(B, B)",
+    "projection inverse": "P.inverse(B, B)",
+    "relocate_3d p_grid": (
+        "g.relocate_3d(e, e, e, e, s, s, s, i, i, i, i, f, f, projection=P, "
+        "grids=[], p_grid=BM)"
+    ),
+    "relocate_3d s_grid": (
+        "g.relocate_3d(e, e, e, e, s, s, s, i, i, i, i, f, f, projection=P, "
+        "grids=[], s_grid=BM)"
+    ),
+    "relocate_3d events": (
+        "g.relocate_3d(B, B, B, B, s, s, s, i, i, i, i, f, f, projection=P, tables=T)"
+    ),
+    "relocate_3d dts": (
+        "g.relocate_3d(e, e, e, e, s, s, s, BI, BI, BI, BI, B, B, projection=P, "
+        "tables=T)"
+    ),
+    "relocate_3d stations": (
+        "g.relocate_3d(e, e, e, e, B, B, B, i, i, i, i, f, f, projection=P, tables=T)"
+    ),
+    "relocate_3d grid": (
+        "g.relocate_3d(e, e, e, e, s, s, s, i, i, i, i, f, f, projection=P, "
+        "grids=[(np.broadcast_to(np.float64(1), (100000, 100000, 1000)), "
+        "'volume', (0, 0, 0), (1, 1, 1), 1.0)])"
+    ),
+}
+BROADCAST_SETUP = """
+import resource
+resource.setrlimit(resource.RLIMIT_AS, (3 * 2**30, 3 * 2**30))
+import numpy as np
+from aseis._aseis import growclust as g
+N = 10**10
+B = np.broadcast_to(np.float64(0.5), (N,))
+BI = np.broadcast_to(np.int64(0), (N,))
+BM = np.broadcast_to(np.int64(-1), (N,))
+B6 = np.broadcast_to(np.float64(6), (N,))
+B3 = np.broadcast_to(np.float64(3), (N,))
+e = np.zeros(2); s = np.zeros(1); i = np.zeros(0, np.int64); f = np.zeros(0)
+P = g.Projection("tmerc", "WGS84", 0.0, 0.0)
+T = g.TravelTimeTables(np.array([0., 10.]), np.array([6., 6.]), np.array([3.5, 3.5]))
+try:
+    {call}
+except ValueError as exc:
+    print("ValueError", exc)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is Linux-specific")
+@pytest.mark.parametrize("case", sorted(BROADCAST_CASES))
+def test_broadcast_inputs_are_bounded_before_allocation(case):
+    code = BROADCAST_SETUP.format(call=BROADCAST_CASES[case])
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert proc.stdout.startswith("ValueError"), proc.stdout

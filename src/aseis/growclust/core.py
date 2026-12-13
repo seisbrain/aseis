@@ -1,0 +1,949 @@
+"""Relative relocation of earthquake clusters with the GrowClust rewrite."""
+
+from __future__ import annotations
+
+import math
+import os
+import time as _time
+import warnings
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from types import MappingProxyType
+
+import numpy as np
+import pandas as pd
+
+from aseis._aseis import growclust as _growclust
+from aseis.core.relative import DT_COLUMNS
+from aseis.core.velocity import VelocityModel
+
+PROGRAM = "growclust"
+
+#: Warnings point at the caller's code, outside this package.
+_HERE = (os.path.dirname(__file__),)
+
+#: The compiled original's table sizes; the default grids use the same
+#: spacing as the reference wrapper so that results are comparable.
+_MAX_DEPTH_NODES = 201
+_MAX_DISTANCE_NODES = 501
+
+#: Defaults of the keyword arguments of :func:`relocate_tables` (and of
+#: :func:`aseis.growclust.relocate`). Each maps to a parameter of
+#: GrowClust's ``grow_params`` (in the comment) or of GrowClust3D. None
+#: given as a keyword means the default here. ``vpvs_factor`` converts a
+#: station's only grid to its missing phase (S = P x factor); None means
+#: 1.732. It has no effect with a velocity model, whose Vs is always given.
+DEFAULTS = MappingProxyType(
+    {
+        "min_cc": 0.6,  # rmin: correlation used for event-pair similarity
+        "max_station_distance_km": 80.0,  # delmax
+        "max_rms": 0.2,  # rmsmax (s): maximum RMS residual of a merge
+        "min_pair_cc": 0.0,  # rpsavgmin
+        "min_cc_keep": 0.0,  # rmincut
+        "min_good": 0,  # ngoodmin
+        "p_only": False,  # iponly
+        "n_bootstrap": 0,  # nboot
+        "min_ray_parameter": 0.0,  # rayparam_min (s/km)
+        "distmax": 8.0,
+        "distmax2": 6.0,
+        "nclustshiftmin": 1,
+        "hshiftmax": 2.0,
+        "vshiftmax": 2.0,
+        "rmedmax": 0.1,
+        "boxwid": 3.0,
+        "nit": 15,
+        "norm": 1,  # irelonorm: 1 = L1, 2 = L2, 3 = robust L2
+        "tdifmax": 30.0,
+        "seed": 0,  # iseed
+        "samp_type": 2,  # 1 = resample each pair, 2 = resample all at once
+        "vpvs_factor": None,
+        "maxlink": 12,  # GrowClust3D only
+        "nbeststa": 24,  # GrowClust3D only
+        "torgdifmax": 10.0,  # GrowClust3D only
+        "shallow": "flat",  # GrowClust3D shallowmode
+    }
+)
+
+#: Keyword names of :data:`DEFAULTS` that differ from the Rust parameters.
+_RUST_NAMES = {
+    "min_cc": "rmin",
+    "max_station_distance_km": "delmax",
+    "max_rms": "rmsmax",
+    "min_pair_cc": "rpsavgmin",
+    "min_cc_keep": "rmincut",
+    "min_good": "ngoodmin",
+    "n_bootstrap": "nboot",
+}
+#: Former or original parameter names and the keyword that replaces each.
+_REPLACED = {
+    "params": "flat keywords (e.g. distmax=5.0)",
+    "irelonorm": "norm",
+    "iseed": "seed",
+    "shallowmode": "shallow",
+    "iponly": "p_only",
+    "nboot": "n_bootstrap",
+    "rayparam_min": "min_ray_parameter",
+    **{rust: flat for flat, rust in _RUST_NAMES.items() if rust != "nboot"},
+}
+#: Keywords that only GrowClust3D uses, and the table-only keyword.
+_THREE_D_ONLY = ("maxlink", "nbeststa", "torgdifmax", "shallow")
+_TABLE_ONLY = ("min_ray_parameter",)
+
+#: Columns of the result table of :func:`relocate_tables`, after
+#: ``event_id``, in the obsplus events schema where one exists.
+RESULT_COLUMNS = (
+    "event_id",
+    "time",
+    "latitude",
+    "longitude",
+    "depth",
+    "horizontal_uncertainty",
+    "vertical_uncertainty",
+    "time_uncertainty",
+    "standard_error",
+    "relocated",
+    "cluster",
+    "cluster_size",
+    "n_pairs",
+    "n_dt_p",
+    "n_dt_s",
+    "rms_p",
+    "rms_s",
+)
+
+TravelTimeTables = _growclust.TravelTimeTables
+Projection = _growclust.Projection
+
+
+class GrowClustWarning(UserWarning):
+    """Base class of the warnings of :mod:`aseis.growclust`."""
+
+
+class UnusableEventWarning(GrowClustWarning):
+    """Events without a usable origin (time, latitude, longitude) are left out."""
+
+
+class UnknownEventWarning(GrowClustWarning):
+    """Differential times name events that are not relocated; they are dropped."""
+
+
+class MissingStationWarning(GrowClustWarning):
+    """Differential times at stations without coordinates or travel-time grids."""
+
+
+class TravelTimeWarning(GrowClustWarning):
+    """Events lie outside the velocity model or travel-time grids."""
+
+
+class DifferentialTimeWarning(GrowClustWarning):
+    """Differential times larger than ``tdifmax`` in magnitude are dropped."""
+
+
+def _warn(category: type[GrowClustWarning], message: str, ids) -> None:
+    ids = sorted({str(i) for i in ids})
+    shown = ", ".join(ids[:20]) + (", ..." if len(ids) > 20 else "")
+    warnings.warn(
+        f"{message} ({len(ids)}): {shown}", category, skip_file_prefixes=_HERE
+    )
+
+
+@dataclass(frozen=True)
+class TravelTimeGrid:
+    """
+    A travel-time grid of one station and phase for GrowClust3D.
+
+    Attributes
+    ----------
+    data
+        Travel times (s), float32 or float64, read in place (a memory map
+        works). ``kind="volume"``: shape ``(nx, ny, nz)``, axes x (east),
+        y (north) in the rotated projected frame of ``projection`` and
+        depth (km below sea level). ``kind="distance"``: shape
+        ``(1, n_distance, n_depth)`` (or 2-D ``(n_distance, n_depth)``) by
+        epicentral distance from the station, as NonLinLoc ``TIME2D``
+        grids.
+    origin, spacing
+        Position of the first node and node spacing (km) along the three
+        axes (the first is ignored for distance grids).
+    kind
+        ``"volume"`` or ``"distance"``.
+    scale
+        Factor applied to the values (e.g. Vp/Vs to use a P grid for S).
+    projection
+        The :class:`Projection` of the grid's frame, if known; it must match
+        the projection used for the relocation.
+
+    Values outside the grid are extrapolated linearly from its edge; above
+    its top the ``shallow`` option applies (``"flat"`` by default).
+    """
+
+    data: np.ndarray
+    origin: tuple[float, float, float]
+    spacing: tuple[float, float, float]
+    kind: str = "volume"
+    scale: float = 1.0
+    projection: object | None = None
+
+    def __post_init__(self):
+        data = np.asanyarray(self.data)
+        if data.dtype not in (np.float32, np.float64):
+            data = data.astype(np.float64)
+        if self.kind not in ("volume", "distance"):
+            raise ValueError(f"kind must be 'volume' or 'distance', got {self.kind!r}")
+        if self.kind == "distance" and data.ndim == 2:
+            data = data[np.newaxis]
+        if data.ndim != 3:
+            raise ValueError(f"grid data must be 3-D, got shape {data.shape}")
+        object.__setattr__(self, "data", data)
+        object.__setattr__(self, "origin", tuple(float(v) for v in self.origin))
+        object.__setattr__(self, "spacing", tuple(float(v) for v in self.spacing))
+
+
+_NLL_KINDS = {"TIME": "volume", "TIME2D": "distance"}
+
+
+def _projection_of(transform: Mapping | None):
+    """The :class:`Projection` of a NonLinLoc transform dict (None for
+    none); a transform without an equivalent raises ValueError."""
+    if not transform:
+        return None
+    nan = float("nan")  # a missing origin fails the binding's checks
+    return Projection.from_nll(
+        transform["projection"],
+        transform.get("ellipsoid") or "",
+        transform.get("latitude", nan),
+        transform.get("longitude", nan),
+        transform.get("rotation", 0.0),
+        transform.get("parallels"),
+        scale=transform.get("scale", 1.0),
+        false_easting=transform.get("false_easting", 0.0),
+    )
+
+
+def as_travel_time_grid(grid) -> TravelTimeGrid:
+    """
+    Adapt a grid object to :class:`TravelTimeGrid`.
+
+    Accepts a :class:`TravelTimeGrid`, or any object that exposes the
+    values as ``data`` (or ``values``), the geometry as ``origin`` and
+    ``spacing`` (km), the grid type as ``kind`` (``"volume"``/``"distance"``)
+    or ``grid_type`` (``"TIME"``/``"TIME2D"``), and optionally ``scale`` and
+    a ``projection`` (a :class:`Projection`) or a ``transform`` dict (as
+    returned by ``parse_nll_header``).
+    """
+    if isinstance(grid, TravelTimeGrid):
+        return grid
+    data = getattr(grid, "data", None)
+    if data is None:
+        data = getattr(grid, "values", None)
+    kind = getattr(grid, "kind", None)
+    if kind is None:
+        kind = _NLL_KINDS.get(str(getattr(grid, "grid_type", "")).upper())
+    if data is None or kind is None:
+        raise TypeError(
+            f"cannot use {type(grid).__name__} as a travel-time grid: it needs data "
+            "(or values), origin, spacing and kind (or a TIME/TIME2D grid_type)"
+        )
+    projection = getattr(grid, "projection", None)
+    if projection is None:
+        projection = _projection_of(getattr(grid, "transform", None))
+    return TravelTimeGrid(
+        data=data,
+        origin=tuple(grid.origin),
+        spacing=tuple(grid.spacing),
+        kind=kind,
+        scale=float(getattr(grid, "scale", 1.0)),
+        projection=projection,
+    )
+
+
+def read_nll_grid(path: str | os.PathLike) -> TravelTimeGrid:
+    """
+    Read a NonLinLoc travel-time grid (``TIME`` or ``TIME2D``; the
+    ``.hdr`` and ``.buf`` pair, given by either name or the common stem).
+    The values are memory-mapped, not read into memory.
+    """
+    path = Path(path)
+    stem = path.with_suffix("") if path.suffix in (".hdr", ".buf") else path
+    hdr = Path(f"{stem}.hdr")
+    head = _growclust.parse_nll_header(hdr.read_text())
+    kind = _NLL_KINDS.get(head["grid_type"].upper())
+    if kind is None:
+        raise ValueError(f"{hdr}: not a travel-time grid ({head['grid_type']})")
+    dtype = {"FLOAT": np.float32, "DOUBLE": np.float64}.get(head["data_type"].upper())
+    if dtype is None:
+        raise ValueError(f"{hdr}: unsupported data type {head['data_type']}")
+    data = np.memmap(Path(f"{stem}.buf"), dtype=dtype, mode="r", shape=head["n"])
+    return TravelTimeGrid(
+        data=data,
+        origin=head["origin"],
+        spacing=head["spacing"],
+        kind=kind,
+        projection=_projection_of(head["transform"]),
+    )
+
+
+def model_nodes(velocity_model: VelocityModel, max_depth_km: float):
+    """
+    Depth (km below the model top), Vp and Vs points of a layered model as
+    GrowClust reads them (interfaces as repeated depths), extended below
+    ``max_depth_km`` as the reference wrapper does. The model's first depth
+    is discarded: depths are counted from it, and the datum places it.
+    """
+    bottom = max(max_depth_km * 2 + 20.0, float(velocity_model.depth[-1]) + 10.0)
+    depth, vp = velocity_model.nodes(bottom, "P")
+    _, vs = velocity_model.nodes(bottom, "S")
+    return depth - velocity_model.depth[0], vp, vs
+
+
+def table_grid(max_depth_km: float, max_distance_km: float) -> dict[str, float]:
+    """
+    Travel-time table grid parameters (``tt_dep0`` ... ``tt_ddel``, km)
+    covering sources to 1.5 times ``max_depth_km`` + 10 km and stations to
+    ``max_distance_km`` + 20 km, with the reference wrapper's spacing.
+    """
+    dep1 = math.ceil(max_depth_km * 1.5 + 10.0)
+    del1 = math.ceil(max_distance_km + 20.0)
+    return {
+        "tt_dep0": 0.0,
+        "tt_dep1": float(dep1),
+        "tt_ddep": max(0.5, math.ceil(dep1 / (_MAX_DEPTH_NODES - 1) * 10) / 10),
+        "tt_del0": 0.0,
+        "tt_del1": float(del1),
+        "tt_ddel": max(1.0, math.ceil(del1 / (_MAX_DISTANCE_NODES - 1) * 10) / 10),
+    }
+
+
+def travel_time_tables(
+    velocity_model: VelocityModel,
+    max_depth_km: float,
+    max_distance_km: float,
+    *,
+    min_ray_parameter: float | None = None,
+    **params,
+) -> TravelTimeTables:
+    """
+    P and S travel-time tables of a layered model for sources down to
+    ``max_depth_km`` (km below the model top; the model's own first depth
+    is discarded, see :func:`model_nodes`) and stations out to
+    ``max_distance_km`` (see :func:`table_grid`). ``min_ray_parameter`` (s/km)
+    is GrowClust's ``rayparam_min``. ``params`` override the grid or other
+    table parameters of the Rust binding.
+    """
+    depth, vp, vs = model_nodes(velocity_model, max_depth_km)
+    kwargs = {
+        **table_grid(max_depth_km, max_distance_km),
+        "vpvs_factor": float(velocity_model.vp_vs.mean()),
+        "rayparam_min": min_ray_parameter,
+        **params,
+    }
+    return TravelTimeTables(depth, vp, vs, **kwargs)
+
+
+def relocate_arrays(
+    time,
+    latitude,
+    longitude,
+    depth,
+    station_latitude,
+    station_longitude,
+    station_elevation,
+    event1,
+    event2,
+    station,
+    phase,
+    dt,
+    weight,
+    *,
+    tables: TravelTimeTables | None = None,
+    grids=None,
+    p_grid=None,
+    s_grid=None,
+    projection=None,
+    **params,
+) -> dict:
+    """
+    Relocate events given as arrays (the Rust binding with array checks).
+
+    Events: origin ``time`` (float s), ``latitude``, ``longitude``
+    (degrees) and ``depth`` (km below sea level; a ``datum`` moves only the
+    top of the velocity model, never the depths given or returned).
+    Stations: latitude, longitude (degrees) and elevation (m). Differential
+    times, one row per observation: 0-based ``event1``, ``event2`` and
+    ``station`` indices, ``phase`` (1 = P, 2 = S), ``dt`` (t1 - t2, s) and
+    ``weight`` (correlation coefficient). Arrays of the right dtype are
+    read in place.
+
+    Travel times: ``tables`` (:class:`TravelTimeTables`) runs the Fortran
+    GrowClust algorithm, unless a ``projection`` (:class:`Projection`) is
+    given, which selects the GrowClust3D algorithm in projected
+    coordinates. ``grids`` (a list of :class:`TravelTimeGrid`) with
+    ``p_grid`` and ``s_grid`` (the grid index of each station, -1 for none)
+    also selects GrowClust3D and needs the ``projection``. ``params`` are
+    the parameters of ``aseis._aseis.growclust.relocate`` (named as the
+    fields of the Rust ``Config``, e.g. ``rmsmax``, ``nboot``,
+    ``datum="stations"``) and, for GrowClust3D, ``maxlink``, ``nbeststa``,
+    ``torgdifmax`` and ``shallow``; None means the default.
+
+    Returns the binding's dict: ``events``, ``clusters`` and ``merges``
+    column dicts (depths in km), ``summary``, ``bootstrap`` (None or
+    resampled locations of shape ``(nboot, n_events)``), ``datum_km``,
+    ``warnings`` and ``settings`` (every parameter as the relocation
+    resolved it, named as the binding's keywords). Missing values are NaN.
+    """
+
+    def f64(a):
+        return np.asarray(a, dtype=np.float64)
+
+    def i64(a):
+        return np.asarray(a, dtype=np.int64)
+
+    args = (
+        f64(time),
+        f64(latitude),
+        f64(longitude),
+        f64(depth),
+        f64(station_latitude),
+        f64(station_longitude),
+        f64(station_elevation),
+        i64(event1),
+        i64(event2),
+        i64(station),
+        i64(phase),
+        f64(dt),
+        f64(weight),
+    )
+    if projection is None:
+        if grids is not None:
+            raise ValueError("travel-time grids need a projection")
+        return _growclust.relocate(*args, tables=tables, **params)
+    if grids is not None:
+        specs = []
+        for g in grids:
+            g = as_travel_time_grid(g)
+            specs.append((g.data, g.kind, g.origin, g.spacing, g.scale))
+        grids = specs
+        p_grid = None if p_grid is None else i64(p_grid)
+        s_grid = None if s_grid is None else i64(s_grid)
+    return _growclust.relocate_3d(
+        *args,
+        projection=projection,
+        tables=tables,
+        grids=grids,
+        p_grid=p_grid,
+        s_grid=s_grid,
+        **params,
+    )
+
+
+def _config(options: Mapping, three_d: bool) -> dict:
+    """Rust parameters of the keyword arguments (None skipped), checked by
+    the binding on empty inputs so that a bad value fails before any work."""
+    unknown = set(options) - set(DEFAULTS)
+    replaced = sorted(unknown & set(_REPLACED))
+    if replaced:
+        raise TypeError(
+            "; ".join(f"{k}= is replaced by {_REPLACED[k]}" for k in replaced)
+        )
+    if unknown:
+        raise TypeError(f"unknown GrowClust keyword(s): {sorted(unknown)}")
+    given = {k: v for k, v in options.items() if v is not None}
+    if not three_d and set(given) & set(_THREE_D_ONLY):
+        raise ValueError(
+            f"{sorted(set(given) & set(_THREE_D_ONLY))} apply only to GrowClust3D "
+            "(give a projection or grids)"
+        )
+    config = {
+        _RUST_NAMES.get(k, k): v for k, v in given.items() if k not in _TABLE_ONLY
+    }
+    config["tdif_fmt"] = 12
+    empty = [np.zeros(0)] * 7 + [np.zeros(0, np.int64)] * 4 + [np.zeros(0)] * 2
+    if three_d:
+        _growclust.relocate_3d(
+            *empty, projection=_check_projection(), tables=_check_tables(), **config
+        )
+    else:
+        _growclust.relocate(*empty, tables=_check_tables(), **config)
+    return config
+
+
+@lru_cache(maxsize=1)
+def _check_tables() -> TravelTimeTables:
+    """Tiny tables for :func:`_config`."""
+    model = VelocityModel(depth=[0.0], vp=[6.0], vs=[3.5])
+    return travel_time_tables(model, 1.0, 1.0, tt_ddep=5.0, tt_ddel=10.0)
+
+
+@lru_cache(maxsize=1)
+def _check_projection():
+    return Projection("tmerc", "WGS84", 0.0, 0.0)
+
+
+def _check_sizes(events, stations, dts, config: Mapping) -> None:
+    """The binding's size limits, checked before any preprocessing."""
+    for what, table, limit in (
+        ("events", events, _growclust.MAX_EVENTS),
+        ("stations", stations, _growclust.MAX_STATIONS),
+        ("differential_times", dts, _growclust.MAX_DIFF_TIMES),
+    ):
+        if len(table) > limit:
+            raise ValueError(f"{what}: {len(table)} rows exceed the limit of {limit}")
+    nboot = config.get("nboot") or 0
+    if nboot * len(events) > _growclust.MAX_BOOT_VALUES:
+        raise ValueError(
+            f"n_bootstrap x number of events ({nboot} x {len(events)}) exceeds the "
+            f"limit of {_growclust.MAX_BOOT_VALUES}"
+        )
+
+
+def _epoch_seconds(values) -> np.ndarray:
+    """Seconds since 1970 of numbers (taken as such), datetime64 values,
+    ``UTCDateTime`` objects or strings; NaN where missing."""
+    col = pd.Series(values)
+    if pd.api.types.is_numeric_dtype(col) and not pd.api.types.is_bool_dtype(col):
+        return col.to_numpy(np.float64)
+    if not pd.api.types.is_datetime64_any_dtype(col):
+        col = pd.to_datetime(col.map(lambda v: None if v is None else str(v)), utc=True)
+    if getattr(col.dt, "tz", None) is not None:
+        col = col.dt.tz_convert("UTC").dt.tz_localize(None)
+    ns = col.to_numpy("datetime64[ns]")
+    out = ns.astype(np.int64) / 1e9
+    out[np.isnat(ns)] = np.nan
+    return out
+
+
+def _require(table: pd.DataFrame, columns, what: str) -> None:
+    if not isinstance(table, pd.DataFrame):
+        raise TypeError(
+            f"{what} must be a pandas DataFrame, got {type(table).__name__}"
+        )
+    missing = set(columns) - set(table.columns)
+    if missing:
+        raise ValueError(f"{what} table is missing columns {sorted(missing)}")
+
+
+def _lookup(values, keys: pd.Index) -> np.ndarray:
+    """Position of each of ``values`` (compared as strings) in ``keys``, -1
+    where absent. Strings are built only for the distinct values."""
+    codes, uniques = pd.factorize(values, use_na_sentinel=False)
+    where = keys.get_indexer(pd.Index(uniques).astype(str))
+    return where[codes]
+
+
+def _station_keys(network, station) -> tuple[np.ndarray, pd.Index]:
+    """``"NET.STA"`` of each row as a code into the returned distinct keys."""
+    net_c, net_u = pd.factorize(network, use_na_sentinel=False)
+    sta_c, sta_u = pd.factorize(station, use_na_sentinel=False)
+    codes, pairs = pd.factorize(net_c.astype(np.int64) * len(sta_u) + sta_c)
+    names = pd.Index(net_u).astype(str)[pairs // len(sta_u)]
+    names = names + "." + pd.Index(sta_u).astype(str)[pairs % len(sta_u)]
+    return codes, pd.Index(names)
+
+
+def _inputs(
+    events: pd.DataFrame,
+    stations: pd.DataFrame,
+    dts: pd.DataFrame,
+    tdifmax: float,
+):
+    """
+    Arrays for :func:`relocate_arrays` from the three tables. Column-wise
+    numpy and pandas work, with strings built only for distinct values:
+    memory proportional to the number of differential times, nothing of
+    size events x stations.
+    """
+    _require(events, ("event_id", "time", "latitude", "longitude"), "events")
+    station_columns = ("network", "station", "latitude", "longitude", "elevation")
+    _require(stations, station_columns, "stations")
+    _require(dts, DT_COLUMNS, "differential_times")
+    ids = events["event_id"].astype(str).to_numpy()
+    if not pd.Index(ids).is_unique:
+        raise ValueError("event_id values must be unique")
+    t = _epoch_seconds(events["time"])
+    lat = events["latitude"].to_numpy(np.float64)
+    lon = events["longitude"].to_numpy(np.float64)
+    depth = (
+        events["depth"].to_numpy(np.float64) / 1000.0
+        if "depth" in events
+        else np.zeros(len(events))
+    )
+    depth = np.where(np.isnan(depth), 0.0, depth)
+    usable = np.isfinite(t) & np.isfinite(lat) & np.isfinite(lon)
+    if not usable.all():
+        _warn(
+            UnusableEventWarning,
+            "Events without a usable origin are left out",
+            ids[~usable],
+        )
+    rows = np.flatnonzero(usable)
+    index = pd.Index(ids[rows])
+
+    phase_c, phase_u = pd.factorize(dts["phase"], use_na_sentinel=False)
+    letters = pd.Index(phase_u).astype(str).str[:1].str.upper()
+    if not letters.isin(["P", "S"]).all():
+        raise ValueError("differential time phases must be P or S")
+    is_s = np.asarray(letters == "S")[phase_c]
+
+    # Stations: the first row of each network and station that the
+    # differential times use; rows without finite coordinates count as
+    # missing.
+    code, keys = _station_keys(dts["network"], dts["station"])
+    st_code, st_keys = _station_keys(stations["network"], stations["station"])
+    first = pd.Series(np.arange(len(stations))).groupby(st_code).first().to_numpy()
+    coords = stations[["latitude", "longitude", "elevation"]].to_numpy(np.float64)
+    pos = st_keys.get_indexer(keys)
+    st_row = np.where(pos >= 0, first[pos], -1)
+    good = st_row >= 0
+    good[good] = np.isfinite(coords[st_row[good]]).all(axis=1)
+    if not good.all():
+        _warn(
+            MissingStationWarning,
+            "Differential times at stations without coordinates are dropped",
+            keys[~good],
+        )
+    # The stations kept, in station-table order.
+    st_rows = np.sort(st_row[good])
+    st_number = np.full(len(keys), -1, dtype=np.int64)
+    st_number[good] = np.searchsorted(st_rows, st_row[good])
+    station = st_number[code]
+
+    event1 = _lookup(dts["event_id_1"], index)
+    event2 = _lookup(dts["event_id_2"], index)
+    known = (event1 >= 0) & (event2 >= 0)
+    if not known.all():
+        named = np.concatenate(
+            [
+                dts["event_id_1"].to_numpy()[event1 < 0],
+                dts["event_id_2"].to_numpy()[event2 < 0],
+            ]
+        )
+        _warn(
+            UnknownEventWarning,
+            "Differential times of events that are not in the catalog or have no "
+            "usable origin are dropped",
+            pd.unique(named),
+        )
+    dt = dts["dt"].to_numpy(np.float64)
+    large = np.flatnonzero(np.abs(dt) > tdifmax)
+    if len(large):
+        shown = ", ".join(
+            f"{dts['event_id_1'].iloc[k]}-{dts['event_id_2'].iloc[k]} ({dt[k]:g} s)"
+            for k in large[:5]
+        )
+        warnings.warn(
+            f"{len(large)} differential times larger than tdifmax = {tdifmax} s in "
+            f"magnitude are dropped: {shown}{', ...' if len(large) > 5 else ''}",
+            DifferentialTimeWarning,
+            skip_file_prefixes=_HERE,
+        )
+    keep = known & (station >= 0)
+    keep[large] = False
+    stas = stations.iloc[st_rows][list(station_columns)].reset_index(drop=True)
+    stas["network"] = stas["network"].astype(str)
+    stas["station"] = stas["station"].astype(str)
+    arrays = dict(
+        time=t[rows],
+        latitude=lat[rows],
+        longitude=lon[rows],
+        depth=depth[rows],
+        station_latitude=coords[st_rows, 0],
+        station_longitude=coords[st_rows, 1],
+        station_elevation=coords[st_rows, 2],
+        event1=event1[keep],
+        event2=event2[keep],
+        station=station[keep],
+        phase=np.where(is_s[keep], 2, 1).astype(np.int64),
+        dt=dt[keep],
+        weight=dts["weight"].to_numpy(np.float64)[keep],
+    )
+    return ids, rows, arrays, stas
+
+
+def _station_grids(grids: Mapping, stas: pd.DataFrame, arrays: dict, projection):
+    """
+    The grid list and per-station indices for ``relocate_3d`` from a
+    mapping of ``("NET.STA", phase)`` to grids; differential times at
+    stations without any grid are dropped with a warning.
+    """
+    unique, slot = [], {}
+    p_idx, s_idx = [], []
+    for n, s in zip(stas["network"], stas["station"], strict=True):
+        key = f"{n}.{s}"
+        for phase, out in (("P", p_idx), ("S", s_idx)):
+            grid = grids.get((key, phase))
+            if grid is None:
+                out.append(-1)
+                continue
+            if id(grid) not in slot:
+                slot[id(grid)] = len(unique)
+                unique.append(as_travel_time_grid(grid))
+            out.append(slot[id(grid)])
+    p_idx = np.asarray(p_idx, dtype=np.int64)
+    s_idx = np.asarray(s_idx, dtype=np.int64)
+    without = (p_idx < 0) & (s_idx < 0)
+    rows = without[arrays["station"]]
+    if rows.any():
+        _warn(
+            MissingStationWarning,
+            "Differential times at stations without travel-time grids are dropped",
+            (
+                f"{stas['network'][k]}.{stas['station'][k]}"
+                for k in np.unique(arrays["station"][rows])
+            ),
+        )
+        for name in ("event1", "event2", "station", "phase", "dt", "weight"):
+            arrays[name] = arrays[name][~rows]
+    if projection is None:
+        known = {repr(g.projection) for g in unique if g.projection is not None}
+        if len(known) != 1:
+            raise ValueError(
+                "the grids use different projections"
+                if known
+                else "give the projection: the grids carry none"
+            )
+        projection = next(g.projection for g in unique if g.projection is not None)
+    for g in unique:
+        if g.projection is not None and repr(g.projection) != repr(projection):
+            raise ValueError(
+                f"grid projection {g.projection!r} differs from the relocation "
+                f"projection {projection!r}"
+            )
+    return unique, p_idx, s_idx, projection
+
+
+#: Largest radius of curvature of the WGS84 ellipsoid (km, at the poles):
+#: great circles on a sphere of this radius are at least as long as the
+#: geodesics between the same geodetic coordinates.
+_MAX_CURVATURE_RADIUS_KM = 6378.137 / math.sqrt(1.0 - 0.00669437999014)
+
+
+def _max_station_distance(arrays: dict) -> float:
+    """An upper bound (km, within 0.5 %) of the epicentral distance between
+    an event and a station that its differential times use: the largest
+    chord between unit vectors, as a great circle on the sphere of
+    :data:`_MAX_CURVATURE_RADIUS_KM`."""
+    if not len(arrays["station"]):
+        return 0.0
+
+    def unit(lat, lon):
+        lat, lon = np.radians(lat), np.radians(lon)
+        return np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)
+
+    st = arrays["station"]
+    s = unit(arrays["station_latitude"], arrays["station_longitude"])
+    e = unit(arrays["latitude"], arrays["longitude"])
+    chord2 = 0.0
+    for ev in (arrays["event1"], arrays["event2"]):
+        d2 = sum((a[ev] - b[st]) ** 2 for a, b in zip(e, s, strict=True))
+        chord2 = max(chord2, float(d2.max()))
+    return 2 * _MAX_CURVATURE_RADIUS_KM * math.asin(min(math.sqrt(chord2) / 2, 1.0))
+
+
+def relocate_tables(
+    events: pd.DataFrame,
+    stations: pd.DataFrame,
+    differential_times: pd.DataFrame,
+    velocity_model: VelocityModel | None = None,
+    *,
+    grids: Mapping | None = None,
+    projection=None,
+    min_cc: float | None = None,
+    max_station_distance_km: float | None = None,
+    max_rms: float | None = None,
+    min_pair_cc: float | None = None,
+    min_cc_keep: float | None = None,
+    min_good: int | None = None,
+    p_only: bool | None = None,
+    n_bootstrap: int | None = None,
+    min_ray_parameter: float | None = None,
+    distmax: float | None = None,
+    distmax2: float | None = None,
+    nclustshiftmin: int | None = None,
+    hshiftmax: float | None = None,
+    vshiftmax: float | None = None,
+    rmedmax: float | None = None,
+    boxwid: float | None = None,
+    nit: int | None = None,
+    norm: int | None = None,
+    tdifmax: float | None = None,
+    seed: int | None = None,
+    samp_type: int | None = None,
+    vpvs_factor: float | None = None,
+    maxlink: int | None = None,
+    nbeststa: int | None = None,
+    torgdifmax: float | None = None,
+    shallow: str | None = None,
+    return_results: bool = False,
+):
+    """
+    Relocate events with GrowClust (Trugman & Shearer, 2017) or, with a
+    projection or travel-time grids, GrowClust3D (Trugman et al., 2023),
+    rewritten in Rust, from plain tables.
+
+    Parameters
+    ----------
+    events
+        One row per event with columns ``event_id`` (unique), ``time``
+        (datetime64, ``UTCDateTime``, ISO strings or seconds since 1970),
+        ``latitude``, ``longitude`` (degrees) and optionally ``depth`` (m
+        below sea level; missing is 0), the starting locations (obsplus
+        events-table names). Rows without time, latitude or longitude are
+        left out with an :class:`UnusableEventWarning`.
+    stations
+        Columns ``network``, ``station``, ``latitude``, ``longitude`` and
+        ``elevation`` (m); the first row of a network and station is used.
+        With a velocity model and no projection, the top of the model
+        (whatever its first depth) is placed at the mean elevation of the
+        stations that the differential times use; event depths stay below
+        sea level. Stations without finite coordinates count as missing.
+    differential_times
+        Columns ``event_id_1``, ``event_id_2``, ``network``, ``station``,
+        ``phase`` (P/S), ``dt`` (travel time 1 minus travel time 2, s) and
+        ``weight`` (the cross-correlation coefficient); see
+        :func:`aseis.core.relative.catalog_differential_times`.
+    velocity_model
+        Layered model used to compute travel-time tables. Give either this
+        or ``grids``.
+    grids
+        Mapping of ``("NET.STA", "P" or "S")`` to travel-time grids
+        (:class:`TravelTimeGrid`, the result of :func:`read_nll_grid`, or
+        any object :func:`as_travel_time_grid` accepts), in the projected
+        frame of ``projection``, depths in km below sea level. A station
+        with only one phase uses it scaled by ``vpvs_factor`` (default
+        1.732) for the other.
+    projection
+        :class:`Projection` of the GrowClust3D frame. With a velocity model
+        it selects GrowClust3D (depths below sea level, no datum); with
+        grids it defaults to the grids' own projection.
+    min_cc, max_station_distance_km, max_rms, ...
+        Algorithm parameters; None takes the default in :data:`DEFAULTS`,
+        which also names the GrowClust parameter of each. ``maxlink``,
+        ``nbeststa``, ``torgdifmax`` and ``shallow`` (``"flat"``,
+        ``"reflect"``, ``"linear"`` or ``"throw"``) apply only to
+        GrowClust3D.
+    return_results
+        Also return the binding's result dict (see :func:`relocate_arrays`;
+        depths in km) with ``catalog_index`` (the ``events`` row of each
+        result row) and ``timings`` (seconds spent collecting the inputs,
+        building tables, and in Rust).
+
+    Returns
+    -------
+    A DataFrame with one row per input event, in input order, with the
+    columns of :data:`RESULT_COLUMNS`: ``event_id``, ``time``
+    (datetime64[ns]), ``latitude``, ``longitude``, ``depth`` (m below sea
+    level), ``horizontal_uncertainty`` and ``vertical_uncertainty`` (m,
+    bootstrap MAD), ``time_uncertainty`` (s) (NaN unless ``n_bootstrap``
+    is at least 3, or 2 for GrowClust3D), ``standard_error`` (RMS
+    residual, s), ``relocated`` (part of a cluster of two or more; other
+    rows keep the input location), ``cluster``, ``cluster_size``,
+    ``n_pairs``, ``n_dt_p``, ``n_dt_s``, ``rms_p`` and ``rms_s``. With
+    ``return_results``, a tuple ``(table, results)``.
+    """
+    options = {k: v for k, v in locals().items() if k in DEFAULTS}
+    if (velocity_model is None) == (grids is None):
+        raise ValueError("give either a velocity_model or grids")
+    three_d = grids is not None or projection is not None
+    config = _config(options, three_d)
+    _check_sizes(events, stations, differential_times, config)
+    tic = _time.perf_counter()
+    ids, rows, arrays, stas = _inputs(
+        events,
+        stations,
+        differential_times,
+        DEFAULTS["tdifmax"] if tdifmax is None else tdifmax,
+    )
+    timings = {"collect": _time.perf_counter() - tic}
+    tic = _time.perf_counter()
+    if grids is not None:
+        unique, p_idx, s_idx, projection = _station_grids(
+            grids, stas, arrays, projection
+        )
+        timings["tables"] = _time.perf_counter() - tic
+        tic = _time.perf_counter()
+        results = relocate_arrays(
+            **arrays,
+            grids=unique,
+            p_grid=p_idx,
+            s_grid=s_idx,
+            projection=projection,
+            **config,
+        )
+    else:
+        max_depth = float(arrays["depth"].max()) if len(rows) else 10.0
+        table_kw = {} if vpvs_factor is None else {"vpvs_factor": vpvs_factor}
+        tables = travel_time_tables(
+            velocity_model,
+            max_depth,
+            _max_station_distance(arrays),
+            min_ray_parameter=min_ray_parameter,
+            **table_kw,
+        )
+        if projection is None:
+            config["datum"] = "stations"
+        timings["tables"] = _time.perf_counter() - tic
+        tic = _time.perf_counter()
+        results = relocate_arrays(
+            **arrays, tables=tables, projection=projection, **config
+        )
+    timings["rust"] = _time.perf_counter() - tic
+    if results["warnings"]:
+        warnings.warn(
+            "GrowClust: " + "; ".join(results["warnings"]),
+            TravelTimeWarning,
+            skip_file_prefixes=_HERE,
+        )
+    results["catalog_index"] = rows.astype(np.int64)
+    results["timings"] = timings
+    table = _result_table(ids, events, rows, results)
+    return (table, results) if return_results else table
+
+
+def _result_table(ids, events: pd.DataFrame, rows, results: dict) -> pd.DataFrame:
+    """The result table of :func:`relocate_tables`."""
+    n = len(ids)
+    ev = results["events"]
+    t0 = _epoch_seconds(events["time"])
+    out = {
+        "event_id": ids,
+        "time": t0.copy(),
+        "latitude": events["latitude"].to_numpy(np.float64).copy(),
+        "longitude": events["longitude"].to_numpy(np.float64).copy(),
+        "depth": (
+            events["depth"].to_numpy(np.float64).copy()
+            if "depth" in events
+            else np.zeros(n)
+        ),
+    }
+    nan = np.full(n, np.nan)
+    for name in ("horizontal_uncertainty", "vertical_uncertainty", "time_uncertainty"):
+        out[name] = nan.copy()
+    out["standard_error"] = nan.copy()
+    out["relocated"] = np.zeros(n, dtype=bool)
+    for name in ("cluster", "cluster_size", "n_pairs", "n_dt_p", "n_dt_s"):
+        out[name] = np.zeros(n, dtype=np.int64)
+    out["rms_p"] = nan.copy()
+    out["rms_s"] = nan.copy()
+    moved = ev["cluster_size"] > 1
+    r = rows[moved]
+    out["relocated"][r] = True
+    out["time"][r] = t0[r] + ev["time_offset"][moved]
+    out["latitude"][r] = ev["latitude"][moved]
+    out["longitude"][r] = ev["longitude"][moved]
+    out["depth"][r] = ev["depth"][moved] * 1000.0
+    out["horizontal_uncertainty"][r] = ev["mad_h"][moved] * 1000.0
+    out["vertical_uncertainty"][r] = ev["mad_z"][moved] * 1000.0
+    out["time_uncertainty"][r] = ev["mad_t"][moved]
+    out["standard_error"][r] = ev["rms"][moved]
+    for name in ("cluster", "cluster_size", "n_pairs", "n_dt_p", "n_dt_s"):
+        out[name][rows] = ev[name]
+    for name in ("rms_p", "rms_s"):
+        out[name][rows] = ev[name]
+    seconds = out["time"]
+    ns = np.full(n, np.datetime64("NaT", "ns"))
+    ok = np.isfinite(seconds)
+    ns[ok] = np.round(seconds[ok] * 1e9).astype(np.int64).astype("datetime64[ns]")
+    out["time"] = ns
+    return pd.DataFrame(out, columns=list(RESULT_COLUMNS))
