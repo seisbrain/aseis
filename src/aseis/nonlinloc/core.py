@@ -225,8 +225,9 @@ def travel_time_grids(
         many stations need not fit in memory.
     max_memory
         Bytes of working memory of the stations computed at the same time
-        (about 28 bytes per grid node each, plus 5 MB for the refined grid
-        around the station; at least one station runs).
+        (at most 20 bytes per travel-time grid node each, plus 3.6 MB for
+        the refined grid around the station in 3D; at least one station
+        runs).
 
     Returns
     -------

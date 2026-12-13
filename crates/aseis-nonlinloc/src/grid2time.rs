@@ -79,23 +79,30 @@ pub struct TimeGridOptions {
     pub angles: bool,
     /// Budget (bytes) of the working memory of stations computed at the
     /// same time, [`station_bytes`] each (about [`WORK_BYTES_PER_NODE`]
-    /// per model node, plus 5 MB for the refined grid around the source);
+    /// per travel-time grid node, plus 3.6 MB for the refined grid around
+    /// the source in 3D);
     /// at least one station runs. Finished grids are not counted (see
     /// [`grid2time_each`] to write them out as they finish).
     pub max_memory: usize,
 }
 
-/// Working memory per model node of one station: the solver's times and
-/// state (12 bytes), its heap (at most 8), the output times (4) and angles
-/// (4).
-pub const WORK_BYTES_PER_NODE: usize = 28;
+/// Working memory of the travel-time solver per node: its float32
+/// factors (4 bytes, which become the output times), heap index (4) and
+/// heap (at most one 8-byte entry per node; typically the front, under 1
+/// byte per node).
+const SOLVER_BYTES_PER_NODE: usize = 16;
 
-/// Working memory of one station on a model grid of `shape`: the model
-/// nodes, and the source's refined grids (their slowness, 8 bytes, and
-/// the solver's state), which are alive at the same time.
+/// Working memory per node of one station's grid: the solver's (which
+/// includes the output times) and the angles (4 bytes).
+pub const WORK_BYTES_PER_NODE: usize = SOLVER_BYTES_PER_NODE + 4;
+
+/// Working memory of one station with a travel-time grid of `shape` (a
+/// sheet, `shape[0] == 1`, for 2D grids): its nodes, and the source's
+/// refined grids (their slowness, 8 bytes, and the solver's state), which
+/// are alive at the same time.
 pub fn station_bytes(shape: [usize; 3]) -> usize {
     let nodes: usize = shape.iter().product();
-    nodes * WORK_BYTES_PER_NODE + crate::fmm::refined_nodes(shape) * (8 + WORK_BYTES_PER_NODE)
+    nodes * WORK_BYTES_PER_NODE + crate::fmm::refined_nodes(shape) * (8 + SOLVER_BYTES_PER_NODE)
 }
 
 /// Default [`TimeGridOptions::max_memory`]: 2 GiB.
@@ -208,7 +215,11 @@ pub fn grid2time_each<R: Send>(
             "model values must be finite and >= 0".into(),
         ));
     }
-    let per_station = station_bytes(shape);
+    let per_station = station_bytes(if opts.mode == TimeGridMode::Grid2D {
+        [1, shape[1], shape[2]]
+    } else {
+        shape
+    });
     let threads = (opts.max_memory / per_station.max(1))
         .clamp(1, rayon::current_num_threads().max(1))
         .min(stations.len().max(1));
@@ -256,18 +267,20 @@ fn station_grid(
     }
     let igrid: [f64; 3] =
         std::array::from_fn(|a| (src[a] - geometry.origin[a]) / geometry.spacing[a]);
-    let times = crate::fmm::fast_marching(model, igrid, true)?;
     let two_d = opts.mode == TimeGridMode::Grid2D;
+    let (times, geom) = if two_d {
+        // the station's plane x = 0 (the source is on it)
+        let t =
+            crate::fmm::fast_marching_2d(model.slice(s![0, .., ..]), [igrid[1], igrid[2]], true)?;
+        let mut g = *geometry;
+        g.shape[0] = 1;
+        (t.insert_axis(ndarray::Axis(0)), g)
+    } else {
+        (crate::fmm::fast_marching(model, igrid, true)?, *geometry)
+    };
     let angles = opts
         .angles
         .then(|| angles_from_times(times.view(), geometry.spacing, two_d));
-    let (times, geom) = if two_d {
-        let mut g = *geometry;
-        g.shape[0] = 1;
-        (times.slice(s![0..1, .., ..]).to_owned(), g)
-    } else {
-        (times, *geometry)
-    };
     Ok(TimeGrid {
         station: sta.clone(),
         phase: phase.to_string(),
@@ -384,7 +397,11 @@ mod tests {
         // the budget counts the refined grid: on a small model it dominates
         assert_eq!(
             station_bytes([14, 14, 14]),
-            14 * 14 * 14 * WORK_BYTES_PER_NODE + 53 * 53 * 53 * (8 + WORK_BYTES_PER_NODE)
+            14 * 14 * 14 * WORK_BYTES_PER_NODE + 53 * 53 * 53 * (8 + SOLVER_BYTES_PER_NODE)
+        );
+        assert_eq!(
+            station_bytes([1, 14, 14]),
+            14 * 14 * WORK_BYTES_PER_NODE + 53 * 53 * (8 + SOLVER_BYTES_PER_NODE)
         );
     }
 
@@ -441,49 +458,5 @@ mod tests {
         assert!(grid2time(flat.view(), &gf, "P", sta, &opts2).is_err());
         let gbig = GridGeometry::new([2, 1 << 14, 1 << 14], [0.0; 3], [0.5; 3]).unwrap();
         assert!(grid2time(m.view(), &gbig, "P", sta, &opts2).is_err());
-    }
-}
-
-#[cfg(test)]
-mod bench {
-    use super::*;
-    use crate::velocity::{Layer, ModelGridType, WaveType, vel2grid};
-
-    /// One station on a 241 x 241 x 81 grid (0.5 km); run with
-    /// `--ignored --nocapture` (timing) under `/usr/bin/time -v` (memory).
-    #[test]
-    #[ignore]
-    fn bench_grid2time_3d() {
-        let n: usize = std::env::var("BENCH_N")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(241);
-        let o = -((n - 1) as f64) / 4.0;
-        let g = GridGeometry::new([n, n, 81], [o, o, -1.0], [0.5; 3]).unwrap();
-        let layers = [
-            Layer::constant(-1.0, 5.0, 3.0),
-            Layer::constant(4.0, 6.0, 3.5),
-            Layer::constant(15.0, 6.6, 3.8),
-            Layer::constant(30.0, 8.0, 4.6),
-        ];
-        let model = vel2grid(&layers, &g, WaveType::P, ModelGridType::SlowLen).unwrap();
-        let sta = Station {
-            label: "S".into(),
-            x: 1.3,
-            y: -2.2,
-            z: 0.0,
-        };
-        let opts = TimeGridOptions {
-            mode: TimeGridMode::Grid3D,
-            ..Default::default()
-        };
-        let t0 = std::time::Instant::now();
-        let out = grid2time(model.view(), &g, "P", std::slice::from_ref(&sta), &opts).unwrap();
-        let tg = out.into_iter().next().unwrap().unwrap();
-        eprintln!(
-            "grid2time 3D {n}x{n}x81: {:.2} s",
-            t0.elapsed().as_secs_f64()
-        );
-        assert!(tg.times.iter().all(|v| v.is_finite()));
     }
 }

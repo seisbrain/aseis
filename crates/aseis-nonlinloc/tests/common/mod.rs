@@ -41,7 +41,11 @@ pub fn bin_dir() -> Option<PathBuf> {
 
 /// Fresh scratch directory with `model`, `time` and `loc` subdirectories.
 pub fn workdir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("aseis-nll-{name}-{}", std::process::id()));
+    // unique per call: tests run in parallel threads of one process, and
+    // two of them may use the same case name
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let k = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("aseis-nll-{name}-{}-{k}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for sub in ["model", "time", "loc"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();

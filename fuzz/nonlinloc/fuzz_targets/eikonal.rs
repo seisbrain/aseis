@@ -1,12 +1,12 @@
 #![no_main]
-//! The fast-marching eikonal solver and Grid2Time on small arbitrary
+//! The fast-marching eikonal solvers (3D and 2D) and Grid2Time on small arbitrary
 //! models and sources: a result or an error, never a panic; times are
 //! finite and non-negative.
 
 #[path = "common.rs"]
 mod common;
 
-use aseis_nonlinloc::fmm::fast_marching;
+use aseis_nonlinloc::fmm::{fast_marching, fast_marching_2d};
 use aseis_nonlinloc::{GridGeometry, Station, TimeGridMode, TimeGridOptions, grid2time};
 use common::Bytes;
 use libfuzzer_sys::fuzz_target;
@@ -36,6 +36,10 @@ fuzz_target!(|data: &[u8]| {
         b.f64(-1.0, shape.2 as f64),
     ];
     if let Ok(t) = fast_marching(hs.view(), src, b.bool()) {
+        assert!(t.iter().all(|v| v.is_finite() && *v >= 0.0));
+    }
+    let sheet = hs.index_axis(ndarray::Axis(0), 0);
+    if let Ok(t) = fast_marching_2d(sheet, [src[1], src[2]], b.bool()) {
         assert!(t.iter().all(|v| v.is_finite() && *v >= 0.0));
     }
     let spacing = b.finite(0.1, 2.0);

@@ -351,6 +351,107 @@ fn layered(
     }
 }
 
+/// Exact first arrival in flat layers `(top, velocity)` (depth `z` down,
+/// the last layer unbounded) from depth `zs` to horizontal distance `x` and
+/// depth `z`: the direct ray (bisection on the ray parameter) and the head
+/// wave along every interface whose refractor is faster than each layer
+/// its legs cross.
+fn layered_time(layers: &[(f64, f64)], zs: f64, x: f64, z: f64) -> f64 {
+    // (thickness, velocity) of the layers between depths a <= b
+    let pieces = |a: f64, b: f64| -> Vec<(f64, f64)> {
+        (0..layers.len())
+            .filter_map(|i| {
+                let bot = layers.get(i + 1).map_or(f64::INFINITY, |l| l.0);
+                let (lo, hi) = (a.max(layers[i].0), b.min(bot));
+                (hi > lo).then_some((hi - lo, layers[i].1))
+            })
+            .collect()
+    };
+    let legs = pieces(zs.min(z), zs.max(z));
+    let mut best = if legs.is_empty() {
+        // same depth: along the faster layer touching it
+        let i = layers.iter().rposition(|l| l.0 <= z).unwrap();
+        let on_top = i > 0 && layers[i].0 == z;
+        x / if on_top {
+            layers[i].1.max(layers[i - 1].1)
+        } else {
+            layers[i].1
+        }
+    } else {
+        let vmax = legs.iter().map(|l| l.1).fold(0.0, f64::max);
+        let x_of = |p: f64| -> f64 {
+            legs.iter()
+                .map(|&(h, v)| h * p * v / (1.0 - (p * v).powi(2)).sqrt())
+                .sum()
+        };
+        let (mut lo, mut hi) = (0.0, 1.0 / vmax);
+        for _ in 0..200 {
+            let m = 0.5 * (lo + hi);
+            if x_of(m) < x { lo = m } else { hi = m }
+        }
+        let p = 0.5 * (lo + hi);
+        p * x
+            + legs
+                .iter()
+                .map(|&(h, v)| h * (1.0 / (v * v) - p * p).max(0.0).sqrt())
+                .sum::<f64>()
+    };
+    for i in 1..layers.len() {
+        let zi = layers[i].0;
+        // refractor below both ends (the lower layer) or above (the upper)
+        for (vr, below) in [(layers[i].1, true), (layers[i - 1].1, false)] {
+            if (below && (zs > zi || z > zi)) || (!below && (zs < zi || z < zi)) {
+                continue;
+            }
+            let mut l = pieces(zs.min(zi), zs.max(zi));
+            l.extend(pieces(z.min(zi), z.max(zi)));
+            if l.iter().any(|&(_, v)| v >= vr) {
+                continue;
+            }
+            let reach: f64 = l
+                .iter()
+                .map(|&(h, v)| h * (v / vr) / (1.0 - (v / vr).powi(2)).sqrt())
+                .sum();
+            if x >= reach {
+                let legs: f64 = l
+                    .iter()
+                    .map(|&(h, v)| h * (1.0 / (v * v) - 1.0 / (vr * vr)).sqrt())
+                    .sum();
+                best = best.min(x / vr + legs);
+            }
+        }
+    }
+    best
+}
+
+/// A grid of flat layers `(top, velocity)` (km, km/s) with the exact first
+/// arrival at every node (in 2D the source is at x = y = 0).
+fn layered_1d(
+    name: &str,
+    mode: TimeGridMode,
+    shape: [usize; 3],
+    h: f64,
+    src: [f64; 3],
+    layers: Vec<(f64, f64)>,
+    fmm_max: f64,
+) -> Case {
+    let l = layers.clone();
+    Case {
+        name: name.into(),
+        mode,
+        shape,
+        h,
+        src,
+        vel: Box::new(move |p| l.iter().rev().find(|l| l.0 <= p[2]).unwrap().1),
+        exact: Box::new(move |p| {
+            let x = (p[0] - src[0]).hypot(p[1] - src[1]);
+            Some(layered_time(&layers, src[2], x, p[2]))
+        }),
+        fmm_max,
+        allow_worse: 0.0,
+    }
+}
+
 const G3: TimeGridMode = TimeGridMode::Grid3D;
 const G2: TimeGridMode = TimeGridMode::Grid2D;
 
@@ -535,6 +636,87 @@ fn contrast_cases() {
         vec![(0.0, 4.0), (10.0, 6.5)],
         0.05,
     ));
+}
+
+/// Whole grids of three and two flat layers against exact first arrivals
+/// (direct and head waves in every layer): 2D 150 x 40 km, 3D 20 km cubes.
+/// Before second-order stencils stopped at interfaces, fast marching was
+/// up to 0.12 s early above a fast layer (`INTERFACE_JUMP` in `fmm`).
+#[test]
+fn layered_whole_grid_cases() {
+    let lvz = vec![(0.0, 6.0), (3.0, 3.5), (5.0, 6.5)];
+    let contrast = vec![(0.0, 2.0), (4.0, 10.0)];
+    // (name, layers, source, mode, nodes, cap, allow_worse); measured
+    // largest |error| (fast marching, original) in each comment
+    let cases = [
+        // 0.0157, 0.0319
+        (
+            "low-velocity layer 2D, source 1 km",
+            &lvz,
+            [0.0, 0.0, 1.0],
+            G2,
+            [2, 301, 81],
+            0.02,
+            0.0,
+        ),
+        // 0.0201, 0.0329
+        (
+            "low-velocity layer 2D, source 4 km",
+            &lvz,
+            [0.0, 0.0, 4.0],
+            G2,
+            [2, 301, 81],
+            0.025,
+            0.0,
+        ),
+        // 0.0393, 0.0224: early where the head wave overtakes the direct
+        // wave (4 km from the source, near its depth), the front-crossing
+        // bias of `contrast_cases`
+        (
+            "contrast 1:5 2D, source 2.25 km",
+            &contrast,
+            [0.0, 0.0, 2.25],
+            G2,
+            [2, 301, 81],
+            0.045,
+            0.02,
+        ),
+        // 0.0130, 0.0166
+        (
+            "contrast 1:5 2D, source 6 km",
+            &contrast,
+            [0.0, 0.0, 6.0],
+            G2,
+            [2, 301, 81],
+            0.02,
+            0.0,
+        ),
+        // 0.0151, 0.0282
+        (
+            "low-velocity layer 3D",
+            &lvz,
+            [7.3, 9.6, 1.0],
+            G3,
+            [41; 3],
+            0.02,
+            0.0,
+        ),
+        // 0.0130, 0.0124: late by 0.0007 s more than the original
+        (
+            "contrast 1:5 3D, source 6 km",
+            &contrast,
+            [7.3, 9.6, 6.0],
+            G3,
+            [41; 3],
+            0.02,
+            0.002,
+        ),
+    ];
+    for (name, layers, src, mode, shape, fmm_max, allow_worse) in cases {
+        let mut c = layered_1d(name, mode, shape, 0.5, src, layers.clone(), fmm_max);
+        c.allow_worse = allow_worse;
+        check(&c);
+    }
 }
 
 /// A very fast half-space below a slow one (slowness 1 over 0.01 at

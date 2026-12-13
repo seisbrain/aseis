@@ -69,6 +69,9 @@ pub struct Evaluator {
     pub tt_error: Vec<f64>,
     ot_ml: Vec<f64>,
     ot_edt_sum: Vec<f64>,
+    /// The weight matrix is diagonal (no correlation length): the
+    /// weighted sums skip the zero terms (adding +0 changes no sum).
+    diag: bool,
 }
 
 impl Evaluator {
@@ -153,7 +156,9 @@ impl Evaluator {
         }
         let mean_obs = if wsum > 0.0 { sum / wsum } else { data.obs[0] };
         let obs_c = data.obs.iter().map(|t| t - mean_obs).collect();
+        let diag = (0..n).all(|r| (0..n).all(|c| r == c || wt[r * n + c] == 0.0));
         Ok(Self {
+            diag,
             n,
             method,
             gauss2,
@@ -177,7 +182,13 @@ impl Evaluator {
         let n = self.n;
         let usable = |i: usize| self.pred[i] > 0.0 && self.data.abs_time[i];
         let (mut sum, mut wsum) = (0.0, 0.0);
-        for r in (0..n).filter(|&r| usable(r)) {
+        if self.diag {
+            for r in (0..n).filter(|&r| usable(r)) {
+                sum += self.wt[r * n + r] * self.pred[r];
+                wsum += self.wt[r * n + r];
+            }
+        }
+        for r in (0..n).filter(|&r| !self.diag && usable(r)) {
             for c in (0..n).filter(|&c| usable(c)) {
                 sum += self.wt[r * n + c] * self.pred[r];
                 wsum += self.wt[r * n + c];
@@ -218,6 +229,10 @@ impl Evaluator {
         let mut nm = 0usize;
         for r in (0..n).filter(|&r| usable(r)) {
             nm += 1;
+            if self.diag {
+                misfit += self.wt[r * n + r] * resid[r] * resid[r];
+                continue;
+            }
             for c in (0..=r).filter(|&c| usable(c)) {
                 let f = if c != r { 2.0 } else { 1.0 };
                 misfit += f * self.wt[r * n + c] * resid[r] * resid[c];
@@ -287,6 +302,16 @@ impl Evaluator {
         // times (see PORTING.md).
         let mut ot_ref: Option<f64> = None;
         let mut n_ot = 0usize;
+        if let Some(g) = self.gauss2 {
+            // the diagonal (pick and model variance) of every arrival with
+            // a time, once (the loop below used to set it per pair)
+            for i in 0..n {
+                if self.pred[i] > 0.0 {
+                    let tt = self.tt_var(i, &g);
+                    self.edt[i * n + i] = self.data.error[i].powi(2) + tt * tt;
+                }
+            }
+        }
         for r in 0..n {
             if self.pred[r] <= 0.0 {
                 if ml {
@@ -299,7 +324,6 @@ impl Evaluator {
                 if with_otime {
                     self.tt_error[r] = tt;
                 }
-                self.edt[r * n + r] = self.data.error[r].powi(2) + tt * tt;
             }
             let sigma2_row = self.edt[r * n + r];
             let omp = self.obs_c[r] - self.pred_c[r];
@@ -313,6 +337,7 @@ impl Evaluator {
                 n_ot += 1;
             }
             let mut ot_prob = 0.0;
+            let prior_r = self.prior(r);
             for c in r + 1..n {
                 if self.pred[c] <= 0.0 {
                     continue;
@@ -323,14 +348,10 @@ impl Evaluator {
                     continue;
                 }
                 let m = omp + self.pred_c[c] - self.obs_c[c];
-                if let Some(g) = self.gauss2 {
-                    let tt = self.tt_var(c, &g);
-                    self.edt[c * n + c] = self.data.error[c].powi(2) + tt * tt;
-                }
                 let w2 = 1.0 / (sigma2_row + self.edt[c * n + c]);
                 let mut prob = (-0.5 * m * m * w2).exp();
                 let mut weight = w2.sqrt() * (1.0 - self.edt[r * n + c]);
-                if let (Some(pr), Some(pc)) = (self.prior(r), self.prior(c)) {
+                if let (Some(pr), Some(pc)) = (prior_r, self.prior(c)) {
                     weight *= (pr * pc).sqrt();
                 }
                 prob *= weight;
