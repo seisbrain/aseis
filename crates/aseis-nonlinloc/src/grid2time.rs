@@ -718,8 +718,9 @@ mod tests {
 
     /// Golden digests of grids (times and angles) of a layered model with
     /// a gradient, for every solver and mode, the same on any number of
-    /// threads (`crate::testutil`: the digests on the reference platform,
-    /// the summed times and angles to [`PIN_TOL`] everywhere). A change of
+    /// threads (`crate::testutil`: the digests with `ASEIS_GOLDEN_EXACT`
+    /// on the reference platform, the summed times and angles to
+    /// [`PIN_TOL`] always). A change of
     /// any value is a deliberate change of the golden values here.
     #[test]
     fn golden_digests_on_any_thread_count() {

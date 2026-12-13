@@ -164,12 +164,16 @@ def test_grid2time_phases_and_solvers(tmp_path):
             _nll.grid2time(models, *args, **{"phase": ["P", "S"], **bad})
     with pytest.raises(ValueError, match="no models"):
         _nll.grid2time([], *args, phase=[])
-    # grids written to one file root (repeated phase or station names, or
-    # names whose dots join alike) are refused before any is computed
+    # grids written to one file root (repeated phase or station names,
+    # names whose dots join alike, or names differing only in case, one
+    # file on case-insensitive file systems) are refused before any is
+    # computed
     for phase, station in [
         (["P", "P"], ["A", "B"]),
         (["P", "S"], ["A", "A"]),
         (["P.A", "P"], ["B", "A.B"]),
+        (["P", "p"], ["A", "B"]),
+        (["P", "S"], ["\u00c4", "\u00e4"]),
     ]:
         with pytest.raises(ValueError, match="two grids would be written"):
             _nll.grid2time(

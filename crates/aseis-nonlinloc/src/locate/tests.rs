@@ -334,8 +334,8 @@ fn deterministic_across_thread_counts_and_batches() {
     }
     // golden values (`crate::testutil`): the digest of every location
     // (hypocentre, covariance, scatter; floats as their shortest
-    // round-trip text) on the reference platform, and on every platform
-    // the hypocentres, the covariance diagonals and the scatter samples'
+    // round-trip text) with `ASEIS_GOLDEN_EXACT` on the reference
+    // platform, and always the hypocentres, the covariance diagonals and the scatter samples'
     // sums to `PIN_TOL`. A change of any value is a deliberate change of
     // the golden values here.
     let text = format!(
@@ -357,7 +357,9 @@ fn deterministic_across_thread_counts_and_batches() {
     // Measured: with the math library replaced (`LD_PRELOAD` of functions
     // computed in extended precision and rounded toward zero, a valid
     // last bit that often differs from glibc's) the digest changes and 3
-    // of these values move, by 1.2e-16 relative at most.
+    // of these values move, by 1.2e-16 relative at most; with glibc's
+    // functions without FMA (`GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA`) the
+    // digest changes and none of them.
     const PIN_TOL: f64 = 1e-10;
     crate::testutil::check_pinned("locations", &pinned, &PINNED_LOCATIONS, PIN_TOL);
     // the digest last: a math library change fails only the digest

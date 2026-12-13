@@ -2,20 +2,32 @@
 //!
 //! A digest pins every bit of a result, so a change meant to keep the
 //! results (an optimization, a refactoring) is checked to keep them. Bits
-//! that pass through the platform's math library (`exp`, `ln`, `atan2`,
-//! `hypot`, `sin`, `cos`) may differ in the last place elsewhere (another
-//! libm, or another rounding of the same function) without any regression,
-//! so digests are checked only on the platform that recorded them,
-//! [`GOLDEN_PLATFORM`] (glibc on x86-64 Linux). On every platform,
-//! summaries of the same results are pinned to a relative tolerance, so a
-//! real change still fails everywhere.
+//! that pass through the math library (`exp`, `ln`, `atan2`, `hypot`,
+//! `sin`, `cos`) may differ in the last place without any regression: on
+//! another platform, and on the same machine with another of glibc's
+//! implementations (e.g. without FMA, `GLIBC_TUNABLES=
+//! glibc.cpu.hwcaps=-FMA`). So digests are asserted only when
+//! `ASEIS_GOLDEN_EXACT` is on, on the platform that recorded them
+//! ([`GOLDEN_PLATFORM`], glibc on x86-64 Linux); otherwise a digest that
+//! differs is printed as a note. Summaries of the same results are pinned
+//! to a relative tolerance always, so a real change fails everywhere.
 //!
 //! A change meant to alter results updates both: with
-//! `ASEIS_GOLDEN_PRINT=1` (on: set, not empty or "0") the tests print the
-//! values to paste instead of checking them.
+//! `ASEIS_GOLDEN_PRINT` on the tests print the values to paste instead of
+//! checking them. An environment flag is on when it is set and neither
+//! empty nor "0".
 
 /// The platform whose math library recorded the digests.
 pub(crate) const GOLDEN_PLATFORM: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+
+/// True when the environment variable `name` is set and neither empty nor
+/// "0".
+fn flag(name: &str) -> bool {
+    !matches!(
+        std::env::var(name).ok().as_deref(),
+        None | Some("") | Some("0")
+    )
+}
 
 /// FNV-1a digest of `bytes`.
 pub(crate) fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
@@ -26,19 +38,28 @@ pub(crate) fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
 
 /// True when the golden values are printed instead of checked.
 pub(crate) fn printing() -> bool {
-    !matches!(
-        std::env::var("ASEIS_GOLDEN_PRINT").ok().as_deref(),
-        None | Some("") | Some("0")
-    )
+    flag("ASEIS_GOLDEN_PRINT")
 }
 
-/// `digest` of `case` against `want`, on [`GOLDEN_PLATFORM`].
+/// True when digests are asserted (`ASEIS_GOLDEN_EXACT` on, on
+/// [`GOLDEN_PLATFORM`]).
+fn exact() -> bool {
+    GOLDEN_PLATFORM && flag("ASEIS_GOLDEN_EXACT")
+}
+
+/// `digest` of `case` against `want`: asserted when [`exact`], else a
+/// difference is printed as a note.
 #[track_caller]
 pub(crate) fn check_digest(case: &str, digest: u64, want: u64) {
     if printing() {
         eprintln!("{case}: digest {digest:#x}");
-    } else if GOLDEN_PLATFORM {
+    } else if exact() {
         assert_eq!(digest, want, "{case}: digest {digest:#x}, golden {want:#x}");
+    } else if digest != want {
+        eprintln!(
+            "note: {case}: digest {digest:#x}, golden {want:#x} (not asserted: \
+             ASEIS_GOLDEN_EXACT is off or this is not the golden platform)"
+        );
     }
 }
 

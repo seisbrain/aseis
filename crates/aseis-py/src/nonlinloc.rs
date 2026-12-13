@@ -320,22 +320,25 @@ fn grid2time<'py>(
             }
             // one file root per grid (phase-major, as the results): two
             // grids writing one root would leave one, or a time and an
-            // angle file of different grids
-            let roots: Vec<std::path::PathBuf> = phases
+            // angle file of different grids. Names are compared ignoring
+            // case, as case-insensitive file systems (the macOS and
+            // Windows defaults) do.
+            let names: Vec<String> = phases
                 .iter()
                 .flat_map(|p| {
                     let prefix = &prefix;
                     station.iter().map(move |s| format!("{prefix}.{p}.{s}"))
                 })
-                .map(|name| dir.join(name))
                 .collect();
-            let mut seen = std::collections::HashSet::with_capacity(roots.len());
-            if let Some(dup) = roots.iter().find(|r| !seen.insert(*r)) {
+            let mut seen = std::collections::HashSet::with_capacity(names.len());
+            if let Some(dup) = names.iter().find(|n| !seen.insert(n.to_lowercase())) {
                 return err(format!(
-                    "two grids would be written to {} (repeated phase or station names)",
-                    dup.display()
+                    "two grids would be written to {} (phase or station names repeated, \
+                     also ignoring case)",
+                    dir.join(dup).display()
                 ));
             }
+            let roots: Vec<std::path::PathBuf> = names.iter().map(|n| dir.join(n)).collect();
             each(&|p, i, r| {
                 let root = &roots[p * station.len() + i];
                 let tg = r?;
