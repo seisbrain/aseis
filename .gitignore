@@ -113,3 +113,6 @@ src/aseis/bin/
 /fuzz/*/artifacts/
 /fuzz/*/coverage/
 src/aseis/*.so
+
+# virtual environments
+.venv/

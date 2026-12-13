@@ -1,0 +1,223 @@
+# Porting notes: Hypoinverse 1.41
+
+This crate rewrites the earthquake location engine of Hypoinverse 1.41 (Fred Klein, USGS; `vendor/hypoinverse/source`) in Rust. It follows the original routines `hyloc.for` (iterations), `hytrl.for` (trial hypocenter), `hysol.for` (SVD solution, errors), `hytra.for`/`hytrh.for`/`hytrt.for`/`hylin.for`/`linv.for`/`linvol.for` (travel times), `hylst.for` (gap, closest distance, residual output), `hydatum.for` (depth datum) and `QUALITY` in `hysum.for`. Everything not listed below is intended to match the original within the tolerances of the differential tests.
+
+All arithmetic is f64 (the original is mostly single precision with some integer and INTEGER*2 storage).
+
+## Scope
+
+Ported:
+
+- Velocity models CRH (layers), CRT (travel-time table), CRL (linear gradient) and CRV (gradient layer over a half space); S from a P/S ratio (POS) or a separate S model (SAL-style `SModel::Model`).
+- Travel times, derivatives and takeoff angles; station P delays, S delays (explicit, or P delay times the P/S ratio).
+- Weight codes 0-9 with configurable code weights (WET), S weight factor, station weights.
+- Distance weighting (DIS and the initial DI1), residual weighting (RMS), weight normalization.
+- Trial hypocenter (hytrl), fixed depth (ZTR fix or per-event `-`), fixed hypocenter (`X`) and fixed hypocenter and origin time (`O`), several trial depths per event.
+- SVD solution with damping (DAM), step limits, moving back when the RMS increases, the air-quake guard, convergence tests (MIN), error ellipsoid, ERH/ERZ, covariance, importance, number of free parameters.
+- Event statistics: RMS, weighted P and S counts, valid readings, gap, closest distance, remarks, HYPO71 quality, depth datum and geoid depth.
+- File readers and writers for station format #2, delays, CRH and CRT models and Y2000 archive phase files (header, phase lines, terminator with trial and fix codes), and assembly of read files into flat arrays (`formats::build_dataset`). The writers produce input files for the original; they are not the original's output writers.
+
+Out of scope (not ported): magnitudes (duration, amplitude, coda), the command language and `.hyp` command files (configuration is the `Config` struct), multiple models and model regions (one `CrustModel` per call), the CRE/CRV-with-regions and other model types (only the four above), alternate (ALT) station lists, first-motion handling, station history/calibration files (`.cal`, `.fmc`), the output writers (archive with results, print, summary files), the geoid depth option `GEO` (both depths are reported instead), Y2000 shadow records, and station-history lookup by date.
+
+## Legacy mode
+
+`Config::legacy_hypoinverse141` (default `false`; `legacy_hypoinverse141=True` in Python) restores the precision accidents and bugs listed below, so that results can be compared with the original more closely or reproduce old catalogues. Legacy mode restores only what the `legacy:` notes in six headings name; everything else in this section stays as in the default mode.
+
+`tests/locate.rs::legacy_mode` checks that legacy mode changes the solution by a small amount (between 1e-4 and 0.1 km), returns integer azimuths and P travel times in whole hundredths of a second. The differential tests run every case in both modes; legacy mode has tighter tolerances (below).
+
+## Deliberate differences
+
+Each entry gives the original location, the reason and the test that demonstrates it.
+
+### Calculated travel times are not truncated to 0.01 s (legacy: truncated)
+
+- Original: `hyloc.for`, `MTCAL(IM)=100.*A(IM,2)` stores calculated times in INTEGER*2 hundredths (truncation), and residuals are computed from the truncated value (`R(IM)=.01*(TEMP2-(MTCAL(IM)*PSFAC+PSB)-DLY)-T1`).
+- Reason: an accident of storage. Truncation biases calculated times by -0.005 s on average, makes residuals discontinuous in the hypocenter and is a frequent cause of different stopping points. Rust uses the exact time.
+- Effect and tests: residuals of the original are about +0.005 s larger; with the origin time free the bias goes into the origin time, with a fixed origin time it stays in the residuals. Covered by the default tolerances of `tests/differential.rs` and `tests/testone.rs`; legacy mode truncates (`tests/locate.rs::legacy_mode`) and matches with the tighter legacy tolerances.
+
+### Exact azimuths and station coordinates (legacy: integer azimuths, coordinates in 0.01 minutes)
+
+- Original: azimuths are stored in integer degrees (`KAZEM`, `hyloc.for` lines 103 and 254-258) and used for the derivatives, the gap (`hylst.for`) and the output; station coordinates are stored as degrees and 0.01 minutes (`hysta.for`).
+- Reason: precision accidents. Rust uses floating-point azimuths and coordinates as given. Legacy mode truncates azimuths to integers (signed, within (-180, 180] as `KAZEM`) and rounds station coordinates to 0.01 minutes.
+- Tests: azimuth and gap tolerances of 2 degrees (1 in legacy mode) in `tests/testone.rs` and `tests/differential.rs`; `tests/locate.rs::legacy_mode`. The synthetic station files are written with coordinates rounded to 0.01 minutes so both programs see the same stations.
+
+### CRL source depths are below sea level (`hylin.for`; legacy: below the reference elevation)
+
+- Original: `hylin.for` passes `LINV` the source depth below sea level `Z1`, but `LINV` expects the depth below the reference elevation, `Z1+ELEVMX`, as the other model types and the manual's CRL description use.
+- Reason: bug fix. With a non-zero reference elevation the original CRL model is shifted by the reference elevation.
+- Tests: `travel::gradient::tests::linear_gradient_matches_analytic` (analytic times with a 0.9 km reference elevation, and legacy times equal to default times of a source 0.9 km shallower), `travel::tests::rejects_bad_arguments` (legacy rays of the public `VelocityModel::legacy_ray`), and `tests/differential.rs::gradient_crl_matches_original_crv`, which locates with a Rust CRL model and the original with the equivalent CRV model (same gradient layer over a deep half space) and finds agreement; it also asserts that legacy mode matches fewer than half as many events. `gradient_crl` compares Rust and original CRL with a zero reference elevation, where the bug has no effect.
+
+### CRT depth interpolation uses the depth grid (`hytrt.for`; legacy: distance grid)
+
+- Original: `hytrt.for` line 65 tests `GD2(MD)` (the second distance section exists) where it should test `GZ2(MD)` (the second depth section exists) to decide the depth interpolation branch.
+- Reason: bug fix; for tables with a second distance section but a single depth section the original uses a non-existent depth section.
+- Tests: `travel::table::tests::single_part_grids`, `interpolates_gradient_times` and `far_distances_without_deep_depths` (legacy mode with an empty deep section); `tests/differential.rs::table_crt` (two sections in both, where the two tests coincide).
+
+### Direct-ray search in layered models finishes the bracket (`hytrh.for`; legacy: midpoint)
+
+- Original: `hytrh.for` loop 170 shoots up to 25 rays by false position and then takes the midpoint of the bracket (label 180) even when the bracket is still wide. With one end of the bracket fixed, false position converges slowly for sources just below a layer top, and the midpoint ray can miss the station by several kilometres (0.08 s early in the test case).
+- Reason: convergence accident. After the 25 rays, Rust continues by bisection until the ray is within the original's 0.02 km of the station (or nearly horizontal). Rays that the original finds are unchanged. Legacy mode stops at the midpoint.
+- Tests: `travel::layered::tests::slow_false_position_is_finished` (the default time is more than 0.07 s later than the legacy time) and the property `random_models_match_brute_force`.
+
+### Depth datum is not rounded and counts sites once (`hydatum.for`; legacy: rounded)
+
+- Original: `hydatum.for` averages the elevations of up to 5 stations within 100 km, skipping stations whose `STANAM//JNET//JSLOC` repeats one already used (components of one site), and line 127 rounds the mean to whole metres (`NINT`).
+- Reason: rounding is a precision accident; Rust keeps the mean (legacy mode rounds). Rust counts a site once using `Stations::site` (rows with the same site number are one site); without that column, rows with identical coordinates and elevation are one site. The station-file reader assigns site numbers from station, network and location codes as the original.
+- Tests: `tests/locate.rs::depth_datum` (site column, separate sites, legacy rounding, minimum datum elevation); `tests/testone.rs` compares the datum and its station count (5) with the original archive.
+
+### Depths below sea level and below the model top
+
+- Original: the archive and summary give the depth below the model top (with `LGEOID=F`, the default) and print a geoid depth (model depth minus the datum) separately; `GEO T` swaps them.
+- Reason: one unambiguous primary depth. `Location::depth` is the depth below sea level (model depth minus the depth datum), `Location::model_depth` the depth below the model top, used by the iterations and the HYPO71 quality. The `GEO` option is not ported. Trial depths stay model depths, as in the original. `trial_datums` gives the datum an event would have at a trial epicenter, so that a depth below sea level (e.g. a catalog depth) converts to the model depth it came from: the Python API and the aseis reference wrapper start catalog events from `depth + datum / 1000`, and relocating a solution with its depth fixed does not drift.
+- Tests: `tests/differential.rs` and `tests/testone.rs` compare `model_depth` with the original's depth and `depth` with its geoid depth; `tests/locate.rs::trial_datums_match_the_solution_datum`; `tests/hypoinverse/test_api.py::test_fixed_catalog_depth_does_not_drift`.
+
+### Ray failures are statuses, not program stops (`hytra.for`)
+
+- Original: `hytra.for` prints a message and executes `STOP` when a travel time cannot be computed (e.g. a depth outside a table).
+- Reason: never stop or panic on user input. `VelocityModel::ray` returns `None`, and the event gets `Status::TravelTimeFailure`; other events and other trial depths are unaffected.
+- Tests: `travel::tests::rejects_bad_arguments`, `tests/locate.rs::shallow_events_stay_below_the_surface`.
+
+### No gradient ray where the velocity is not positive (`linv.for`, `linvol.for`)
+
+- Original: `LINV` and `LINVOL` evaluate their formulas for any station and source depth; with station elevations above the level where `v + k z` reaches zero they return meaningless values (NaN, or a takeoff angle beyond 180 degrees).
+- Reason: such a model is physically impossible at that station. There is no ray when the velocity at the station or the source is not positive, so the reading fails like any other ray failure.
+- Test: `travel::tests::rejects_bad_arguments` (found by the `rays` fuzz target: a takeoff of 196 degrees).
+
+### Bad data fails one event (`hyphs.for`, `hysta.for`)
+
+- Original: readings of unknown stations are skipped with a message and malformed lines stop or skip parts of the run.
+- Reason: conventions of this repository. Parameter errors (configuration, model, array shapes, offsets) are `HypoError`s. A pick with an unknown station, an unknown phase or weight code, or a non-finite time, and an unusable per-event trial (fix code outside 0-3, latitude beyond 90 degrees, longitude beyond 360 degrees, infinite values, depth above the model top), make only that event `Status::InvalidData`, with `invalid_pick` set to the global index of the first bad pick (or -1 for a bad trial). NaN trial values mean "not given". Trial depths deeper than `MAX_DEPTH` (1000 km) are a parameter error in `Config::trial_depths` and fail the event as per-event trials. Model velocities (layer velocities, the top velocity of gradient models) must be at least `MIN_VELOCITY` (0.001 km/s, the smallest floor that keeps travel times finite; the original reads any velocity, at least 0.01 km/s from a CRH file) and `vp_vs` at most `MAX_VP_VS` (100): velocities of 1e-308 km/s located events at infinite rms. Station elevations are limited to `MAX_ELEVATION` (20 000 m) and station delays and the S offset of a P model to `MAX_DELAY` (3600 s) in size (parameter errors): an elevation or delay of 1e308 located events at infinite rms. The Python API builds the S model only when an event has S picks, so a model whose S velocities are unusable still locates P-only catalogs.
+- Tests: `tests/locate.rs::invalid_data_fails_one_event`, `invalid_inputs_are_errors` `config::tests::*` (bounds found by the `locate` fuzz target), `model::tests::model_validation`, `trial_depths_above_the_model_are_errors`, the property `arbitrary_picks_do_not_panic`, and the Python fuzz test `tests/hypoinverse/test_bindings.py::test_fuzz_locate` (which found the overflow from a trial origin time of 1e153 s).
+
+### Picks outside the event's time window are skipped and reported (`hyphs.for`)
+
+- Original: `hyphs.for` skips a phase card whose minute differs by more than 6 from the event's reference minute (the header or trial minute, else the first phase card's), with a message.
+- Reason: the rule is the original's; the reporting is new, and it also guards the arithmetic (a pick hours away would make residuals overflow). Rust takes the reference minute from the trial origin time when given, else from the event's first pick in input order, keeps picks within `PHASE_WINDOW_MINUTES` (6) minutes of it, and reports the others in `Locations::pick_skipped` (their rows are NaN). An event left with no picks has `Status::Insufficient`. The Python API names the skipped picks in a `PickSkippedWarning`.
+- Tests: `tests/locate.rs::time_window_skips_picks`, `tests/hypoinverse/test_api.py::test_skipped_picks_are_named`.
+
+### Catalog results (Python API)
+
+- Original: the summary and archive files list every event the program iterated, including events with fewer weighted readings than `MIN` and events whose iterations stopped because the second closest station was beyond `D2FAR`.
+- Reason: a catalog origin should be a usable location. `aseis.hypoinverse.locate` leaves such events unchanged and lists them in one `LocationFailedWarning` (status 1 and `stopped_far`); the array API reports them as the original does.
+- Test: `tests/hypoinverse/test_api.py::test_zero_epicenter_and_stopped_far`, `test_events_that_cannot_be_located_warn`.
+
+### Iteration guard and limits
+
+- Original: `hyloc.for` counts iterations against `ITRLIM` but an event that keeps moving back after RMS increases can iterate without a bound.
+- Reason: guarantee termination. Rust stops `EXTRA_ITERATIONS` (100) iterations beyond `max_iterations` and reports the `#` convergence remark. `max_iterations` is limited to `MAX_ITERATIONS` (10 000) and the trial depths to `MAX_TRIAL_DEPTHS` (100).
+- Tests: `tests/locate.rs::iteration_limits_are_bounded`; no synthetic event iterates past the guard, which is a single comparison in `locate.rs`.
+
+### Second closest station when only one is weighted
+
+- Original: `hyloc.for` (lines 105-135) uses `DIS(K2)` for the distance-weighting scale; with a single weighted station `K2` is not set in that call and keeps a value from an earlier event or iteration.
+- Reason: undefined value. Rust uses the closest distance.
+- Test: `tests/locate.rs::single_weighted_station`.
+
+### Trial epicenter when no P reading is weighted (`hytrl.for`)
+
+- Original: `hytrl.for` uses the station of the earliest weighted P arrival (the last of equal times); without a weighted P the station index `J` keeps its value from the previous event.
+- Reason: undefined value. Rust falls back to the earliest weighted reading of any phase, then to the earliest reading, instead of an unset index.
+- Tests: `tests/locate.rs::degenerate_events` and `arbitrary_picks_do_not_panic`.
+
+### S delays
+
+- Original: `hyloc.for` uses the P delay times the P/S ratio for S readings, while `hylst.for` prints delays from the S model's delay set.
+- Reason: consistency. Rust uses and reports one delay per reading: the explicit S delay when `Stations::s_delay` is given, else the P delay times the P/S ratio (`SModel::Ratio`) or the P delay (`SModel::Model`).
+- Tests: `tests/locate.rs::station_delays_and_weights`; `tests/testone.rs` compares delays with the original archive.
+
+### Several trial depths
+
+- Original: the ZTR command takes one trial depth (multiple-depth search is done externally).
+- Reason: extension. `Config::trial_depths` takes up to 100 depths; each free-depth event without its own trial depth is located from each and the best result is kept (status located, then too few readings, then failures; ties by lowest RMS). With one depth (the default) the behaviour is the original's. A fixed depth (`fix_depth`, or a `-`, `X` or `O` fix code) uses the event's own trial depth or the first configured depth only; `fix_depth` with several depths is a configuration error. Trial depths above the model top are configuration errors (the original moves them silently).
+- Tests: `tests/locate.rs::multiple_trial_depths_keep_the_best`, `trial_depths_above_the_model_are_errors`, `config::tests::rejects_bad_values`.
+
+### Longitudes across the antimeridian (`utmcal.for`)
+
+- Original: `utmcal.for` uses the plain longitude difference (`ALON-OLON`); `hysta.for` moves stations east of 165 E into the western hemisphere so that the Aleutians work, which leaves a tear at 165 E.
+- Reason: generality; inputs to the API may use any longitude convention. Rust wraps the difference to [-180, 180) and reports longitudes in (-180, 180]. The station-file reader keeps the original's 165 E convention.
+- Tests: `utm::tests::antimeridian`, `tests/locate.rs::antimeridian_network`.
+
+### No fixed array limits
+
+- Original: fixed limits on stations, readings per event, layers, table nodes (`ND<=42`, `NZ<=28`, INTEGER*2 table times) and others (`common.inc`).
+- Reason: AGENTS.md. All storage is `Vec`; inputs are validated and errors returned as `HypoError`. Allocations sized by input are checked against documented limits before allocating, also for broadcast (zero-stride) inputs that take no memory: at most `MAX_STATIONS` (1 000 000) stations, `MAX_PICKS` (10 000 000) picks and `MAX_EVENTS` (1 000 000) events per call, `MAX_TABLE_POINTS` (100 000) CRH layers, CRT velocity points, distances and depths, `MAX_TABLE_ELEMENTS` (10 000 000) CRT times (distances times depths, checked before the table is allocated); table times must fit `i32`; `LET` letter counts must lie within the archive field widths. The Python bindings apply the pick limit to element-wise functions (rays, distances) and the limits to the writers' columns.
+- Tests: `input::tests::*_validation`, `model::tests::*`, `formats::files::tests::crt_table`, `formats::dataset::tests::matching_trials_and_skips` (letters), `tests/locate.rs::invalid_inputs_are_errors` (broadcast views beyond each limit), `tests/hypoinverse/test_bindings.py::test_misaligned_and_odd_strides_are_rejected`.
+
+### Times relative to the earliest pick
+
+- Original: times are kept in minutes plus seconds within the event's reference minute.
+- Reason: inputs are absolute times (e.g. epoch seconds); Rust subtracts the earliest pick time of the event before iterating, which keeps the f64 precision of residuals, and adds it back to the origin time.
+- Test: all location tests (absolute times around 1.6e9 s).
+
+### Archive reading (`hyphs.for`)
+
+- Original: an event ends at a terminator line; the terminator is recognised by blank station columns.
+- Reason: robustness. The reader also ends an event at a blank line or a line whose first 4 columns are blank, and skips blank lines between events. Remarks keep leading blanks (only trailing blanks are trimmed).
+- Test: `formats::archive::tests::blank_terminators`.
+
+### Station and model files
+
+- Original: `hysta.for` accepts any degrees and minutes; station coordinates off the globe surface later as nonsense distances.
+- Reason: a station line with a latitude beyond 90 degrees or a longitude beyond 360 degrees is a format error with its line number (found by the `dataset` fuzz target).
+- The writers are this rewrite's own (the original has none for these inputs). A value too wide for its field at the format's decimals is written with fewer decimals when that loses nothing (Fortran reads an explicit decimal point), e.g. 260.00 in F5.2 as `260.0`; otherwise it is an error. `write_crh` and `write_crt` check that the rounded model is still valid (a layer top of 0.001 would be written as 0.00, the top of the first layer; a CRT grid spacing of 4e-5 as 0.0000). Negative station elevations are written as their magnitude with `-` in column 86, which the reader honours.
+- Tests: `formats::files::tests::writers_round_trip` (cases found by the `crust_models` fuzz target), `tests/hypoinverse/test_bindings.py::test_fuzz_writers`.
+
+## Kept as in the original
+
+These are oddities of the original that are kept because they are part of the method, and that the tests account for:
+
+- Fix codes on the terminator follow `hyphs.for` (lines 809-839): `-`, `X` and `O` fix the depth; `X` and `O` fix the epicenter, which is released when the trial has no epicenter; `O` fixes the origin time only when a trial time is given, otherwise only the depth is fixed (as the original, which clears both `HYPOFIX` and `ALLFIX`); a fixed hypocenter at depth 0 is moved to 0.001 km and a fixed origin time of 0 s to 0.001 s. Tests: `locate::tests::fix_rules`, `formats::dataset::tests::fix_rules`, `tests/locate.rs::fix_modes`.
+- With trials from the archive header (`H71` mode 3) `hyphs.for` never sets `DEPFIX`, so a fix code on the terminator is ignored; `TrialSource::Header` does the same, and per-event fixes come only from `TrialSource::Terminator`. Tests: `formats::dataset::tests::header_trials_and_letters`, `tests/differential.rs::layered_header_trial`.
+- Nearly horizontal direct rays (sine above 0.9999) in `hytrh.for` are replaced by a ray along the top of the source layer with a zero depth derivative, and the reach of direct rays uses `1.000001 - sin^2`. For sources just below a layer top far from the stations the time can be late by up to 0.1 s at 100 km, and the zero depth derivative can stall the depth at an interface. The property `random_models_match_brute_force` skips rays with a sine above 0.995; `tests/locate.rs::recovers_random_hypocenters` allows the solution to stay within twice its errors.
+- The direct ray is found to within 0.02 km of the station (up to 0.007 s). Near the crossover distance between the direct ray and a head wave both have nearly the same time, so the branch chosen can differ between the two programs (a "branch flip": the takeoff angle jumps across 90 degrees while the residual stays within 0.02 s).
+- Distance weighting uses the second closest weighted station, residual weighting is applied twice per iteration (`NRES=2`), and weights are normalized to a mean of 1 over the readings counted by the last residual pass.
+- The trial epicenter for an event without one is 0.005 degrees north and west of the earliest weighted P station, and the trial origin time 2 s before its arrival.
+- A trial value of 0 in the archive header or terminator means "not given"; a terminator latitude below 0.4 degrees without a longitude is ignored (an old instruction field). The Python API (`aseis.hypoinverse._catalog`, shared with the reference wrapper) reads a catalog latitude or longitude of exactly 0 the same way, so a (0, 0) epicenter is not a trial. Test: `tests/hypoinverse/test_api.py::test_zero_epicenter_and_stopped_far`.
+
+## Differential tests
+
+`tests/testone.rs` and `tests/differential.rs` compare with `hyp2000` built from `vendor/hypoinverse` (`$ASEIS_BIN_DIR/hyp2000`, run with `@file`, `LOC`, `STO`). The oracle part is skipped (with a message) when `ASEIS_BIN_DIR` is unset, and fails when `ASEIS_REQUIRE_REFERENCE` is set to anything but empty or `0` (the rule of `tests/conftest.py`). `testone_matches_reference_archive` always compares with the archive shipped with the original (`testone.arc2`), and `tests/differential.rs` always checks every synthetic event against the known truth (located in both modes, within max(3 km, 3 ERH) of the true epicenter).
+
+The synthetic cases (`tests/common/synth.rs`) write station, delay, phase and command files with this crate's writers from seeded synthetic data (`aseis_core::rng::Rng::for_stream`), read them back with this crate's readers and locate them with both programs. Picks are rounded to 0.01 s, stations to 0.01 minutes and models to the precision of the original's formats, so both programs see identical inputs.
+
+Readings are compared on the union of both programs' weighted readings: a reading is skipped only when both weights are below 0.1, and a reading weighted by Rust that the original does not list fails the event. Each case asserts at least 28 events compared, at least 80 % of the readings compared and fewer branch flips than 5 % of the compared readings. All differences are NaN-aware (a NaN on one side is a failure).
+
+Tolerances per event and per reading, with their reasons:
+
+| Quantity | Default | Legacy | Reason |
+|---|---|---|---|
+| Epicenter | 0.1 km | 0.05 km | archive precision 0.01 minutes (0.019 km), single precision, and (default) the 0.005 s truncation bias of calculated times times a slowness of about 6 km/s |
+| Depth below model top | 0.1 km | 0.1 km | archive precision 0.01 km plus the same bias; in legacy mode, the original's single-precision depth steps near layer tops |
+| Depth below sea level | depth + 0.005 km + datum tolerance | same | the original rounds the datum to metres |
+| Datum | 0.5 m | 0 | rounding to whole metres |
+| Origin time | 0.015 s | 0.01 s | archive precision 0.01 s plus (default) the 0.005 s truncation bias |
+| RMS | 0.006 s | 0.006 s | archive precision 0.01 s (rounded, so 0.005) plus single precision |
+| ERH, ERZ, error axis lengths | 0.015 km + 3 % | same | archive precision 0.01 km; errors scale with the RMS; not compared on events with a branch flip (the other branch has another depth derivative) |
+| Error axis directions | 3 degrees | same | integer degrees in the archive; compared only for axes whose lengths differ by more than 10 % (otherwise the direction is not defined) |
+| Weighted P, S counts | 2 | 1 | readings whose weight is near 0.1 (the counting threshold) on the residual taper |
+| Gap | 2 degrees | 1 degree | integer azimuths in the original |
+| Closest distance | 0.6 km | 0.6 km | printed as an integer km in the summary |
+| Residual | 0.025 s | 0.03 s | archive precision 0.01 s plus the 0.005 s truncation bias; in legacy mode truncation jumps by 0.01 s times the P/S factor near a hundredth |
+| Weight | 0.04 | 0.02 | archive precision 0.01; weights on the residual taper change by up to about 5 per 0.01 s of residual, after normalization |
+| Distance | 0.1 km | 0.1 km | archive precision 0.1 km |
+| Takeoff, azimuth | 2 degrees | 2 degrees | integer degrees in the archive; branch flips are counted and not compared |
+| Delay | 0.006 s | 0.006 s | archive precision 0.01 s |
+| Remark | equal | equal | |
+
+A takeoff difference is counted as a branch flip only when the angles lie on opposite sides of 90 degrees, the residuals agree within 0.02 s, and the branch is ambiguous in the model: the original's takeoff is within 5 degrees of 90, or rays computed by this crate at the reading's distance plus or minus 0.5 km and depth plus or minus 0.1 km do not all leave on the same side of 90 degrees. Mirroring all takeoff angles (180 minus the angle) fails the tests.
+
+The fixed-depth and fixed-hypocenter cases use RMS 0.012 s, residual 0.03 s and weight 0.12 (legacy: weight 0.03), because the trials are 1 to 1.5 km from the truth: residuals are large, weights lie on the residual taper, and with a fixed origin time the truncation bias stays in every residual.
+
+Events outside these tolerances are "diverged" (accepted and listed) only when the network geometry agrees (weighted P and S counts within 3, the gap within 15 degrees and the closest distance within its tolerance plus the epicenter shift), no reading is unmatched, and either
+
+- Rust's RMS is lower than the original's by more than the RMS tolerance, Rust's hypocenter is no farther from the true one than the original's plus the epicenter tolerance, and the two are within 3 km horizontally and 5 km in depth (a better minimum; the remark may differ), or
+- the two are within 1.5 km horizontally, 2 km in depth and 0.1 s in origin time, with the same remark, Rust's RMS at most 1.2 times the original's plus the tolerance, and either a branch flip explains the difference or ERH and ERZ agree within 40 % plus the tolerance.
+
+The bounds are absolute so that a poorly constrained event (large ERH or ERZ) cannot widen them. Such events have discrete decisions (moving back after an RMS increase, the convergence test, a ray branch at a crossover or layer top, a singular value near the `EIGTOL` cutoff, a reading crossing the 0.1 weight threshold) that went the other way. Any other difference fails the test, and a case fails if more than 5 (legacy: 3) of its 30 events diverge. The two events below are outside both rules; each case lists them by number, asserts that they still fail the rules (so the list stays current) and counts them as diverged.
+
+Last run (30 events per case; matched/diverged including explained, default then legacy): `wrapper_layered_sal` 25/5 and 27/3 (28 and 20 branch flips: many stations lie near the 26 km crossover); `layered_pos_delays_weighting` 26/4 and 27/3; `layered_fixed_depth` 29/1 and 29/1; `layered_fixed_hypocenter` 29/1 and 30/0; `layered_header_trial` 27/3 and 27/3; `gradient_crl` 30/0 and 30/0; `gradient_crv` 30/0 and 30/0; `gradient_crl_matches_original_crv` 30/0 (default only); `table_crt` 30/0 and 29/1. `testone` is within the legacy tolerances in legacy mode (78 readings) and the default tolerances in default mode (79 readings), with no branch flips.
+
+Two events are explained:
+
+- `layered_pos_delays_weighting` event 23 (default mode) is poorly constrained with outliers. The original oscillates between depths of about 5 and 2.5 km, with an air-quake correction every other iteration, and stops at iteration 16 (4.05 km, RMS 0.22 s). Default-mode Rust stops at iteration 10 at the other end of the cycle (2.49 km, RMS 0.25 s, 24 instead of 22 weighted readings, which moves the gap). The result depends on where the oscillation stops. Legacy-mode Rust follows the original's path and stops at the same iteration and depth.
+- `layered_header_trial` event 27 (both modes): at iteration 2 the smallest singular value is 0.021, just above `EIGTOL` (0.012), and the step along it is amplified by 1/(0.021 + 0.006), so the single-precision original steps the depth by -0.33 km to 6.04 km and Rust by -0.60 km (legacy -0.42 km). At 6.04 km, just below the 6 km layer top, the depth column is nearly degenerate: the smallest singular value is 0.008, below `EIGTOL`, in both programs (Rust started at the original's solution computes the same 0.008 and drops it too). The original therefore stops adjusting the depth (`NFREE` 3, remark `-`, RMS 0.07 s, ERZ 10.2 km), while Rust, 0.2-0.3 km higher, keeps four free parameters and reaches 3.16 km (true depth 3.37 km) with RMS 0.023 s. The eigenvalue rule is the original's; the difference is where an ill-conditioned step lands.

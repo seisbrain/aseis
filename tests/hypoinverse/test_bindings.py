@@ -1,0 +1,966 @@
+"""The ``aseis._aseis.hypoinverse`` bindings: zero copy, validation, file
+formats, fuzzing and thread-count determinism."""
+
+from __future__ import annotations
+
+import os
+import pickle
+import subprocess
+import sys
+from contextlib import suppress
+from pathlib import Path
+
+import numpy as np
+import pytest
+from aseis._aseis import hypoinverse as _hyp
+from hypoinverse_helpers import EVENTS, TIGHT, exact_picks, layered
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from hypothesis.extra.numpy import arrays
+from obspy import UTCDateTime
+
+import aseis.hypoinverse as hp
+from aseis.hypoinverse import CrustModel, locate_arrays
+
+TESTONE = Path(__file__).parents[2] / "vendor" / "hypoinverse" / "testone"
+#: Fuzz tests run twice: "seeded" (derandomized, so its success fraction is
+#: reproducible and asserted with a measured margin) and "unseeded" (random
+#: examples, asserting only "ValueError, TypeError or success, never a
+#: crash").
+FUZZ_MODES = pytest.mark.parametrize(
+    "seeded", [True, False], ids=["seeded", "unseeded"]
+)
+
+floats = st.floats(allow_nan=True, allow_infinity=True, width=64)
+
+
+def table_model(v0=4.0, k=0.05, redv=0.125):
+    """A CRT table of a linear-gradient model, from the CRL model's rays."""
+    dd1, nd1, dd2, nd2, dz1, nz1, dz2, nz2 = 2.0, 20, 4.0, 21, 1.0, 10, 2.0, 17
+    dist = np.concatenate(
+        [np.arange(nd1 + 1) * dd1, nd1 * dd1 + np.arange(1, nd2 + 1) * dd2]
+    )
+    depth = np.concatenate(
+        [np.arange(nz1 + 1) * dz1, nz1 * dz1 + np.arange(1, nz2 + 1) * dz2]
+    )
+    crl = CrustModel.linear_gradient(v0, k)
+    x, z = np.meshgrid(dist, depth)
+    ray = crl.ray(x.ravel(), z.ravel(), np.zeros(x.size))
+    assert ray["valid"].all()
+    kt = np.round((ray["time"].reshape(x.shape) - x * redv) * 2000.0 - 32000.0).astype(
+        np.int64
+    )
+    vz = v0 + k * depth
+    kdhr = np.round(np.sqrt(vz * vz - v0 * v0) / k * 10.0).astype(np.int64)
+    zmax = 60.0
+    return CrustModel.table(
+        "GRADIENT TABLE",
+        redv,
+        np.array([0.0, zmax]),
+        np.array([v0, v0 + k * zmax]),
+        (dd1, nd1, dd2, nd2, dz1, nz1, dz2, nz2),
+        kdhr,
+        kt,
+    ), crl
+
+
+# Zero copy.
+
+
+def test_inputs_are_not_copied():
+    # Through the real entry point: the arrays Rust located from are the
+    # caller's, for every input column, and the models are shared.
+    model = layered()
+    n = len(EVENTS)
+    data = exact_picks(model, EVENTS)
+    data.update(
+        station_p_delay=np.zeros(12),
+        station_s_delay=np.zeros(12),
+        station_weight=np.ones(12),
+        station_site=np.arange(12),
+        trial_latitude=np.full(n, np.nan),
+        trial_longitude=np.full(n, np.nan),
+        trial_model_depth=np.full(n, np.nan),
+        trial_origin_time=np.full(n, np.nan),
+        trial_fix=np.zeros(n, dtype=np.int64),
+    )
+    s_model = layered()
+    out = locate_arrays(
+        **data, p_model=model, s_model=s_model, _debug_input_addresses=True
+    )
+    seen = out.pop("_input_addresses")
+    assert set(seen) == set(data) | {"p_model", "s_model"}
+    for key, a in data.items():
+        assert seen[key] == a.ctypes.data, key
+    assert (out["status"] == 0).all()
+    # A copied model would have a new address on every call.
+    again = locate_arrays(
+        **data, p_model=model, s_model=s_model, _debug_input_addresses=True
+    )["_input_addresses"]
+    assert (again["p_model"], again["s_model"]) == (seen["p_model"], seen["s_model"])
+    assert seen["p_model"] != seen["s_model"]
+    ratio = _hyp.locate(
+        **exact_picks(model, EVENTS), p_model=model, _debug_input_addresses=True
+    )
+    assert ratio["_input_addresses"]["p_model"] == seen["p_model"]
+    assert "s_model" not in ratio["_input_addresses"]
+
+
+def test_misaligned_and_odd_strides_are_rejected():
+    model = layered()
+    data = exact_picks(model, EVENTS)
+    packed = np.zeros(len(data["pick_time"]), dtype=[("a", "i1"), ("t", "f8")])
+    packed["t"] = data["pick_time"]
+    assert packed["t"].strides[0] % 8 != 0
+    with pytest.raises(ValueError, match="ascontiguousarray"):
+        _hyp.locate(**dict(data, pick_time=packed["t"]), p_model=model)
+    raw = np.zeros(8 * 12 + 1, dtype=np.uint8)
+    unaligned = raw[1:].view(np.float64)
+    assert not unaligned.flags.aligned
+    with pytest.raises(ValueError, match="ascontiguousarray"):
+        _hyp.locate(**dict(data, station_elevation=unaligned), p_model=model)
+    with pytest.raises(ValueError, match="ascontiguousarray"):
+        model.ray(unaligned, unaligned, unaligned)
+    # Broadcast inputs are views without memory; their counts are bounded.
+    huge = np.broadcast_to(np.float64(1.0), (10**8,))
+    with pytest.raises(ValueError, match="limit"):
+        model.ray(huge, huge, huge)
+    with pytest.raises(ValueError, match="limit"):
+        _hyp.distance_azimuth(huge, huge, huge, huge)
+    offsets = np.broadcast_to(np.int64(0), (10**8,))
+    with pytest.raises(ValueError, match="limit"):
+        _hyp.locate(**dict(data, event_offsets=offsets), p_model=model)
+    with pytest.raises(ValueError, match="limit"):
+        _hyp.write_delays(["A"], ["B"], huge)
+
+
+def owns_nothing(out: dict):
+    for key, arr in out.items():
+        if isinstance(arr, np.ndarray):
+            assert arr.flags.owndata is False, key
+            assert arr.base is not None, key
+
+
+def test_outputs_are_moved_not_copied():
+    model = layered()
+    data = exact_picks(model, EVENTS)
+    out = _hyp.locate(**data, p_model=model)
+    assert len(out) == 37
+    owns_nothing(out)
+    owns_nothing(model.ray(np.ones(3), np.ones(3), np.zeros(3)))
+    owns_nothing(dict(enumerate(_hyp.distance_azimuth(*[np.zeros(2)] * 4))))
+    owns_nothing(_hyp.read_archive((TESTONE / "testone.arc").read_text()))
+    low = locate_arrays(**data, p_model=model)
+    assert low["quality"].dtype == np.dtype("U1")
+    assert low["pick_residual"].flags.owndata is False
+
+
+def test_strided_inputs_match_contiguous():
+    model = layered()
+    data = exact_picks(model, EVENTS)
+    strided = {}
+    for key, a in data.items():
+        doubled = np.repeat(a, 2)
+        strided[key] = doubled[::2]
+        assert not strided[key].flags.c_contiguous or len(a) < 2
+    a = _hyp.locate(**data, p_model=model, **TIGHT)
+    b = _hyp.locate(**strided, p_model=model, **TIGHT)
+    for key in a:
+        np.testing.assert_array_equal(a[key], b[key], err_msg=key)
+
+
+# Models and rays.
+
+
+def test_models():
+    m = layered()
+    assert m.kind == "layered" and m.min_depth == 0.0 and "layered" in repr(m)
+    crl = CrustModel.linear_gradient(5.0, 0.1, reference_elevation=1.0)
+    assert crl.kind == "linear_gradient" and crl.min_depth == -1.0
+    assert crl.parameters()["reference_elevation"] == 1.0
+    crv = CrustModel.gradient_over_halfspace(
+        5.0, 0.05, 20.0, 7.0, use_station_elevation=True
+    )
+    assert crv.kind == "gradient_over_halfspace"
+    assert crv.parameters()["use_station_elevation"] is True
+    table, gradient = table_model()
+    assert table.kind == "table"
+    p = table.parameters()
+    assert p["kt"].shape == (28, 42) and p["kt"].dtype == np.int64
+    again = CrustModel.table(
+        p["name"],
+        p["redv"],
+        p["depths"],
+        p["velocities"],
+        p["grid"],
+        p["kdhr"],
+        p["kt"],
+    )
+    assert again.parameters()["grid"] == p["grid"]
+    # The table reproduces the gradient model's times.
+    x, z = np.array([5.0, 33.0, 101.0]), np.array([2.5, 7.0, 31.0])
+    t, g = table.ray(x, z, np.zeros(3)), gradient.ray(x, z, np.zeros(3))
+    np.testing.assert_allclose(t["time"], g["time"], atol=0.01)
+    for bad in (
+        lambda: CrustModel.layered(np.array([5.0, 6.0]), np.array([0.0])),
+        lambda: CrustModel.linear_gradient(-1.0, 0.1),
+        lambda: CrustModel.gradient_over_halfspace(5.0, 0.05, 20.0, 5.5),
+        lambda: CrustModel.table(
+            "X", 0.1, p["depths"], p["velocities"], p["grid"], p["kdhr"], p["kt"][:, :3]
+        ),
+        lambda: CrustModel.table(
+            "X",
+            0.1,
+            p["depths"],
+            p["velocities"],
+            p["grid"],
+            np.full(28, 2**40),
+            p["kt"],
+        ),
+    ):
+        with pytest.raises(ValueError):
+            bad()
+
+
+def test_rays():
+    m = layered()
+    r = m.ray(np.array([10.0, -1.0, np.nan]), np.array([5.0, 5.0, 5.0]), np.zeros(3))
+    np.testing.assert_array_equal(r["valid"], [True, False, False])
+    assert np.isnan(r["time"][1:]).all() and np.isnan(r["takeoff"][1:]).all()
+    assert r["time"][0] > 10.0 / 6.0
+    crl = CrustModel.linear_gradient(5.0, 0.1, reference_elevation=1.0)
+    one = np.ones(1)
+    legacy = crl.ray(one * 10, one * 3, one * 0, legacy_hypoinverse141=True)
+    shifted = crl.ray(one * 10, one * 2, one * 0)
+    assert legacy["time"][0] == shifted["time"][0]
+    with pytest.raises(ValueError, match="same length"):
+        m.ray(np.ones(2), np.ones(3), np.ones(2))
+    d, az = _hyp.distance_azimuth(
+        np.array([38.0]), np.array([-122.0]), np.array([38.1]), np.array([-122.0])
+    )
+    assert d[0] == pytest.approx(11.1, abs=0.05) and az[0] == pytest.approx(
+        0.0, abs=1e-6
+    )
+    with pytest.raises(ValueError, match="same length"):
+        _hyp.distance_azimuth(np.ones(1), np.ones(2), np.ones(1), np.ones(1))
+
+
+# Configuration.
+
+
+def test_settings():
+    c = _hyp.defaults()
+    h = _hyp.defaults(hypoinverse=True)
+    assert c["reading_error"] == 0.1 and h["reading_error"] == 0.15
+    assert c["distance_weighting"] == (4, 50.0, 1.0, 3.0)
+    assert {"dxfix", "d2far", "residual_weighting"} <= set(c)
+    model = layered()
+    data = exact_picks(model, EVENTS[:1])
+    # Every setting round-trips; None means the default.
+    out = _hyp.locate(**data, p_model=model, **c)
+    assert out["status"][0] == 0
+    out = _hyp.locate(**data, p_model=model, min_stations=None)
+    assert out["status"][0] == 0
+    out = _hyp.locate(**data, p_model=model, hypoinverse_defaults=True)
+    assert out["trial_depth"][0] == 7.0
+    for settings_, match in (
+        ({"damping": 3}, "unexpected keyword argument 'damping'"),
+        ({"config": {}}, "unexpected keyword argument 'config'"),
+    ):
+        with pytest.raises(TypeError, match=match):
+            _hyp.locate(**data, p_model=model, **settings_)
+    for settings_, match in (
+        ({"min_stations": "four"}, "min_stations"),
+        ({"min_stations": 3}, "min_stations"),
+        ({"residual_weighting": (1, 2.0)}, "residual_weighting"),
+        ({"trial_depths": [1.0, 2.0], "fix_depth": True}, "fix"),
+        ({"max_iterations": 2**62}, "iteration"),
+        ({"trial_depths": 5.0}, "trial_depths"),
+        ({"trial_depths": range(10**12)}, "more than 100 depths"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            _hyp.locate(**data, p_model=model, **settings_)
+
+
+# Files.
+
+
+def test_testone_files_round_trip():
+    stations = hp.read_stations((TESTONE / "allseed.sta").read_text())
+    assert len(stations["station"]) == 9325
+    assert stations["latitude"].dtype == np.float64
+    text = _hyp.write_stations(
+        stations["station"],
+        stations["network"],
+        stations["channel"],
+        stations["location"],
+        stations["latitude"],
+        stations["longitude"],
+        stations["elevation"],
+        weight=stations["weight"],
+        component=stations["component"],
+    )
+    again = hp.read_stations(text)
+    for key in stations:
+        if stations[key].dtype == np.float64:
+            np.testing.assert_allclose(
+                again[key], stations[key], atol=1e-4, err_msg=key
+            )
+        else:
+            assert stations[key].dtype.kind == "U", key
+            np.testing.assert_array_equal(again[key], stations[key], err_msg=key)
+    delays = hp.read_delays((TESTONE / "gey4.del").read_text().split("\n", 1)[1])
+    assert len(delays["delay"]) > 300
+    text = _hyp.write_delays(delays["station"], delays["network"], delays["delay"])
+    assert np.array_equal(hp.read_delays(text)["delay"], delays["delay"])
+    name, crh = _hyp.read_crh((TESTONE / "gey.crh").read_text())
+    assert crh.kind == "layered" and name
+    assert _hyp.read_crh(_hyp.write_crh(name, crh))[1].parameters()["top"].tolist() == (
+        crh.parameters()["top"].tolist()
+    )
+    table, _ = table_model()
+    text = _hyp.write_crt(table)
+    np.testing.assert_array_equal(
+        _hyp.read_crt(text).parameters()["kt"], table.parameters()["kt"]
+    )
+    with pytest.raises(ValueError, match="layered"):
+        _hyp.write_crh("X", table)
+    with pytest.raises(ValueError, match="table"):
+        _hyp.write_crt(crh)
+
+
+def test_archive_round_trip():
+    arc = hp.read_archive((TESTONE / "testone.arc").read_text())
+    assert len(arc["header_minute"]) == 1
+    assert len(arc["phase_station"]) == 126
+    assert arc["header_error_length"].shape == (1, 3)
+    text = _hyp.write_archive(arc)
+    again = hp.read_archive(text)
+    assert again.keys() == arc.keys()
+    # The writer writes input fields only (not the location results).
+    inputs = [
+        k
+        for k in arc
+        if k.startswith(("terminator_", "has_", "phase_"))
+        or k.endswith(("_remark", "_weight_code", "_time"))
+        or k
+        in (
+            "header_minute",
+            "header_seconds",
+            "header_latitude",
+            "header_longitude",
+            "header_depth",
+            "header_event_id",
+        )
+    ]
+    inputs = [
+        k
+        for k in inputs
+        if k
+        not in (
+            "phase_line",
+            "phase_distance",
+            "phase_takeoff",
+            "phase_azimuth",
+            "header_remark",
+        )
+    ]
+    assert len(inputs) == 30
+    for key in inputs:
+        a, b = arc[key], again[key]
+        assert a.dtype.kind in "fiUb", key
+        if a.dtype == np.float64:
+            np.testing.assert_allclose(b, a, atol=1e-6, equal_nan=True, err_msg=key)
+        else:
+            np.testing.assert_array_equal(b, a, err_msg=key)
+    broken = dict(arc, phase_event=np.array([1] * 126, dtype=np.int64))
+    with pytest.raises(ValueError, match="phase_event"):
+        _hyp.write_archive(broken)
+    for key, value in (
+        ("header_seconds", np.zeros(2)),
+        ("header_error_dip", np.zeros((1, 2))),
+        ("header_remark", ["ab"]),
+        ("has_p", np.zeros(126)),
+    ):
+        with pytest.raises(ValueError, match=key):
+            _hyp.write_archive(dict(arc, **{key: value}))
+    missing = dict(arc)
+    del missing["p_time"]
+    with pytest.raises(ValueError, match="missing archive column"):
+        _hyp.write_archive(missing)
+
+
+def test_dataset_locates_testone():
+    data = hp.read_dataset(
+        (TESTONE / "allseed.sta").read_text(),
+        (TESTONE / "testone.phs").read_text(),
+        delays=(TESTONE / "gey4.del").read_text().split("\n", 1)[1],
+    )
+    assert len(data["event_offsets"]) == 2
+    _, crh = _hyp.read_crh((TESTONE / "gey.crh").read_text())
+    keys = [k for k in data if not k.startswith(("skipped", "pick_line"))]
+    out = locate_arrays(**{k: data[k] for k in keys}, p_model=crh, vp_vs=1.78)
+    assert out["status"].tolist() == [0]
+    arc = hp.read_archive((TESTONE / "testone.arc2").read_text())
+    assert out["latitude"][0] == pytest.approx(arc["header_latitude"][0], abs=0.01)
+    for trials in ("none", "header"):
+        assert len(hp.read_dataset("", "", trials=trials)["event_offsets"]) == 1
+    with pytest.raises(ValueError, match="trials"):
+        hp.read_dataset("", "", trials="x")
+    with pytest.raises(ValueError, match="letters"):
+        hp.read_dataset("", "", letters=(6, 2, 3, 2))
+
+
+def test_read_archive_known_values():
+    # Columns of the first lines of the archive written by the original:
+    # 201001030833077538 4882122W4897  245  0 78 19  1   623776  13 ...
+    # SQK  BG  DPE    4201001030833    0   0  0  896ES 3  27 ...
+    # SQK  BG  DPZ IPU0201001030833  831   3211 ...
+    arc = hp.read_archive((TESTONE / "testone.arc2").read_text())
+    minute = UTCDateTime(2010, 1, 3, 8, 33).timestamp
+    assert arc["header_minute"][0] == minute
+    expected = dict(
+        header_seconds=7.75,
+        header_latitude=38 + 48.82 / 60,
+        header_longitude=-(122 + 48.97 / 60),
+        header_depth=2.45,
+        header_geoid_depth=1.74,
+        header_datum=710.0,
+        header_rms=0.06,
+        header_gap=19.0,
+        header_min_distance=1.0,
+        header_erh=0.09,
+        header_erz=0.13,
+    )
+    for key, value in expected.items():
+        assert arc[key][0] == pytest.approx(value, abs=1e-9), key
+    assert arc["header_n_weighted"][0] == 78
+    assert arc["header_event_id"][0] == arc["terminator_event_id"][0] == 71329580
+    assert arc["header_crust_model"][0] == "GEY"
+    assert arc["phase_station"][:2].tolist() == ["SQK", "SQK"]
+    assert arc["phase_channel"][:2].tolist() == ["DPE", "DPZ"]
+    assert arc["has_p"][:2].tolist() == [False, True]
+    assert arc["has_s"][:2].tolist() == [True, False]
+    assert arc["p_time"][1] == pytest.approx(minute + 8.31, abs=1e-6)
+    assert arc["p_remark"][1] == "IPU"
+    assert arc["p_weight_code"][:2].tolist() == [-1, 0]
+    assert (arc["p_residual"][1], arc["p_weight"][1]) == (0.03, 2.11)
+    assert np.isnan(arc["p_time"][0]) and np.isnan(arc["s_time"][1])
+    assert arc["s_time"][0] == pytest.approx(minute + 8.96, abs=1e-6)
+    assert (arc["s_remark"][0], arc["s_weight_code"][0]) == ("ES", 3)
+    assert (arc["s_residual"][0], arc["s_weight"][0]) == (0.27, 0.02)
+    assert (
+        arc["phase_distance"][1],
+        arc["phase_takeoff"][1],
+        arc["phase_azimuth"][1],
+    ) == (
+        1.2,
+        151.0,
+        26.0,
+    )
+
+
+def test_trial_datums_and_skipped_picks():
+    model = layered()
+    data = exact_picks(model, EVENTS)
+    data["station_elevation"] = np.arange(12) * 100.0
+    out = _hyp.locate(**data, p_model=model, **TIGHT)
+    assert not out["pick_skipped"].any()
+    trials = dict(
+        trial_latitude=out["latitude"],
+        trial_longitude=out["longitude"].copy(),
+        trial_origin_time=out["origin_time"],
+    )
+    trials["trial_longitude"][2] = np.nan
+    datum = _hyp.trial_datums(
+        **data, p_model=model, **trials, station_site=np.arange(12)
+    )
+    np.testing.assert_array_equal(datum[:2], out["depth_datum"][:2])
+    assert np.isnan(datum[2])
+    crl = CrustModel.linear_gradient(5.0, 0.1)
+    assert (_hyp.trial_datums(**data, p_model=crl, **trials) == 0).all()
+    with pytest.raises(ValueError, match="trial"):
+        _hyp.trial_datums(
+            **data, p_model=model, **dict(trials, trial_latitude=np.zeros(1))
+        )
+    # A pick 10 minutes late is skipped.
+    data["pick_time"][5] += 600.0
+    out = _hyp.locate(**data, p_model=model, **TIGHT)
+    assert np.flatnonzero(out["pick_skipped"]).tolist() == [5]
+    assert np.isnan(out["pick_residual"][5])
+    assert (out["status"] == 0).all()
+
+
+def test_writer_validation():
+    one = np.ones(1)
+    with pytest.raises(ValueError, match="same length"):
+        _hyp.write_stations(["A"], ["B"], ["C"], ["D"], one, one, np.ones(2))
+    with pytest.raises(ValueError):
+        _hyp.write_stations(["TOOLONG"], ["B"], ["C"], ["D"], one, one, one)
+    with pytest.raises(ValueError, match="network must have length 1"):
+        _hyp.write_delays(["A"], [], one)
+    with pytest.raises(ValueError, match="station must be strings"):
+        _hyp.write_stations([1], ["B"], ["C"], ["D"], one, one, one)
+    with pytest.raises(ValueError, match="station"):
+        _hyp.write_delays(3, ["B"], one)
+    with pytest.raises(ValueError):
+        _hyp.write_delays(["A"], ["B"], np.array([np.nan]))
+
+
+# Fuzzing: every binding raises ValueError or succeeds.
+
+
+def run_fuzz(strategy, check, min_success: float, *, seeded: bool, max_examples=150):
+    """Run ``check`` on examples of ``strategy``: it returns whether the
+    example reached the successful path, or raises ValueError or TypeError.
+    With ``seeded`` the examples are derandomized and at least
+    ``min_success`` of them must succeed (measured fractions are noted at
+    each call); otherwise only crashes fail."""
+    outcomes = []
+
+    @settings(
+        max_examples=max_examples,
+        deadline=None,
+        derandomize=seeded,
+        database=None if seeded else settings.default.database,
+        suppress_health_check=[HealthCheck.too_slow],
+    )
+    @given(strategy)
+    def run(example):
+        try:
+            outcomes.append(bool(check(example)))
+        except (ValueError, TypeError):
+            outcomes.append(False)
+
+    run()
+    assert outcomes
+    print(f"{check.__qualname__}: {np.mean(outcomes):.2f} of {len(outcomes)} succeeded")
+    if seeded:
+        assert np.mean(outcomes) >= min_success, (np.mean(outcomes), len(outcomes))
+
+
+PERTURBATIONS = [
+    "none",
+    "none",
+    "none",
+    "none",
+    "offsets",
+    "station",
+    "phase",
+    "code",
+    "time",
+    "coordinates",
+    "length",
+    "trials",
+    "vp_vs",
+    "settings",
+    "site",
+    "weight",
+]
+
+
+@st.composite
+def pick_sets(draw):
+    """Valid noisy picks of a few events, with one aspect perturbed."""
+    n_sta = draw(st.integers(4, 12))
+    n_ev = draw(st.integers(0, 4))
+    events = [
+        (
+            draw(st.floats(38.3, 38.7)),
+            draw(st.floats(-122.7, -122.3)),
+            draw(st.floats(0.5, 25.0)),
+            1.6e9 + 100.0 * k,
+        )
+        for k in range(n_ev)
+    ]
+    model = layered()
+    kw = exact_picks(model, events, n=n_sta)
+    n = len(kw["pick_time"])
+    kw["pick_time"] = kw["pick_time"] + draw(
+        arrays(np.float64, n, elements=st.floats(-0.1, 0.1))
+    )
+    kw["pick_weight_code"] = draw(arrays(np.int64, n, elements=st.integers(0, 4)))
+    how = draw(st.sampled_from(PERTURBATIONS))
+    pick = draw(st.integers(0, max(n - 1, 0)))
+    bad = draw(st.sampled_from([np.nan, np.inf, -np.inf, 1e300, -1e300]))
+    if how == "offsets":
+        kw["event_offsets"] = draw(
+            arrays(np.int64, n_ev + 1, elements=st.integers(-2, n + 2))
+        )
+    elif how == "station" and n:
+        kw["pick_station"][pick] = draw(st.sampled_from([-1, n_sta, 2**62]))
+    elif how == "phase" and n:
+        kw["pick_phase"][pick] = draw(st.sampled_from([-1, 2, 7]))
+    elif how == "code" and n:
+        kw["pick_weight_code"][pick] = draw(st.sampled_from([-1, 9, 10, 99]))
+    elif how == "time" and n:
+        kw["pick_time"][pick] = bad
+    elif how == "coordinates":
+        key = draw(
+            st.sampled_from(
+                ["station_latitude", "station_longitude", "station_elevation"]
+            )
+        )
+        kw[key][draw(st.integers(0, n_sta - 1))] = bad
+    elif how == "length":
+        key = draw(st.sampled_from(sorted(kw)))
+        kw[key] = kw[key][:-1] if len(kw[key]) else kw[key]
+    elif how == "trials":
+        m = n_ev + draw(st.sampled_from([0, 0, 0, 1]))
+        kw.update(
+            trial_latitude=draw(
+                arrays(np.float64, m, elements=st.floats(38, 39) | floats)
+            ),
+            trial_longitude=draw(arrays(np.float64, m, elements=st.floats(-123, -122))),
+            trial_model_depth=draw(
+                arrays(np.float64, m, elements=st.floats(-5, 50) | floats)
+            ),
+            trial_origin_time=1.6e9 + draw(arrays(np.float64, m, elements=floats)),
+            trial_fix=draw(arrays(np.int64, m, elements=st.integers(-1, 4))),
+        )
+    elif how == "vp_vs":
+        kw["vp_vs"] = draw(st.sampled_from([0.0, -1.0, np.nan, 1.0, 3.0]))
+    elif how == "settings":
+        kw.update(
+            draw(
+                st.sampled_from(
+                    [
+                        {"legacy_hypoinverse141": True},
+                        {"max_iterations": 0},
+                        {"keep_weak_events": True},
+                        {"min_stations": 20},
+                        {"trial_depths": [0.0, 10.0, 30.0]},
+                        {"reading_error": -1.0},
+                    ]
+                )
+            )
+        )
+    elif how == "site":
+        kw["station_site"] = draw(arrays(np.int64, n_sta, elements=st.integers(-1, 3)))
+    elif how == "weight":
+        kw["station_weight"] = draw(
+            arrays(np.float64, n_sta, elements=st.floats(-0.5, 1.5) | floats)
+        )
+    return kw
+
+
+@FUZZ_MODES
+def test_fuzz_locate(seeded):
+    def check(kw):
+        out = _hyp.locate(**kw, p_model=layered())
+        n_ev = len(kw["event_offsets"]) - 1
+        assert len(out["status"]) == n_ev
+        assert len(out["pick_residual"]) == len(kw["pick_time"])
+        assert len(out["pick_skipped"]) == len(kw["pick_time"])
+        assert set(np.unique(out["status"])) <= {0, 1, 2, 3, 4}
+        located = out["status"] == 0
+        assert np.isfinite(out["latitude"][located]).all()
+        assert np.isfinite(out["rms"][located]).all()
+        return located.any()
+
+    # Seeded success fraction measured at 0.47.
+    run_fuzz(pick_sets(), check, 0.35, seeded=seeded)
+
+
+@st.composite
+def model_parameters(draw):
+    """Valid model parameters, sometimes with one value made invalid."""
+    n = draw(st.integers(1, 6))
+    velocity = np.sort(draw(arrays(np.float64, n, elements=st.floats(1.0, 9.0))))
+    top = np.concatenate(
+        [
+            [0.0],
+            np.cumsum(draw(arrays(np.float64, n - 1, elements=st.floats(0.1, 20.0)))),
+        ]
+    )
+    params = [
+        draw(st.floats(3.0, 6.0)),
+        draw(st.floats(0.01, 0.1)),
+        draw(st.floats(1.0, 30.0)),
+        9.0,
+        draw(st.floats(0.0, 1.0)),
+    ]
+    if draw(st.booleans()):
+        which = draw(st.integers(0, 6))
+        value = draw(floats)
+        if which < 5:
+            params[which] = value
+        elif which == 5:
+            velocity[draw(st.integers(0, n - 1))] = value
+        else:
+            top[draw(st.integers(0, n - 1))] = value
+    x = draw(arrays(np.float64, 4, elements=st.floats(0, 300) | floats))
+    z = draw(arrays(np.float64, 4, elements=st.floats(-2, 60) | floats))
+    e = draw(arrays(np.float64, 4, elements=st.floats(-500, 3000)))
+    return velocity, top, params, (x, z, e), draw(st.booleans())
+
+
+@FUZZ_MODES
+def test_fuzz_models_and_rays(seeded):
+    def check(example):
+        velocity, top, params, (x, z, e), legacy = example
+        models = []
+        for build in (
+            lambda: CrustModel.layered(velocity, top),
+            lambda: CrustModel.linear_gradient(
+                params[0], params[1], reference_elevation=params[4]
+            ),
+            lambda: CrustModel.gradient_over_halfspace(
+                *params[:4], reference_elevation=params[4]
+            ),
+        ):
+            with suppress(ValueError):
+                models.append(build())
+        valid = 0
+        for m in models:
+            r = m.ray(x, z, e, legacy_hypoinverse141=legacy)
+            assert np.isnan(r["time"][~r["valid"]]).all()
+            ok = r["valid"]
+            assert np.isfinite(r["time"][ok]).all() and (r["time"][ok] >= 0).all()
+            assert ((r["takeoff"][ok] >= 0) & (r["takeoff"][ok] <= 180)).all()
+            valid += ok.sum()
+        return valid > 0
+
+    # Seeded success fraction measured at 0.95.
+    run_fuzz(model_parameters(), check, 0.75, seeded=seeded)
+
+
+@st.composite
+def tables(draw):
+    """The gradient table with its grid, counts or values perturbed."""
+    table, _ = table_model()
+    p = table.parameters()
+    grid, kdhr, kt = list(p["grid"]), p["kdhr"].copy(), p["kt"].copy()
+    how = draw(st.sampled_from(["none", "none", "grid", "kt", "shape"]))
+    if how == "grid":
+        k = draw(st.integers(0, 7))
+        grid[k] = draw(floats) if k % 2 == 0 else draw(st.integers(-3, 2**40))
+    elif how == "kt":
+        kt[draw(st.integers(0, 27)), draw(st.integers(0, 41))] = draw(
+            st.integers(-(2**40), 2**40)
+        )
+    elif how == "shape":
+        kt = kt[:, : draw(st.integers(0, 41))]
+    x = draw(arrays(np.float64, 3, elements=st.floats(0, 400) | floats))
+    z = draw(arrays(np.float64, 3, elements=st.floats(-1, 80) | floats))
+    return tuple(grid), kdhr, kt, x, z
+
+
+@FUZZ_MODES
+def test_fuzz_table(seeded):
+    def check(example):
+        grid, kdhr, kt, x, z = example
+        m = CrustModel.table(
+            "F", 0.125, np.array([0.0, 60.0]), np.array([4.0, 7.0]), grid, kdhr, kt
+        )
+        r = m.ray(x, z, np.zeros(3))
+        return r["valid"].any()
+
+    # Seeded success fraction measured at 0.40.
+    run_fuzz(tables(), check, 0.3, seeded=seeded, max_examples=80)
+
+
+ARC_LINES = (TESTONE / "testone.arc").read_text().splitlines()
+STA_LINES = (TESTONE / "allseed.sta").read_text().splitlines()[:40]
+
+
+@st.composite
+def mutated(draw, lines):
+    """Lines of a real file with a few characters replaced, or cut short."""
+    out = list(lines)
+    for _ in range(draw(st.integers(0, 3))):
+        i = draw(st.integers(0, len(out) - 1))
+        line = out[i]
+        j = draw(st.integers(0, max(len(line), 1)))
+        char = draw(st.sampled_from([*" 0123456789-+.ENSWXO*\t\r", "", "é"]))
+        out[i] = line[:j] + char + line[j + 1 :]
+    if draw(st.integers(0, 4)) == 0:
+        out = out[: draw(st.integers(0, len(out)))]
+    return "\n".join(out)
+
+
+@FUZZ_MODES
+def test_fuzz_archive(seeded):
+    def check(text):
+        arc = _hyp.read_archive(text)
+        try:
+            out = _hyp.write_archive(arc)
+        except ValueError:
+            return False
+        # What the writer accepts reads back.
+        again = _hyp.read_archive(out)
+        assert len(again["header_minute"]) == len(arc["header_minute"])
+        return len(arc["phase_station"]) > 0
+
+    # Seeded success fraction measured at 0.56.
+    run_fuzz(mutated(ARC_LINES) | st.text(max_size=300), check, 0.4, seeded=seeded)
+
+
+@FUZZ_MODES
+def test_fuzz_station_files(seeded):
+    def check(example):
+        text, other = example
+        ok = []
+        for read in (
+            _hyp.read_stations,
+            _hyp.read_delays,
+            _hyp.read_crh,
+            _hyp.read_crt,
+        ):
+            for t in (text, other):
+                with suppress(ValueError):
+                    read(t)
+        with suppress(ValueError):
+            stations = _hyp.read_stations(text)
+            ok.append(len(stations["station"]) > 0)
+            data = _hyp.read_dataset(text, "\n".join(ARC_LINES), delays=other)
+            ok.append(len(data["pick_time"]) > 0)
+        return all(ok) and len(ok) == 2
+
+    # Seeded success fraction measured at 0.63.
+    run_fuzz(
+        st.tuples(mutated(STA_LINES), st.text(max_size=100)), check, 0.45, seeded=seeded
+    )
+
+
+@st.composite
+def station_columns(draw):
+    """One valid station row, sometimes with a value or code made invalid."""
+    code = st.text(alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", max_size=2)
+    codes = [draw(code) + "S", draw(code)[:2], draw(code) + "Z", draw(code)[:2]]
+    values = [
+        draw(st.floats(-89.9, 89.9)),
+        draw(st.floats(-179.9, 179.9)),
+        float(draw(st.integers(-999, 9999))),
+        draw(st.integers(0, 10)) / 10,
+    ]
+    if draw(st.integers(0, 3)) == 0:
+        if draw(st.booleans()):
+            codes[draw(st.integers(0, 3))] = draw(st.text(max_size=7))
+        else:
+            values[draw(st.integers(0, 3))] = draw(floats)
+    return codes, values
+
+
+@FUZZ_MODES
+def test_fuzz_writers(seeded):
+    one = lambda x: np.array([x])  # noqa: E731
+    arc = _hyp.read_archive((TESTONE / "testone.arc").read_text())
+
+    def check(example):
+        codes, values = example
+        text = _hyp.write_stations(
+            [codes[0]],
+            [codes[1]],
+            [codes[2]],
+            [codes[3]],
+            one(values[0]),
+            one(values[1]),
+            one(values[2]),
+            weight=one(values[3]),
+        )
+        # What the writers accept reads back.
+        back = _hyp.read_stations(text)
+        assert len(back["station"]) == 1
+        assert back["latitude"][0] == pytest.approx(values[0], abs=1e-4)
+        assert abs(back["elevation"][0] - values[2]) <= 0.5
+        assert back["station"][0] == codes[0]
+        text = _hyp.write_delays([codes[0]], [codes[1]], one(values[3]))
+        assert _hyp.read_delays(text)["delay"][0] == pytest.approx(values[3], abs=0.006)
+        changed = dict(
+            arc, header_depth=one(abs(values[2]) / 100), header_latitude=one(values[0])
+        )
+        changed["header_remark"] = [codes[0][:1]]
+        assert len(_hyp.read_archive(_hyp.write_archive(changed))["header_minute"]) == 1
+        return True
+
+    # Seeded success fraction measured at 0.90.
+    run_fuzz(station_columns(), check, 0.7, seeded=seeded)
+
+
+def value_like(draw, v):
+    """A value of the type of ``v``: usually within a factor of 2 of it,
+    sometimes anything of that type (negative, NaN, infinite, huge)."""
+    wild = draw(st.integers(0, 3)) == 0
+    if isinstance(v, bool):
+        return draw(st.booleans())
+    if isinstance(v, int):
+        if wild:
+            return draw(st.integers(-(2**63), 2**63 - 1))
+        return draw(st.integers(max(v // 2, 0), 2 * v + 1))
+    if isinstance(v, float):
+        if wild:
+            return draw(floats)
+        return draw(st.floats(min(v / 2, 2 * v), max(v / 2, 2 * v)))
+    if isinstance(v, (list, tuple)):
+        values = [value_like(draw, x) for x in v]
+        return type(v)(values[: len(v) - (wild and draw(st.booleans()))])
+    return draw(floats)
+
+
+@st.composite
+def setting_sets(draw):
+    """Up to two settings changed from their defaults, sometimes to the
+    wrong type."""
+    defaults = _hyp.defaults()
+    out = {}
+    for _ in range(draw(st.integers(0, 2))):
+        key = draw(st.sampled_from(sorted(defaults)))
+        if draw(st.integers(0, 5)) == 0:
+            out[key] = draw(st.one_of(st.text(max_size=2), floats))
+        else:
+            out[key] = value_like(draw, defaults[key])
+    return out
+
+
+@FUZZ_MODES
+def test_fuzz_settings(seeded):
+    model = layered()
+    data = exact_picks(model, EVENTS[:1])
+
+    def check(settings_):
+        out = _hyp.locate(**data, p_model=model, **settings_)
+        assert len(out["status"]) == 1
+        return out["status"][0] == 0
+
+    # Seeded success fraction measured at 0.61.
+    run_fuzz(setting_sets(), check, 0.45, seeded=seeded)
+
+
+# Threads.
+
+SCRIPT = """
+import pickle, sys
+import numpy as np
+sys.path.insert(0, {here!r})
+from hypoinverse_helpers import exact_picks, layered
+from aseis.hypoinverse import locate_arrays
+rng = np.random.default_rng(3)
+events = [(38.5 + rng.uniform(-0.2, 0.2), -122.5 + rng.uniform(-0.2, 0.2),
+           rng.uniform(2, 20), 1.6e9 + 100 * i) for i in range(40)]
+model = layered()
+data = exact_picks(model, events)
+data["pick_time"] = data["pick_time"] + rng.normal(0, 0.05, len(data["pick_time"]))
+out = [locate_arrays(**data, p_model=model, legacy_hypoinverse141=legacy)
+       for legacy in (False, True)]
+sys.stdout.buffer.write(pickle.dumps(out))
+"""
+
+
+def test_thread_count_does_not_change_results():
+    here = os.path.dirname(os.path.abspath(__file__))
+    results = []
+    for threads in ("1", "4"):
+        env = dict(os.environ, RAYON_NUM_THREADS=threads)
+        proc = subprocess.run(
+            [sys.executable, "-c", SCRIPT.format(here=here)],
+            env=env,
+            capture_output=True,
+            check=True,
+        )
+        results.append(pickle.loads(proc.stdout))
+    for one, four in zip(*results, strict=True):
+        assert one.keys() == four.keys()
+        for key in one:
+            np.testing.assert_array_equal(one[key], four[key], err_msg=key)
+        assert (one["status"] == 0).sum() == 40
