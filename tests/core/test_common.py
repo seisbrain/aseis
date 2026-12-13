@@ -93,9 +93,10 @@ def test_fuzz_never_crashes(x):
 
 
 POOL_PROBE = """
-import resource, sys
+import sys
 limit = int(sys.argv[1])
 if limit:
+    import resource
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 import numpy as np
 from aseis._aseis import common
@@ -107,12 +108,14 @@ print(n, normal.shape[0])
 """
 
 
-def _pool_probe(threads, limit):
+def _pool_probe(threads, limit, **extra):
     env = {
         **os.environ,
+        "RUST_MIN_STACK": str(2**21),  # rayon's stacks follow it
         "RAYON_NUM_THREADS": str(threads),
         "MALLOC_ARENA_MAX": "2",
         "OPENBLAS_NUM_THREADS": "1",
+        **extra,
     }
     proc = subprocess.run(
         [sys.executable, "-c", POOL_PROBE, str(limit)],
@@ -130,6 +133,37 @@ class TestPool:
 
     def test_requested_threads(self):
         assert _pool_probe(3, 0) == [3, 1000]
+
+    def test_rayon_thread_settings(self):
+        """The pool reads the same settings as rayon's own."""
+        assert _pool_probe("", 0, RAYON_RS_NUM_CPUS="2") == [2, 1000]
+        cpus = os.cpu_count()
+        assert _pool_probe(0, 0, RAYON_RS_NUM_CPUS="2") == [cpus, 1000]
+
+    @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+    def test_after_fork(self):
+        """A forked child builds its own pool instead of hanging on the parent's."""
+        code = (
+            "import os, numpy as np\n"
+            "from aseis._aseis import common\n"
+            "z = np.zeros(1000)\n"
+            "common.sdr_to_vectors(z, z + 45.0, z)\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    common.sdr_to_vectors(z, z + 45.0, z)\n"
+            "    os._exit(0)\n"
+            "_, status = os.waitpid(pid, 0)\n"
+            "print(os.waitstatus_to_exitcode(status))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-W", "ignore", "-c", code],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "RAYON_NUM_THREADS": "2"},
+            timeout=60,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert proc.stdout.split() == ["0"]
 
     @pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is Linux-specific")
     def test_shrinks_when_threads_cannot_start(self):

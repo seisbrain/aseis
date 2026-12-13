@@ -67,7 +67,7 @@ pub(crate) const MAX_ROWS: usize = 1 << 25;
 /// panics on that and every later parallel call, which reaches Python as
 /// ``PanicException``. aseis therefore runs its parallel work on its own
 /// pool, built on first use with the requested number of threads
-/// (``RAYON_NUM_THREADS``, else the number of CPUs), then half, and so on
+/// (as rayon would choose it), then half, and so on
 /// down to one. Results are identical for any thread count, so a smaller
 /// pool changes only the speed. If not even one thread can be started, the
 /// call raises ``RuntimeError`` and a later call tries again.
@@ -81,27 +81,44 @@ where
 }
 
 /// aseis's rayon pool (see [`detach`]).
+///
+/// A forked child inherits the pool but not its threads, so a pool built in
+/// another process is replaced (and the inherited one leaked) rather than
+/// waited on forever.
 fn pool() -> PyResult<&'static rayon::ThreadPool> {
-    static POOL: std::sync::Mutex<Option<&'static rayon::ThreadPool>> = std::sync::Mutex::new(None);
+    type Slot = Option<(u32, &'static rayon::ThreadPool)>;
+    static POOL: std::sync::Mutex<Slot> = std::sync::Mutex::new(None);
     let mut slot = POOL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(pool) = *slot {
+    let pid = std::process::id();
+    if let Some((owner, pool)) = *slot
+        && owner == pid
+    {
         return Ok(pool);
     }
     let pool = build_pool(wanted_threads()).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
     let pool: &'static rayon::ThreadPool = Box::leak(Box::new(pool));
-    *slot = Some(pool);
+    *slot = Some((pid, pool));
     Ok(pool)
 }
 
-/// ``RAYON_NUM_THREADS`` when it is a positive integer, else the CPU count.
+/// The thread count rayon itself would choose: the first of
+/// ``RAYON_NUM_THREADS`` and ``RAYON_RS_NUM_CPUS`` that is an integer, with
+/// 0 meaning the CPU count, else the CPU count.
 fn wanted_threads() -> usize {
-    std::env::var("RAYON_NUM_THREADS")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+    let cpus = || std::thread::available_parallelism().map_or(1, |n| n.get());
+    for name in ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"] {
+        match std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            Some(0) => return cpus(),
+            Some(n) => return n,
+            None => {}
+        }
+    }
+    cpus()
 }
 
 /// A pool of `wanted` threads, or of half as many each time spawning fails.
@@ -1010,7 +1027,7 @@ mod testing {
         let mut addresses = Addresses::new(_debug_input_addresses);
         let column = addresses.strings(values, "values")?;
         limit("the number of values", column.len(), MAX_ROWS)?;
-        let (codes, uniques) = detach(py, || {
+        let (codes, uniques) = py.detach(|| {
             let mut seen: HashMap<&str, i64> = HashMap::new();
             let mut uniques: Vec<&str> = Vec::new();
             let codes: Vec<i64> = column
@@ -1024,7 +1041,7 @@ mod testing {
                 })
                 .collect();
             (codes, uniques)
-        })?;
+        });
         let out = Columns::new(py);
         out.put("codes", codes)?.put_str("uniques", &uniques)?;
         let out = out.into_dict();
