@@ -24,7 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rayon::prelude::*;
 
 use crate::data::{
-    CatalogDt, CatalogObs, EventsRef, MAX_DIFF_TIMES, Phase, PicksRef, StationsRef, phase_at,
+    CatalogDt, CatalogObs, EventsRef, MAX_DIFF_TIMES, Phase, PicksRef, StationsRef, index32,
+    phase_at,
 };
 use crate::error::{Error, Result};
 use crate::geo::{LocalFrame, wrap_dlon};
@@ -334,11 +335,6 @@ fn separation(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     (dx * dx + dy * dy + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-/// What pass 1 of [`ph2dt`] finds for an event: the last neighbour it
-/// examines (separation, row), its number of strong neighbours, and the
-/// neighbours it examines (row, separation).
-type FirstPass = (Option<(f64, usize)>, usize, Vec<(usize, f64)>);
-
 /// Events per parallel task of [`ph2dt`].
 const EVENTS_PER_TASK: usize = 16;
 
@@ -389,7 +385,8 @@ impl Grid {
     /// each over the bounding box (a performance choice only: any width
     /// gives the same neighbours).
     fn new(geo: &[[f64; 3]], ok: &[bool], max_sep: f64) -> Self {
-        let (cos_min, lon0, _) = grid_frame(geo, ok);
+        let frame = grid_frame(geo, ok);
+        let (cos_min, lon0, _) = frame;
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         let mut n_ok = 0usize;
@@ -407,13 +404,24 @@ impl Grid {
         let volume: f64 = (0..3).map(|k| (hi[k] - lo[k]).max(1e-3)).product();
         let dense = (EVENTS_PER_CELL * volume / n_ok.max(1) as f64).cbrt();
         // (with_width raises it to at least max_sep / MAX_RINGS.)
-        Self::with_width(geo, ok, max_sep, dense.min(max_sep))
+        Self::build(geo, ok, max_sep, dense.min(max_sep), frame)
     }
 
     /// The grid for `max_sep` with cells about `width` km wide (raised to
     /// keep the rings few and wider than the rounding errors).
+    #[cfg(test)]
     fn with_width(geo: &[[f64; 3]], ok: &[bool], max_sep: f64, width: f64) -> Self {
-        let (cos_min, lon0, extent) = grid_frame(geo, ok);
+        Self::build(geo, ok, max_sep, width, grid_frame(geo, ok))
+    }
+
+    /// [`Self::with_width`] given the [`grid_frame`].
+    fn build(
+        geo: &[[f64; 3]],
+        ok: &[bool],
+        max_sep: f64,
+        width: f64,
+        (cos_min, lon0, extent): (f64, f64, f64),
+    ) -> Self {
         // Each coordinate and separation is within a few ulps of its exact
         // value, far below 1e-12 of the extent.
         let slack = 1e-12 * extent;
@@ -673,37 +681,38 @@ fn strong_count(config: &Ph2dtConfig) -> usize {
     config.min_lnk.max(config.min_obs).max(1)
 }
 
-/// Neighbours event `i` examines, nearest first, until it has MAXNGH
-/// strong ones. Each examined neighbour and its selection are passed to
-/// `visit`; returns the last neighbour examined (separation, row) and the
-/// number of strong neighbours.
-fn scan<F>(
-    prep: &Prepared,
-    grid: &Grid,
-    i: usize,
-    config: &Ph2dtConfig,
-    mut visit: F,
-) -> (Option<(f64, usize)>, usize)
-where
-    F: FnMut(usize, f64, PairSel),
-{
-    let mut last = None;
-    let mut strong = 0;
+/// How far event `i` scans its neighbours, nearest first, until it has
+/// MAXNGH strong ones: the last neighbour it examines (separation, row),
+/// if any, and its number of strong neighbours.
+fn scan(prep: &Prepared, grid: &Grid, i: usize, config: &Ph2dtConfig) -> Scan {
+    let mut out = Scan {
+        last: None,
+        strong: 0,
+    };
     if !prep.ok[i] {
-        return (last, strong);
+        return out;
     }
     for (j, sep) in grid.neighbours(&prep.sep_geo, i, config.max_sep) {
-        if strong >= config.max_ngh {
+        if out.strong >= config.max_ngh {
             break;
         }
         let sel = select_pair(prep, i.min(j), i.max(j), sep, config);
         if sel.obs.len() >= strong_count(config) {
-            strong += 1;
+            out.strong += 1;
         }
-        last = Some((sep, j));
-        visit(j, sep, sel);
+        out.last = Some((sep, j));
     }
-    (last, strong)
+    out
+}
+
+/// What pass 1 of [`ph2dt`] keeps per event (no neighbour lists, so that
+/// memory stays bounded by the output; pass 2 replays the search).
+#[derive(Clone, Copy, Debug)]
+struct Scan {
+    /// The last neighbour examined (separation, row).
+    last: Option<(f64, usize)>,
+    /// Number of strong neighbours found.
+    strong: usize,
 }
 
 /// A written observation, compactly (24 bytes instead of the 104 of a
@@ -720,12 +729,10 @@ struct Kept {
 
 impl Kept {
     fn new(&(station, phase, a, b, weight): &PairObs) -> Self {
-        // The table limits keep station and pick rows within u32.
-        let small = |v: usize| u32::try_from(v).expect("table limits fit u32");
         Self {
             weight,
-            station: small(station),
-            rows: [small(a.row), small(b.row)],
+            station: index32(station),
+            rows: [index32(a.row), index32(b.row)],
             phase,
         }
     }
@@ -735,7 +742,9 @@ impl Kept {
 /// written (neighbour row, separation, observations), the outliers of all
 /// pairs it owns (neighbour row, separation, station, phase, picks), and
 /// the counts of all pairs it owns. Rejected pairs keep only their counts,
-/// so memory is bounded by the output.
+/// and pass 1 keeps no neighbour lists ([`Scan`]), so what outlives one
+/// event's search is bounded by the output
+/// (`ph2dt::tests::memory_is_bounded_by_the_output`).
 #[derive(Default)]
 struct Owned {
     pairs: Vec<(usize, f64, Vec<Kept>)>,
@@ -786,16 +795,12 @@ fn ph2dt_limited(
     // row) that examines it. Pass 1 finds how far each event scans; pass 2
     // keeps the pairs each event owns.
     // (Events per task: one event is a few microseconds of work.)
-    let first: Vec<FirstPass> = (0..n)
+    let first: Vec<Scan> = (0..n)
         .into_par_iter()
         .with_min_len(EVENTS_PER_TASK)
-        .map(|i| {
-            let mut seen = Vec::new();
-            let (last, strong) = scan(&prep, &grid, i, config, |j, sep, _| seen.push((j, sep)));
-            (last, strong, seen)
-        })
+        .map(|i| scan(&prep, &grid, i, config))
         .collect();
-    let examined_by = |j: usize, i: usize, sep: f64| match first[j].0 {
+    let examined_by = |j: usize, i: usize, sep: f64| match first[j].last {
         Some((s, k)) => sep.total_cmp(&s).then(i.cmp(&k)).is_le(),
         None => false,
     };
@@ -808,7 +813,19 @@ fn ph2dt_limited(
         .with_min_len(EVENTS_PER_TASK)
         .map(|i| {
             let mut own = Owned::default();
-            for &(j, sep) in &first[i].2 {
+            let Some(last) = first[i].last else {
+                return own;
+            };
+            // The neighbours pass 1 examined, up to and including `last`.
+            let examined =
+                grid.neighbours(&prep.sep_geo, i, config.max_sep)
+                    .scan(false, |done, (j, sep)| {
+                        (!*done).then(|| {
+                            *done = (sep, j) == last;
+                            (j, sep)
+                        })
+                    });
+            for (j, sep) in examined {
                 if !(j > i || !examined_by(j, i, sep)) {
                     continue;
                 }
@@ -842,8 +859,6 @@ fn ph2dt_limited(
         )));
     }
 
-    // Free the examined lists before the output is assembled.
-    let strong: Vec<usize> = first.into_iter().map(|f| f.1).collect();
     let kept: usize = owned
         .iter()
         .flat_map(|o| o.pairs.iter().map(|p| p.2.len()))
@@ -855,7 +870,7 @@ fn ph2dt_limited(
     let mut max_strong = f64::NAN;
     // (Each event's selections are freed once copied.)
     for (i, own) in owned.into_iter().enumerate() {
-        if prep.ok[i] && strong[i] < config.max_ngh {
+        if prep.ok[i] && first[i].strong < config.max_ngh {
             stats.weakly_linked_events += 1;
         }
         stats.p_pairs_total += own.n_p;
@@ -1202,6 +1217,38 @@ mod tests {
         ));
     }
 
+    /// Memory stays bounded by the output: colocated events that never
+    /// find a strong neighbour each examine every other event, but nothing
+    /// of those searches outlives them. Peak bytes held, counted exactly by
+    /// the test allocator on one thread: 419,180 B at 1,000 events and
+    /// 837,140 B at 2,000. (Keeping the examined lists, 16 B per examined
+    /// pair, took 16.8 MB and 66.4 MB.) Caps 30% above, and linear growth.
+    #[test]
+    fn memory_is_bounded_by_the_output() {
+        let run = |n: usize| {
+            let mut ev = Events::default();
+            let mut pk = Picks::default();
+            for i in 0..n {
+                let d = 0.1 * (i as f64 / n as f64);
+                ev.push(i as i64, 0.0, [36.0, -120.0, 8.0 + d, 1.0, 0.0, 0.0, 0.0]);
+                pk.push(i, 0, 1.0, 1.0, Phase::P);
+            }
+            let mut st = Stations::default();
+            st.push("A", 36.1, -120.0, 0.0);
+            let (r, peak) = crate::test_alloc::peak_bytes(|| {
+                ph2dt(ev.view(), st.view(), pk.view(), &Default::default())
+            });
+            let r = r.unwrap();
+            assert_eq!((r.dt.len(), r.outliers.ev1.len()), (0, 0));
+            assert_eq!(r.stats.weakly_linked_events, n);
+            peak
+        };
+        let (small, large) = (run(1000), run(2000));
+        eprintln!("peak bytes: {small} at 1,000 events, {large} at 2,000");
+        assert!(small < 545_000 && large < 1_089_000, "{small} {large}");
+        assert!(large < 3 * small, "{small} {large}");
+    }
+
     #[test]
     fn neighbours_across_the_antimeridian() {
         // Events at equal latitude and depth; the last pair straddles the
@@ -1283,6 +1330,57 @@ mod tests {
                         all.sort_by(by_sep);
                         let found: Vec<(usize, f64)> = grid.neighbours(&geo, i, max_sep).collect();
                         assert_eq!(found, all, "shape {k}, max_sep {max_sep}, width {width:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same on lattices whose spacing is a fraction of the cell width,
+    /// so that many events lie on cell boundaries and many separations tie
+    /// at whole cell widths (where the rounding slack decides which ring an
+    /// event is certain to be beyond).
+    #[test]
+    fn ring_search_matches_a_full_sort_on_lattices() {
+        let mut cases = Vec::new();
+        for step in [0.1, 0.3, 0.7, 1.0 / 3.0, 0.05] {
+            // Depths and latitudes on the lattice (8 x 8 points).
+            let geo: Vec<[f64; 3]> = (0..64)
+                .map(|k| {
+                    let (a, b) = ((k / 8) as f64, (k % 8) as f64);
+                    [10.0 + a * step / KM_PER_DEGREE, 20.0, b * step]
+                })
+                .collect();
+            cases.push((step, geo));
+        }
+        for step in [0.1, 0.05] {
+            // A column of 400 depths, deepest first: at 9.3 km (0.1 km
+            // steps) 9.3 / 0.3 rounds below 31, so the event at 10.8 km is
+            // 6 cells away, yet its computed separation, 1.5 km, is below
+            // the computed 5 x 0.3 km (by an ulp); the event at 7.8 km ties
+            // with it and has the higher row. Without the slack the tie
+            // comes out in the wrong order.
+            let geo: Vec<[f64; 3]> = (0..400)
+                .rev()
+                .map(|k| [10.0, 20.0, k as f64 * step])
+                .collect();
+            cases.push((step, geo));
+        }
+        for (step, geo) in cases {
+            let ok = vec![true; geo.len()];
+            for m in 1..=3 {
+                let width = m as f64 * step;
+                for max_sep in [2.0 * width, 3.5 * width, 8.0 * width] {
+                    let grid = Grid::with_width(&geo, &ok, max_sep, width);
+                    for i in 0..geo.len() {
+                        let mut all: Vec<(usize, f64)> = (0..geo.len())
+                            .filter(|&j| j != i)
+                            .map(|j| (j, separation(&geo[i], &geo[j])))
+                            .filter(|p| p.1 <= max_sep)
+                            .collect();
+                        all.sort_by(by_sep);
+                        let found: Vec<(usize, f64)> = grid.neighbours(&geo, i, max_sep).collect();
+                        assert_eq!(found, all, "step {step}, width {width}, max_sep {max_sep}");
                     }
                 }
             }

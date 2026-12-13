@@ -17,7 +17,9 @@ use aseis_core::geom;
 use rayon::prelude::*;
 
 use crate::cluster::{DataTypes, cluster_events};
-use crate::data::{CatalogDtRef, CrossDtRef, EventsRef, NO_ROW, Phase, StationsRef, phase_at};
+use crate::data::{
+    CatalogDtRef, CrossDtRef, EventsRef, NO_ROW, Phase, StationsRef, index32, phase_at,
+};
 use crate::error::{Error, Result};
 use crate::geo::LocalFrame;
 use crate::solver::{DdSystem, LsqrOptions, SparseMatrix, lsqr_op, svd_solve};
@@ -1585,14 +1587,6 @@ fn change(old: f64, new: f64) -> f64 {
 
 fn sub(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-/// A ray or column index of the LSQR system as u32: there are at most
-/// two rays per differential time and four columns per event, which the
-/// table limits ([`crate::MAX_DIFF_TIMES`], [`crate::MAX_EVENTS`]) keep
-/// far below 2^32.
-fn index32(v: usize) -> u32 {
-    u32::try_from(v).expect("the table limits keep LSQR indices within u32")
 }
 
 /// Rays of the keys; with `needed`, only of the keys it marks (the others

@@ -38,6 +38,14 @@ pub const MAX_PICKS: usize = 100_000_000;
 /// working memory per differential time).
 pub const MAX_DIFF_TIMES: usize = 50_000_000;
 
+/// A row or column index as u32. Every index the crate stores compactly
+/// (event, station, pick and differential-time rows, LSQR columns: four
+/// per event, and rays: two per differential time) is kept far below 2^32
+/// by the limits above, so this cannot fail on accepted input.
+pub(crate) fn index32(v: usize) -> u32 {
+    u32::try_from(v).expect("the table limits keep indices within u32")
+}
+
 /// Seismic phase of an observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Phase {

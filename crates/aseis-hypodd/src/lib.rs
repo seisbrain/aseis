@@ -33,6 +33,8 @@ pub mod ph2dt;
 pub mod relocate;
 pub mod solver;
 pub mod synthetic;
+#[cfg(test)]
+mod test_alloc;
 pub mod velocity;
 
 pub use cluster::DataTypes;

@@ -7,6 +7,7 @@
 use nalgebra::{DMatrix, DVector};
 use rayon::prelude::*;
 
+use crate::data::index32;
 use crate::error::{Error, Result};
 
 /// Rows per chunk of parallel dense work; fixed so that results do not
@@ -159,22 +160,30 @@ pub const NORM_CHUNK: usize = 8192;
 
 /// Largest |x_i| of a chunk and its sum of squares scaled by that maximum,
 /// (max, sum (x_i / max)^2), with the division done as a multiplication by
-/// the reciprocal.
+/// the reciprocal when that is finite (not for a subnormal maximum). A
+/// NaN anywhere gives (NaN, NaN), also next to an infinity.
 fn chunk_norm(c: &[f64]) -> (f64, f64) {
     let mc = c.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     if mc == 0.0 || !mc.is_finite() {
-        // A chunk of only NaNs (and zeros) must not hide them.
-        let nan = mc == 0.0 && c.iter().any(|v| v.is_nan());
-        return (if nan { f64::NAN } else { mc }, 0.0);
+        // (max ignores NaNs: look for them.)
+        if c.iter().any(|v| v.is_nan()) {
+            return (f64::NAN, f64::NAN);
+        }
+        return (mc, 0.0);
     }
     let inv = 1.0 / mc;
-    (mc, c.iter().map(|v| (v * inv) * (v * inv)).sum::<f64>())
+    let sum = if inv.is_finite() {
+        c.iter().map(|v| (v * inv) * (v * inv)).sum::<f64>()
+    } else {
+        c.iter().map(|v| (v / mc) * (v / mc)).sum::<f64>()
+    };
+    (mc, sum)
 }
 
 /// The norm from the [`chunk_norm`]s of consecutive chunks, combined in
-/// order.
+/// order; NaN if any chunk holds a NaN.
 fn combine_chunks(parts: &[(f64, f64)]) -> f64 {
-    if parts.iter().any(|p| p.0.is_nan()) {
+    if parts.iter().any(|p| p.0.is_nan() || p.1.is_nan()) {
         return f64::NAN;
     }
     let big = parts.iter().fold(0.0f64, |m, p| m.max(p.0));
@@ -285,10 +294,6 @@ pub trait LinearOperator: Sync {
     fn all_finite(&self) -> bool;
 }
 
-fn max_abs(a: f64, b: f64) -> f64 {
-    a.max(b)
-}
-
 /// A sparse matrix with its transpose.
 struct Csr<'a> {
     a: &'a SparseMatrix,
@@ -304,7 +309,7 @@ fn csr_update(m: &SparseMatrix, x: &[f64], alpha: f64, y: &mut [f64]) -> f64 {
             *yi = s - alpha * *yi;
             yi.abs()
         })
-        .reduce(|| 0.0, max_abs)
+        .reduce(|| 0.0, f64::max)
 }
 
 impl LinearOperator for Csr<'_> {
@@ -328,7 +333,13 @@ impl LinearOperator for Csr<'_> {
 
 /// Solve min ||A x - b||^2 + damp^2 ||x||^2 by LSQR (Paige & Saunders,
 /// 1982, ACM TOMS 8(1), 43-71 and 8(2), 195-209), with their estimates of
-/// the norms, the condition number and the standard errors.
+/// the norms, the condition number and the standard errors, for a stored
+/// sparse matrix.
+///
+/// Relocation does not use this entry: it runs [`lsqr_op`] on the
+/// matrix-free `DdSystem`. This one serves general matrices: it is the
+/// bit-exact oracle of `DdSystem` in the tests, carries the tests of the
+/// LSQR algorithm itself, and is the `solvers` fuzz entry.
 pub fn lsqr(a: &SparseMatrix, b: &[f64], opts: &LsqrOptions) -> Result<LsqrResult> {
     if b.len() != a.nrows() {
         return Err(Error::Numerical(format!(
@@ -523,7 +534,7 @@ pub fn lsqr_op<A: LinearOperator>(a: &A, b: &[f64], opts: &LsqrOptions) -> Resul
 /// those of event 2 (s: the slowness vector of a ray), each column then
 /// multiplied by its scale. Entries are formed on the fly with the same
 /// floating-point operations as an explicit matrix would hold.
-pub struct DdSystem {
+pub(crate) struct DdSystem {
     ncols: usize,
     w: Vec<f64>,
     ray: Vec<[u32; 2]>,
@@ -561,9 +572,12 @@ impl TEntry {
 impl DdSystem {
     /// Rows (weight, (ray 1, ray 2), (first column of event 1, of event
     /// 2)); `slow`: slowness vectors of the rays. Column scales are 1.
-    pub fn new(ncols: usize, rows: &[(f64, [u32; 2], [u32; 2])], slow: Vec<[f64; 3]>) -> Self {
+    pub(crate) fn new(
+        ncols: usize,
+        rows: &[(f64, [u32; 2], [u32; 2])],
+        slow: Vec<[f64; 3]>,
+    ) -> Self {
         // The table limits keep the row count far below 2^32.
-        let row32 = |i: usize| u32::try_from(i).expect("the table limits keep rows within u32");
         let nev = ncols / 4;
         let mut count = vec![0usize; nev + 1];
         for r in rows {
@@ -586,7 +600,7 @@ impl DdSystem {
                 let e = r.2[slot] as usize / 4;
                 tent[next[e]] = TEntry {
                     w: if slot == 0 { r.0 } else { -r.0 },
-                    row: row32(i),
+                    row: index32(i),
                     ray: r.1[slot],
                 };
                 next[e] += 1;
@@ -625,7 +639,7 @@ impl DdSystem {
     }
 
     /// Euclidean norms of the unscaled columns (each summed by row).
-    pub fn column_norms(&self) -> Vec<f64> {
+    pub(crate) fn column_norms(&self) -> Vec<f64> {
         let mut out = vec![0.0; self.ncols];
         out.par_chunks_mut(4)
             .enumerate()
@@ -646,7 +660,7 @@ impl DdSystem {
     }
 
     /// Set the column scales.
-    pub fn set_scale(&mut self, scale: Vec<f64>) {
+    pub(crate) fn set_scale(&mut self, scale: Vec<f64>) {
         assert_eq!(scale.len(), self.ncols);
         self.scale = scale;
     }
@@ -701,7 +715,7 @@ impl LinearOperator for DdSystem {
                 }
                 m
             })
-            .reduce(|| 0.0, max_abs)
+            .reduce(|| 0.0, f64::max)
     }
     fn all_finite(&self) -> bool {
         (0..self.w.len())
@@ -919,6 +933,15 @@ mod tests {
 
     /// The chunked norm: accurate across chunks of very different scales,
     /// and the same for any thread count.
+    /// `f` run on a rayon pool of `threads` threads.
+    fn in_pool<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(f)
+    }
+
     #[test]
     fn chunked_norm() {
         let mut rng = aseis_core::rng::Rng::new(5);
@@ -928,23 +951,37 @@ mod tests {
         let exact = x[NORM_CHUNK..].iter().map(|v| v * v).sum::<f64>().sqrt();
         let n = par_norm(&x);
         assert!((n / exact - 1.0).abs() < 1e-14, "{n} {exact}");
-        let on = |threads: usize| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .unwrap()
-                .install(|| par_norm(&x))
-        };
-        assert_eq!(on(1).to_bits(), on(4).to_bits());
-        assert_eq!(on(1).to_bits(), n.to_bits());
-        // NaNs are not hidden, even in a chunk of nothing else; infinities
-        // give an infinite norm; zeros a zero norm.
+        assert_eq!(in_pool(1, || par_norm(&x)).to_bits(), n.to_bits());
+        assert_eq!(in_pool(4, || par_norm(&x)).to_bits(), n.to_bits());
+        // A chunk of subnormals (whose maximum has no finite reciprocal)
+        // next to one of unit scale.
+        let mut z = vec![1e-310; NORM_CHUNK];
+        z.push(1.0);
+        assert_eq!(in_pool(1, || par_norm(&z)), 1.0);
+        assert_eq!(in_pool(4, || par_norm(&z)), 1.0);
+        let tiny = par_norm(&[3e-310, 4e-310]);
+        assert!((tiny / 5e-310 - 1.0).abs() < 1e-3, "{tiny}");
+        // NaNs are not hidden: alone in a chunk, beside an infinity in a
+        // chunk, or in a chunk beside an infinite one; on 1 and 4 threads.
+        let nan_cases: [&[(usize, f64)]; 4] = [
+            &[(5, f64::NAN)],
+            &[(NORM_CHUNK + 3, f64::NAN)],
+            &[(NORM_CHUNK + 3, f64::NAN), (NORM_CHUNK + 4, f64::INFINITY)],
+            &[(3, f64::NAN), (NORM_CHUNK + 3, f64::NEG_INFINITY)],
+        ];
+        for (k, case) in nan_cases.iter().enumerate() {
+            let mut y = x.clone();
+            if k == 0 {
+                y[..NORM_CHUNK].fill(f64::NAN);
+            }
+            for &(at, v) in *case {
+                y[at] = v;
+            }
+            assert!(in_pool(1, || par_norm(&y)).is_nan(), "case {k}");
+            assert!(in_pool(4, || par_norm(&y)).is_nan(), "case {k}");
+        }
+        // Infinities give an infinite norm; zeros a zero norm.
         let mut y = x.clone();
-        y[..NORM_CHUNK].fill(f64::NAN);
-        assert!(par_norm(&y).is_nan());
-        y[..NORM_CHUNK].fill(0.0);
-        y[NORM_CHUNK + 3] = f64::NAN;
-        assert!(par_norm(&y).is_nan());
         y[NORM_CHUNK + 3] = f64::NEG_INFINITY;
         assert_eq!(par_norm(&y), f64::INFINITY);
         assert_eq!(par_norm(&[0.0; 3]), 0.0);

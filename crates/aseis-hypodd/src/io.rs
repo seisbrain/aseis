@@ -953,7 +953,8 @@ AAA       2.920   0.500   P
         assert_eq!(format_dt_cc(dt.view(), ids, &codes).unwrap(), cc);
     }
 
-    /// The fast fixed-point writer gives the standard formatter's bytes.
+    /// The fast fixed-point writer gives the standard formatter's bytes,
+    /// for magnitudes from 1e-5 to 1e17 and near rounding ties.
     #[test]
     fn fixed_point_matches_the_formatter() {
         let mut rng = aseis_core::rng::Rng::new(3);
@@ -976,9 +977,15 @@ AAA       2.920   0.500   P
             123.4565,
             7.0,
             1e300,
+            // Beyond 2^53 / 10^decimals the scaled value is no longer exact
+            // (the large-value fallback): the fast path would print
+            // 33000000000000.100 here, the formatter ...102.
+            33_000_000_000_000.1,
+            98_765_432_100.123_46,
+            -4.5e15 - 0.75,
         ];
         for _ in 0..200_000 {
-            let mag = 10f64.powf(rng.uniform() * 12.0 - 5.0);
+            let mag = 10f64.powf(rng.uniform() * 22.0 - 5.0);
             values.push(if rng.uniform() < 0.5 { -mag } else { mag });
             // Exact and near multiples of half a unit in the last place.
             let k = rng.below(2_000_000) as f64;

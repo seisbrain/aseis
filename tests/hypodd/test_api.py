@@ -40,16 +40,16 @@ def test_relocation_recovers_relative_locations(dataset):
     # locations to within tens of metres. SVD holds the cluster centroid
     # at the catalog's, 440 m from the true one, which bends the rays and
     # biases the relative locations (LSQR, unconstrained, recovers them to
-    # 1 cm below). Measured 48.6 m and 51.5 m; caps 30% above.
+    # 1 cm below). Measured 48.56 m and 51.46 m; caps 1.3 x.
     assert h0.max() > 1500 and np.abs(z0).max() > 1500
-    assert h.max() < 63 and np.abs(z).max() < 67, (h, z)
+    assert h.max() < 63.2 and np.abs(z).max() < 67, (h, z)
     # The default iterations cut data by their residuals: still a tenfold
-    # improvement (measured 35.0 m and 140 m; caps 30% above).
+    # improvement (measured 34.98 m and 140.13 m; caps 1.3 x).
     default = hypodd.relocate(
         dataset.catalog, dataset.inventory, dataset.model, **SMALL
     )
     h, z = relative(default, dataset.truth)
-    assert h.max() < 46 and np.abs(z).max() < 182, (h, z)
+    assert h.max() < 45.5 and np.abs(z).max() < 182.2, (h, z)
     for event, original in zip(out, dataset.catalog, strict=True):
         origin = event.preferred_origin()
         assert str(origin.method_id) == "smi:local/aseis/method/hypodd"
@@ -81,9 +81,9 @@ def test_lsqr_has_no_errors_unless_asked(dataset):
     )
     assert out[0].preferred_origin().depth_errors.uncertainty > 0
     # LSQR moves the centroid too, and recovers the relative locations
-    # (measured 0.012 m and 0.008 m).
+    # (measured 0.0120 m and 0.0083 m; caps 1.3 x).
     h, z = relative(out, dataset.truth)
-    assert h.max() < 0.02 and np.abs(z).max() < 0.02, (h, z)
+    assert h.max() < 0.0156 and np.abs(z).max() < 0.0108, (h, z)
 
 
 def test_differential_times_match_the_core_table(dataset):
@@ -158,7 +158,7 @@ def test_given_catalog_and_cross_correlation_times(dataset):
     for out in (a, b):
         # SVD, as in test_relocation_recovers_relative_locations.
         h, z = relative(out, dataset.truth)
-        assert h.max() < 63 and np.abs(z).max() < 67
+        assert h.max() < 63.2 and np.abs(z).max() < 67
     assert "0 P and 0 S catalog" in a[0].preferred_origin().comments[0].text
     assert "0 P and 0 S cross" not in b[0].preferred_origin().comments[0].text
     with pytest.raises(ValueError, match="cross_dt"):

@@ -503,6 +503,68 @@ mod tests {
         assert!(deep.dtdz > 0.0);
     }
 
+    /// Head-wave pruning is exact: with small velocity contrasts, where
+    /// head waves overtake the direct ray only slightly, the traced time is
+    /// never later than any head wave computed independently (time X/v_m
+    /// plus h cos/v over both legs, where X reaches the critical distance),
+    /// and a refracted ray has the time of one of them. Without angles
+    /// the time and derivatives are the same.
+    #[test]
+    fn head_waves_are_never_missed() {
+        let top = [0.0, 3.0, 8.0, 20.0, 31.0];
+        let vp = [5.9, 6.1, 6.4, 6.6, 6.75];
+        let m = LayeredModel::with_ratio(&top, &vp, 1.73).unwrap();
+        let mut scratch = RayScratch::default();
+        let mut refracted = 0;
+        for zs in [0.5, 2.0, 4.0, 7.9, 12.0, 25.0] {
+            for k in 0..200 {
+                let x = 1.0 + 2.0 * k as f64;
+                let (src, rcv) = ([0.0, 0.0, zs], [x, 0.0, 0.0]);
+                let ray = m.ray(Phase::P, src, rcv);
+                // Independent head waves along each layer top below the
+                // source that is faster than every layer above it.
+                let mut heads = Vec::new();
+                for r in 1..top.len() {
+                    if top[r] < zs || vp[..r].iter().any(|&v| v >= vp[r]) {
+                        continue;
+                    }
+                    let (mut crit, mut vert) = (0.0, 0.0);
+                    for end in [0.0, zs] {
+                        for l in 0..r {
+                            let h = (top[l + 1].min(top[r]) - top[l].max(end)).max(0.0);
+                            let s = vp[l] / vp[r];
+                            let c = (1.0 - s * s).sqrt();
+                            crit += h * s / c;
+                            vert += h * c / vp[l];
+                        }
+                    }
+                    if x >= crit {
+                        heads.push(x / vp[r] + vert);
+                    }
+                }
+                let tol = 1e-12 * ray.time;
+                for &t in &heads {
+                    assert!(
+                        ray.time <= t + tol,
+                        "zs {zs}, x {x}: {} > head {t}",
+                        ray.time
+                    );
+                }
+                if ray.refracted {
+                    refracted += 1;
+                    assert!(heads.iter().any(|&t| (t - ray.time).abs() <= tol));
+                }
+                let bare = m.ray_with(Phase::P, src, rcv, &mut scratch, false);
+                assert_eq!(
+                    (bare.time, bare.dtdx, bare.dtdy, bare.dtdz, bare.refracted),
+                    (ray.time, ray.dtdx, ray.dtdy, ray.dtdz, ray.refracted)
+                );
+                assert!(bare.takeoff.is_nan() && bare.azimuth.is_nan());
+            }
+        }
+        assert!(refracted > 300, "{refracted}");
+    }
+
     #[test]
     fn low_velocity_layer_has_no_head_wave() {
         let m = LayeredModel::with_ratio(&[0.0, 5.0, 10.0], &[5.0, 4.0, 4.5], 1.73).unwrap();
