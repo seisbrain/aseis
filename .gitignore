@@ -102,3 +102,14 @@ CLAUDE.md
 
 # profile stuff
 prof/
+
+# aseis
+.scratch/
+src/aseis/bin/
+/target/
+/build/
+/fuzz/*/target/
+/fuzz/*/corpus/
+/fuzz/*/artifacts/
+/fuzz/*/coverage/
+src/aseis/*.so
