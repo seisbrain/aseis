@@ -334,28 +334,91 @@ fn separation(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     (dx * dx + dy * dy + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-/// A uniform grid of the events with cells at least `max_sep` wide, so
-/// that all neighbours of an event lie in adjacent cells. East-west
-/// distances use the smallest cosine of latitude in the catalog, so they
-/// never exceed the true separations, and the east axis wraps around the
-/// globe.
+/// What pass 1 of [`ph2dt`] finds for an event: the last neighbour it
+/// examines (separation, row), its number of strong neighbours, and the
+/// neighbours it examines (row, separation).
+type FirstPass = (Option<(f64, usize)>, usize, Vec<(usize, f64)>);
+
+/// Events per parallel task of [`ph2dt`].
+const EVENTS_PER_TASK: usize = 16;
+
+/// Events per cell aimed at by [`Grid::new`] for a uniform catalog.
+const EVENTS_PER_CELL: f64 = 8.0;
+/// Cells are at least `max_sep / MAX_RINGS` wide, which bounds the cells a
+/// full search visits.
+const MAX_RINGS: f64 = 8.0;
+
+/// A uniform grid of the events, searched in shells of cells (rings) of
+/// increasing Chebyshev distance from an event's cell. Events k rings apart
+/// are more than (k - 1) cell widths apart: east-west distances use the
+/// smallest cosine of latitude in the catalog, so they never exceed the
+/// true separations, and the east axis wraps around the globe.
 struct Grid {
-    cells: HashMap<[i64; 3], Vec<usize>>,
+    /// Index into `occupied` of each non-empty cell.
+    cells: HashMap<[i64; 3], usize>,
+    /// The non-empty cells and their events (rows in increasing order).
+    occupied: Vec<([i64; 3], Vec<usize>)>,
     cell_of: Vec<[i64; 3]>,
     /// Number of cells around the east axis.
     nx: i64,
+    /// Cell width (km).
+    width: f64,
+    /// Bound on the rounding errors of the cell indices and separations
+    /// (km), subtracted from the ring distances.
+    slack: f64,
+    /// Last ring that can hold events within `max_sep`.
+    max_ring: i64,
+}
+
+/// (cos_min, lon0, max |coordinate| in km) of the valid events.
+fn grid_frame(geo: &[[f64; 3]], ok: &[bool]) -> (f64, f64, f64) {
+    let valid = || geo.iter().zip(ok).filter(|(_, ok)| **ok).map(|(p, _)| p);
+    let cos_min = valid()
+        .map(|p| p[0].to_radians().cos())
+        .fold(1.0, f64::min)
+        .max(0.0);
+    let lon0 = valid().next().map_or(0.0, |p| p[1]);
+    let extent = valid()
+        .map(|p| (p[0].abs() * KM_PER_DEGREE).max(p[2].abs()))
+        .fold(360.0 * KM_PER_DEGREE, f64::max);
+    (cos_min, lon0, extent)
 }
 
 impl Grid {
+    /// The grid for `max_sep`, with cells for about EVENTS_PER_CELL events
+    /// each over the bounding box (a performance choice only: any width
+    /// gives the same neighbours).
     fn new(geo: &[[f64; 3]], ok: &[bool], max_sep: f64) -> Self {
-        let width = max_sep.max(MIN_CELL);
-        let cos_min = geo
-            .iter()
-            .zip(ok)
-            .filter(|(_, ok)| **ok)
-            .map(|(p, _)| p[0].to_radians().cos())
-            .fold(1.0, f64::min)
-            .max(0.0);
+        let (cos_min, lon0, _) = grid_frame(geo, ok);
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let mut n_ok = 0usize;
+        for p in geo.iter().zip(ok).filter(|(_, ok)| **ok).map(|(p, _)| p) {
+            // East of lon0 within +-180 degrees, so the extent of a catalog
+            // that straddles lon0 stays small.
+            let x = wrap_dlon(p[1] - lon0) * KM_PER_DEGREE * cos_min;
+            let q = [x, p[0] * KM_PER_DEGREE, p[2]];
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+            n_ok += 1;
+        }
+        let volume: f64 = (0..3).map(|k| (hi[k] - lo[k]).max(1e-3)).product();
+        let dense = (EVENTS_PER_CELL * volume / n_ok.max(1) as f64).cbrt();
+        // (with_width raises it to at least max_sep / MAX_RINGS.)
+        Self::with_width(geo, ok, max_sep, dense.min(max_sep))
+    }
+
+    /// The grid for `max_sep` with cells about `width` km wide (raised to
+    /// keep the rings few and wider than the rounding errors).
+    fn with_width(geo: &[[f64; 3]], ok: &[bool], max_sep: f64, width: f64) -> Self {
+        let (cos_min, lon0, extent) = grid_frame(geo, ok);
+        // Each coordinate and separation is within a few ulps of its exact
+        // value, far below 1e-12 of the extent.
+        let slack = 1e-12 * extent;
+        // (f64::max ignores a NaN width.)
+        let width = width.max(max_sep / MAX_RINGS).max(MIN_CELL).max(slack);
         let around = 360.0 * KM_PER_DEGREE * cos_min;
         let nx = ((around / width).floor() as i64).max(1);
         let width_x = if around > 0.0 {
@@ -363,11 +426,6 @@ impl Grid {
         } else {
             1.0
         };
-        let lon0 = geo
-            .iter()
-            .zip(ok)
-            .find(|(_, ok)| **ok)
-            .map_or(0.0, |(p, _)| p[1]);
         let cell_of: Vec<[i64; 3]> = geo
             .iter()
             .map(|p| {
@@ -379,41 +437,165 @@ impl Grid {
                 ]
             })
             .collect();
-        let mut cells: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        let mut cells = HashMap::new();
+        let mut occupied: Vec<([i64; 3], Vec<usize>)> = Vec::new();
         for (i, c) in cell_of.iter().enumerate() {
             if ok[i] {
-                cells.entry(*c).or_default().push(i);
+                let k = *cells.entry(*c).or_insert_with(|| {
+                    occupied.push((*c, Vec::new()));
+                    occupied.len() - 1
+                });
+                occupied[k].1.push(i);
             }
         }
-        Self { cells, cell_of, nx }
+        // Events beyond ring r are more than r widths (less the slack)
+        // apart.
+        let max_ring = ((max_sep.max(0.0) + slack) / width).floor() as i64 + 1;
+        debug_assert!(max_ring <= MAX_RINGS as i64 + 2);
+        Self {
+            cells,
+            occupied,
+            cell_of,
+            nx,
+            width,
+            slack,
+            max_ring,
+        }
     }
 
-    /// Events within `max_sep` of event `i`, nearest first (ties by row).
-    fn neighbours(&self, geo: &[[f64; 3]], i: usize, max_sep: f64) -> Vec<(usize, f64)> {
+    /// Events within `max_sep` of event `i`, nearest first (ties by row),
+    /// found ring by ring as the scan reaches them.
+    fn neighbours<'a>(&'a self, geo: &'a [[f64; 3]], i: usize, max_sep: f64) -> Neighbours<'a> {
+        Neighbours {
+            grid: self,
+            geo,
+            i,
+            max_sep,
+            ring: 0,
+            pending: Vec::new(),
+            ready: Vec::new(),
+            next: 0,
+        }
+    }
+
+    /// Cyclic distance between two east cell indices.
+    fn x_distance(&self, a: i64, b: i64) -> i64 {
+        let d = (a - b).rem_euclid(self.nx);
+        d.min(self.nx - d)
+    }
+
+    /// Append the events of ring `r` around event `i` within `max_sep`:
+    /// by enumerating the cells of the ring, or the occupied cells when
+    /// there are fewer of those.
+    fn collect_ring(
+        &self,
+        geo: &[[f64; 3]],
+        i: usize,
+        max_sep: f64,
+        r: i64,
+        out: &mut Vec<(usize, f64)>,
+    ) {
         let c = self.cell_of[i];
-        let mut xs: Vec<i64> = (-1..=1).map(|d| (c[0] + d).rem_euclid(self.nx)).collect();
-        xs.sort_unstable();
-        xs.dedup();
-        let mut out = Vec::new();
-        for &x in &xs {
-            for dy in -1i64..=1 {
-                for dz in -1i64..=1 {
-                    let key = [x, c[1].saturating_add(dy), c[2].saturating_add(dz)];
-                    for &j in self.cells.get(&key).into_iter().flatten() {
-                        if j != i {
-                            let d = separation(&geo[i], &geo[j]);
-                            if d <= max_sep {
-                                out.push((j, d));
-                            }
+        let mut visit = |events: &[usize]| {
+            for &j in events {
+                if j != i {
+                    let d = separation(&geo[i], &geo[j]);
+                    if d <= max_sep {
+                        out.push((j, d));
+                    }
+                }
+            }
+        };
+        let side = 2 * r as usize + 1;
+        if side.pow(3) > self.occupied.len() {
+            for (cell, events) in &self.occupied {
+                let ring = self
+                    .x_distance(cell[0], c[0])
+                    .max((cell[1].saturating_sub(c[1])).saturating_abs())
+                    .max((cell[2].saturating_sub(c[2])).saturating_abs());
+                if ring == r {
+                    visit(events);
+                }
+            }
+            return;
+        }
+        let half = self.nx / 2;
+        for kx in 0..=r.min(half) {
+            let x1 = (c[0] + kx).rem_euclid(self.nx);
+            let x2 = (c[0] - kx).rem_euclid(self.nx);
+            let xs: &[i64] = if x1 == x2 { &[x1] } else { &[x1, x2] };
+            for dy in -r..=r {
+                // Inside the shell only the two z faces belong to ring r.
+                let full = kx == r || dy.abs() == r;
+                let step = if full || r == 0 { 1 } else { 2 * r as usize };
+                for dz in (-r..=r).step_by(step) {
+                    let (Some(y), Some(z)) = (c[1].checked_add(dy), c[2].checked_add(dz)) else {
+                        continue;
+                    };
+                    for &x in xs {
+                        if let Some(&k) = self.cells.get(&[x, y, z]) {
+                            visit(&self.occupied[k].1);
                         }
                     }
                 }
             }
         }
-        // Saturated cell indices can visit a cell twice.
-        out.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        out.dedup_by_key(|p| p.0);
-        out
+    }
+}
+
+fn by_sep(a: &(usize, f64), b: &(usize, f64)) -> std::cmp::Ordering {
+    a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))
+}
+
+/// Iterator over the neighbours of an event in (separation, row) order.
+/// After rings 0..=r are collected, every event closer than r widths has
+/// been seen, so those are sorted and returned before the next ring.
+struct Neighbours<'a> {
+    grid: &'a Grid,
+    geo: &'a [[f64; 3]],
+    i: usize,
+    max_sep: f64,
+    /// Next ring to collect.
+    ring: i64,
+    /// Collected, not yet certain to come next.
+    pending: Vec<(usize, f64)>,
+    /// Sorted, to be returned from `next`.
+    ready: Vec<(usize, f64)>,
+    next: usize,
+}
+
+impl Iterator for Neighbours<'_> {
+    type Item = (usize, f64);
+    fn next(&mut self) -> Option<(usize, f64)> {
+        while self.next == self.ready.len() {
+            let g = self.grid;
+            if self.ring > g.max_ring {
+                return None;
+            }
+            g.collect_ring(self.geo, self.i, self.max_sep, self.ring, &mut self.pending);
+            // Events not yet collected are more than `ring` widths away
+            // (less the slack for rounding).
+            let bound = if self.ring == g.max_ring {
+                f64::INFINITY
+            } else {
+                self.ring as f64 * g.width - g.slack
+            };
+            self.ring += 1;
+            self.ready.clear();
+            self.next = 0;
+            let mut k = 0;
+            while k < self.pending.len() {
+                if self.pending[k].1 < bound {
+                    self.ready.push(self.pending.swap_remove(k));
+                } else {
+                    k += 1;
+                }
+            }
+            self.ready.sort_unstable_by(by_sep);
+        }
+        let p = self.ready[self.next];
+        self.next += 1;
+        Some(p)
     }
 }
 
@@ -524,6 +706,31 @@ where
     (last, strong)
 }
 
+/// A written observation, compactly (24 bytes instead of the 104 of a
+/// [`PairObs`]): the pick times are looked up by row when the output is
+/// assembled.
+#[derive(Clone, Copy)]
+struct Kept {
+    weight: f64,
+    station: u32,
+    /// Pick rows of the lower and the higher event row of the pair.
+    rows: [u32; 2],
+    phase: Phase,
+}
+
+impl Kept {
+    fn new(&(station, phase, a, b, weight): &PairObs) -> Self {
+        // The table limits keep station and pick rows within u32.
+        let small = |v: usize| u32::try_from(v).expect("table limits fit u32");
+        Self {
+            weight,
+            station: small(station),
+            rows: [small(a.row), small(b.row)],
+            phase,
+        }
+    }
+}
+
 /// What one event contributes to the output: the pairs it owns that are
 /// written (neighbour row, separation, observations), the outliers of all
 /// pairs it owns (neighbour row, separation, station, phase, picks), and
@@ -531,7 +738,7 @@ where
 /// so memory is bounded by the output.
 #[derive(Default)]
 struct Owned {
-    pairs: Vec<(usize, f64, Vec<PairObs>)>,
+    pairs: Vec<(usize, f64, Vec<Kept>)>,
     outliers: Vec<(usize, f64, usize, Phase, Pick, Pick)>,
     n_p: usize,
     n_s: usize,
@@ -578,9 +785,15 @@ fn ph2dt_limited(
     // on which event examines it; a pair belongs to the first event (by
     // row) that examines it. Pass 1 finds how far each event scans; pass 2
     // keeps the pairs each event owns.
-    let first: Vec<(Option<(f64, usize)>, usize)> = (0..n)
+    // (Events per task: one event is a few microseconds of work.)
+    let first: Vec<FirstPass> = (0..n)
         .into_par_iter()
-        .map(|i| scan(&prep, &grid, i, config, |_, _, _| {}))
+        .with_min_len(EVENTS_PER_TASK)
+        .map(|i| {
+            let mut seen = Vec::new();
+            let (last, strong) = scan(&prep, &grid, i, config, |j, sep, _| seen.push((j, sep)));
+            (last, strong, seen)
+        })
         .collect();
     let examined_by = |j: usize, i: usize, sep: f64| match first[j].0 {
         Some((s, k)) => sep.total_cmp(&s).then(i.cmp(&k)).is_le(),
@@ -592,19 +805,21 @@ fn ph2dt_limited(
     let rows = AtomicUsize::new(0);
     let owned: Vec<Owned> = (0..n)
         .into_par_iter()
+        .with_min_len(EVENTS_PER_TASK)
         .map(|i| {
             let mut own = Owned::default();
-            scan(&prep, &grid, i, config, |j, sep, sel| {
+            for &(j, sep) in &first[i].2 {
                 if !(j > i || !examined_by(j, i, sep)) {
-                    return;
+                    continue;
                 }
+                let sel = select_pair(&prep, i.min(j), i.max(j), sep, config);
                 own.n_p += sel.n_p;
                 own.n_s += sel.n_s;
                 own.n_far += sel.n_far;
                 let written = sel.obs.len() >= config.min_obs && !sel.obs.is_empty();
                 let new = sel.outliers.len() + if written { sel.obs.len() } else { 0 };
                 if rows.fetch_add(new, Ordering::Relaxed) + new > max_rows {
-                    return;
+                    continue;
                 }
                 own.outliers.extend(
                     sel.outliers
@@ -612,9 +827,10 @@ fn ph2dt_limited(
                         .map(|(station, phase, a, b)| (j, sep, station, phase, a, b)),
                 );
                 if written {
-                    own.pairs.push((j, sep, sel.obs));
+                    own.pairs
+                        .push((j, sep, sel.obs.iter().map(Kept::new).collect()));
                 }
-            });
+            }
             own
         })
         .collect();
@@ -626,12 +842,20 @@ fn ph2dt_limited(
         )));
     }
 
+    // Free the examined lists before the output is assembled.
+    let strong: Vec<usize> = first.into_iter().map(|f| f.1).collect();
+    let kept: usize = owned
+        .iter()
+        .flat_map(|o| o.pairs.iter().map(|p| p.2.len()))
+        .sum();
+    result.dt.reserve(kept);
     let stats = &mut result.stats;
     let mut in_pair = vec![false; n];
     let (mut n_obs, mut sum_off, mut n_strong, mut sum_off_strong) = (0usize, 0.0, 0usize, 0.0);
     let mut max_strong = f64::NAN;
-    for (i, own) in owned.iter().enumerate() {
-        if prep.ok[i] && first[i].1 < config.max_ngh {
+    // (Each event's selections are freed once copied.)
+    for (i, own) in owned.into_iter().enumerate() {
+        if prep.ok[i] && strong[i] < config.max_ngh {
             stats.weakly_linked_events += 1;
         }
         stats.p_pairs_total += own.n_p;
@@ -655,6 +879,8 @@ fn ph2dt_limited(
         }
         for (j, sep, obs) in &own.pairs {
             let (j, sep) = (*j, *sep);
+            // Pick rows as (i, j).
+            let swap = usize::from(i > j);
             in_pair[i] = true;
             in_pair[j] = true;
             stats.linked_pairs += 1;
@@ -669,19 +895,19 @@ fn ph2dt_limited(
                     max_strong.max(sep)
                 };
             }
-            for &(station, phase, a, b, weight) in obs {
-                let (p1, p2) = orient(j, a, b);
+            for k in obs {
+                let (r1, r2) = (k.rows[swap] as usize, k.rows[1 - swap] as usize);
                 result.dt.push(CatalogObs {
                     ev1: i,
                     ev2: j,
-                    station,
-                    tt1: p1.time,
-                    tt2: p2.time,
-                    weight,
-                    phase,
-                    picks: (p1.row as i64, p2.row as i64),
+                    station: k.station as usize,
+                    tt1: picks.time[r1],
+                    tt2: picks.time[r2],
+                    weight: k.weight,
+                    phase: k.phase,
+                    picks: (r1 as i64, r2 as i64),
                 });
-                match phase {
+                match k.phase {
                     Phase::P => stats.p_selected += 1,
                     Phase::S => stats.s_selected += 1,
                 }
@@ -1008,6 +1234,59 @@ mod tests {
         assert_eq!(r.status, vec![1, 1, 0, 0]);
         // 0.002 degrees, with coordinates rounded to single precision.
         assert_abs_diff_eq!(r.stats.avg_offset, 0.224, epsilon = 2e-3);
+    }
+
+    /// The ring search yields exactly the events within MAXSEP in (separation,
+    /// row) order, as a sort of all pairs would, for any cell width: dense
+    /// and sparse catalogs, the antimeridian, the poles, invalid events,
+    /// coincident events and a MAXSEP of zero.
+    #[test]
+    fn ring_search_matches_a_full_sort() {
+        let mut rng = aseis_core::rng::Rng::new(11);
+        // (centre latitude, centre longitude, spread in degrees, depth spread)
+        let shapes = [
+            (37.0, -122.0, 0.05, 10.0),
+            (0.0, 179.99, 0.02, 2.0),
+            (89.99, 10.0, 0.02, 1.0),
+            (-60.0, 0.0, 2.0, 600.0),
+        ];
+        for (k, (lat, lon, spread, dspread)) in shapes.into_iter().enumerate() {
+            let n = 150;
+            let mut geo: Vec<[f64; 3]> = (0..n)
+                .map(|_| {
+                    let p = [
+                        (lat + spread * (rng.uniform() - 0.5)).clamp(-90.0, 90.0),
+                        lon + spread * (rng.uniform() - 0.5),
+                        dspread * rng.uniform(),
+                    ];
+                    p.map(|v| f64::from(v as f32))
+                })
+                .collect();
+            // Coincident events and events at equal separation.
+            geo[1] = geo[0];
+            geo[2] = geo[0];
+            let ok: Vec<bool> = (0..n).map(|i| i % 17 != 5).collect();
+            for max_sep in [0.0, 0.3, 2.0, 50.0] {
+                let mut widths = vec![None, Some(1e-9), Some(max_sep / 3.0), Some(1e9)];
+                widths.extend((0..3).map(|_| Some(max_sep * rng.uniform())));
+                for width in widths {
+                    let grid = match width {
+                        None => Grid::new(&geo, &ok, max_sep),
+                        Some(w) => Grid::with_width(&geo, &ok, max_sep, w),
+                    };
+                    for i in (0..n).filter(|&i| ok[i]) {
+                        let mut all: Vec<(usize, f64)> = (0..n)
+                            .filter(|&j| ok[j] && j != i)
+                            .map(|j| (j, separation(&geo[i], &geo[j])))
+                            .filter(|p| p.1 <= max_sep)
+                            .collect();
+                        all.sort_by(by_sep);
+                        let found: Vec<(usize, f64)> = grid.neighbours(&geo, i, max_sep).collect();
+                        assert_eq!(found, all, "shape {k}, max_sep {max_sep}, width {width:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

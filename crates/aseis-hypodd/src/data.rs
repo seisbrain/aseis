@@ -623,6 +623,19 @@ impl CatalogDt {
         self.ev1.is_empty()
     }
 
+    /// Reserve room for `n` more observations.
+    pub fn reserve(&mut self, n: usize) {
+        for c in [&mut self.ev1, &mut self.ev2, &mut self.station] {
+            c.reserve_exact(n);
+        }
+        for c in [&mut self.tt1, &mut self.tt2, &mut self.weight] {
+            c.reserve_exact(n);
+        }
+        for c in [&mut self.phase, &mut self.pick1, &mut self.pick2] {
+            c.reserve_exact(n);
+        }
+    }
+
     /// Append one observation.
     pub fn push(&mut self, o: CatalogObs) {
         self.ev1.push(o.ev1 as i64);

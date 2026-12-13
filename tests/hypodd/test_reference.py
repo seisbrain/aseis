@@ -2,9 +2,9 @@
 run by :mod:`aseis.reference.hypodd`) on synthetic catalogs.
 
 Tolerances: hypoDD.reloc prints latitudes and longitudes to 1e-6 degrees
-(0.1 m) and depths to 1 m; the two programs agree to about 2 m
-horizontally and 4 m in depth over 12 iterations, and their SVD errors to
-2%.
+(0.1 m) and depths to 1 m. Each test states what it measured; its caps
+are about 30% above that (depth caps at least 1 m above, the print
+precision), and the SVD errors agree within 1.2% (measured 0.74%).
 
 Origin times: the reference wrapper writes event.dat times to hundredths
 of a second, which HypoDD reads into single precision (HHMMSSss above
@@ -25,7 +25,7 @@ import pandas as pd
 import pytest
 from aseis._aseis import hypodd as _hypodd
 from conftest import requires_reference
-from hypodd_helpers import SMALL, noisy_dataset
+from hypodd_helpers import SMALL, noisy_dataset, slow
 from obspy import UTCDateTime
 from obspy.geodetics import gps2dist_azimuth
 
@@ -34,6 +34,7 @@ from aseis.core.relative import DT_COLUMNS
 from aseis.core.stations import station_table
 from aseis.core.velocity import VelocityModel
 from aseis.hypodd import io
+from aseis.hypodd._catalog import collect, event_frame
 from aseis.reference import hypodd as reference
 from aseis.testing import make_synthetic_dataset
 
@@ -61,7 +62,7 @@ def noisy():
     return rounded(noisy_dataset())
 
 
-def compare(a, b, h_max=2.5, z_max=5.0, errors=True, t_slack=TIME_SLACK):
+def compare(a, b, h_max, z_max, errors=True, t_slack=TIME_SLACK):
     """Largest horizontal and vertical difference (m) of the preferred
     origins of two relocated catalogs; every event must be relocated."""
     n = 0
@@ -80,10 +81,10 @@ def compare(a, b, h_max=2.5, z_max=5.0, errors=True, t_slack=TIME_SLACK):
         if errors:
             ux, uy = ox.origin_uncertainty, oy.origin_uncertainty
             ratio = ux.max_horizontal_uncertainty / uy.max_horizontal_uncertainty
-            assert abs(ratio - 1) < 0.02, ratio
+            assert abs(ratio - 1) < 0.012, ratio
             assert (
                 abs(ox.depth_errors.uncertainty / oy.depth_errors.uncertainty - 1)
-                < 0.02
+                < 0.012
             )
         n += 1
     assert n == len(a) == 12
@@ -96,7 +97,10 @@ def test_catalog_relocation_matches(noisy, solver, tmp_path):
     theirs = reference.relocate(
         noisy.catalog, noisy.inventory, noisy.model, workdir=tmp_path, **kw
     )
-    compare(ours, theirs, errors=solver == "svd")
+    # Measured: SVD 2.35 m horizontally, 3.2 m in depth; LSQR 1.6 m and
+    # 1.04 m.
+    caps = {"svd": (3.0, 4.5), "lsqr": (2.1, 2.0)}[solver]
+    compare(ours, theirs, *caps, errors=solver == "svd")
     # ph2dt chose the same differential times.
     inputs_events = io.read_events(tmp_path / "event.dat")
     stations = io.read_stations(tmp_path / "station.dat")
@@ -147,7 +151,8 @@ def test_cross_correlation_and_datum_match(noisy, tmp_path):
     theirs = reference.relocate(
         noisy.catalog, noisy.inventory, model, workdir=tmp_path, **kw
     )
-    compare(ours, theirs)
+    # Measured 1.43 m horizontally and 1.73 m in depth.
+    compare(ours, theirs, h_max=1.9, z_max=2.7)
     # The model top is the datum: depths and elevations in the files are
     # relative to it.
     events = io.read_events(tmp_path / "event.dat")
@@ -161,7 +166,8 @@ def test_defaults_match_the_reference(tmp_path):
     """The default call (SVD, ph2dt's MAXDIST 500 km and hypoDD's DIST 150
     km, which drops two of the stations out to 160 km). The distant
     stations widen the differences: measured 5.7 m horizontally, 3.1 m in
-    depth and 4.3 ms in origin time beyond the print resolution."""
+    depth and 4.3 ms in origin time beyond the print resolution (caps 30%
+    above)."""
     dataset = rounded(
         make_synthetic_dataset(
             n_events=12, n_stations=32, seed=3, station_radius_km=160.0, pick_noise=0.01
@@ -170,7 +176,7 @@ def test_defaults_match_the_reference(tmp_path):
     args = (dataset.catalog, dataset.inventory, dataset.model)
     ours = hypodd.relocate(*args)
     theirs = reference.relocate(*args, workdir=tmp_path)
-    compare(ours, theirs, h_max=8.0, z_max=5.0, t_slack=5e-3)
+    compare(ours, theirs, h_max=7.4, z_max=4.1, t_slack=5.6e-3)
     events = io.read_events(tmp_path / "event.dat")
     stations = io.read_stations(tmp_path / "station.dat")
     oracle_dt = io.read_dt_ct(tmp_path / "dt.ct", events, stations)
@@ -296,3 +302,84 @@ def test_reference_argument_errors(noisy, monkeypatch, tmp_path):
     )
     with pytest.raises(ProgramError):
         reference.relocate(*args, catalog_dt=dt, solver="lsqr")
+
+
+def _oracle_dt_frame(path, catalog, inventory, model):
+    """The oracle's dt.ct as a ``catalog_dt`` DataFrame (dt = TT1 - TT2, as
+    printed: to 1 ms)."""
+    inputs = collect(event_frame(catalog), inventory, model)
+    events = pd.DataFrame({"id": inputs.events["id"]})
+    d = io.read_dt_ct(path, events, pd.DataFrame({"code": inputs.codes}))
+    row = pd.Index(inputs.events["id"])
+    ids = np.asarray(inputs.event_ids, dtype=object)
+    keys = np.asarray(inputs.station_keys, dtype=object).reshape(-1, 2)
+    station = pd.Index(inputs.codes).get_indexer(d["station"])
+    return pd.DataFrame(
+        {
+            "event_id_1": ids[row.get_indexer(d["id_1"])],
+            "event_id_2": ids[row.get_indexer(d["id_2"])],
+            "network": keys[station, 0],
+            "station": keys[station, 1],
+            "phase": d["phase"],
+            "dt": d["travel_time_1"] - d["travel_time_2"],
+            "weight": d["weight"],
+        }
+    )
+
+
+@slow
+def test_500_events_differ_only_through_the_differential_times(tmp_path):
+    """500 events, all defaults (LSQR). The reference runs the original
+    ph2dt, whose dt.ct prints differential times to 1 ms (the port keeps
+    them unrounded: 0.4 ms RMS apart) and differs in 0.2% of its pairs at
+    near-tie neighbours. Given the oracle's dt.ct, the port agrees with the
+    oracle to 0.82 m horizontally and 1.61 m in depth (bounds 1.2 m and
+    2.5 m: the depth is printed to 1 m). With its own differential times
+    some poorly constrained depths move by up to 15 m; each event's
+    difference must then be the move the port itself makes when given the
+    oracle's dt.ct instead of its own, within the same bounds."""
+    n = 500
+    ds = make_synthetic_dataset(
+        n_events=n,
+        n_stations=30,
+        pick_noise=0.01,
+        event_radius_km=0.17 * n ** (1 / 3),
+        seed=3,
+    )
+    args = (ds.catalog, ds.inventory, ds.model)
+    reference.relocate(*args, workdir=tmp_path)
+    events = io.read_events(tmp_path / "event.dat")
+    oracle = io.read_reloc(tmp_path / "hypoDD.reloc").set_index("id")
+    oracle = oracle.loc[events["id"]]
+    assert len(oracle) == n
+    own = hypodd.relocate_df(*args)
+    same = hypodd.relocate_df(
+        *args, catalog_dt=_oracle_dt_frame(tmp_path / "dt.ct", *args)
+    )
+    cos = np.cos(np.radians(oracle["latitude"].mean()))
+
+    def apart(a, b_lat, b_lon, b_depth):
+        dh = np.hypot(
+            (a["latitude"].to_numpy() - b_lat) * 111195.0,
+            (a["longitude"].to_numpy() - b_lon) * 111195.0 * cos,
+        )
+        return dh, a["depth"].to_numpy() - b_depth
+
+    o = (oracle["latitude"].to_numpy(), oracle["longitude"].to_numpy())
+    o_depth = oracle["depth"].to_numpy() * 1000.0
+    h, z = apart(same, *o, o_depth)
+    assert np.isfinite(h).all() and np.isfinite(z).all()
+    assert h.max() < 1.2 and np.abs(z).max() < 2.5, (h.max(), np.abs(z).max())
+    h, z = apart(own, *o, o_depth)
+    moved_h, moved_z = apart(
+        own,
+        same["latitude"].to_numpy(),
+        same["longitude"].to_numpy(),
+        same["depth"].to_numpy(),
+    )
+    assert np.isfinite(h).all() and np.isfinite(z).all()
+    # The cause, per event: the port's own move between the two inputs.
+    assert (h <= moved_h + 1.2).all()
+    assert (np.abs(z - moved_z) < 2.5).all()
+    # The input matters: some events move by several metres.
+    assert np.abs(moved_z).max() > 5.0

@@ -138,9 +138,9 @@ impl SparseMatrix {
     }
 }
 
-/// Euclidean norm, summed in a fixed order.
-fn norm(x: &[f64]) -> f64 {
-    let scale = x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+/// Euclidean norm, summed in a fixed order, given `scale` = max |x_i|
+/// (NaNs ignored).
+fn norm_with_max(x: &[f64], scale: f64) -> f64 {
     if scale == 0.0 || !scale.is_finite() {
         return scale;
     }
@@ -149,6 +149,54 @@ fn norm(x: &[f64]) -> f64 {
         .sum::<f64>()
         .sqrt()
         * scale
+}
+
+/// Elements per chunk of the chunked norm ([`chunk_norm`], [`par_norm`]),
+/// and rows per parallel task of the LSQR products: fixed, so that results
+/// do not depend on the thread count, and large enough that a task is
+/// worth scheduling.
+pub const NORM_CHUNK: usize = 8192;
+
+/// Largest |x_i| of a chunk and its sum of squares scaled by that maximum,
+/// (max, sum (x_i / max)^2), with the division done as a multiplication by
+/// the reciprocal.
+fn chunk_norm(c: &[f64]) -> (f64, f64) {
+    let mc = c.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    if mc == 0.0 || !mc.is_finite() {
+        // A chunk of only NaNs (and zeros) must not hide them.
+        let nan = mc == 0.0 && c.iter().any(|v| v.is_nan());
+        return (if nan { f64::NAN } else { mc }, 0.0);
+    }
+    let inv = 1.0 / mc;
+    (mc, c.iter().map(|v| (v * inv) * (v * inv)).sum::<f64>())
+}
+
+/// The norm from the [`chunk_norm`]s of consecutive chunks, combined in
+/// order.
+fn combine_chunks(parts: &[(f64, f64)]) -> f64 {
+    if parts.iter().any(|p| p.0.is_nan()) {
+        return f64::NAN;
+    }
+    let big = parts.iter().fold(0.0f64, |m, p| m.max(p.0));
+    if big == 0.0 || !big.is_finite() {
+        return big;
+    }
+    let total: f64 = parts
+        .iter()
+        .map(|&(mc, s)| {
+            let r = mc / big;
+            s * r * r
+        })
+        .sum();
+    total.sqrt() * big
+}
+
+/// Euclidean norm by chunks of [`NORM_CHUNK`] elements, in parallel: each
+/// chunk is scaled by its own largest element and the chunks are combined
+/// in order, so the result is the same for any thread count.
+fn par_norm(x: &[f64]) -> f64 {
+    let parts: Vec<(f64, f64)> = x.par_chunks(NORM_CHUNK).map(chunk_norm).collect();
+    combine_chunks(&parts)
 }
 
 /// Why LSQR stopped (the `istop` codes of Paige & Saunders).
@@ -222,10 +270,79 @@ pub struct LsqrResult {
     pub se: Vec<f64>,
 }
 
+/// The products LSQR needs, fused with its vector updates.
+pub trait LinearOperator: Sync {
+    /// Rows of A.
+    fn nrows(&self) -> usize;
+    /// Columns of A.
+    fn ncols(&self) -> usize;
+    /// y <- A x - alpha y; returns the norm of the new y, computed by
+    /// chunks of [`NORM_CHUNK`] rows as [`par_norm`] computes it.
+    fn apply_update(&self, x: &[f64], alpha: f64, y: &mut [f64]) -> f64;
+    /// y <- A^T u - beta y; returns max |y_j|.
+    fn apply_t_update(&self, u: &[f64], beta: f64, y: &mut [f64]) -> f64;
+    /// Whether every entry of A is finite.
+    fn all_finite(&self) -> bool;
+}
+
+fn max_abs(a: f64, b: f64) -> f64 {
+    a.max(b)
+}
+
+/// A sparse matrix with its transpose.
+struct Csr<'a> {
+    a: &'a SparseMatrix,
+    at: SparseMatrix,
+}
+
+fn csr_update(m: &SparseMatrix, x: &[f64], alpha: f64, y: &mut [f64]) -> f64 {
+    y.par_iter_mut()
+        .enumerate()
+        .with_min_len(NORM_CHUNK)
+        .map(|(i, yi)| {
+            let s: f64 = m.row(i).map(|(c, v)| v * x[c]).sum();
+            *yi = s - alpha * *yi;
+            yi.abs()
+        })
+        .reduce(|| 0.0, max_abs)
+}
+
+impl LinearOperator for Csr<'_> {
+    fn nrows(&self) -> usize {
+        self.a.nrows()
+    }
+    fn ncols(&self) -> usize {
+        self.a.ncols()
+    }
+    fn apply_update(&self, x: &[f64], alpha: f64, y: &mut [f64]) -> f64 {
+        csr_update(self.a, x, alpha, y);
+        par_norm(y)
+    }
+    fn apply_t_update(&self, u: &[f64], beta: f64, y: &mut [f64]) -> f64 {
+        csr_update(&self.at, u, beta, y)
+    }
+    fn all_finite(&self) -> bool {
+        self.a.values.iter().all(|v| v.is_finite())
+    }
+}
+
 /// Solve min ||A x - b||^2 + damp^2 ||x||^2 by LSQR (Paige & Saunders,
 /// 1982, ACM TOMS 8(1), 43-71 and 8(2), 195-209), with their estimates of
 /// the norms, the condition number and the standard errors.
 pub fn lsqr(a: &SparseMatrix, b: &[f64], opts: &LsqrOptions) -> Result<LsqrResult> {
+    if b.len() != a.nrows() {
+        return Err(Error::Numerical(format!(
+            "rhs has length {}, matrix has {} rows",
+            b.len(),
+            a.nrows()
+        )));
+    }
+    let at = a.transpose();
+    lsqr_op(&Csr { a, at }, b, opts)
+}
+
+/// [`lsqr`] on any [`LinearOperator`].
+pub fn lsqr_op<A: LinearOperator>(a: &A, b: &[f64], opts: &LsqrOptions) -> Result<LsqrResult> {
     let (m, n) = (a.nrows(), a.ncols());
     if b.len() != m {
         return Err(Error::Numerical(format!(
@@ -233,13 +350,9 @@ pub fn lsqr(a: &SparseMatrix, b: &[f64], opts: &LsqrOptions) -> Result<LsqrResul
             b.len()
         )));
     }
-    if b.iter().any(|v| !v.is_finite())
-        || a.values.iter().any(|v| !v.is_finite())
-        || !opts.damp.is_finite()
-    {
+    if b.iter().any(|v| !v.is_finite()) || !a.all_finite() || !opts.damp.is_finite() {
         return Err(Error::Numerical("non-finite input to LSQR".into()));
     }
-    let at = a.transpose();
     let iter_lim = if opts.iter_lim == 0 {
         4 * n.max(1)
     } else {
@@ -255,12 +368,15 @@ pub fn lsqr(a: &SparseMatrix, b: &[f64], opts: &LsqrOptions) -> Result<LsqrResul
     let mut var = vec![0.0; n];
 
     let mut u = b.to_vec();
-    let mut beta = norm(&u);
+    let mut beta = par_norm(&u);
     if beta > 0.0 {
-        u.iter_mut().for_each(|v| *v /= beta);
+        u.par_iter_mut()
+            .with_min_len(NORM_CHUNK)
+            .for_each(|v| *v /= beta);
     }
-    let mut v = at.matvec(&u);
-    let mut alpha = norm(&v);
+    let mut v = vec![0.0; n];
+    let vmax = a.apply_t_update(&u, 0.0, &mut v);
+    let mut alpha = norm_with_max(&v, vmax);
     if alpha > 0.0 {
         v.iter_mut().for_each(|e| *e /= alpha);
     }
@@ -291,19 +407,14 @@ pub fn lsqr(a: &SparseMatrix, b: &[f64], opts: &LsqrOptions) -> Result<LsqrResul
     while itn < iter_lim {
         itn += 1;
         // Bidiagonalization.
-        let av = a.matvec(&v);
-        for (ui, avi) in u.iter_mut().zip(&av) {
-            *ui = avi - alpha * *ui;
-        }
-        beta = norm(&u);
+        beta = a.apply_update(&v, alpha, &mut u);
         if beta > 0.0 {
-            u.iter_mut().for_each(|e| *e /= beta);
+            u.par_iter_mut()
+                .with_min_len(NORM_CHUNK)
+                .for_each(|e| *e /= beta);
             anorm = (anorm * anorm + alpha * alpha + beta * beta + damp * damp).sqrt();
-            let atu = at.matvec(&u);
-            for (vi, ai) in v.iter_mut().zip(&atu) {
-                *vi = ai - beta * *vi;
-            }
-            alpha = norm(&v);
+            let vmax = a.apply_t_update(&u, beta, &mut v);
+            alpha = norm_with_max(&v, vmax);
             if alpha > 0.0 {
                 v.iter_mut().for_each(|e| *e /= alpha);
             }
@@ -405,6 +516,199 @@ pub fn lsqr(a: &SparseMatrix, b: &[f64], opts: &LsqrOptions) -> Result<LsqrResul
         xnorm,
         se,
     })
+}
+
+/// The scaled double-difference matrix, stored by its factors: row i is
+/// w_i [s_r1, 1] at the four columns of event 1 and -w_i [s_r2, 1] at
+/// those of event 2 (s: the slowness vector of a ray), each column then
+/// multiplied by its scale. Entries are formed on the fly with the same
+/// floating-point operations as an explicit matrix would hold.
+pub struct DdSystem {
+    ncols: usize,
+    w: Vec<f64>,
+    ray: Vec<[u32; 2]>,
+    col: Vec<[u32; 2]>,
+    slow: Vec<[f64; 3]>,
+    scale: Vec<f64>,
+    /// The entries of each event (its 4 columns), by row: `tent[tptr[e]..
+    /// tptr[e + 1]]`.
+    tptr: Vec<usize>,
+    tent: Vec<TEntry>,
+    /// Events per parallel task over the transpose, so that a task holds
+    /// about [`NORM_CHUNK`] entries.
+    events_per_task: usize,
+}
+
+/// An entry of the transpose, self-contained so that A^T u reads it
+/// sequentially: the signed row weight (w for event 1, -w for event 2),
+/// the row and the ray.
+#[derive(Clone, Copy, Debug)]
+struct TEntry {
+    w: f64,
+    row: u32,
+    ray: u32,
+}
+
+impl TEntry {
+    /// The four unscaled entries: w [s_ray, 1].
+    #[inline(always)]
+    fn raw(&self, slow: &[[f64; 3]]) -> [f64; 4] {
+        let s = &slow[self.ray as usize];
+        [self.w * s[0], self.w * s[1], self.w * s[2], self.w]
+    }
+}
+
+impl DdSystem {
+    /// Rows (weight, (ray 1, ray 2), (first column of event 1, of event
+    /// 2)); `slow`: slowness vectors of the rays. Column scales are 1.
+    pub fn new(ncols: usize, rows: &[(f64, [u32; 2], [u32; 2])], slow: Vec<[f64; 3]>) -> Self {
+        // The table limits keep the row count far below 2^32.
+        let row32 = |i: usize| u32::try_from(i).expect("the table limits keep rows within u32");
+        let nev = ncols / 4;
+        let mut count = vec![0usize; nev + 1];
+        for r in rows {
+            count[r.2[0] as usize / 4 + 1] += 1;
+            count[r.2[1] as usize / 4 + 1] += 1;
+        }
+        for k in 0..nev {
+            count[k + 1] += count[k];
+        }
+        let tptr = count.clone();
+        let mut next = count;
+        let empty = TEntry {
+            w: 0.0,
+            row: 0,
+            ray: 0,
+        };
+        let mut tent = vec![empty; 2 * rows.len()];
+        for (i, r) in rows.iter().enumerate() {
+            for slot in 0..2 {
+                let e = r.2[slot] as usize / 4;
+                tent[next[e]] = TEntry {
+                    w: if slot == 0 { r.0 } else { -r.0 },
+                    row: row32(i),
+                    ray: r.1[slot],
+                };
+                next[e] += 1;
+            }
+        }
+        Self {
+            ncols,
+            w: rows.iter().map(|r| r.0).collect(),
+            ray: rows.iter().map(|r| r.1).collect(),
+            col: rows.iter().map(|r| r.2).collect(),
+            slow,
+            scale: vec![1.0; ncols],
+            tptr,
+            events_per_task: (NORM_CHUNK * nev).div_ceil(tent.len().max(1)).max(1),
+            tent,
+        }
+    }
+
+    /// The four unscaled entries of row `i` at event slot `slot`, and the
+    /// first column.
+    #[inline(always)]
+    fn raw(&self, i: usize, slot: usize) -> ([f64; 4], usize) {
+        let w = if slot == 0 { self.w[i] } else { -self.w[i] };
+        let s = &self.slow[self.ray[i][slot] as usize];
+        (
+            [w * s[0], w * s[1], w * s[2], w],
+            self.col[i][slot] as usize,
+        )
+    }
+
+    #[inline(always)]
+    fn scaled(&self, i: usize, slot: usize) -> ([f64; 4], usize) {
+        let (v, c) = self.raw(i, slot);
+        let sc = &self.scale[c..c + 4];
+        ([v[0] * sc[0], v[1] * sc[1], v[2] * sc[2], v[3] * sc[3]], c)
+    }
+
+    /// Euclidean norms of the unscaled columns (each summed by row).
+    pub fn column_norms(&self) -> Vec<f64> {
+        let mut out = vec![0.0; self.ncols];
+        out.par_chunks_mut(4)
+            .enumerate()
+            .with_min_len(self.events_per_task)
+            .for_each(|(e, o)| {
+                let mut s = [0.0f64; 4];
+                for t in &self.tent[self.tptr[e]..self.tptr[e + 1]] {
+                    let v = t.raw(&self.slow);
+                    for k in 0..4 {
+                        s[k] += v[k] * v[k];
+                    }
+                }
+                for k in 0..4 {
+                    o[k] = s[k].sqrt();
+                }
+            });
+        out
+    }
+
+    /// Set the column scales.
+    pub fn set_scale(&mut self, scale: Vec<f64>) {
+        assert_eq!(scale.len(), self.ncols);
+        self.scale = scale;
+    }
+}
+
+impl LinearOperator for DdSystem {
+    fn nrows(&self) -> usize {
+        self.w.len()
+    }
+    fn ncols(&self) -> usize {
+        self.ncols
+    }
+    fn apply_update(&self, x: &[f64], alpha: f64, y: &mut [f64]) -> f64 {
+        let parts: Vec<(f64, f64)> = y
+            .par_chunks_mut(NORM_CHUNK)
+            .enumerate()
+            .map(|(k, yc)| {
+                for (j, yi) in yc.iter_mut().enumerate() {
+                    let i = k * NORM_CHUNK + j;
+                    let mut s = -0.0f64;
+                    for slot in 0..2 {
+                        let (v, c) = self.scaled(i, slot);
+                        for k in 0..4 {
+                            s += v[k] * x[c + k];
+                        }
+                    }
+                    *yi = s - alpha * *yi;
+                }
+                chunk_norm(yc)
+            })
+            .collect();
+        combine_chunks(&parts)
+    }
+    fn apply_t_update(&self, u: &[f64], beta: f64, y: &mut [f64]) -> f64 {
+        y.par_chunks_mut(4)
+            .enumerate()
+            .with_min_len(self.events_per_task)
+            .map(|(e, yo)| {
+                let mut s = [-0.0f64; 4];
+                let sc = &self.scale[4 * e..4 * e + 4];
+                for t in &self.tent[self.tptr[e]..self.tptr[e + 1]] {
+                    let v = t.raw(&self.slow);
+                    let ui = u[t.row as usize];
+                    for k in 0..4 {
+                        s[k] += (v[k] * sc[k]) * ui;
+                    }
+                }
+                let mut m = 0.0f64;
+                for k in 0..4 {
+                    yo[k] = s[k] - beta * yo[k];
+                    m = m.max(yo[k].abs());
+                }
+                m
+            })
+            .reduce(|| 0.0, max_abs)
+    }
+    fn all_finite(&self) -> bool {
+        (0..self.w.len())
+            .into_par_iter()
+            .with_min_len(NORM_CHUNK)
+            .all(|i| (0..2).all(|slot| self.scaled(i, slot).0.iter().all(|v| v.is_finite())))
+    }
 }
 
 /// Result of [`svd_solve`].
@@ -606,8 +910,110 @@ mod tests {
         assert_eq!(a.column_norms(), vec![1.0, 3.0, 2.0]);
         a.scale_columns(&[2.0, 1.0, 0.5]);
         assert_eq!(a.matvec(&[1.0, 1.0, 1.0]), vec![3.0, 3.0]);
-        assert_eq!(norm(&[0.0, 0.0]), 0.0);
-        assert_abs_diff_eq!(norm(&[3.0, 4.0]), 5.0);
+        assert_eq!(par_norm(&[0.0, 0.0]), 0.0);
+        assert_abs_diff_eq!(par_norm(&[3.0, 4.0]), 5.0);
+        assert_eq!(par_norm(&[1.0, f64::INFINITY]), f64::INFINITY);
+        assert_eq!(norm_with_max(&[3.0, 4.0], 4.0), 5.0);
+        assert_eq!(norm_with_max(&[0.0], 0.0), 0.0);
+    }
+
+    /// The chunked norm: accurate across chunks of very different scales,
+    /// and the same for any thread count.
+    #[test]
+    fn chunked_norm() {
+        let mut rng = aseis_core::rng::Rng::new(5);
+        let x: Vec<f64> = (0..3 * NORM_CHUNK + 17)
+            .map(|i| rng.normal() * if i < NORM_CHUNK { 1e-150 } else { 1e3 })
+            .collect();
+        let exact = x[NORM_CHUNK..].iter().map(|v| v * v).sum::<f64>().sqrt();
+        let n = par_norm(&x);
+        assert!((n / exact - 1.0).abs() < 1e-14, "{n} {exact}");
+        let on = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| par_norm(&x))
+        };
+        assert_eq!(on(1).to_bits(), on(4).to_bits());
+        assert_eq!(on(1).to_bits(), n.to_bits());
+        // NaNs are not hidden, even in a chunk of nothing else; infinities
+        // give an infinite norm; zeros a zero norm.
+        let mut y = x.clone();
+        y[..NORM_CHUNK].fill(f64::NAN);
+        assert!(par_norm(&y).is_nan());
+        y[..NORM_CHUNK].fill(0.0);
+        y[NORM_CHUNK + 3] = f64::NAN;
+        assert!(par_norm(&y).is_nan());
+        y[NORM_CHUNK + 3] = f64::NEG_INFINITY;
+        assert_eq!(par_norm(&y), f64::INFINITY);
+        assert_eq!(par_norm(&[0.0; 3]), 0.0);
+        assert_eq!(par_norm(&[]), 0.0);
+    }
+
+    /// The matrix-free double-difference operator forms the same entries,
+    /// products and norms as the explicit sparse matrix, bit for bit.
+    #[test]
+    fn dd_system_matches_the_sparse_matrix() {
+        let mut rng = aseis_core::rng::Rng::new(9);
+        let (nev, nray, m) = (7, 20, 3 * NORM_CHUNK / 2);
+        let slow: Vec<[f64; 3]> = (0..nray)
+            .map(|_| [rng.normal(), rng.normal(), rng.normal()])
+            .collect();
+        let rows: Vec<(f64, [u32; 2], [u32; 2])> = (0..m)
+            .map(|_| {
+                let e1 = rng.below(nev);
+                let e2 = (e1 + 1 + rng.below(nev - 1)) % nev;
+                let r = [rng.below(nray) as u32, rng.below(nray) as u32];
+                (0.1 + rng.uniform(), r, [4 * e1 as u32, 4 * e2 as u32])
+            })
+            .collect();
+        let mut g = SparseMatrix::new(4 * nev);
+        for &(w, r, c) in &rows {
+            let (a, b) = (slow[r[0] as usize], slow[r[1] as usize]);
+            let (c1, c2) = (c[0] as usize, c[1] as usize);
+            g.push_row(&[
+                (c1, w * a[0]),
+                (c1 + 1, w * a[1]),
+                (c1 + 2, w * a[2]),
+                (c1 + 3, w),
+                (c2, -w * b[0]),
+                (c2 + 1, -w * b[1]),
+                (c2 + 2, -w * b[2]),
+                (c2 + 3, -w),
+            ])
+            .unwrap();
+        }
+        let mut sys = DdSystem::new(4 * nev, &rows, slow);
+        let norms = g.column_norms();
+        assert_eq!(sys.column_norms(), norms);
+        let scale: Vec<f64> = norms.iter().map(|s| 1.0 / s).collect();
+        g.scale_columns(&scale);
+        sys.set_scale(scale);
+        let csr = Csr {
+            a: &g,
+            at: g.transpose(),
+        };
+        let x: Vec<f64> = (0..4 * nev).map(|_| rng.normal()).collect();
+        let u: Vec<f64> = (0..m).map(|_| rng.normal()).collect();
+        let (mut y1, mut y2) = (u.clone(), u.clone());
+        let n1 = csr.apply_update(&x, 0.7, &mut y1);
+        let n2 = sys.apply_update(&x, 0.7, &mut y2);
+        assert_eq!((y1.clone(), n1.to_bits()), (y2, n2.to_bits()));
+        assert_eq!(n1.to_bits(), par_norm(&y1).to_bits());
+        let (mut v1, mut v2) = (x.clone(), x.clone());
+        let m1 = csr.apply_t_update(&u, 0.3, &mut v1);
+        let m2 = sys.apply_t_update(&u, 0.3, &mut v2);
+        assert_eq!((v1, m1.to_bits()), (v2, m2.to_bits()));
+        assert!(sys.all_finite() && csr.all_finite());
+        let b: Vec<f64> = (0..m).map(|_| rng.normal()).collect();
+        let opts = LsqrOptions {
+            damp: 0.1,
+            ..Default::default()
+        };
+        let l1 = lsqr(&g, &b, &opts).unwrap();
+        let l2 = lsqr_op(&sys, &b, &opts).unwrap();
+        assert_eq!(l1, l2);
     }
 
     #[test]

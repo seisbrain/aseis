@@ -191,6 +191,19 @@ impl LayeredModel {
     /// First-arrival ray of `phase` from `source` to `receiver`, both given
     /// as (east km, north km, depth km).
     pub fn ray(&self, phase: Phase, source: [f64; 3], receiver: [f64; 3]) -> Ray {
+        self.ray_with(phase, source, receiver, &mut RayScratch::default(), true)
+    }
+
+    /// [`Self::ray`] with reusable buffers; without `angles` the takeoff
+    /// angle and azimuth are NaN (the time and derivatives are the same).
+    pub fn ray_with(
+        &self,
+        phase: Phase,
+        source: [f64; 3],
+        receiver: [f64; 3],
+        scratch: &mut RayScratch,
+        angles: bool,
+    ) -> Ray {
         let v = self.velocities(phase);
         let ex = receiver[0] - source[0];
         let ny = receiver[1] - source[1];
@@ -199,8 +212,8 @@ impl LayeredModel {
         let source_below = zs >= zr;
         let (upper, lower) = if source_below { (zr, zs) } else { (zs, zr) };
 
-        let mut segs = Vec::with_capacity(self.top.len() + 1);
-        self.segments(v, upper, lower, &mut segs);
+        let RayScratch { segs, leg } = scratch;
+        self.segments(v, upper, lower, segs);
         // Direct ray. The ray leaves the source in a layer of velocity
         // `vsrc` at an angle with cosine `cos_src`, upward if `up`.
         let (mut time, mut p, mut vsrc, mut cos_src, mut up) = if segs.is_empty() {
@@ -208,7 +221,7 @@ impl LayeredModel {
             let vh = v[self.layer_of(zs)];
             (delta / vh, 1.0 / vh, vh, 0.0, false)
         } else {
-            let d = direct(&segs, delta);
+            let d = direct(segs, delta);
             if source_below {
                 (d.time, d.p, segs[segs.len() - 1].1, d.cos_last, true)
             } else {
@@ -222,16 +235,16 @@ impl LayeredModel {
         // the layer above it, so a head wave may run along that boundary.
         let first = self.layer_of(lower) + 1;
         let mut vmax_above = v[..first].iter().copied().fold(0.0, f64::max);
-        let mut leg = Vec::with_capacity(self.top.len());
         for m in first..self.top.len() {
             let vm = v[m];
-            if vm > vmax_above {
+            // t = delta pm + vert >= delta pm: no faster than `time` then.
+            if vm > vmax_above && delta * (1.0 / vm) < time {
                 let pm = 1.0 / vm;
                 let mut crit = 0.0;
                 let mut vert = 0.0;
                 for end in [upper, lower] {
-                    self.segments(v, end, self.top[m], &mut leg);
-                    for &(h, vk) in &leg {
+                    self.segments(v, end, self.top[m], leg);
+                    for &(h, vk) in leg.iter() {
                         let s = vk * pm;
                         let c = (1.0 - s * s).sqrt();
                         crit += h * s / c;
@@ -262,6 +275,17 @@ impl LayeredModel {
         };
         let eta = cos_src / vsrc;
         let dtdz = if up { eta } else { -eta };
+        if !angles {
+            return Ray {
+                time,
+                dtdx,
+                dtdy,
+                dtdz,
+                takeoff: f64::NAN,
+                azimuth: f64::NAN,
+                refracted,
+            };
+        }
         let ang = (p * vsrc).atan2(cos_src).to_degrees();
         let takeoff = if up { 180.0 - ang } else { ang };
         let azimuth = if delta > 0.0 {
@@ -279,6 +303,13 @@ impl LayeredModel {
             refracted,
         }
     }
+}
+
+/// Reusable buffers of [`LayeredModel::ray_with`].
+#[derive(Clone, Debug, Default)]
+pub struct RayScratch {
+    segs: Vec<(f64, f64)>,
+    leg: Vec<(f64, f64)>,
 }
 
 /// Direct ray: travel time, ray parameter and the cosines of the ray

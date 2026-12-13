@@ -3,12 +3,20 @@ fixtures)."""
 
 from __future__ import annotations
 
+import os
 from functools import cache
 
 import numpy as np
+import pytest
 
 from aseis.hypodd._catalog import catalog_picks, collect, event_frame, pick_frame
 from aseis.testing import make_synthetic_dataset
+
+#: Marks tests that take minutes; they run with ``ASEIS_SLOW_TESTS=1``.
+slow = pytest.mark.skipif(
+    os.environ.get("ASEIS_SLOW_TESTS", "") in ("", "0"),
+    reason="slow test (set ASEIS_SLOW_TESTS=1)",
+)
 
 #: ph2dt and hypoDD parameters for the small synthetic catalogs.
 SMALL = dict(min_links=2, min_observations=4, min_obs_ct=4, max_distance=200.0)

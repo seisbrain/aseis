@@ -104,6 +104,7 @@ Results: example 1 and example 2 are identical to the oracle (2012 observations 
 - **Badly scaled SVD input.** Before the dense SVD, R is divided by the power of two at or below its largest entry (exact), and entries below 1e-100 of the largest are set to 0 (far below the SVD's own rounding). Both only matter for fuzzed inputs, on which nalgebra otherwise panicked on a NaN singular value (`solver::tests::badly_scaled_systems_end`).
 - **SVD that does not converge.** The dense SVD gets at most 1000 iterations per column; a badly scaled system that needs more is an error (the default of nalgebra never gives up and looped forever on one fuzz input; `solver::tests::badly_scaled_systems_end`).
 - **Velocity range.** Layer velocities must lie between 1e-3 and 1e3 km/s and layer tops within 1e4 km of the datum; outside, travel times overflow (`velocity::tests`, fuzz regression).
+- **Vector norms in LSQR.** The port's LSQR splits u, the data-length vector whose norm is β, into fixed chunks of 8,192 entries, takes each chunk's maximum and scaled sum of squares (multiplying by the reciprocal of the maximum), and combines the chunks in order. This is parallel and gives the same bits for any thread count, but not the bits of a plain sequential sum; it is fused into the mat-vec that produces the vector. It changed locations from the previous (sequential-norm) version of the port by at most 2.5 mm horizontally and 0.35 mm in depth on example 3 and by under 1e-7 m elsewhere (`solver::tests::chunked_norm` checks accuracy over 300 orders of magnitude and 1- versus 4-thread equality; the oracle tests pass with unchanged caps).
 - **Nearly horizontal rays.** When the direct ray needs a ray angle whose tangent exceeds 1e150 (a fast layer far thinner than the distance), the search stops there, and the time is computed as T = p X + Σ h cos / v, which is exact on the ray and gives the horizontal limit (`velocity::tests`, `rays` fuzz regression).
 
 ## Differential results and tolerances
@@ -126,14 +127,16 @@ ASEIS_REQUIRE_REFERENCE=1 cargo test -p aseis-hypodd --release -- --include-igno
 
 | Case | Solver | Median h / z | RMS h / z | Max h / z | Test tolerance |
 | --- | --- | --- | --- | --- | --- |
-| Example 1 (16 events) | SVD | | 2.1 / 4.0 m | 3.5 / 11 m | rms < 3 / 6 m; max < 6 / 15 m; error ratios within 0.8–1.25, and within 0.5% after one iteration; iterations 1-4 rms < 0.72 / 1.22 m |
-| Example 1 | LSQR | | 1.7 / 2.6 m | 5.1 / 6.0 m | rms < 3 / 6 m; max < 8 / 12 m |
-| Synthetic (25 events, 10 ms noise, ph2dt + 2 sets) | SVD | | 0.4 / 0.0 m (relative) | 0.6 / 0.0 m | centroid < 1 m; rms < 1 / 2 m; max < 3 / 5 m |
-| Synthetic | LSQR | | 0.4 / 0.4 m (relative) | 0.7 / 0.8 m | centroid < 5 m; rms < 1 / 2 m; max < 3 / 5 m |
+| Example 1 (16 events) | SVD | | 2.1 / 4.0 m | 3.5 / 11 m | rms < 3 / 5.5 m; max < 5 / 14 m; error ratios within 0.8–1.25, and within 0.5% after one iteration; iterations 1-4 rms < 0.72 / 1.22 m |
+| Example 1 | LSQR | | 1.7 / 2.6 m | 5.1 / 6.0 m | rms < 2.5 / 3.7 m; max < 7 / 8.5 m |
+| Synthetic (25 events, 10 ms noise, ph2dt + 2 sets) | SVD | | 0.4 / 0.0 m (relative) | 0.6 / 0.0 m | centroid (measured 0.02 m) < 0.1 m; rms < 0.6 / 0.6 m; max < 1 / 1.2 m |
+| Synthetic | LSQR | | 0.4 / 0.4 m (relative) | 0.7 / 0.8 m | centroid (measured 0.8 m in depth) < 1.2 m; rms < 0.6 / 0.6 m; max < 1 / 1.2 m |
 | Example 2 (308 events) | LSQR | 11.3 / 47.0 m | 17.5 / 66.7 m | 206 / 479 m | median < 15 / 60 m; iteration 1 rms < 0.35 / 0.62 m |
-| Example 3 (517 events) | LSQR | 36 / 57 m | 214 / 110 m | 1788 / 1126 m | CT% and CC% within 1 point in all 25 iterations; used-observation counts by type within 1.5%; iterations 1-3 rms < 0.51 / 0.8 m |
+| Example 3 (517 events) | LSQR | 36 / 57 m | 214 / 110 m | 1788 / 1126 m | CT% and CC% within 1 point in all 25 iterations; used-observation counts by type within 1.2% (measured 0.89%); iterations 1-3 rms < 0.51 / 0.8 m |
 
-For example 1 the other columns also agree: origin times within 6 ms, observation counts within 5%, and the RMS columns within 1.5 ms.
+For example 1 the other columns also agree: origin times within 6 ms, observation counts within 5% (measured 3.8%), and the RMS columns within 1.5 ms (printed to 1 ms).
+
+Every cap is a measured value plus a stated margin, per case and solver (about 30-40% above the measurement; at least 1 m above it for depths, which are printed to 1 m). No event is excused by its number: the three example-3 dt.ct mismatches must each involve an event with two picks of one phase at one station (`example_ph2dt_matches_oracle`, see *Duplicate picks in ph2dt*).
 
 **Example 1.** The per-iteration log of the port follows the oracle's closely:
 
@@ -163,9 +166,9 @@ The first iteration's locations agree to 0.4 m, near the print precision (0.1 m 
 
 **Python API.** `tests/hypodd/test_reference.py` compares `aseis.hypodd.relocate` with the reference wrapper `aseis.reference.hypodd.relocate`, which passes the same parameters and defaults (`aseis.hypodd.DEFAULTS`) to the binaries:
 
-- On a noisy synthetic catalog (12 iterations, SVD and LSQR, catalog and cross-correlation data) the relocations agree within 2.5 m horizontally and 5 m in depth, and the SVD errors within 2%.
+- On a noisy synthetic catalog (12 iterations, catalog and cross-correlation data) the relocations agree within 3.0 m horizontally and 4.5 m in depth with SVD (measured 2.35 and 3.2 m), within 2.1 and 2.0 m with LSQR (measured 1.6 and 1.04 m), and the SVD errors within 1.2% (measured 0.74%). On noisier picks without cross-correlation data: within 1.9 and 2.7 m (measured 1.43 and 1.73 m).
 - Origin times. The wrapper writes event.dat times to hundredths, and the oracle reads HHMMSSss in single precision (only even hundredths from 17 h on) and prints hundredths. The tests therefore round the catalog times to 20 ms, which both programs read exactly. What remains is half the print resolution plus 3.5 ms; the largest measured excess is 2.9 ms, from the origin-time updates where the locations differ by a metre or two. A +4 ms bias in the port's times fails three of the four cases, and a −4 ms bias two.
-- A call with every parameter left at its default (`test_defaults_match_the_reference`, 12 events, 32 stations within 160 km) agrees within 8 m horizontally and 5 m in depth (measured 5.7 and 3.1 m). DIST defaults to 150 km, the value of the user guide's example hypoDD.inp, and MAXDIST to 500 km.
+- A call with every parameter left at its default (`test_defaults_match_the_reference`, 12 events, 32 stations within 160 km) agrees within 7.4 m horizontally and 4.1 m in depth (measured 5.7 and 3.1 m), and origin times within 5.6 ms beyond half the print resolution (measured 4.3 ms). DIST defaults to 150 km, the value of the user guide's example hypoDD.inp, and MAXDIST to 500 km.
 - Depths are relative to the top of the velocity model (its datum), layer tops relative to that top, and station elevations are heights above it; a test with the model top at −1.5 km checks this, and the borehole probe above checks stations below it.
 - Errors are 1.96σ and are written to the catalog as 95% confidence levels (`OriginUncertainty.horizontal_uncertainty` and the min/max ellipse, `depth_errors` and `time_errors`).
 - A differential-time DataFrame is used through its `dt` column: travel-time columns, when present, must agree with it within 2 µs, else a `ValueError` asks to drop them; rows are matched by position, so frames with repeated index labels (from `pd.concat`) work (`test_dt_is_the_data`).
@@ -193,6 +196,42 @@ The port has no fixed array sizes, but bounds every table before allocating for 
 | 250 | 75,142 | 208 s | 0.95 s |
 
 The SVD solver therefore takes at most 200 events per cluster (`MAX_SVD_EVENTS`; the original's own limit, MAXEVE0 in its log, is 215 in this build) and returns an error above that (`relocate::tests::oversized_svd_clusters_are_errors`). The Python layer picks SVD automatically up to 50 events (`DEFAULTS["auto_svd_events"]`, a few seconds) and LSQR above.
+
+## Performance
+
+**What makes it fast.** All of these except the chunked norm give bit-identical results (the full `Relocation`, every LSQR and SVD case, at 1 and 16 threads) and byte-identical dt.ct:
+
+- *Matrix-free LSQR.* `DdSystem` stores per data row the weight, the two ray indices and the two event columns (24 B), plus a per-event list of transposed entries (weight, row, ray: 16 B); each scaled matrix entry is formed on the fly with the same floating-point operations as the explicit matrix. Aᵀu runs per event over that list, so it needs no transposed copy; u ← Av − αu is fused with the norm of u. This replaced a CSR matrix, its transpose and an 8-tuple row list (about 400 B per row). Checked by `solver::tests::dd_system_matches_the_sparse_matrix` (bit-equal products, norms and LSQR results).
+- *Ray work.* In iterations only the rays that usable observations need are traced, without takeoff angles and azimuths; scratch buffers are per thread; a head-wave layer is skipped when its horizontal term alone already exceeds the best time found (exact).
+- *Chunked norm* (see *Deliberate differences*): parallel and thread-deterministic.
+- *ph2dt.* Events go into a grid of cells about 8 events each (at least MAXSEP/8 wide) and each event's neighbours are found in shells of cells of growing Chebyshev distance: after shell r, every event closer than r cell widths (less a rounding slack of 1e-12 of the coordinate extent) is known, so neighbours come out in exact (separation, row) order without computing all N² separations (`ph2dt::tests::ring_search_matches_a_full_sort` compares against a full sort for random widths, the antimeridian, the pole and coincident events). Pass 1 keeps each event's examined list for pass 2. Selected observations are kept compactly (24 B; pick times are looked up by row when the table is assembled) and the output is allocated once.
+- *dt.ct writer.* A fixed-point formatter (exact: values within 1e-6 of a rounding tie go to the standard formatter; `io::tests::fixed_point_matches_the_formatter`), run in parallel over groups of about 4,096 rows and concatenated in order (`dt_ct_writer_matches_plain_formatting`).
+- *Granularity.* Parallel loops take fixed minimum task sizes (8,192 rows in the LSQR products, 256 rays, 16 events in ph2dt), so small systems are not split into many tiny tasks; the split never changes results.
+
+**Timings.** Driver: `crates/aseis-hypodd/benches/hypodd.rs` for the library (`cargo bench -p aseis-hypodd --bench hypodd [-- name]`, `ASEIS_BENCH_REPS`, logs the load; without `--bench` it exits at once). The table below was measured with a scratch driver that reads the same input files as the original and writes the same outputs. Original: `hypoDD`/`ph2dt` of `$ASEIS_BIN_DIR` (single-threaded, timed with its file I/O). "Before" is the port at the previous version. All runs interleaved, minimum wall time of 3, peak RSS; the machine (8 cores / 16 threads) was shared with other jobs, 1-minute load 5-62 (logged per run), so all-core numbers are pessimistic. Relocation: two sets of 4 iterations (synthetic) or the examples' own hypoDD.inp.
+
+ph2dt (MAXSEP 10 km, MAXNGH 10, MINLNK/MINOBS 8, MAXOBS 50; the whole synthetic cluster lies within MAXSEP; wall time includes reading and writing dt.ct, compute time is the ph2dt call alone):
+
+| Case | Original | Before, 1 thread (compute) | Now, 1 thread (compute) | Before, 16 threads | Now, 16 threads | Peak RSS original / before / now |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2,000 events, 0.33 M dts | 1.06 s | 0.95 s (0.48 s) | 0.47 s (0.17 s) | 0.50 s | 0.25 s | 17 / 154 / 94 MB |
+| 10,000 events, 2.9 M dts | 10.8 s | 13.2 s (9.26 s) | 2.31 s (0.96 s) | 3.43 s | 1.32 s | 128 / 831 / 448 MB |
+
+Relocation:
+
+| Case | Original | Before, 1 thread | Now, 1 thread | Before, 16 threads | Now, 16 threads | Peak RSS original / before / now |
+| --- | --- | --- | --- | --- | --- | --- |
+| Example 1, SVD | 0.55 s | 0.07 s | 0.07 s | 0.06 s | 0.07 s | 9 / 7 / 7 MB |
+| Synthetic 50 events, SVD | 13.7 s | 0.91 s | 0.92 s | 0.55 s | 0.55 s | 57 / 18 / 18 MB |
+| Example 2, LSQR | 9.13 s | 6.37 s | 2.89 s | 2.50 s | 1.19 s | 38 / 117 / 62 MB |
+| Example 3, LSQR | 14.3 s | 6.39 s | 3.25 s | 3.48 s | 1.55 s | 57 / 157 / 79 MB |
+| Synthetic 500, LSQR | 1.64 s | 1.47 s | 0.74 s | 0.88 s | 0.41 s | 44 / 110 / 62 MB |
+| Synthetic 2,000, LSQR | 8.42 s | 7.78 s | 4.47 s | 5.07 s | 1.92 s | 171 / 415 / 216 MB |
+| Synthetic 9,999, LSQR | 66.3 s | 69.7 s | 52.7 s | 48.3 s | 27.1 s | 987 / 1901 / 986 MB |
+
+Single-threaded the port is now faster than the original in every case: ph2dt 2.3x at 2,000 events and 4.7x at 10,000; relocation 1.26x at 9,999 events, 1.9x at 2,000, 2.2x at 500, 3-4x on examples 2 and 3, 8-15x for SVD. On all cores: ph2dt 4-8x, relocation 2.4-9x. (The 50-event SVD row and the ph2dt rows are from a second campaign at load 6-14, 5 repeats.) Memory is at the original's at 9,999 events and 1.2-1.6x above it at medium sizes (the port keeps the data, weights and rays of every differential time in f64). The ph2dt library returns its tables (72 B per differential time) and the text, while the original streams dt.ct to disk, which accounts for its higher peak RSS there.
+
+**Python front end** (not changed yet; measured by the performance review at 2,000 events): reading the catalog's events into tables 9.16 s (achievable 0.04 s by reading the ObsPy objects directly instead of `obsplus.events_to_df`), picks 6.3 s (0.56 s), mapping differential times 1.24 s (0.56 s with `get_indexer`). These dominate end-to-end runs at that size.
 
 ## Tests that kill seeded mutations
 
@@ -222,6 +261,8 @@ Each of these source mutations was applied in turn and made at least the listed 
 | dt.ct travel times swapped; event.dat EH and EZ swapped | `io::tests::writers_reproduce_oracle_lines` |
 | hypoDD.loc EZ in km; hypoDD.sta RCC and RCT swapped | `output::tests::writers_reproduce_oracle_lines` |
 | Binding copies `events['time']` (relocate), `stations['latitude']` (ph2dt) or `cross_dt['dt']` | `test_relocate_borrows_inputs_and_moves_outputs`, `test_ph2dt_borrows_inputs_and_moves_outputs` |
+| ph2dt ring search: emitting one ring late; one ring too few; east distance not wrapped; one east side of a ring dropped; whole z columns inside the shell; largest instead of smallest cosine of latitude | `ph2dt::tests::ring_search_matches_a_full_sort` |
+| dt.ct writer: station codes padded by bytes; no fallback near rounding ties | `io::tests::dt_ct_writer_matches_plain_formatting` (and `fixed_point_matches_the_formatter` for the second) |
 
 ## Unknowns and deviations
 
@@ -231,4 +272,5 @@ Each of these source mutations was applied in turn and made at least the listed 
 - **MINOBS from 20 with flagged picks.** The port does not reproduce the oracle's inconsistent selection (see above).
 - **Diagnostic columns.** RMSST (the largest station RMS) agrees in most iterations but not all. The oracle's exact definition is not known.
 - **Single vs double precision.** The oracle works in single precision. Bitwise agreement is therefore impossible, and near-ties (neighbour ranking, cutoffs) can flip. The port is double precision throughout.
+- **Differences at 500 events.** With every default (`test_500_events_differ_only_through_the_differential_times`, `ASEIS_SLOW_TESTS=1`, about 100 s), port and oracle agree to 3 m horizontally but two poorly constrained depths differ by 15 m. Cause (found from outside the binaries): the oracle's ph2dt prints dt.ct to 1 ms, so its differential times are rounded (0.41 ms RMS, up to 1.1 ms, from the port's unrounded ones), and the observation sets differ at near-tie neighbours (151,724 in common, 183 only in the port's, 132 only in the oracle's). Given the oracle's dt.ct, the port agrees to 0.82 m and 1.61 m; with its own, each event's difference equals the move the port itself makes between the two inputs (up to 15 m) within those bounds. The test checks this per event. It is a sensitivity of weakly constrained LSQR depths to millisecond input rounding, not a defect.
 - **Chosen, not observed.** The SVD rank threshold (1e-10 of the largest singular value) and the constraint-row weighting. Scaling the constraint weight by 10 or 100 changes example 1 by < 1 m; scaling it by 0.1 changes it by 90 m.

@@ -18,6 +18,7 @@ use crate::data::{
 };
 use crate::error::{Error, Result};
 use crate::geo::{MAX_YEAR, civil_to_epoch, epoch_to_civil_rounded};
+use rayon::prelude::*;
 
 /// The value of an unknown origin time correction in dt.cc.
 pub const OTC_UNKNOWN: f64 = -999.0;
@@ -508,30 +509,119 @@ fn pair_runs(ev1: &Col<'_, i64>, ev2: &Col<'_, i64>) -> Vec<(usize, usize)> {
     runs
 }
 
+/// Append finite `v` exactly as `format!("{v:width$.decimals$}")` would
+/// write it, faster: the value is rounded with one multiplication, and the
+/// rare values within 1e-6 of a rounding tie, or too large for the
+/// multiplication to be exact enough, go to the standard formatter.
+fn push_fixed(out: &mut String, v: f64, width: usize, decimals: u32) {
+    let scale = 10u64.pow(decimals);
+    let t = v.abs() * scale as f64;
+    // Below 1e9 the product is within 1.2e-7 of the exact one.
+    if !t.is_finite() || t >= 1e9 || (t - t.floor() - 0.5).abs() < 1e-6 {
+        let _ = write!(out, "{v:width$.prec$}", prec = decimals as usize);
+        return;
+    }
+    let k = t.round() as u64;
+    let mut buf = [0u8; 24];
+    let mut at = buf.len();
+    let mut rest = k;
+    for _ in 0..decimals {
+        at -= 1;
+        buf[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+    }
+    at -= 1;
+    buf[at] = b'.';
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if v.is_sign_negative() {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    let text = &buf[at..];
+    for _ in text.len()..width {
+        out.push(' ');
+    }
+    // Only ASCII digits, '.' and '-' were written.
+    out.push_str(std::str::from_utf8(text).expect("ASCII"));
+}
+
+/// Observations per parallel task of the writers.
+const WRITE_CHUNK: usize = 4096;
+
+/// Format the pair runs of `ev1`/`ev2` in parallel groups of about
+/// [`WRITE_CHUNK`] rows with `write` (one run at a time), concatenated in
+/// order; the first error by row is returned.
+fn write_runs<F>(ev1: &Col<'_, i64>, ev2: &Col<'_, i64>, write: F) -> Result<String>
+where
+    F: Fn(&mut String, usize, usize) -> Result<()> + Sync,
+{
+    let runs = pair_runs(ev1, ev2);
+    let mut groups = Vec::new();
+    let mut start = 0;
+    for (g, run) in runs.iter().enumerate() {
+        if run.1 - runs[start].0 >= WRITE_CHUNK || g + 1 == runs.len() {
+            groups.push(&runs[start..=g]);
+            start = g + 1;
+        }
+    }
+    let parts: Vec<Result<String>> = groups
+        .par_iter()
+        .map(|group| {
+            let mut out = String::with_capacity(48 * (group[group.len() - 1].1 - group[0].0));
+            for &(a, b) in *group {
+                write(&mut out, a, b)?;
+            }
+            Ok(out)
+        })
+        .collect();
+    // Sized once; each part is freed as it is copied.
+    let len = parts
+        .iter()
+        .map(|p| p.as_ref().map_or(0, String::len))
+        .sum();
+    let mut out = String::with_capacity(len);
+    for p in parts {
+        out.push_str(&p?);
+    }
+    Ok(out)
+}
+
 /// Write dt.ct (`ids` are the event identifiers, `codes` the station codes).
 pub fn format_dt_ct(dt: CatalogDtRef<'_>, ids: Col<'_, i64>, codes: &[String]) -> Result<String> {
     const T: &str = "catalog differential times";
     dt.validate(ids.len(), codes.len())?;
-    let mut out = String::new();
-    for (a, b) in pair_runs(&dt.ev1, &dt.ev2) {
+    write_runs(&dt.ev1, &dt.ev2, |out, a, b| {
         let _ = writeln!(
             out,
             "# {:9} {:9}",
             ids[dt.ev1[a] as usize], ids[dt.ev2[a] as usize]
         );
         for k in a..b {
-            let _ = writeln!(
-                out,
-                "{:<7} {:7.3} {:7.3} {:6.4} {}",
-                codes[dt.station[k] as usize],
-                required(T, "tt1", k, dt.tt1[k])?,
-                required(T, "tt2", k, dt.tt2[k])?,
-                required(T, "weight", k, dt.weight[k])?,
-                phase_at(&dt.phase, k).label()
-            );
+            // As `{:<7} `: padded to 7 characters.
+            let code = &codes[dt.station[k] as usize];
+            out.push_str(code);
+            for _ in code.chars().count()..7 {
+                out.push(' ');
+            }
+            out.push(' ');
+            push_fixed(out, required(T, "tt1", k, dt.tt1[k])?, 7, 3);
+            out.push(' ');
+            push_fixed(out, required(T, "tt2", k, dt.tt2[k])?, 7, 3);
+            out.push(' ');
+            push_fixed(out, required(T, "weight", k, dt.weight[k])?, 6, 4);
+            out.push(' ');
+            out.push_str(phase_at(&dt.phase, k).label());
+            out.push('\n');
         }
-    }
-    Ok(out)
+        Ok(())
+    })
 }
 
 /// Write dt.cc. The OTC of a pair is that of its first observation;
@@ -738,6 +828,66 @@ AAA       2.920   0.500   P
         assert!(parse_dt_cc("# 1 2 x\nAAA 1 1 P\n", ids, &c).is_err());
     }
 
+    /// The parallel dt.ct writer gives the bytes of a plain sequential
+    /// formatter, over many write groups and with station codes of 1 to
+    /// 10 characters, some not ASCII.
+    #[test]
+    fn dt_ct_writer_matches_plain_formatting() {
+        let mut rng = aseis_core::rng::Rng::new(5);
+        let codes: Vec<String> = (1..=10)
+            .map(|n| "S".repeat(n))
+            .chain(["\u{e9}t\u{e9}".to_string(), "ABCDEFG\u{e9}".to_string()])
+            .collect();
+        let ids: Vec<i64> = (0..300).map(|k| 1_000_000_000 - 7919 * k).collect();
+        let n = 3 * WRITE_CHUNK + 17;
+        let mut dt = CatalogDt {
+            ev1: Vec::new(),
+            ev2: Vec::new(),
+            station: Vec::new(),
+            tt1: Vec::new(),
+            tt2: Vec::new(),
+            weight: Vec::new(),
+            phase: Vec::new(),
+            pick1: vec![NO_ROW; n],
+            pick2: vec![NO_ROW; n],
+        };
+        let (mut a, mut b) = (0, 1);
+        for _ in 0..n {
+            if rng.uniform() < 0.05 {
+                a = rng.below(ids.len()) as i64;
+                b = (a + 1 + rng.below(ids.len() - 1) as i64) % ids.len() as i64;
+            }
+            dt.ev1.push(a);
+            dt.ev2.push(b);
+            dt.station.push(rng.below(codes.len()) as i64);
+            dt.tt1.push(rng.uniform() * 40.0 - 1.0);
+            dt.tt2.push((rng.below(40_000) as f64 + 0.5) / 1000.0);
+            dt.weight.push(rng.uniform());
+            dt.phase.push(rng.below(2) as i64);
+        }
+        let mut plain = String::new();
+        for (a, b) in pair_runs(&Col::from(&dt.ev1[..]), &Col::from(&dt.ev2[..])) {
+            let _ = writeln!(
+                plain,
+                "# {:9} {:9}",
+                ids[dt.ev1[a] as usize], ids[dt.ev2[a] as usize]
+            );
+            for k in a..b {
+                let _ = writeln!(
+                    plain,
+                    "{:<7} {:7.3} {:7.3} {:6.4} {}",
+                    codes[dt.station[k] as usize],
+                    dt.tt1[k],
+                    dt.tt2[k],
+                    dt.weight[k],
+                    ["P", "S"][dt.phase[k] as usize]
+                );
+            }
+        }
+        let text = format_dt_ct(dt.view(), Col::from(&ids[..]), &codes).unwrap();
+        assert_eq!(text, plain);
+    }
+
     #[test]
     fn dt_writers_check_rows() {
         let c = codes();
@@ -801,6 +951,47 @@ AAA       2.920   0.500   P
         );
         let (dt, _) = parse_dt_cc(cc, ids, &codes).unwrap();
         assert_eq!(format_dt_cc(dt.view(), ids, &codes).unwrap(), cc);
+    }
+
+    /// The fast fixed-point writer gives the standard formatter's bytes.
+    #[test]
+    fn fixed_point_matches_the_formatter() {
+        let mut rng = aseis_core::rng::Rng::new(3);
+        let mut values = vec![
+            0.0,
+            -0.0,
+            0.0005,
+            -0.0004,
+            0.9995,
+            1.0005,
+            2.5e-4,
+            999999.9995,
+            1e6,
+            1e7,
+            -1e12,
+            0.125,
+            0.0625,
+            1e-300,
+            -1e-300,
+            123.4565,
+            7.0,
+            1e300,
+        ];
+        for _ in 0..200_000 {
+            let mag = 10f64.powf(rng.uniform() * 12.0 - 5.0);
+            values.push(if rng.uniform() < 0.5 { -mag } else { mag });
+            // Exact and near multiples of half a unit in the last place.
+            let k = rng.below(2_000_000) as f64;
+            values.push((k + 0.5) / 1000.0);
+            values.push((k + 0.5) / 10000.0);
+        }
+        for v in values {
+            for (w, d) in [(7, 3), (6, 4), (12, 6)] {
+                let mut s = String::new();
+                push_fixed(&mut s, v, w, d);
+                assert_eq!(s, format!("{v:w$.p$}", p = d as usize), "{v:e}");
+            }
+        }
     }
 
     #[test]

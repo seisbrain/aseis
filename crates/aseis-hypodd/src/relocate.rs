@@ -20,7 +20,7 @@ use crate::cluster::{DataTypes, cluster_events};
 use crate::data::{CatalogDtRef, CrossDtRef, EventsRef, NO_ROW, Phase, StationsRef, phase_at};
 use crate::error::{Error, Result};
 use crate::geo::LocalFrame;
-use crate::solver::{LsqrOptions, SparseMatrix, lsqr, svd_solve};
+use crate::solver::{DdSystem, LsqrOptions, SparseMatrix, lsqr_op, svd_solve};
 use crate::velocity::{LayeredModel, Ray};
 
 /// Input data weights below this value are not used, and observations
@@ -1300,7 +1300,16 @@ fn relocate_cluster(
                         state.pos[k][2] = MIN_SOURCE_DEPTH;
                     }
                 }
-                let rays = compute_rays(&cfg.model, &keys, &state, &st_pos);
+                let rays = {
+                    let mut needed = vec![false; keys.len()];
+                    for (l, o) in obs.iter().enumerate() {
+                        if state.usable(l, o) {
+                            needed[ray_of[l].0] = true;
+                            needed[ray_of[l].1] = true;
+                        }
+                    }
+                    compute_rays(&cfg.model, &keys, &state, &st_pos, Some(&needed))
+                };
                 let mut w = weigh(&obs, &ray_of, &rays, &mut state, set);
                 // Events that lost all their data leave the cluster.
                 let mut linked = vec![false; n];
@@ -1449,7 +1458,7 @@ fn relocate_cluster(
 
     // Final residuals at the final locations, with the weights of the last
     // successful iteration.
-    let rays = compute_rays(&cfg.model, &keys, &state, &st_pos);
+    let rays = compute_rays(&cfg.model, &keys, &state, &st_pos, None);
     let weights = last_weights
         .map(|w| w.weight)
         .unwrap_or_else(|| vec![0.0; obs.len()]);
@@ -1578,18 +1587,51 @@ fn sub(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// A ray or column index of the LSQR system as u32: there are at most
+/// two rays per differential time and four columns per event, which the
+/// table limits ([`crate::MAX_DIFF_TIMES`], [`crate::MAX_EVENTS`]) keep
+/// far below 2^32.
+fn index32(v: usize) -> u32 {
+    u32::try_from(v).expect("the table limits keep LSQR indices within u32")
+}
+
+/// Rays of the keys; with `needed`, only of the keys it marks (the others
+/// are NaN), and without takeoff angles and azimuths.
 fn compute_rays(
     model: &LayeredModel,
     keys: &[(usize, usize, Phase)],
     state: &ClusterState,
     st_pos: &[[f64; 3]],
+    needed: Option<&[bool]>,
 ) -> Vec<Ray> {
+    const NONE: Ray = Ray {
+        time: f64::NAN,
+        dtdx: f64::NAN,
+        dtdy: f64::NAN,
+        dtdz: f64::NAN,
+        takeoff: f64::NAN,
+        azimuth: f64::NAN,
+        refracted: false,
+    };
     keys.par_iter()
-        .with_min_len(64)
-        .map(|&(e, s, ph)| {
-            let p = state.pos[e];
-            model.ray(ph, [p[0], p[1], model.source_depth(p[2])], st_pos[s])
-        })
+        .enumerate()
+        .with_min_len(256)
+        .map_init(
+            crate::velocity::RayScratch::default,
+            |scratch, (i, &(e, s, ph))| {
+                if needed.is_some_and(|n| !n[i]) {
+                    return NONE;
+                }
+                let p = state.pos[e];
+                model.ray_with(
+                    ph,
+                    [p[0], p[1], model.source_depth(p[2])],
+                    st_pos[s],
+                    scratch,
+                    needed.is_none(),
+                )
+            },
+        )
         .collect()
 }
 
@@ -1727,42 +1769,45 @@ fn solve_iteration(
     let used: Vec<usize> = (0..obs.len())
         .filter(|&l| w.weight[l] != 0.0 && state.usable(l, &obs[l]))
         .collect();
-    let rows: Vec<[(usize, f64); 8]> = used
-        .par_iter()
-        .with_min_len(256)
-        .map(|&l| {
-            let o = &obs[l];
-            let wt = w.weight[l];
-            let (r1, r2) = ray_of[l];
-            let (a, b) = (&rays[r1], &rays[r2]);
-            let (c1, c2) = (col_of[o.ev1], col_of[o.ev2]);
-            [
-                (c1, wt * a.dtdx),
-                (c1 + 1, wt * a.dtdy),
-                (c1 + 2, wt * a.dtdz),
-                (c1 + 3, wt),
-                (c2, -wt * b.dtdx),
-                (c2 + 1, -wt * b.dtdy),
-                (c2 + 2, -wt * b.dtdz),
-                (c2 + 3, -wt),
-            ]
-        })
-        .collect();
-    let mut g = SparseMatrix::new(ncols);
-    for row in &rows {
-        g.push_row(row)?;
-    }
     let mut d: Vec<f64> = used.iter().map(|&l| w.weight[l] * w.residual[l]).collect();
-    let norms = g.column_norms();
-    let scale: Vec<f64> = norms
-        .iter()
-        .map(|&s| if s > 0.0 { 1.0 / s } else { 1.0 })
-        .collect();
-    g.scale_columns(&scale);
-    let m_data = g.nrows();
+    let m_data = used.len();
+    let inv = |norms: &[f64]| -> Vec<f64> {
+        norms
+            .iter()
+            .map(|&s| if s > 0.0 { 1.0 / s } else { 1.0 })
+            .collect()
+    };
 
-    let (x, err_scaled, cnd) = match cfg.solver {
+    let (x, err_scaled, cnd, norms, scale) = match cfg.solver {
         Solver::Svd => {
+            let rows: Vec<[(usize, f64); 8]> = used
+                .par_iter()
+                .with_min_len(256)
+                .map(|&l| {
+                    let o = &obs[l];
+                    let wt = w.weight[l];
+                    let (r1, r2) = ray_of[l];
+                    let (a, b) = (&rays[r1], &rays[r2]);
+                    let (c1, c2) = (col_of[o.ev1], col_of[o.ev2]);
+                    [
+                        (c1, wt * a.dtdx),
+                        (c1 + 1, wt * a.dtdy),
+                        (c1 + 2, wt * a.dtdz),
+                        (c1 + 3, wt),
+                        (c2, -wt * b.dtdx),
+                        (c2 + 1, -wt * b.dtdy),
+                        (c2 + 2, -wt * b.dtdz),
+                        (c2 + 3, -wt),
+                    ]
+                })
+                .collect();
+            let mut g = SparseMatrix::new(ncols);
+            for row in &rows {
+                g.push_row(row)?;
+            }
+            let norms = g.column_norms();
+            let scale = inv(&norms);
+            g.scale_columns(&scale);
             // Mean-shift constraint: sum over events of each adjustment is
             // zero, each row weighted by the mean column norm of its
             // component so that it carries the weight of a typical column.
@@ -1792,11 +1837,29 @@ fn solve_iteration(
                 .iter()
                 .map(|c| ERROR_SCALE * (c * var).sqrt())
                 .collect();
-            (s.x, err, s.condition)
+            (s.x, err, s.condition, norms, scale)
         }
         Solver::Lsqr => {
-            let l = lsqr(
-                &g,
+            let rows = used
+                .iter()
+                .map(|&l| {
+                    let o = &obs[l];
+                    let (r1, r2) = ray_of[l];
+                    (
+                        w.weight[l],
+                        [index32(r1), index32(r2)],
+                        [index32(col_of[o.ev1]), index32(col_of[o.ev2])],
+                    )
+                })
+                .collect::<Vec<_>>();
+            let slow: Vec<[f64; 3]> = rays.iter().map(|r| [r.dtdx, r.dtdy, r.dtdz]).collect();
+            let mut sys = DdSystem::new(ncols, &rows, slow);
+            drop(rows);
+            let norms = sys.column_norms();
+            let scale = inv(&norms);
+            sys.set_scale(scale.clone());
+            let l = lsqr_op(
+                &sys,
                 &d,
                 &LsqrOptions {
                     // The oracle's damping acts on columns scaled to unit
@@ -1814,7 +1877,7 @@ fn solve_iteration(
             } else {
                 vec![f64::NAN; ncols]
             };
-            (l.x, se, l.acond)
+            (l.x, se, l.acond, norms, scale)
         }
     };
     for (j, &k) in act.iter().enumerate() {

@@ -156,28 +156,59 @@ struct DtComparison {
     value_mismatches: usize,
 }
 
-fn compare_dt_ct(a: &str, b: &str) -> DtComparison {
+/// Keys (smaller id, larger id, station, phase) of the common observations
+/// of two dt.ct files whose values differ.
+type DtKey = (i64, i64, String, String);
+
+fn compare_dt_ct(a: &str, b: &str) -> (DtComparison, Vec<DtKey>) {
     let (ma, mb) = (dt_ct_map(a), dt_ct_map(b));
     let mut common = 0;
-    let mut value_mismatches = 0;
+    let mut mismatched = Vec::new();
     for (k, (dt, w)) in &ma {
         if let Some((dt2, w2)) = mb.get(k) {
             common += 1;
             if (dt - dt2).abs() > 2.1e-3 || (w - w2).abs() > 1.1e-3 {
-                value_mismatches += 1;
+                mismatched.push(k.clone());
             }
         }
     }
-    DtComparison {
+    let cmp = DtComparison {
         common,
         only_a: ma.len() - common,
         only_b: mb.len() - common,
-        value_mismatches,
-    }
+        value_mismatches: mismatched.len(),
+    };
+    (cmp, mismatched)
 }
 
-/// Run ph2dt and the port on the control file `inp` in `dir`.
-fn ph2dt_both(dir: &Path, inp: &str) -> (DtComparison, aseis_hypodd::ph2dt::Ph2dtStats) {
+/// (event id, station, phase) of the events with more than one pick of a
+/// phase at a station.
+fn duplicate_picks(
+    phases: &aseis_hypodd::io::PhaseFile,
+    codes: &[String],
+) -> Vec<(i64, String, String)> {
+    let mut seen = HashMap::new();
+    for k in 0..phases.picks.len() {
+        let key = (
+            phases.events.id[phases.picks.event[k] as usize],
+            codes[phases.picks.station[k] as usize].clone(),
+            if phases.picks.phase[k] == 0 { "P" } else { "S" }.to_string(),
+        );
+        *seen.entry(key).or_insert(0) += 1;
+    }
+    seen.into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// Run ph2dt and the port on the control file `inp` in `dir`: the
+/// comparison, the mismatched keys whose events have no duplicate picks
+/// (unexplained), and the statistics.
+fn ph2dt_both(
+    dir: &Path,
+    inp: &str,
+) -> (DtComparison, Vec<DtKey>, aseis_hypodd::ph2dt::Ph2dtStats) {
     run(&binary("ph2dt").unwrap(), dir, inp);
     let ctl = parse_ph2dt_inp(&read_file(dir.join(inp)).unwrap()).unwrap();
     let stations = parse_stations(&read_file(dir.join(&ctl.station_file)).unwrap()).unwrap();
@@ -199,10 +230,18 @@ fn ph2dt_both(dir: &Path, inp: &str) -> (DtComparison, aseis_hypodd::ph2dt::Ph2d
         &stations.code,
     )
     .unwrap();
-    (
-        compare_dt_ct(&ours, &read_file(dir.join("dt.ct")).unwrap()),
-        r.stats,
-    )
+    let (cmp, mismatched) = compare_dt_ct(&ours, &read_file(dir.join("dt.ct")).unwrap());
+    // The port keeps the first of duplicate picks, the oracle either one
+    // (PORTING.md): only those observations may differ.
+    let dup = duplicate_picks(&phases, &stations.code);
+    let unexplained = mismatched
+        .into_iter()
+        .filter(|(a, b, sta, ph)| {
+            !dup.contains(&(*a, sta.clone(), ph.clone()))
+                && !dup.contains(&(*b, sta.clone(), ph.clone()))
+        })
+        .collect();
+    (cmp, unexplained, r.stats)
 }
 
 /// Rows (oracle, port) of the same events; both must relocate the same
@@ -486,9 +525,10 @@ fn example_ph2dt_matches_oracle() {
             2956,
             0,
         ),
-        // Event 51118010 has two P picks at NCPMM. The oracle writes both
+        // An event has two P picks at a station. The oracle writes both
         // when the event leads a pair and the first one otherwise; the port
-        // keeps the first, so three observations carry another pick.
+        // keeps the first, so three observations carry another pick (each
+        // checked to involve an event with duplicate picks).
         (
             "example3",
             &["ncsn.sta", "pkf05.pha.84_05.3D", "ph2dt.inp"],
@@ -500,8 +540,9 @@ fn example_ph2dt_matches_oracle() {
     for (name, files, n_obs, n_pairs, mismatches) in cases {
         let dir = scratch(&format!("{name}-ph2dt"));
         copy(&ex.join(name), &dir, files);
-        let (cmp, stats) = ph2dt_both(&dir, "ph2dt.inp");
+        let (cmp, unexplained, stats) = ph2dt_both(&dir, "ph2dt.inp");
         eprintln!("{name}: {cmp:?}");
+        assert!(unexplained.is_empty(), "{name}: {unexplained:?}");
         assert_eq!(
             cmp,
             DtComparison {
@@ -563,7 +604,8 @@ fn ph2dt_min_obs_above_max_obs_matches_oracle() {
             }),
         )
         .unwrap();
-        let (cmp, stats) = ph2dt_both(&dir, &inp);
+        let (cmp, unexplained, stats) = ph2dt_both(&dir, &inp);
+        assert!(unexplained.is_empty(), "{unexplained:?}");
         eprintln!("MINOBS {min_obs}: {cmp:?}");
         assert_eq!(
             cmp,
@@ -600,7 +642,14 @@ fn example1_hypodd_svd_matches_oracle() {
     let s = stats(&location_differences(&oracle, ours));
     let c = column_differences(&oracle, ours);
     eprintln!("example1 SVD: {s:?} {c:?}");
-    assert!(s.rms_h < 3.0 && s.rms_z < 6.0 && s.max_h < 6.0 && s.max_z < 15.0);
+    // Measured: RMS 2.12 / 3.98 m, max 3.48 / 11 m (depths print to 1 m);
+    // origin times 5.0 ms beyond half the print resolution, counts 3.8%,
+    // RMS columns 1 ms (printed to 1 ms). Caps about 40% above, max depth
+    // 3 m above.
+    assert!(
+        s.rms_h < 3.0 && s.rms_z < 5.5 && s.max_h < 5.0 && s.max_z < 14.0,
+        "{s:?}"
+    );
     assert!(c.time < 6e-3 && c.counts < 0.05 && c.rms < 1.5e-3, "{c:?}");
     // Errors after five sets: single ratios spread with the locations
     // (0.98 to 1.16); example1_svd_error_scale pins the scale.
@@ -674,7 +723,13 @@ fn example1_hypodd_lsqr_matches_oracle() {
     let s = stats(&location_differences(&oracle, ours));
     let c = column_differences(&oracle, ours);
     eprintln!("example1 LSQR: {s:?} {c:?}");
-    assert!(s.rms_h < 3.0 && s.rms_z < 6.0 && s.max_h < 8.0 && s.max_z < 12.0);
+    // Measured: RMS 1.74 / 2.59 m, max 5.12 / 6 m; origin times within
+    // half the print resolution, counts 3.8%, RMS columns 1 ms. Caps about
+    // 40% above.
+    assert!(
+        s.rms_h < 2.5 && s.rms_z < 3.7 && s.max_h < 7.0 && s.max_z < 8.5,
+        "{s:?}"
+    );
     assert!(c.time < 6e-3 && c.counts < 0.05 && c.rms < 1.5e-3, "{c:?}");
     // LSQR errors are not reported by default (written as 0).
     assert!(ours.ex.iter().chain(&ours.ez).all(|&e| e == 0.0));
@@ -701,6 +756,7 @@ fn example2_hypodd_lsqr_statistics() {
     z.sort_by(f64::total_cmp);
     let (mh, mz) = (h[h.len() / 2], z[z.len() / 2]);
     eprintln!("example2: median h {mh:.1} m, median z {mz:.1} m");
+    // Measured 11.3 / 47.0 m; caps about 30% above.
     assert!(mh < 15.0 && mz < 60.0);
     // The first iteration agrees to the print precision (measured RMS
     // 0.26 m horizontally, 0.46 m in depth; bounds 35% above). Without the
@@ -756,7 +812,8 @@ fn example3_hypodd_removal_rules() {
     eprintln!("res counts: oracle {a:?}, port {b:?}");
     for k in 0..4 {
         let rel = (a[k] as f64 - b[k] as f64).abs() / a[k] as f64;
-        assert!(rel < 0.015, "type {}: {} vs {}", k + 1, a[k], b[k]);
+        // Measured at most 0.89% (catalog P); cap 1.2%.
+        assert!(rel < 0.012, "type {}: {} vs {}", k + 1, a[k], b[k]);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -802,7 +859,8 @@ fn synthetic_catalog_matches_oracle() {
         }),
     )
     .unwrap();
-    let (cmp, _) = ph2dt_both(&dir, "ph2dt.inp");
+    let (cmp, unexplained, _) = ph2dt_both(&dir, "ph2dt.inp");
+    assert!(unexplained.is_empty(), "{unexplained:?}");
     eprintln!("synthetic ph2dt: {cmp:?}");
     assert!(cmp.common > 1000);
     assert_eq!((cmp.only_a, cmp.only_b, cmp.value_mismatches), (0, 0, 0));
@@ -866,10 +924,18 @@ fn synthetic_catalog_matches_oracle() {
         // SVD holds the mean shift at zero; LSQR leaves the centroid free,
         // and its depth is the least constrained quantity (the .reloc depth
         // resolution is 1 m).
-        let centroid_tol = if solver == Solver::Svd { 1.0 } else { 5.0 };
-        assert!(mean.iter().all(|m| m.abs() < centroid_tol));
-        assert!(s.rms_h < 1.0 && s.rms_z < 2.0 && s.max_h < 3.0 && s.max_z < 5.0);
-        assert!(c.time < 6e-3 && c.counts < 0.01 && c.rms < 1.5e-3, "{c:?}");
+        // Measured: centroid shifts at most 0.02 m (SVD) and 0.8 m (LSQR,
+        // depth); relative RMS 0.40 / 0.40 m and max 0.65 / 0.8 m; origin
+        // times 3 ms beyond half the print resolution; counts and RMS
+        // columns identical. Caps: 0.1 m and 1.2 m, RMS 0.6 m, max 1 / 1.2
+        // m, 4 ms, 1%, and the 1 ms print precision of the RMS columns.
+        let centroid_tol = if solver == Solver::Svd { 0.1 } else { 1.2 };
+        assert!(mean.iter().all(|m| m.abs() < centroid_tol), "{mean:?}");
+        assert!(
+            s.rms_h < 0.6 && s.rms_z < 0.6 && s.max_h < 1.0 && s.max_z < 1.2,
+            "{s:?}"
+        );
+        assert!(c.time < 4e-3 && c.counts < 0.01 && c.rms < 1.5e-3, "{c:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

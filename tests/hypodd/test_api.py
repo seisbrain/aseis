@@ -37,17 +37,19 @@ def test_relocation_recovers_relative_locations(dataset):
     h0, z0 = relative(dataset.catalog, dataset.truth)
     h, z = relative(out, dataset.truth)
     # The catalog starts kilometres off; exact picks bring the relative
-    # locations to within tens of metres (the ellipsoidal distances of the
-    # synthetic picks and HypoDD's flat projection differ slightly).
+    # locations to within tens of metres. SVD holds the cluster centroid
+    # at the catalog's, 440 m from the true one, which bends the rays and
+    # biases the relative locations (LSQR, unconstrained, recovers them to
+    # 1 cm below). Measured 48.6 m and 51.5 m; caps 30% above.
     assert h0.max() > 1500 and np.abs(z0).max() > 1500
-    assert h.max() < 60 and np.abs(z).max() < 60, (h, z)
+    assert h.max() < 63 and np.abs(z).max() < 67, (h, z)
     # The default iterations cut data by their residuals: still a tenfold
-    # improvement.
+    # improvement (measured 35.0 m and 140 m; caps 30% above).
     default = hypodd.relocate(
         dataset.catalog, dataset.inventory, dataset.model, **SMALL
     )
     h, z = relative(default, dataset.truth)
-    assert h.max() < 60 and np.abs(z).max() < 150, (h, z)
+    assert h.max() < 46 and np.abs(z).max() < 182, (h, z)
     for event, original in zip(out, dataset.catalog, strict=True):
         origin = event.preferred_origin()
         assert str(origin.method_id) == "smi:local/aseis/method/hypodd"
@@ -78,8 +80,10 @@ def test_lsqr_has_no_errors_unless_asked(dataset):
         **SMALL,
     )
     assert out[0].preferred_origin().depth_errors.uncertainty > 0
+    # LSQR moves the centroid too, and recovers the relative locations
+    # (measured 0.012 m and 0.008 m).
     h, z = relative(out, dataset.truth)
-    assert h.max() < 60 and np.abs(z).max() < 60, (h, z)
+    assert h.max() < 0.02 and np.abs(z).max() < 0.02, (h, z)
 
 
 def test_differential_times_match_the_core_table(dataset):
@@ -152,8 +156,9 @@ def test_given_catalog_and_cross_correlation_times(dataset):
             iterations=[[10, 1.0, 0.5, -9, -9, 1.0, 0.5, -9, -9, 0]],
         )
     for out in (a, b):
+        # SVD, as in test_relocation_recovers_relative_locations.
         h, z = relative(out, dataset.truth)
-        assert h.max() < 60 and np.abs(z).max() < 60
+        assert h.max() < 63 and np.abs(z).max() < 67
     assert "0 P and 0 S catalog" in a[0].preferred_origin().comments[0].text
     assert "0 P and 0 S cross" not in b[0].preferred_origin().comments[0].text
     with pytest.raises(ValueError, match="cross_dt"):
