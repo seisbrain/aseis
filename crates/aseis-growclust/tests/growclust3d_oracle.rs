@@ -6,8 +6,9 @@
 //! The Julia project is made by `tests/data/growclust3d/setup_julia.sh`
 //! (default `build/growclust3d-julia`; override with
 //! `ASEIS_GROWCLUST3D_PROJECT`, and the Julia binary with `ASEIS_JULIA`).
-//! The tests skip when either is missing and fail instead under
-//! `ASEIS_REQUIRE_REFERENCE`.
+//! The tests are slow (Julia compiles for about a minute per case) and run
+//! only with `ASEIS_SLOW_TESTS=1`; they then skip when Julia or the project
+//! is missing, and fail instead under `ASEIS_REQUIRE_REFERENCE`.
 //!
 //! Tolerances. GrowClust3D computes residuals in single precision (Float32
 //! differential times, travel times and residuals) and writes latitudes
@@ -47,6 +48,8 @@ use ndarray::Array3;
 
 /// The Julia binary and project, or a skip.
 fn julia() -> Option<(PathBuf, PathBuf)> {
+    // Each case starts Julia (about a minute of compilation).
+    common::skip_unless_slow()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let project = std::env::var_os("ASEIS_GROWCLUST3D_PROJECT")
         .map(PathBuf::from)

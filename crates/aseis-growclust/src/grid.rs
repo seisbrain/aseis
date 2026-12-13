@@ -223,7 +223,7 @@ impl TravelTimeGrid<'_> {
         sy: f64,
         shallow: ShallowMode,
     ) -> Option<f64> {
-        let [n0, n1, n2] = self.values.shape();
+        let n2 = self.values.shape()[2];
         let (u0, u1) = match self.kind {
             GridKind::Distance => (self.origin[0], (x - sx).hypot(y - sy)),
             GridKind::Volume => (x, y),
@@ -245,10 +245,26 @@ impl TravelTimeGrid<'_> {
         } else {
             (depth, false)
         };
+        let u = [u0, u1, zq];
+        // Inside the grid every `beyond` of `interpolate` is +0.0 and the
+        // gradient is finite, so its extrapolation adds signed zeros to the
+        // interpolated value, which leaves it unchanged (that value is never
+        // -0.0: its sum starts at +0.0).
+        let inside = match self.values {
+            GridValues::F64(a) => a.as_slice().and_then(|v| self.inside(v, u)),
+            GridValues::F32(a) => a.as_slice().and_then(|v| self.inside(v, u)),
+        };
+        Some(inside.unwrap_or_else(|| self.interpolate(u, flat)) * self.scale)
+    }
+
+    /// The interpolated (and, outside the grid, extrapolated) value at grid
+    /// coordinates `u`, without extrapolation in depth if `flat`.
+    fn interpolate(&self, u: [f64; 3], flat: bool) -> f64 {
+        let [n0, n1, n2] = self.values.shape();
         let a = [
-            axis(u0, self.origin[0], self.spacing[0], n0),
-            axis(u1, self.origin[1], self.spacing[1], n1),
-            axis(zq, z0, self.spacing[2], n2),
+            axis(u[0], self.origin[0], self.spacing[0], n0),
+            axis(u[1], self.origin[1], self.spacing[1], n1),
+            axis(u[2], self.origin[2], self.spacing[2], n2),
         ];
         // Value and gradient of the multilinear interpolant at the nearest
         // point of the grid, then linear extrapolation beyond it.
@@ -278,7 +294,54 @@ impl TravelTimeGrid<'_> {
                 t += grad[d] * a[d].beyond;
             }
         }
-        Some(t * self.scale)
+        t
+    }
+
+    /// The multilinear interpolant at grid coordinates `u` if `u` is inside
+    /// the grid, computed exactly as `interpolate` computes `value`; `v`
+    /// holds the values in standard (C) order.
+    #[inline]
+    fn inside<T: Copy + Into<f64>>(&self, v: &[T], u: [f64; 3]) -> Option<f64> {
+        let n = self.values.shape();
+        let mut i = [0usize; 3];
+        let mut t = [0.0f64; 3];
+        let mut single = [false; 3];
+        for d in 0..3 {
+            if n[d] == 1 {
+                single[d] = true;
+                continue;
+            }
+            let s = (u[d] - self.origin[d]) / self.spacing[d];
+            if !(s >= 0.0 && s <= (n[d] - 1) as f64) {
+                return None;
+            }
+            // s >= 0: truncation is the floor of `axis`.
+            i[d] = (s as usize).min(n[d] - 2);
+            t[d] = s - i[d] as f64;
+        }
+        let (s1, s0) = (n[2], n[1] * n[2]);
+        let base = i[0] * s0 + i[1] * s1 + i[2];
+        // Weights of the lower and upper node on each axis (`w` of
+        // `interpolate`).
+        let w = |d: usize| [1.0 - t[d], t[d]];
+        let (w0, w1, w2) = (w(0), w(1), w(2));
+        // Corners in the order of `interpolate` (axis 0 fastest), skipping the
+        // upper node of single-node axes.
+        let (m0, m1, m2) = (
+            usize::from(!single[0]),
+            usize::from(!single[1]),
+            usize::from(!single[2]),
+        );
+        let mut value = 0.0;
+        for b2 in 0..=m2 {
+            for b1 in 0..=m1 {
+                for b0 in 0..=m0 {
+                    let x: f64 = v[base + b0 * s0 + b1 * s1 + b2].into();
+                    value += x * w0[b0] * w1[b1] * w2[b2];
+                }
+            }
+        }
+        Some(value)
     }
 }
 
@@ -433,6 +496,7 @@ pub fn parse_nll_header(text: &str, path: &str) -> Result<NllHeader> {
 mod tests {
     use super::*;
     use ndarray::Array3;
+    use proptest::prelude::*;
 
     fn linear(shape: (usize, usize, usize)) -> Array3<f64> {
         Array3::from_shape_fn(shape, |(i, j, k)| {
@@ -447,6 +511,46 @@ mod tests {
             origin: [-1.0, 0.0, 0.0],
             spacing: [1.0, 2.0, 0.5],
             scale: 1.0,
+        }
+    }
+
+    proptest! {
+        /// The interior fast path returns the bits of the general path.
+        #[test]
+        fn inside_fast_path_is_bit_identical(
+            n in (1usize..4, 1usize..4, 2usize..5),
+            values in prop::collection::vec(
+                prop_oneof![-3.0..3.0f64, Just(0.0), Just(-0.0)],
+                36,
+            ),
+            p in (-2.5..2.5f64, -1.0..7.0f64, -0.5..2.5f64),
+            node in any::<bool>(),
+            single in any::<bool>(),
+            scale in 0.5..2.0f64,
+        ) {
+            let shape = (n.0, n.1, n.2);
+            let a = Array3::from_shape_fn(shape, |(i, j, k)| values[(i * 12 + j * 3 + k) % 36]);
+            let a32 = a.mapv(|v| v as f32);
+            // Nodes (exact grid coordinates) and points between them.
+            let (x, y, z) = if node {
+                (-1.0 + p.0.round(), 2.0 * p.1.round(), 0.5 * p.2.round())
+            } else {
+                p
+            };
+            for values in [GridValues::F64(a.view()), GridValues::F32(a32.view())] {
+                let g = TravelTimeGrid {
+                    scale,
+                    ..grid(values, if single { GridKind::Distance } else { GridKind::Volume })
+                };
+                if single && n.0 != 1 {
+                    continue;
+                }
+                let u0 = if single { g.origin[0] } else { x };
+                let u1 = if single { x.hypot(y) } else { y };
+                let fast = g.time(x, y, z, 0.0, 0.0, ShallowMode::Linear).unwrap();
+                let general = g.interpolate([u0, u1, z], false) * scale;
+                prop_assert_eq!(fast.to_bits(), general.to_bits(), "{} {}", fast, general);
+            }
         }
     }
 

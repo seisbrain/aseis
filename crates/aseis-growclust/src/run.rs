@@ -296,7 +296,9 @@ fn residual_stats(
         let cosq = (0.5 * (res.lat[q1] + res.lat[q2])).to_radians().cos();
         let (mut gp, mut gs, mut sp, mut ss) = (0usize, 0usize, 0.0, 0.0);
         for k in pairs.start[ip]..pairs.end[ip] {
-            let del = |q: usize| flat_km(res.lat[q] - obs.slat[k], res.lon[q] - obs.slon[k], cosq);
+            let s = pairs.station(k);
+            let del =
+                |q: usize| flat_km(res.lat[q] - pairs.slat[s], res.lon[q] - pairs.slon[s], cosq);
             let t1 = tt(obs.phase[k], del(q1), res.dep[q1]);
             let t2 = tt(obs.phase[k], del(q2), res.dep[q2]);
             if obs.dist[k] <= cfg.delmax && obs.rxcor[k] >= cfg.rmin {
@@ -533,7 +535,12 @@ pub fn relocate_with_tables(
         min_dep,
     };
     let rfactor = similarity(&pairs, None, cfg, 1);
-    let main = grow_clusters(&cat, &pairs, None, &rfactor, tables, cfg, true)?;
+    // The resamples do not depend on the main run: run them alongside it.
+    let (main, resamples) = rayon::join(
+        || grow_clusters(&cat, &pairs, None, &rfactor, tables, cfg, true),
+        || (nb > 0).then(|| resample_all(&cat, &pairs, tables, cfg, datum)),
+    );
+    let main = main?;
     let resid = residual_stats(&main, &pairs, tables, cfg);
 
     let mut ev = RelocatedEvents {
@@ -566,10 +573,9 @@ pub fn relocate_with_tables(
         ev.y_km.push((main.lat[q] - main.clat[c]) * DEGKM);
         ev.z_km.push(main.dep[q] - main.cdep[c]);
     }
-    let bootstrap = if nb > 0 {
-        Some(bootstrap(&cat, &pairs, tables, cfg, datum, &mut ev)?)
-    } else {
-        None
+    let bootstrap = match resamples {
+        Some(b) => Some(bootstrap_stats(b?, cfg, &mut ev)),
+        None => None,
     };
 
     let clusters = Clusters {
@@ -700,18 +706,17 @@ pub(crate) fn event_stats(b: &Bootstrap, nq: usize) -> Vec<EventStats> {
         .collect()
 }
 
-/// The bootstrap of the original: resamples clustered from the catalog,
-/// then the per-event statistics written into `ev`.
-fn bootstrap(
+/// The resamples of the original's bootstrap, each clustered from the
+/// catalog ([`bootstrap_stats`] computes the statistics).
+fn resample_all(
     cat: &Catalog,
     pairs: &PairData,
     tables: &TravelTimeTables,
     cfg: &Config,
     datum: f64,
-    ev: &mut RelocatedEvents,
 ) -> Result<Bootstrap> {
     let nq = cat.lat.len();
-    let mut b = run_resamples(nq, pairs, cfg, |counts, row| {
+    run_resamples(nq, pairs, cfg, |counts, row| {
         let rf = similarity(pairs, Some(counts), cfg, MIN_BOOT_PAIR_OBS);
         let r = grow_clusters(cat, pairs, Some(counts), &rf, tables, cfg, false)?;
         row.h1.copy_from_slice(&r.lat);
@@ -723,7 +728,12 @@ fn bootstrap(
             row.size[q] = r.nbranch[q] as i64;
         }
         Ok(())
-    })?;
+    })
+}
+
+/// The per-event statistics of the resamples `b`, written into `ev`.
+fn bootstrap_stats(mut b: Bootstrap, cfg: &Config, ev: &mut RelocatedEvents) -> Bootstrap {
+    let nq = ev.lat.len();
     for (q, st) in event_stats(&b, nq).into_iter().enumerate() {
         b.lat_mean.push(st.mean[0]);
         b.lon_mean.push(st.mean[1]);
@@ -743,7 +753,7 @@ fn bootstrap(
             ev.mad_t[q] = mad_t;
         }
     }
-    Ok(b)
+    b
 }
 
 #[cfg(test)]

@@ -225,6 +225,10 @@ pub(crate) struct PairData {
     pub start: Vec<usize>,
     pub end: Vec<usize>,
     pub obs: ObsData,
+    /// Station latitudes and longitudes (degrees), indexed by
+    /// [`ObsData::station`].
+    pub slat: Vec<f64>,
+    pub slon: Vec<f64>,
 }
 
 /// Per-observation arrays.
@@ -232,12 +236,10 @@ pub(crate) struct PairData {
 pub(crate) struct ObsData {
     pub tdif: Vec<f64>,
     pub phase: Vec<Phase>,
-    pub slat: Vec<f64>,
-    pub slon: Vec<f64>,
     pub dist: Vec<f64>,
     pub rxcor: Vec<f64>,
-    /// Station index of each observation.
-    pub station: Vec<usize>,
+    /// Station index of each observation (fits: [`MAX_STATIONS`]).
+    pub station: Vec<u32>,
 }
 
 impl ObsData {
@@ -249,8 +251,6 @@ impl ObsData {
         Self {
             tdif: Vec::with_capacity(n),
             phase: Vec::with_capacity(n),
-            slat: Vec::with_capacity(n),
-            slon: Vec::with_capacity(n),
             dist: Vec::with_capacity(n),
             rxcor: Vec::with_capacity(n),
             station: Vec::with_capacity(n),
@@ -261,6 +261,12 @@ impl ObsData {
 impl PairData {
     pub fn n_pairs(&self) -> usize {
         self.ev1.len()
+    }
+
+    /// Station index of observation `k`.
+    #[inline]
+    pub fn station(&self, k: usize) -> usize {
+        self.obs.station[k] as usize
     }
 }
 
@@ -297,46 +303,54 @@ pub(crate) fn select_pairs_by(
 ) -> PairData {
     // Internally (as in the original) tdif is t(ev2) - t(ev1).
     let sign = cfg.tdif_fmt.sign();
-    // Group by ordered pair, in order of first appearance.
-    let mut group_of: HashMap<(usize, usize), usize> = HashMap::new();
+    // Group by ordered pair, in order of first appearance. Indexes are
+    // u32 (`MAX_DIFF_TIMES` fits) to save memory.
+    const _: () = assert!(MAX_DIFF_TIMES < u32::MAX as usize);
+    const _: () = assert!(MAX_STATIONS < u32::MAX as usize);
+    let mut group_of: HashMap<(usize, usize), u32> = HashMap::new();
     let mut keys: Vec<(usize, usize)> = Vec::new();
-    let mut gid = Vec::with_capacity(dts.len());
+    let mut gid: Vec<u32> = Vec::with_capacity(dts.len());
     for k in 0..dts.len() {
         let key = (dts.ev1[k] as usize, dts.ev2[k] as usize);
         let g = *group_of.entry(key).or_insert_with(|| {
             keys.push(key);
-            keys.len() - 1
+            (keys.len() - 1) as u32
         });
         gid.push(g);
     }
-    let mut counts = vec![0usize; keys.len() + 1];
+    drop(group_of);
+    let mut counts = vec![0u32; keys.len() + 1];
     for &g in &gid {
-        counts[g + 1] += 1;
+        counts[g as usize + 1] += 1;
     }
     for g in 0..keys.len() {
         counts[g + 1] += counts[g];
     }
-    let mut members = vec![0usize; dts.len()];
+    let mut members = vec![0u32; dts.len()];
     let mut fill = counts.clone();
     for (k, &g) in gid.iter().enumerate() {
-        members[fill[g]] = k;
-        fill[g] += 1;
+        members[fill[g as usize] as usize] = k as u32;
+        fill[g as usize] += 1;
     }
+    drop((gid, fill));
 
     let mut out = PairData {
         obs: ObsData::with_capacity(dts.len()),
+        slat: stations.lat.to_vec(),
+        slon: stations.lon.to_vec(),
         ..PairData::default()
     };
     let mut dist = Vec::new();
     let mut keep = Vec::new();
     for (g, &(q1, q2)) in keys.iter().enumerate() {
-        let obs = &members[counts[g]..counts[g + 1]];
+        let obs = &members[counts[g] as usize..counts[g + 1] as usize];
         let mut rps = 0.0;
         let mut ngood = 0usize;
         let mut nkeep = 0usize;
         dist.clear();
         keep.clear();
         for &k in obs {
+            let k = k as usize;
             let d = dist_of(q1, q2, dts.station[k] as usize);
             let r = dts.weight[k];
             rps += r;
@@ -358,6 +372,7 @@ pub(crate) fn select_pairs_by(
             out.start.push(out.obs.len());
             for (j, &k) in obs.iter().enumerate() {
                 if keep[j] {
+                    let k = k as usize;
                     let s = dts.station[k] as usize;
                     out.obs.tdif.push(sign * dts.dt[k]);
                     out.obs.phase.push(if dts.phase[k] == Phase::S.code() {
@@ -365,11 +380,9 @@ pub(crate) fn select_pairs_by(
                     } else {
                         Phase::P
                     });
-                    out.obs.slat.push(stations.lat[s]);
-                    out.obs.slon.push(stations.lon[s]);
                     out.obs.dist.push(dist[j]);
                     out.obs.rxcor.push(dts.weight[k]);
-                    out.obs.station.push(s);
+                    out.obs.station.push(s as u32);
                 }
             }
             out.end.push(out.obs.len());

@@ -16,13 +16,13 @@ use crate::data::{DiffTimes, Events, PairData, Stations, select_pairs_by};
 use crate::error::{GrowClustError, Result};
 use crate::grid::{GridKind, ShallowMode, TravelTimeGrid, reflect};
 use crate::projection::{Projection, wrap};
-use crate::relocate::{Scratch, box_search, misfit, zboxwid};
+use crate::relocate::{Lookups, Scratch, box_search, misfit, zboxwid};
 use crate::run::{
     Bootstrap, Clusters, Merges, Output, RelocatedEvents, Summary, check_pairs, check_run_inputs,
     check_table_extent, event_stats, n_clusters_min, rms_or_nan, run_resamples,
 };
 use crate::stats::{mad, mean};
-use crate::velocity::{Phase, TravelTimeTable, TravelTimeTables};
+use crate::velocity::{Phase, TableLookup, TravelTimeTables};
 
 /// Fewest bootstrap resamples for which uncertainties are computed
 /// (`compute_bootstats` requires `nboot > 1`; the Fortran program 3).
@@ -98,9 +98,15 @@ pub enum TravelTimeModel<'a, 'g> {
     Grids(&'a StationGrids<'g>),
 }
 
+/// Where [`Times`] reads travel times: table lookups, or station grids.
+enum Source<'a, 'g> {
+    Tables(Lookups<'a>),
+    Grids(&'a StationGrids<'g>),
+}
+
 /// Travel times by station and phase at projected positions.
 struct Times<'a, 'g> {
-    model: TravelTimeModel<'a, 'g>,
+    source: Source<'a, 'g>,
     sx: Vec<f64>,
     sy: Vec<f64>,
     vpvs: f64,
@@ -119,25 +125,30 @@ impl Times<'_, '_> {
 
     #[inline]
     fn time(&self, s: usize, phase: Phase, x: f64, y: f64, z: f64) -> Result<f64> {
-        let t = match self.model {
-            TravelTimeModel::Tables(t) => table_time(
+        let t = match &self.source {
+            Source::Tables(t) => table_time(
                 t.table(phase),
                 (x - self.sx[s]).hypot(y - self.sy[s]),
                 z,
                 self.shallow,
             ),
-            TravelTimeModel::Grids(g) => self.grid(g, s, phase).and_then(|(i, f)| {
+            Source::Grids(g) => self.grid(g, s, phase).and_then(|(i, f)| {
                 g.grids[i]
                     .time(x, y, z, self.sx[s], self.sy[s], self.shallow)
                     .map(|t| t * f)
             }),
         };
-        t.ok_or(GrowClustError::OutsideGrid {
-            station: s,
-            x_km: x,
-            y_km: y,
-            depth_km: z,
-        })
+        // A `match`, not `ok_or`: building (and dropping) the error on
+        // every lookup is measurable in the grid search.
+        match t {
+            Some(t) => Ok(t),
+            None => Err(GrowClustError::OutsideGrid {
+                station: s,
+                x_km: x,
+                y_km: y,
+                depth_km: z,
+            }),
+        }
     }
 }
 
@@ -145,17 +156,20 @@ impl Times<'_, '_> {
 /// GrowClust3D's treatment of sources above the table's first depth
 /// (`make_smtrace_table`: the shallow mode applies in depth, where the
 /// Fortran program adds the time through the surface layer instead).
-fn table_time(tab: &TravelTimeTable, del: f64, z: f64, shallow: ShallowMode) -> Option<f64> {
-    let top = tab.depth[0];
+fn table_time(tab: &TableLookup, del: f64, z: f64, shallow: ShallowMode) -> Option<f64> {
+    let top = tab.table().depth[0];
     // NaN goes on to `travel_time`, which rejects it.
     if z >= top || z.is_nan() {
         return tab.travel_time(del, z);
     }
     match shallow {
         ShallowMode::Flat => tab.travel_time(del, top),
-        ShallowMode::Reflect => tab.travel_time(del, reflect(z, top, tab.depth[tab.n_dep() - 1])),
+        ShallowMode::Reflect => {
+            let t = tab.table();
+            tab.travel_time(del, reflect(z, top, t.depth[t.n_dep() - 1]))
+        }
         ShallowMode::Linear => {
-            let below = tab.depth[1];
+            let below = tab.table().depth[1];
             let (t0, t1) = (tab.travel_time(del, top)?, tab.travel_time(del, below)?);
             Some(t0 + (z - top) * (t1 - t0) / (below - top))
         }
@@ -203,8 +217,15 @@ fn residuals(
 }
 
 /// Relocate two clusters symmetrically about `c0` by the shrinking-box
-/// grid search of `difclust*_3D` (box shrinks by 2/3 per iteration).
-fn difclust(c0: [f64; 3], links: &[Link], times: &Times, cfg: &Config) -> Result<Fit> {
+/// grid search of `difclust*_3D` (box shrinks by 2/3 per iteration),
+/// evaluating the trials of a step in parallel if `parallel`.
+fn difclust(
+    c0: [f64; 3],
+    links: &[Link],
+    times: &Times,
+    cfg: &Config,
+    parallel: bool,
+) -> Result<Fit> {
     debug_assert!(!links.is_empty());
     let h = 0.5 * cfg.boxwid;
     let mut scratch = Scratch::default();
@@ -214,6 +235,7 @@ fn difclust(c0: [f64; 3], links: &[Link], times: &Times, cfg: &Config) -> Result
         [h, h, 0.5 * zboxwid(c0[2], cfg.boxwid)],
         2.0 / 3.0,
         links.len(),
+        parallel,
         (c0, c0),
         |s, h, i| {
             let d = [s[1] + h[1] * i[1], s[0] + h[0] * i[0], s[2] + h[2] * i[2]];
@@ -346,15 +368,14 @@ fn cluster_tree(
     let (mut tx, mut ty, mut tz) = (rx.clone(), ry.clone(), rz.clone());
     let mut tree: Vec<usize> = (0..nq).collect();
     let mut members: Vec<Vec<usize>> = (0..nq).map(|i| vec![i]).collect();
-    let mut rank = vec![usize::MAX; pairs.n_pairs()];
+    // The pairs touching each event, as (rank, pair), best first (u32:
+    // pairs are at most `crate::data::MAX_DIFF_TIMES`).
+    let mut pairs_of: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nq];
     for (r, &ip) in order.iter().enumerate() {
-        rank[ip] = r;
-    }
-    let mut pairs_of: Vec<Vec<usize>> = vec![Vec::new(); nq];
-    for &ip in order {
-        pairs_of[pairs.ev1[ip]].push(ip);
+        let entry = (r as u32, ip as u32);
+        pairs_of[pairs.ev1[ip]].push(entry);
         if pairs.ev2[ip] != pairs.ev1[ip] {
-            pairs_of[pairs.ev2[ip]].push(ip);
+            pairs_of[pairs.ev2[ip]].push(entry);
         }
     }
     let mut candidates: Vec<(usize, usize)> = Vec::new();
@@ -379,17 +400,25 @@ fn cluster_tree(
         if nb1 == 1 && nb2 == 1 {
             candidates.push((r, ip));
         } else {
-            let small = if nb1 <= nb2 { c1 } else { c2 };
+            // Ranks are distinct; `candidates` stays sorted.
+            let (small, max) = (if nb1 <= nb2 { c1 } else { c2 }, opts.maxlink);
             for &e in &members[small] {
-                for &ip8 in &pairs_of[e] {
+                let list = &pairs_of[e];
+                let first = list.partition_point(|&(r8, _)| (r8 as usize) < r);
+                for &(r8, ip8) in &list[first..] {
+                    let (r8, ip8) = (r8 as usize, ip8 as usize);
+                    // The rest of the list ranks below the best found so far.
+                    if candidates.len() == max && r8 > candidates[max - 1].0 {
+                        break;
+                    }
                     let (t1, t2) = (tree[pairs.ev1[ip8]], tree[pairs.ev2[ip8]]);
-                    if rank[ip8] >= r && ((t1 == c1 && t2 == c2) || (t1 == c2 && t2 == c1)) {
-                        candidates.push((rank[ip8], ip8));
+                    if (t1 == c1 && t2 == c2) || (t1 == c2 && t2 == c1) {
+                        let at = candidates.partition_point(|c| c.0 < r8);
+                        candidates.insert(at, (r8, ip8));
+                        candidates.truncate(max);
                     }
                 }
             }
-            candidates.sort_unstable();
-            candidates.truncate(opts.maxlink);
         }
         links.clear();
         for &(_, ip8) in &candidates {
@@ -406,7 +435,7 @@ fn cluster_tree(
                 let link = Link {
                     tdif: sign * obs.tdif[k],
                     phase: obs.phase[k],
-                    station: obs.station[k],
+                    station: pairs.station(k),
                     off1,
                     off2,
                 };
@@ -424,7 +453,9 @@ fn cluster_tree(
             (ty[c1] + ty[c2]) / 2.0,
             (tz[c1] + tz[c2]) / 2.0,
         ];
-        let fit = difclust(c0, &links, times, cfg)?;
+        // Trials in parallel in the main run only: the resamples already
+        // run in parallel.
+        let fit = difclust(c0, &links, times, cfg, record)?;
         if fit.c1[2].min(fit.c2[2]) < z_min {
             continue;
         }
@@ -552,7 +583,7 @@ fn misfits(tree: &Tree, pairs: &PairData, times: &Times, cfg: &Config) -> Result
             }
             let t = |q: usize| {
                 times.time(
-                    obs.station[k],
+                    pairs.station(k),
                     obs.phase[k],
                     tree.x[q],
                     tree.y[q],
@@ -688,7 +719,10 @@ pub fn relocate_3d(
     check_pairs(&pairs, cfg)?;
     let mut warnings = Vec::new();
     let times = Times {
-        model,
+        source: match model {
+            TravelTimeModel::Tables(t) => Source::Tables(Lookups::new(t)),
+            TravelTimeModel::Grids(g) => Source::Grids(g),
+        },
         sx,
         sy,
         vpvs: cfg.effective_vpvs(),
@@ -702,7 +736,7 @@ pub fn relocate_3d(
         }
         TravelTimeModel::Grids(g) => {
             for k in 0..pairs.obs.len() {
-                let s = pairs.obs.station[k];
+                let s = pairs.station(k);
                 let Some((i, _)) = times.grid(g, s, pairs.obs.phase[k]) else {
                     return Err(GrowClustError::input(
                         "station",
@@ -742,7 +776,12 @@ pub fn relocate_3d(
 
     let order = ranked_pairs(&pairs, None, cfg, options);
     let q = (&qx[..], &qy[..], &qz[..]);
-    let main = cluster_tree(q, &pairs, &order, None, &times, cfg, options, true)?;
+    // The resamples do not depend on the main run: run them alongside it.
+    let (main, resamples) = rayon::join(
+        || cluster_tree(q, &pairs, &order, None, &times, cfg, options, true),
+        || (cfg.nboot > 0).then(|| resample_all(q, &pairs, &times, projection, cfg, options)),
+    );
+    let main = main?;
     let fit = misfits(&main, &pairs, &times, cfg)?;
     // Longitudes are returned in the caller's convention: within 180
     // degrees of the event's catalog longitude.
@@ -805,12 +844,9 @@ pub fn relocate_3d(
         ..RelocatedEvents::default()
     };
     ev.clear_uncertainties(nq);
-    let bootstrap = if cfg.nboot > 0 {
-        Some(bootstrap(
-            q, &pairs, &times, projection, cfg, options, events, &mut ev,
-        )?)
-    } else {
-        None
+    let bootstrap = match resamples {
+        Some(b) => Some(bootstrap_stats(b?, projection, cfg, events, &mut ev)),
+        None => None,
     };
     let records: Vec<Merge> = main
         .merges
@@ -866,27 +902,25 @@ fn inside(g: &TravelTimeGrid, x: f64, y: f64, z: f64) -> bool {
     })
 }
 
-/// The bootstrap of `run_growclust3D.jl`: `nboot` resamples (with the
-/// resampling of `cfg.samp_type`), each clustered from the catalog, then
-/// `compute_bootstats`. The statistics are computed in projected
-/// coordinates and converted to latitude and longitude afterwards
-/// (GrowClust3D averages longitudes, which fails across the antimeridian);
-/// horizontal spreads are taken along the projection's east and north
-/// axes, as GrowClust3D's are along longitude and latitude.
-#[allow(clippy::too_many_arguments)]
-fn bootstrap(
+/// The resamples of `run_growclust3D.jl`'s bootstrap: `nboot` resamples
+/// (with the resampling of `cfg.samp_type`), each clustered from the
+/// catalog; [`bootstrap_stats`] then does `compute_bootstats`. The
+/// statistics are computed in projected coordinates and converted to
+/// latitude and longitude afterwards (GrowClust3D averages longitudes,
+/// which fails across the antimeridian); horizontal spreads are taken
+/// along the projection's east and north axes, as GrowClust3D's are along
+/// longitude and latitude.
+fn resample_all(
     q: (&[f64], &[f64], &[f64]),
     pairs: &PairData,
     times: &Times,
     projection: &Projection,
     cfg: &Config,
     opts: &GrowClust3DOptions,
-    events: &Events,
-    ev: &mut RelocatedEvents,
 ) -> Result<Bootstrap> {
     let nq = q.0.len();
     // h1 and h2 are the projection's north and east (unrotated).
-    let mut b = run_resamples(nq, pairs, cfg, |counts, row| {
+    run_resamples(nq, pairs, cfg, |counts, row| {
         let order = ranked_pairs(pairs, Some(counts), cfg, opts);
         let r = cluster_tree(q, pairs, &order, Some(counts), times, cfg, opts, false)?;
         for e in 0..nq {
@@ -899,7 +933,20 @@ fn bootstrap(
             row.size[e] = r.nb[e] as i64;
         }
         Ok(())
-    })?;
+    })
+}
+
+/// The statistics of the resamples `b` (from [`resample_all`]), written
+/// into `ev`, with the resampled positions converted to latitude and
+/// longitude.
+fn bootstrap_stats(
+    mut b: Bootstrap,
+    projection: &Projection,
+    cfg: &Config,
+    events: &Events,
+    ev: &mut RelocatedEvents,
+) -> Bootstrap {
+    let nq = ev.lat.len();
     let stats = event_stats(&b, nq);
     // Back to latitude and longitude (in the caller's convention).
     let geo = |east: f64, north: f64, e: usize| {
@@ -933,7 +980,7 @@ fn bootstrap(
             ev.mad_t[e] = mad_t;
         }
     }
-    Ok(b)
+    b
 }
 
 #[cfg(test)]

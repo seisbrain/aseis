@@ -36,6 +36,24 @@ pub fn reference_required() -> bool {
     std::env::var("ASEIS_REQUIRE_REFERENCE").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
+/// True when slow tests (Julia oracle runs) are enabled by
+/// `ASEIS_SLOW_TESTS` (anything but empty or `0`).
+pub fn slow_tests() -> bool {
+    std::env::var("ASEIS_SLOW_TESTS").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+/// `None` (printing why) unless slow tests are enabled; checked before the
+/// oracle, so a disabled slow test skips even under
+/// `ASEIS_REQUIRE_REFERENCE`.
+pub fn skip_unless_slow() -> Option<()> {
+    if slow_tests() {
+        Some(())
+    } else {
+        eprintln!("skipping: slow test (set ASEIS_SLOW_TESTS=1 to run it)");
+        None
+    }
+}
+
 /// Skip (printing `why`), or fail if `ASEIS_REQUIRE_REFERENCE` is set.
 pub fn skip<T>(why: &str) -> Option<T> {
     assert!(

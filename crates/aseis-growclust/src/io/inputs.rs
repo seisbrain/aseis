@@ -445,6 +445,17 @@ pub struct DiffTimeArrays {
 }
 
 impl DiffTimeArrays {
+    fn with_capacity(n: usize) -> Self {
+        Self {
+            ev1: Vec::with_capacity(n),
+            ev2: Vec::with_capacity(n),
+            station: Vec::with_capacity(n),
+            phase: Vec::with_capacity(n),
+            dt: Vec::with_capacity(n),
+            weight: Vec::with_capacity(n),
+        }
+    }
+
     /// Borrowed view for [`crate::relocate`].
     pub fn view(&self) -> DiffTimes<'_> {
         DiffTimes {
@@ -458,48 +469,86 @@ impl DiffTimeArrays {
     }
 }
 
+/// Event IDs and station names to indices.
+struct Resolver<'a> {
+    events: HashMap<i64, usize>,
+    stations: HashMap<&'a str, usize>,
+}
+
+impl<'a> Resolver<'a> {
+    fn new(events: &EventList, stations: &'a StationList) -> Result<Self> {
+        Ok(Self {
+            events: events.index()?,
+            stations: stations.index(),
+        })
+    }
+
+    /// Append one observation, resolved, with phase code `phase` to `out`.
+    fn push(&self, o: &XcorObs, phase: i64, out: &mut DiffTimeArrays) -> Result<()> {
+        let e1 = *self
+            .events
+            .get(&o.id1)
+            .ok_or(GrowClustError::UnknownEvent(o.id1))?;
+        let e2 = *self
+            .events
+            .get(&o.id2)
+            .ok_or(GrowClustError::UnknownEvent(o.id2))?;
+        let s = *self
+            .stations
+            .get(o.station)
+            .ok_or_else(|| GrowClustError::UnknownStation(o.station.to_string()))?;
+        out.ev1.push(e1 as i64);
+        out.ev2.push(e2 as i64);
+        out.station.push(s as i64);
+        out.phase.push(phase);
+        out.dt.push(o.dt);
+        out.weight.push(o.weight);
+        Ok(())
+    }
+}
+
 impl XcorData {
     /// Resolve event IDs and station names to indices.
     pub fn resolve(&self, events: &EventList, stations: &StationList) -> Result<DiffTimeArrays> {
-        let ev = events.index()?;
-        let st = stations.index();
-        let n = self.dt.len();
-        let mut out = DiffTimeArrays {
-            ev1: Vec::with_capacity(n),
-            ev2: Vec::with_capacity(n),
-            station: Vec::with_capacity(n),
-            phase: self.phase.clone(),
-            dt: self.dt.clone(),
-            weight: self.weight.clone(),
-        };
-        for k in 0..n {
-            let e1 = *ev
-                .get(&self.id1[k])
-                .ok_or(GrowClustError::UnknownEvent(self.id1[k]))?;
-            let e2 = *ev
-                .get(&self.id2[k])
-                .ok_or(GrowClustError::UnknownEvent(self.id2[k]))?;
-            let s = *st
-                .get(self.station[k].as_str())
-                .ok_or_else(|| GrowClustError::UnknownStation(self.station[k].clone()))?;
-            out.ev1.push(e1 as i64);
-            out.ev2.push(e2 as i64);
-            out.station.push(s as i64);
+        let r = Resolver::new(events, stations)?;
+        let mut out = DiffTimeArrays::with_capacity(self.dt.len());
+        for k in 0..self.dt.len() {
+            let o = XcorObs {
+                id1: self.id1[k],
+                id2: self.id2[k],
+                station: &self.station[k],
+                dt: self.dt[k],
+                weight: self.weight[k],
+                phase: Phase::P,
+            };
+            r.push(&o, self.phase[k], &mut out)?;
         }
         Ok(out)
     }
 }
 
-/// Parse a dt.cc file: `# id1 id2 [otc]` pair lines followed by
-/// `sta dt rxcor phase` lines. Phases other than `S`/`s` are P, as in the
-/// original.
-pub fn parse_xcor(text: &str, path: &str) -> Result<XcorData> {
-    let mut x = XcorData::default();
-    let mut pair: Option<(i64, i64)> = None;
-    for (n, line) in text.lines().enumerate() {
-        let ln = n + 1;
+/// One observation line of a dt.cc file.
+struct XcorObs<'l> {
+    id1: i64,
+    id2: i64,
+    station: &'l str,
+    dt: f64,
+    weight: f64,
+    phase: Phase,
+}
+
+/// The line-by-line reader of dt.cc files: `# id1 id2 [otc]` pair lines
+/// followed by `sta dt rxcor phase` lines.
+#[derive(Default)]
+struct XcorScanner {
+    pair: Option<(i64, i64)>,
+}
+
+impl XcorScanner {
+    /// Read line `ln` (1-based): `None` for a blank or pair line.
+    fn line<'l>(&mut self, line: &'l str, ln: usize, path: &str) -> Result<Option<XcorObs<'l>>> {
         if line.trim().is_empty() {
-            continue;
+            return Ok(None);
         }
         if let Some(rest) = line.strip_prefix('#') {
             let t = tokens(rest);
@@ -510,13 +559,13 @@ pub fn parse_xcor(text: &str, path: &str) -> Result<XcorData> {
                     "pair line needs two event ids",
                 ));
             }
-            pair = Some((
+            self.pair = Some((
                 need(parse_int(t[0]), path, ln, "event id")?,
                 need(parse_int(t[1]), path, ln, "event id")?,
             ));
-            continue;
+            return Ok(None);
         }
-        let (id1, id2) = pair.ok_or_else(|| {
+        let (id1, id2) = self.pair.ok_or_else(|| {
             GrowClustError::parse(path, ln, "observation before the first pair line")
         })?;
         let t = tokens(line);
@@ -528,20 +577,98 @@ pub fn parse_xcor(text: &str, path: &str) -> Result<XcorData> {
             ));
         }
         let dt = need(parse_real(t[1]), path, ln, "differential time")?;
-        let w = need(parse_real(t[2]), path, ln, "correlation")?;
-        x.id1.push(id1);
-        x.id2.push(id2);
-        x.station.push(t[0].to_string());
-        x.dt.push(dt);
-        x.weight.push(w);
+        let weight = need(parse_real(t[2]), path, ln, "correlation")?;
         let phase = if t[3].starts_with(['S', 's']) {
             Phase::S
         } else {
             Phase::P
         };
-        x.phase.push(phase.code());
+        Ok(Some(XcorObs {
+            id1,
+            id2,
+            station: t[0],
+            dt,
+            weight,
+            phase,
+        }))
+    }
+}
+
+/// Parse a dt.cc file: `# id1 id2 [otc]` pair lines followed by
+/// `sta dt rxcor phase` lines. Phases other than `S`/`s` are P, as in the
+/// original.
+pub fn parse_xcor(text: &str, path: &str) -> Result<XcorData> {
+    let mut x = XcorData::default();
+    let mut scan = XcorScanner::default();
+    for (n, line) in text.lines().enumerate() {
+        if let Some(o) = scan.line(line, n + 1, path)? {
+            x.id1.push(o.id1);
+            x.id2.push(o.id2);
+            x.station.push(o.station.to_string());
+            x.dt.push(o.dt);
+            x.weight.push(o.weight);
+            x.phase.push(o.phase.code());
+        }
     }
     Ok(x)
+}
+
+/// [`parse_xcor`] then [`XcorData::resolve`] in one pass over `reader`,
+/// without holding the file or the station names in memory. Invalid UTF-8
+/// is replaced as by [`super::read_text`]. Errors are those of the two
+/// steps: the first parse error, else the first resolution error.
+pub fn read_xcor(
+    reader: impl std::io::BufRead,
+    path: &str,
+    events: &EventList,
+    stations: &StationList,
+) -> Result<DiffTimeArrays> {
+    scan_xcor(reader, path, events, stations)?
+}
+
+/// [`read_xcor`] with the read and parse errors (outer) apart from the
+/// resolution errors (inner).
+pub(super) fn scan_xcor(
+    mut reader: impl std::io::BufRead,
+    path: &str,
+    events: &EventList,
+    stations: &StationList,
+) -> Result<Result<DiffTimeArrays>> {
+    // Resolution errors wait for the parse errors, which take precedence.
+    let resolver = Resolver::new(events, stations);
+    let mut unresolved: Option<GrowClustError> = None;
+    let mut out = DiffTimeArrays::default();
+    let mut scan = XcorScanner::default();
+    let mut buf = Vec::new();
+    let mut ln = 0;
+    loop {
+        buf.clear();
+        let n = reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| GrowClustError::io(std::path::Path::new(path), e))?;
+        if n == 0 {
+            break;
+        }
+        ln += 1;
+        // As `str::lines`: drop "\n" or "\r\n".
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        }
+        let line = String::from_utf8_lossy(&buf);
+        if let Some(o) = scan.line(&line, ln, path)?
+            && let (Ok(r), None) = (&resolver, &unresolved)
+            && let Err(e) = r.push(&o, o.phase.code(), &mut out)
+        {
+            unresolved = Some(e);
+        }
+    }
+    Ok(match (resolver, unresolved) {
+        (Err(e), _) | (Ok(_), Some(e)) => Err(e),
+        (Ok(_), None) => Ok(out),
+    })
 }
 
 /// Format differential times as dt.cc. Consecutive observations of the
@@ -883,6 +1010,35 @@ mod tests {
             "# 1 2\nPAH x 0.5 P\n",
         ] {
             assert!(parse_xcor(bad, "x").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn streamed_xcor_matches_parse_and_resolve() {
+        let st = parse_station_list("PAH 39.7 -119.4\nSRV2 39.6 -120.3\n", 1, "x").unwrap();
+        let both = |text: &[u8], ev: &EventList| {
+            let lossy = String::from_utf8_lossy(text);
+            let two = parse_xcor(&lossy, "x").and_then(|x| x.resolve(ev, &st));
+            let one = read_xcor(text, "x", ev, &st);
+            assert_eq!(format!("{one:?}"), format!("{two:?}"), "{lossy:?}");
+        };
+        let mut dup = events();
+        dup.id[1] = dup.id[0];
+        let good: &[u8] = b"#   956586   17  0.000\r\n    PAH -0.05600 0.9300 P\r\n   SRV2 0.1 0.5 s\n\n# 17 956586\nPAH 0.2 0.8 S";
+        for text in [
+            good,
+            b"",
+            b"# 17 956586\nPAH 0.2 0.8 S\r",
+            // invalid UTF-8 in a station name: an unknown station
+            b"# 17 956586\nPA\xffH 0.2 0.8 S\n",
+            // an unknown event, then a parse error: the parse error wins
+            b"# 17 5\nPAH 0.2 0.8 S\n# 1\n",
+            b"# 17 5\nPAH 0.2 0.8 S\nXYZ 0.2 0.8 S\n",
+            b"# 17 956586\nXYZ 0.2 0.8 S\n# 17 5\nPAH 0.2 0.8 S\n",
+        ] {
+            both(text, &events());
+            // duplicate event ids come after parse errors, before unknown ones
+            both(text, &dup);
         }
     }
 

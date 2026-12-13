@@ -2,6 +2,7 @@
 //! table lookup (`GET_TT_FAST` in `growclust.f90`).
 
 use ndarray::ArrayView1;
+use rayon::prelude::*;
 
 use crate::config::{Config, VzModelType, grid_count};
 use crate::error::{GrowClustError, Result};
@@ -475,12 +476,10 @@ impl TravelTimeTable {
         }
 
         let distance: Vec<f64> = (0..ndel).map(|k| del0 + k as f64 * ddel).collect();
-        let mut time = vec![0.0; ndel * ndep];
-        let (mut xs, mut ts, mut ps) = (Vec::new(), Vec::new(), Vec::new());
-        for j in 0..ndep {
-            xs.clear();
-            ts.clear();
-            ps.clear();
+        // The times at table depth `j` (one per distance); depths are
+        // independent.
+        let column = |j: usize| {
+            let (mut xs, mut ts, mut ps) = (Vec::new(), Vec::new(), Vec::new());
             let xr = &xcor[j * nr..(j + 1) * nr];
             let tr = &tcor[j * nr..(j + 1) * nr];
             // Index one past the last downgoing ray to use.
@@ -510,23 +509,36 @@ impl TravelTimeTable {
                 ts.push(tt2w[i] - tr[i]);
                 ps.push(ptab[i]);
             }
-            for (k, &dl) in distance.iter().enumerate() {
-                let mut best = f64::INFINITY;
-                for i in 1..xs.len() {
-                    let (x1, x2) = (xs[i - 1], xs[i]);
-                    if x1 > dl || x2 < dl {
-                        continue;
-                    }
-                    if ps[i] > 0.0 && ps[i] < plongcut {
-                        continue;
-                    }
+            // The earliest arrival at each distance over the segments that
+            // span it, in segment order. Distances are sorted, so the
+            // distances a segment spans are a range (empty if it decreases;
+            // a NaN end gives NaN times, which never win).
+            let mut best = vec![f64::INFINITY; ndel];
+            for i in 1..xs.len() {
+                let (x1, x2) = (xs[i - 1], xs[i]);
+                if ps[i] > 0.0 && ps[i] < plongcut {
+                    continue;
+                }
+                let lo = distance.partition_point(|&d| d < x1);
+                let hi = distance.partition_point(|&d| d <= x2);
+                for k in lo..hi {
+                    let dl = distance[k];
                     let frac = (dl - x1) / (x2 - x1);
                     let tb = ts[i - 1] + frac * (ts[i] - ts[i - 1]);
-                    if tb < best {
-                        best = tb;
+                    if tb < best[k] {
+                        best[k] = tb;
                     }
                 }
-                time[k * ndep + j] = if best.is_finite() { best } else { 0.0 };
+            }
+            best.into_iter()
+                .map(|b| if b.is_finite() { b } else { 0.0 })
+                .collect::<Vec<f64>>()
+        };
+        let columns: Vec<Vec<f64>> = (0..ndep).into_par_iter().map(column).collect();
+        let mut time = vec![0.0; ndel * ndep];
+        for (j, col) in columns.iter().enumerate() {
+            for (k, &t) in col.iter().enumerate() {
+                time[k * ndep + j] = t;
             }
         }
         if distance[0] == 0.0 && qdeptab[0] == 0.0 {
@@ -652,6 +664,83 @@ impl TravelTimeTable {
     }
 }
 
+/// A table with its grid constants computed once, for the grid search's
+/// inner loop: [`TableLookup::travel_time`] returns exactly what
+/// [`TravelTimeTable::travel_time`] returns (the same operations in the
+/// same order), without re-deriving the constants and re-checking the
+/// shape on every call.
+#[derive(Clone, Copy)]
+pub(crate) struct TableLookup<'a> {
+    table: &'a TravelTimeTable,
+    nd: usize,
+    max_id1: usize,
+    max_ix1: usize,
+    d0: f64,
+    dlast: f64,
+    dd: f64,
+    x0: f64,
+    xlast: f64,
+    dx: f64,
+}
+
+impl<'a> TableLookup<'a> {
+    /// The lookup of a validated table ([`TravelTimeTable::validate`]: at
+    /// least 2 x 2 nodes and one time per node).
+    pub(crate) fn new(table: &'a TravelTimeTable) -> Self {
+        let (nd, nx) = (table.depth.len(), table.distance.len());
+        assert!(
+            nd >= 2 && nx >= 2 && table.time.len() == nd * nx,
+            "TableLookup of an unvalidated table"
+        );
+        Self {
+            table,
+            nd,
+            max_id1: nd - 2,
+            max_ix1: nx - 2,
+            d0: table.depth[0],
+            dlast: table.depth[nd - 1],
+            dd: table.depth[1] - table.depth[0],
+            x0: table.distance[0],
+            xlast: table.distance[nx - 1],
+            dx: table.distance[1] - table.distance[0],
+        }
+    }
+
+    /// The table.
+    pub(crate) fn table(&self) -> &'a TravelTimeTable {
+        self.table
+    }
+
+    /// [`TravelTimeTable::travel_time`].
+    #[inline(always)]
+    pub(crate) fn travel_time(&self, del: f64, depth: f64) -> Option<f64> {
+        // Sources above depth 0 (and NaN) take the general path.
+        if depth.is_nan() || depth < 0.0 {
+            return self.table.travel_time(del, depth);
+        }
+        let qdep = depth;
+        if !(qdep >= self.d0 && qdep <= self.dlast && del >= self.x0 && del <= self.xlast) {
+            return None;
+        }
+        let t = &self.table;
+        let id1 = (((qdep - self.d0) / self.dd) as usize).min(self.max_id1);
+        let ix1 = (((del - self.x0) / self.dx) as usize).min(self.max_ix1);
+        let base = ix1 * self.nd + id1;
+        let (t11, t12) = (t.time[base], t.time[base + 1]);
+        let (t21, t22) = (t.time[base + self.nd], t.time[base + self.nd + 1]);
+        if t11 != 0.0 && t12 != 0.0 && t21 != 0.0 && t22 != 0.0 {
+            let dfrac = (qdep - t.depth[id1]) / self.dd;
+            let xfrac = (del - t.distance[ix1]) / self.dx;
+            let t1 = t11 + xfrac * (t21 - t11);
+            let t2 = t12 + xfrac * (t22 - t12);
+            // `+ 0.0` is the general path's `+ tdep` (it turns -0.0 into
+            // +0.0).
+            return Some(t1 + dfrac * (t2 - t1) + 0.0);
+        }
+        t.travel_time(del, depth)
+    }
+}
+
 /// The interpolated model and the P and S tables.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TravelTimeTables {
@@ -685,8 +774,11 @@ impl TravelTimeTables {
         let (pcut, scut) = config.ray_parameter_cuts();
         let dep = (config.tt_dep0, config.tt_dep1, config.tt_ddep);
         let del = (config.tt_del0, config.tt_del1, config.tt_ddel);
-        let p = TravelTimeTable::build(&fine, Phase::P, pcut, dep, del)?;
-        let s = TravelTimeTable::build(&fine, Phase::S, scut, dep, del)?;
+        let (p, s) = rayon::join(
+            || TravelTimeTable::build(&fine, Phase::P, pcut, dep, del),
+            || TravelTimeTable::build(&fine, Phase::S, scut, dep, del),
+        );
+        let (p, s) = (p?, s?);
         Ok(Self {
             fine_model: fine,
             p,
@@ -720,6 +812,7 @@ impl TravelTimeTables {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn model(depth: &[f64], vp: &[f64]) -> FineModel {
         let vs = vec![0.0; depth.len()];
@@ -848,6 +941,38 @@ mod tests {
             ..t.clone()
         };
         assert!(empty.travel_time(3.0, 3.0).is_none());
+    }
+
+    proptest! {
+        /// The precomputed lookup of the grid search returns the bits of
+        /// `travel_time`, on nodes, between them, outside the table, above
+        /// depth 0, at NaN and next to zero (no-arrival) entries.
+        #[test]
+        fn table_lookup_is_bit_identical(
+            del in prop_oneof![
+                -5.0..110.0f64,
+                (0usize..51).prop_map(|k| 2.0 * k as f64),
+                Just(f64::NAN),
+            ],
+            depth in prop_oneof![
+                -2.0..22.0f64,
+                (0usize..21).prop_map(|j| j as f64),
+                Just(-0.0),
+                Just(f64::NAN),
+            ],
+            zeros in prop::collection::vec(0usize..51 * 21, 0..4),
+        ) {
+            static TABLE: std::sync::OnceLock<TravelTimeTable> = std::sync::OnceLock::new();
+            let mut t = TABLE.get_or_init(|| halfspace_tables(6.0)).clone();
+            for z in zeros {
+                t.time[z] = 0.0;
+            }
+            let bits = |v: Option<f64>| v.map(f64::to_bits);
+            prop_assert_eq!(
+                bits(TableLookup::new(&t).travel_time(del, depth)),
+                bits(t.travel_time(del, depth))
+            );
+        }
     }
 
     #[test]

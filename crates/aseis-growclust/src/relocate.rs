@@ -7,7 +7,7 @@ use crate::geo::{DEGKM, flat_km};
 use crate::stats::{median_in_place, robomean2};
 use rayon::prelude::*;
 
-use crate::velocity::{Phase, TravelTimeTables};
+use crate::velocity::{Phase, TableLookup, TravelTimeTables};
 
 /// Number of differential times from which the 27 trial locations of a
 /// grid-search step are evaluated in parallel.
@@ -52,6 +52,14 @@ pub(crate) struct SearchParams {
     pub boxwid: f64,
     pub nit: usize,
     pub norm: Norm,
+    /// Evaluate the trials of a step in parallel (when there are enough
+    /// observations); off inside bootstrap resamples, which already run in
+    /// parallel.
+    pub parallel: bool,
+}
+
+thread_local! {
+    static TRIAL_SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
 }
 
 /// Reusable buffers.
@@ -88,6 +96,7 @@ pub(crate) fn box_search<T: Copy + Send + Sync>(
     mut half: [f64; 3],
     shrink: f64,
     n_obs: usize,
+    parallel: bool,
     start: T,
     trial: impl Fn([f64; 3], [f64; 3], [f64; 3]) -> T,
     shift_of: impl Fn(&T) -> [f64; 3],
@@ -109,10 +118,15 @@ pub(crate) fn box_search<T: Copy + Send + Sync>(
             }
         }
         results.clear();
-        if n_obs >= PARALLEL_MIN_OBS {
+        if parallel && n_obs >= PARALLEL_MIN_OBS {
             trials
                 .par_iter()
-                .map_init(Scratch::default, |s, t| eval(t, s))
+                .map(|t| {
+                    // One scratch per worker thread, kept between steps
+                    // (`eval` does not re-enter rayon, so it is never
+                    // borrowed twice).
+                    TRIAL_SCRATCH.with(|s| eval(t, &mut s.borrow_mut()))
+                })
                 .collect_into_vec(&mut results);
         } else {
             results.extend(trials.iter().map(|t| eval(t, scratch)));
@@ -144,14 +158,44 @@ struct Trial {
     dep2: f64,
 }
 
-fn travel_time(tables: &TravelTimeTables, phase: Phase, del: f64, depth: f64) -> Result<f64> {
-    tables
-        .table(phase)
-        .travel_time(del, depth)
-        .ok_or(GrowClustError::OutsideTable {
+/// The P and S tables of a relocation, ready for the grid search's inner
+/// loop.
+pub(crate) struct Lookups<'a> {
+    p: TableLookup<'a>,
+    s: TableLookup<'a>,
+}
+
+impl<'a> Lookups<'a> {
+    /// Lookups of validated tables ([`TravelTimeTables::validate`]).
+    pub(crate) fn new(tables: &'a TravelTimeTables) -> Self {
+        Self {
+            p: TableLookup::new(&tables.p),
+            s: TableLookup::new(&tables.s),
+        }
+    }
+
+    /// The lookup of a phase.
+    #[inline(always)]
+    pub(crate) fn table(&self, phase: Phase) -> &TableLookup<'a> {
+        match phase {
+            Phase::P => &self.p,
+            Phase::S => &self.s,
+        }
+    }
+}
+
+#[inline(always)]
+fn travel_time(tables: &Lookups, phase: Phase, del: f64, depth: f64) -> Result<f64> {
+    let t = tables.table(phase);
+    // A `match`, not `ok_or`: building (and dropping) the error on every
+    // lookup is measurable in the grid search.
+    match t.travel_time(del, depth) {
+        Some(t) => Ok(t),
+        None => Err(GrowClustError::OutsideTable {
             distance_km: del,
             depth_km: depth,
-        })
+        }),
+    }
 }
 
 /// Residuals (observed minus predicted differential time) of a trial pair
@@ -159,7 +203,7 @@ fn travel_time(tables: &TravelTimeTables, phase: Phase, del: f64, depth: f64) ->
 fn residuals(
     trial: &Trial,
     obs: &[LinkObs],
-    tables: &TravelTimeTables,
+    tables: &Lookups,
     cosqlat: f64,
     resid: &mut Vec<f64>,
 ) -> Result<()> {
@@ -215,7 +259,7 @@ pub(crate) fn misfit(
 pub(crate) fn difclust(
     center: (f64, f64, f64),
     obs: &[LinkObs],
-    tables: &TravelTimeTables,
+    tables: &Lookups,
     params: SearchParams,
     scratch: &mut Scratch,
 ) -> Result<ClusterFit> {
@@ -239,6 +283,7 @@ pub(crate) fn difclust(
         half,
         0.67,
         obs.len(),
+        params.parallel,
         start,
         |s, h, i| Trial {
             lat1: qlat0 + s[0] + h[0] * i[0],
@@ -358,11 +403,12 @@ mod tests {
             let fit = difclust(
                 center,
                 &obs,
-                &t,
+                &Lookups::new(&t),
                 SearchParams {
                     boxwid: 3.0,
                     nit: 25,
                     norm,
+                    parallel: true,
                 },
                 &mut Scratch::default(),
             )
@@ -386,18 +432,28 @@ mod tests {
             boxwid: 3.0,
             nit: 10,
             norm: Norm::L1,
+            parallel: true,
         };
-        difclust((35.0005, -117.0, 0.5), &obs, &t, p, &mut Scratch::default()).unwrap();
+        let lk = Lookups::new(&t);
+        difclust(
+            (35.0005, -117.0, 0.5),
+            &obs,
+            &lk,
+            p,
+            &mut Scratch::default(),
+        )
+        .unwrap();
         difclust(
             (35.0005, -117.0, -0.2),
             &obs,
-            &t,
+            &lk,
             p,
             &mut Scratch::default(),
         )
         .unwrap();
         // a box reaching below the table is an error
-        let err = difclust((35.0, -117.0, 29.5), &obs, &t, p, &mut Scratch::default()).unwrap_err();
+        let err =
+            difclust((35.0, -117.0, 29.5), &obs, &lk, p, &mut Scratch::default()).unwrap_err();
         assert!(matches!(err, GrowClustError::OutsideTable { .. }));
     }
 }

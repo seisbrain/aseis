@@ -1,12 +1,14 @@
 //! Input file parsers: event lists (formats 0-3), station lists (0-2),
 //! cross-correlation data and velocity models. Whatever parses and
-//! formats must parse again and format to the same text.
+//! formats must parse again and format to the same text. The streaming
+//! dt.cc reader must agree with parsing then resolving.
 
 #![no_main]
 
 use aseis_growclust::io::{
-    format_event_list, format_station_list, format_velocity_model, format_xcor, parse_event_list,
-    parse_station_list, parse_velocity_model, parse_xcor,
+    EventList, StationList, format_event_list, format_station_list, format_velocity_model,
+    format_xcor, parse_event_list, parse_station_list, parse_velocity_model, parse_xcor,
+    read_xcor,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -37,6 +39,25 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         2 => {
+            // Events 1-3 (3 twice when `kind` says so) and stations A, B.
+            let ids = if kind & 4 == 0 { vec![1, 2, 3] } else { vec![1, 3, 3] };
+            let events = EventList {
+                time: vec![0.0; 3],
+                lat: vec![0.0; 3],
+                lon: vec![0.0; 3],
+                depth: vec![0.0; 3],
+                mag: vec![0.0; 3],
+                id: ids,
+            };
+            let stations = StationList {
+                name: vec!["A".into(), "B".into()],
+                lat: vec![0.0; 2],
+                lon: vec![0.0; 2],
+                elev: vec![0.0; 2],
+            };
+            let streamed = read_xcor(rest, "fuzz", &events, &stations);
+            let resolved = parse_xcor(&text, "fuzz").and_then(|x| x.resolve(&events, &stations));
+            assert_eq!(format!("{streamed:?}"), format!("{resolved:?}"));
             if let Ok(x) = parse_xcor(&text, "fuzz") {
                 let out = format_xcor(&x);
                 let again = parse_xcor(&out, "fuzz").expect("reparse xcor");

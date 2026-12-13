@@ -18,3 +18,7 @@ approx.workspace = true
 proptest.workspace = true
 tempfile = "3"
 flate2 = "1"
+
+[[bench]]
+name = "engine"
+harness = false

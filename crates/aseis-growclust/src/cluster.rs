@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::data::PairData;
 use crate::error::{GrowClustError, Result};
 use crate::geo::{DEGKM, flat_km};
-use crate::relocate::{LinkObs, Scratch, SearchParams, difclust};
+use crate::relocate::{LinkObs, Lookups, Scratch, SearchParams, difclust};
 use crate::stats::indexx;
 use crate::velocity::TravelTimeTables;
 
@@ -166,22 +166,29 @@ pub(crate) fn grow_clusters(
     for (r, &ip) in order.iter().enumerate() {
         rank[ip] = r;
     }
-    // Usable pairs touching each event.
-    let mut pairs_of: Vec<Vec<usize>> = vec![Vec::new(); nq];
+    // Usable pairs touching each event, as (rank, pair), best first (u32:
+    // pairs are at most `crate::data::MAX_DIFF_TIMES`).
+    let mut pairs_of: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nq];
     for ip in 0..npair {
         if rfactor[ip] >= 0.0 {
-            pairs_of[pairs.ev1[ip]].push(ip);
+            let entry = (rank[ip] as u32, ip as u32);
+            pairs_of[pairs.ev1[ip]].push(entry);
             if pairs.ev2[ip] != pairs.ev1[ip] {
-                pairs_of[pairs.ev2[ip]].push(ip);
+                pairs_of[pairs.ev2[ip]].push(entry);
             }
         }
+    }
+    for p in &mut pairs_of {
+        p.sort_unstable_by_key(|&(r, _)| std::cmp::Reverse(r));
     }
 
     let params = SearchParams {
         boxwid: cfg.boxwid,
         nit: cfg.nit,
         norm: cfg.norm,
+        parallel: record,
     };
+    let lookups = Lookups::new(tables);
     let mut scratch = Scratch::default();
     let mut links: Vec<LinkObs> = Vec::new();
     let mut candidates: Vec<(usize, usize, bool)> = Vec::new();
@@ -220,8 +227,8 @@ pub(crate) fn grow_clusters(
         }
 
         // The (at most ten) best-ranked pairs linking the two clusters, not
-        // ranked above the current pair. Each linking pair has exactly one
-        // event in the smaller cluster.
+        // ranked above the current pair, best first (ranks are distinct).
+        // Each linking pair has exactly one event in the smaller cluster.
         candidates.clear();
         let (small, other) = if members[ti].len() <= members[tj].len() {
             (ti, tj)
@@ -229,18 +236,22 @@ pub(crate) fn grow_clusters(
             (tj, ti)
         };
         for &e in &members[small] {
-            for &ip8 in &pairs_of[e] {
-                if rank[ip8] > kraw {
-                    continue;
+            let list = &pairs_of[e];
+            let first = list.partition_point(|&(r, _)| r as usize > kraw);
+            for &(r, ip8) in &list[first..] {
+                let (r, ip8) = (r as usize, ip8 as usize);
+                // The rest of the list ranks below the ten found so far.
+                if candidates.len() == MAX_LINK_PAIRS && r < candidates[MAX_LINK_PAIRS - 1].0 {
+                    break;
                 }
                 let (t1, t2) = (tree[pairs.ev1[ip8]], tree[pairs.ev2[ip8]]);
                 if (t1 == small && t2 == other) || (t1 == other && t2 == small) {
-                    candidates.push((rank[ip8], ip8, t1 == ti));
+                    let at = candidates.partition_point(|c| c.0 > r);
+                    candidates.insert(at, (r, ip8, t1 == ti));
+                    candidates.truncate(MAX_LINK_PAIRS);
                 }
             }
         }
-        candidates.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
-        candidates.truncate(MAX_LINK_PAIRS);
         debug_assert!(!candidates.is_empty());
 
         links.clear();
@@ -266,8 +277,8 @@ pub(crate) fn grow_clusters(
                 let link = LinkObs {
                     tdif: sign * obs.tdif[k],
                     phase: obs.phase[k],
-                    slat: obs.slat[k],
-                    slon: obs.slon[k],
+                    slat: pairs.slat[pairs.station(k)],
+                    slon: pairs.slon[pairs.station(k)],
                     off1,
                     off2,
                 };
@@ -280,7 +291,7 @@ pub(crate) fn grow_clusters(
             (tlon[ti] + tlon[tj]) / 2.0,
             (tdep[ti] + tdep[tj]) / 2.0,
         );
-        let fit = difclust(center, &links, tables, params, &mut scratch)?;
+        let fit = difclust(center, &links, &lookups, params, &mut scratch)?;
         if fit.dep1 < min_dep || fit.dep2 < min_dep {
             continue;
         }
@@ -457,12 +468,12 @@ mod tests {
             obs: crate::data::ObsData {
                 tdif: vec![0.0; 5],
                 phase: vec![crate::velocity::Phase::P; 5],
-                slat: vec![0.0; 5],
-                slon: vec![0.0; 5],
                 dist: vec![10.0, 10.0, 100.0, 10.0, 10.0],
                 rxcor: vec![0.9, 0.7, 0.9, 0.5, 0.4],
                 station: vec![0; 5],
             },
+            slat: vec![0.0],
+            slon: vec![0.0],
         };
         let cfg = Config::default();
         let r = similarity(&pairs, None, &cfg, 1);
