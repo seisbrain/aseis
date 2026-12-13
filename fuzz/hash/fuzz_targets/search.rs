@@ -1,5 +1,6 @@
 #![no_main]
-//! The polarity and S/P grid searches with arbitrary rays and criteria.
+//! The polarity and S/P grid searches with arbitrary rays and criteria; the
+//! AVX2 and baseline builds of the fit kernels must agree exactly.
 
 #[path = "common.rs"]
 mod common;
@@ -11,7 +12,7 @@ use ndarray::Array2;
 
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes(data);
-    let grid = common::grid(&mut b);
+    let (grid, baseline) = common::grids(&mut b);
     let n_obs = b.below(25);
     let n_trials = b.below(4);
     let (r1, c1) = if b.u8() < 240 {
@@ -36,7 +37,9 @@ fuzz_target!(|data: &[u8]| {
             max_misfits: b.below(30),
             extra_misfits: if b.bool() { usize::MAX } else { b.below(30) },
         };
-        let _ = polarity_search(grid, azv, tov, polarity.view(), impulsive.view(), &c);
+        let r = polarity_search(grid, azv, tov, polarity.view(), impulsive.view(), &c);
+        let base = polarity_search(baseline, azv, tov, polarity.view(), impulsive.view(), &c);
+        assert_eq!(r.ok(), base.ok());
     } else {
         let c = AmplitudeCriteria {
             max_misfits: b.below(30),
@@ -44,9 +47,12 @@ fuzz_target!(|data: &[u8]| {
             max_sp_misfit: b.f64(0.0, 10.0),
             extra_sp_misfit: b.f64(0.0, 10.0),
         };
-        if let Ok(acc) = amplitude_search(grid, azv, tov, polarity.view(), sp.view(), &c) {
+        let r = amplitude_search(grid, azv, tov, polarity.view(), sp.view(), &c);
+        if let Ok(acc) = &r {
             assert!(acc.windows(2).all(|w| w[0] < w[1]));
             assert!(acc.iter().all(|&i| i < grid.len()));
         }
+        let base = amplitude_search(baseline, azv, tov, polarity.view(), sp.view(), &c);
+        assert_eq!(r.ok(), base.ok());
     }
 });

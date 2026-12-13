@@ -68,6 +68,29 @@ Each entry gives the original location, the change, the reason and the tests tha
 - Driver rules of `aseis_driver.f`: observations beyond `max_distance` are dropped; with S/P ratios only impulsive polarities are used; with tables an observation without a takeoff angle in any trial is dropped; the first trial is unperturbed; trial `t > 0` uses table `(t + 1) mod n_tables` and a depth perturbed by the depth uncertainty, which is taken as 1 km when not positive, and clamped to the table; the misfit limits are `max(round(n·badfrac), 2)` and `max(round(n·badfrac/2), 2)` polarities and `max(n·qbadfac, 2)`, `max(n·qbadfac/2, 2)` for S/P; quality grades are those of hash_driver2 (polarities) and hash_driver3 (with S/P ratios).
 - Tie conventions: FOCALMC and FOCALAMP_MC count a zero product `(a·b₁)(a·b₃)` as a down polarity; GET_MISF counts a zero `a·M·a` as up.
 
+## Performance work without changing results
+
+These are implementation choices, not deviations. Each output is bit-identical to the straightforward per-orientation code, and the tests below prove it.
+
+- **Fit kernels** (`kernel.rs`, the inner loops of FOCALMC and FOCALAMP_MC).
+  - Layout:
+    - The grid stores its vectors as columns, with each fault normal stored once rather than once per slip direction. This takes 48 bytes per orientation instead of 72: about 180 MB instead of 270 MB at the 1 degree minimum spacing.
+    - The kernels run over chunks of whole normals, in the order observation, normal, slip direction, and count misfits without branches.
+  - Work per normal:
+    - `a · b3` is computed once per normal and observation, not per orientation. In FOCALAMP_MC so are the ray's angle to the normal, its projection on the fault plane and the theta row of the ratio table.
+    - Every float operation is the same as before, with the same operands in the same order. Rust neither reassociates nor fuses multiply-adds, so the results do not depend on the instruction set.
+  - Instruction set:
+    - On x86-64 the kernels are also compiled for AVX2 and FMA. They are chosen at run time with `is_x86_feature_detected!`, so wheels stay baseline x86-64.
+    - `ASEIS_HASH_KERNEL=baseline` forces the baseline build.
+  - Libm `round` in the table lookup is replaced by an exact equivalent, `trunc` plus a test of the fraction, which is exact for the non-negative arguments it gets.
+- **MECH_ROT** computes the dot and cross products that its four equivalent forms share once, using only exact sign changes.
+- **Tests:**
+  - `kernel::tests::kernels_match_the_per_orientation_form_bit_for_bit`: both instruction sets, five grid spacings, rays on axes and nodal planes.
+  - `driver::tests::baseline_and_best_kernels_agree_bit_for_bit`.
+  - `amp::tests::cos_index_rounds_like_libm`.
+  - `prob::tests::shared_terms_are_bit_identical`.
+- **Benchmark:** `cargo bench -p aseis-hash --bench engine`. The example `driver_input` runs the oracle's input files, for timing against `hash_aseis` and for full-precision result dumps.
+
 ## Differential tests and tolerances
 
 The Rust differential tests are integration tests in `tests/` that run the oracle `hash_aseis` from `ASEIS_BIN_DIR`. When it is missing they print a skip message and pass; with `ASEIS_REQUIRE_REFERENCE=1` they fail instead. Measured values are from the run reported with this port. Each Monte-Carlo comparison runs the rewrite with `legacy_hash_v12` (deviations 1 to 3 reverted) unless stated.

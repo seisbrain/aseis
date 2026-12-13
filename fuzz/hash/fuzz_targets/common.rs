@@ -66,13 +66,17 @@ impl Bytes<'_> {
     }
 }
 
-/// Grids of a few spacings, built once.
-pub fn grid(b: &mut Bytes) -> &'static RotationGrid {
-    static GRIDS: OnceLock<Vec<RotationGrid>> = OnceLock::new();
+/// Grids of a few spacings, built once, each with a copy using the
+/// baseline (not AVX2) fit kernels.
+pub fn grids(b: &mut Bytes) -> &'static (RotationGrid, RotationGrid) {
+    static GRIDS: OnceLock<Vec<(RotationGrid, RotationGrid)>> = OnceLock::new();
     let grids = GRIDS.get_or_init(|| {
-        [10.0, 20.0, 30.0, 45.0]
+        [10.0, 20.0, 30.0, 45.0, 100.0]
             .into_iter()
-            .map(|s| RotationGrid::new(s).unwrap())
+            .map(|s| {
+                let g = RotationGrid::new(s).unwrap();
+                (g.clone(), g.with_baseline_kernels())
+            })
             .collect()
     });
     &grids[b.below(grids.len())]

@@ -5,6 +5,7 @@
 
 use crate::error::{HashError, check_len};
 use crate::grid::RotationGrid;
+use crate::kernel::Isa;
 use crate::misfit::{amplitude_misfit_unchecked, gaps, polarity_misfit_unchecked};
 use crate::prob::{Solution, probability};
 use crate::search::{
@@ -613,9 +614,25 @@ pub fn focal_mechanisms(
     rays: &RaySource,
     params: &HashParams,
 ) -> Result<FocalMechanisms, HashError> {
+    solve(obs, events, rays, params, None)
+}
+
+/// [`focal_mechanisms`] with the fit kernels for ``isa`` (default: the
+/// best this CPU has).
+pub(crate) fn solve(
+    obs: &Observations,
+    events: &Events,
+    rays: &RaySource,
+    params: &HashParams,
+    isa: Option<Isa>,
+) -> Result<FocalMechanisms, HashError> {
     check_params(params)?;
     let ranges = check_input(obs, events, rays, params)?;
-    let grid = RotationGrid::new(params.grid_spacing)?;
+    let mut grid = RotationGrid::new(params.grid_spacing)?;
+    if let Some(isa) = isa {
+        grid = grid.with_isa(isa);
+    }
+    let grid = &grid;
     let candidates = ranges
         .iter()
         .filter(|(a, b)| b - a >= params.min_observations)
@@ -636,7 +653,7 @@ pub fn focal_mechanisms(
         .enumerate()
         .map(|(ev, &range)| {
             let stream = events.stream.map_or(ev as u64, |s| s[ev] as u64);
-            run_event(ev, range, stream, obs, rays, params, &grid)
+            run_event(ev, range, stream, obs, rays, params, grid)
         })
         .collect();
     let mut out = FocalMechanisms::default();
@@ -899,8 +916,8 @@ fn run_event(
         return result;
     }
     let sample = sample_acceptable(&accepted, p.max_mechanisms, &mut rng);
-    let normals: Vec<_> = sample.iter().map(|&i| grid.normals()[i]).collect();
-    let slips: Vec<_> = sample.iter().map(|&i| grid.slips()[i]).collect();
+    let normals: Vec<_> = sample.iter().map(|&i| grid.normal(i)).collect();
+    let slips: Vec<_> = sample.iter().map(|&i| grid.slip(i)).collect();
     result.acceptable = sample
         .iter()
         .take(p.max_output)
@@ -1327,6 +1344,27 @@ mod tests {
             let one = run(1);
             assert_eq!(one, run(4));
             assert_eq!(one, run(3));
+        }
+    }
+
+    #[test]
+    fn baseline_and_best_kernels_agree_bit_for_bit() {
+        // On a CPU with AVX2 this compares the two builds of the kernels;
+        // FocalMechanisms equality compares every float exactly.
+        let mut d = data(5, 18, [120.0, 50.0, -60.0], 3);
+        d.polarity[4] = -d.polarity[4];
+        for use_sp_ratios in [false, true] {
+            let p = HashParams {
+                use_sp_ratios,
+                max_output: 50,
+                ..params()
+            };
+            let run =
+                |isa| solve(&d.observations(), &d.events(), &d.given(), &p, Some(isa)).unwrap();
+            let base = run(Isa::Baseline);
+            assert_eq!(base, run(Isa::best()));
+            assert_eq!(base, d.run(&p).unwrap());
+            assert!(base.strike.iter().all(|x| x.is_finite()) && !base.strike.is_empty());
         }
     }
 

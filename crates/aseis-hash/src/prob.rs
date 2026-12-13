@@ -11,6 +11,53 @@ use ndarray::ArrayView2;
 /// in HASH's order; the first form giving the smallest rotation is returned
 /// with the angle.
 pub fn mech_rot(n1: &Vec3, s1: &Vec3, n2: &Vec3, s2: &Vec3) -> (f64, Vec3, Vec3) {
+    // The four forms (n2, s2), (-n2, -s2), (s2, n2), (-s2, -n2) share
+    // their dot and cross products up to exact sign changes (rounding is
+    // symmetric, and cross(s2, n2) = -cross(n2, s2) exactly), so these are
+    // computed once. The sums keep rotation_angle's order, so each angle
+    // is bit-identical to evaluating its form separately.
+    let b1 = cross(n1, s1);
+    let bb = cross(n2, s2);
+    let (d1, d2, d3) = (dot(n1, n2), dot(s1, s2), dot(&b1, &bb));
+    let (e1, e2) = (dot(n1, s2), dot(s1, n2));
+    let (c1, c2, c3) = (cross(n1, n2), cross(s1, s2), cross(&b1, &bb));
+    let (f1, f2) = (cross(n1, s2), cross(s1, n2));
+    let neg = |v: Vec3| v.map(|x| -x);
+    let rots = [
+        angle(d1 + d2 + d3, &c1, &c2, &c3),
+        angle(-d1 + -d2 + d3, &neg(c1), &neg(c2), &c3),
+        angle(e1 + e2 + -d3, &f1, &f2, &neg(c3)),
+        angle(-e1 + -e2 + -d3, &neg(f1), &neg(f2), &neg(c3)),
+    ];
+    let mut best = (f64::INFINITY, *n2, *s2);
+    for (iter, &rot) in rots.iter().enumerate() {
+        if rot < best.0 {
+            let (mut nt, mut st) = if iter < 2 { (*n2, *s2) } else { (*s2, *n2) };
+            if iter % 2 == 1 {
+                nt = neg(nt);
+                st = neg(st);
+            }
+            best = (rot, nt, st);
+        }
+    }
+    best
+}
+
+/// Rotation angle (degrees) from the trace and the cross products of the
+/// frame vectors (see [`rotation_angle`]).
+#[inline]
+fn angle(trace: f64, c1: &Vec3, c2: &Vec3, c3: &Vec3) -> f64 {
+    let axial = [
+        c1[0] + c2[0] + c3[0],
+        c1[1] + c2[1] + c3[1],
+        c1[2] + c2[2] + c3[2],
+    ];
+    norm(&axial).atan2(trace - 1.0).to_degrees()
+}
+
+/// [`mech_rot`] evaluating each form separately, for tests.
+#[cfg(test)]
+fn mech_rot_separately(n1: &Vec3, s1: &Vec3, n2: &Vec3, s2: &Vec3) -> (f64, Vec3, Vec3) {
     let b1 = cross(n1, s1);
     let mut best = (f64::INFINITY, *n2, *s2);
     for iter in 0..4 {
@@ -36,16 +83,12 @@ pub fn mech_rot(n1: &Vec3, s1: &Vec3, n2: &Vec3, s2: &Vec3) -> (f64, Vec3, Vec3)
 /// HASH finds the same angle from an explicitly constructed rotation axis,
 /// which loses precision when two of the difference vectors are parallel
 /// (see PORTING.md).
+#[cfg(test)]
 fn rotation_angle(n1: &Vec3, s1: &Vec3, b1: &Vec3, n2: &Vec3, s2: &Vec3) -> f64 {
     let b2 = cross(n2, s2);
     let trace = dot(n1, n2) + dot(s1, s2) + dot(b1, &b2);
     let (c1, c2, c3) = (cross(n1, n2), cross(s1, s2), cross(b1, &b2));
-    let axial = [
-        c1[0] + c2[0] + c3[0],
-        c1[1] + c2[1] + c3[1],
-        c1[2] + c2[2] + c3[2],
-    ];
-    norm(&axial).atan2(trace - 1.0).to_degrees()
+    angle(trace, &c1, &c2, &c3)
 }
 
 /// Mechanisms from ``(n, 3)`` arrays of normals and slips.
@@ -437,6 +480,27 @@ mod tests {
         assert!(mech_avg(arr(&[]).view(), arr(&[]).view()).is_err());
         let (a1, a2) = mech_avg(arr(&[n, n]).view(), arr(&[s, s]).view()).unwrap();
         assert!(dot(&a1, &n) > 1.0 - 1e-12 && dot(&a2, &s) > 1.0 - 1e-12);
+    }
+
+    proptest! {
+        #[test]
+        fn shared_terms_are_bit_identical(
+            a in (0.0f64..360.0, 0.0f64..90.0, -180.0f64..180.0),
+            b in (0.0f64..360.0, 0.0f64..90.0, -180.0f64..180.0),
+            near in proptest::bool::ANY,
+        ) {
+            let (n1, s1) = sdr_to_vectors(a.0, a.1, a.2);
+            // Half the cases nearly equal mechanisms (small angles, ties).
+            let b = if near { (a.0 + b.0 * 1e-9, a.1, a.2 + b.2 * 1e-9) } else { b };
+            let (n2, s2) = sdr_to_vectors(b.0, b.1, b.2);
+            for (n, s) in [(n2, s2), (s2, n2), (n1, s1), (s1, n1)] {
+                let x = mech_rot(&n1, &s1, &n, &s);
+                let y = mech_rot_separately(&n1, &s1, &n, &s);
+                prop_assert_eq!(x.0.to_bits(), y.0.to_bits());
+                prop_assert_eq!(x.1.map(f64::to_bits), y.1.map(f64::to_bits));
+                prop_assert_eq!(x.2.map(f64::to_bits), y.2.map(f64::to_bits));
+            }
+        }
     }
 
     proptest! {

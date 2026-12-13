@@ -1,12 +1,12 @@
 //! Grid searches for acceptable mechanisms over Monte-Carlo trials of the
 //! rays (HASH FOCALMC in fmech_subs.f and FOCALAMP_MC in fmamp_subs.f).
 
-use crate::amp::{AmpTable, polarity, ray_in_frame};
 use crate::error::{
     HashError, check_finite, check_finite_params, check_len, check_polarities,
     check_sp_observations,
 };
 use crate::grid::RotationGrid;
+pub(crate) use crate::kernel::{amplitude_fits, polarity_fits};
 use aseis_core::geom::{Vec3, ray_vector};
 use aseis_core::rng::Rng;
 use ndarray::{ArrayView1, ArrayView2};
@@ -58,31 +58,6 @@ fn trial_rays(
         .zip(takeoff.outer_iter())
         .map(|(az, th)| az.iter().zip(th).map(|(&a, &t)| ray_vector(t, a)).collect())
         .collect())
-}
-
-/// Impulsive and total polarity misfits of every rotation for one trial.
-pub(crate) fn polarity_fits(
-    grid: &RotationGrid,
-    rays: &[Vec3],
-    pol: &ArrayView1<i64>,
-    impulsive: &ArrayView1<bool>,
-) -> Vec<(usize, usize)> {
-    let (b1, b3) = (grid.slips(), grid.normals());
-    (0..grid.len())
-        .into_par_iter()
-        .map(|irot| {
-            let (mut miss0, mut miss) = (0, 0);
-            for (k, a) in rays.iter().enumerate() {
-                if polarity(a, &b3[irot], &b1[irot], false) != pol[k] {
-                    miss += 1;
-                    if impulsive[k] {
-                        miss0 += 1;
-                    }
-                }
-            }
-            (miss0, miss)
-        })
-        .collect()
 }
 
 /// FOCALMC's limits ``(impulsive, total)`` for one trial's fits.
@@ -149,33 +124,6 @@ pub fn polarity_search(
         });
     }
     Ok(accepted(&good))
-}
-
-/// Polarity misfits and summed absolute log10 S/P misfits of every
-/// rotation for one trial, with ratios predicted from HASH's lookup table.
-pub(crate) fn amplitude_fits(
-    grid: &RotationGrid,
-    rays: &[Vec3],
-    pol: &ArrayView1<i64>,
-    sp: &ArrayView1<f64>,
-) -> Vec<(usize, f64)> {
-    let table = AmpTable::get();
-    let (b1, b2, b3) = (grid.slips(), grid.null_axes(), grid.normals());
-    (0..grid.len())
-        .into_par_iter()
-        .map(|irot| {
-            let (mut nmis, mut qmis) = (0, 0.0);
-            for (k, a) in rays.iter().enumerate() {
-                if pol[k] == 0 {
-                    let ray = ray_in_frame(a, &b1[irot], &b2[irot], &b3[irot]);
-                    qmis += (sp[k] - table.lookup(&ray)).abs();
-                } else if polarity(a, &b3[irot], &b1[irot], false) != pol[k] {
-                    nmis += 1;
-                }
-            }
-            (nmis, qmis)
-        })
-        .collect()
 }
 
 /// FOCALAMP_MC's limits ``(polarity, ratio)`` for one trial's fits,
@@ -272,6 +220,7 @@ pub(crate) fn sample_acceptable(accepted: &[usize], max: usize, rng: &mut Rng) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::amp::{AmpTable, ray_in_frame};
     use crate::misfit::predicted_sp_ratio;
     use crate::testutil::{grid_polarities, polarities};
     use aseis_core::geom::{cross, sdr_to_vectors};
@@ -517,11 +466,7 @@ mod tests {
         let table = AmpTable::get();
         let (azi, the) = station_rays(30);
         let irot = 2345;
-        let (b1, b2, b3) = (
-            grid.slips()[irot],
-            grid.null_axes()[irot],
-            grid.normals()[irot],
-        );
+        let (b1, b2, b3) = (grid.slip(irot), grid.null_axis(irot), grid.normal(irot));
         let mut pol = grid_polarities(&grid, irot, &azi, &the);
         let mut sp = Array1::from_elem(azi.len(), f64::NAN); // ignored for polarities
         for i in (0..azi.len()).step_by(3) {

@@ -1,0 +1,405 @@
+//! Fit kernels of the grid searches: the misfit of every grid orientation
+//! for one trial's rays (the inner loops of HASH FOCALMC and FOCALAMP_MC).
+//!
+//! The grid is processed in parallel chunks of whole fault normals. Within
+//! a chunk the loop runs over observations, then normals, then the slip
+//! directions of a normal, so the innermost loop is a straight run over
+//! columns that the compiler vectorizes. Misfits are counted without
+//! branches, and the part of each evaluation that depends only on the
+//! normal is computed once per normal.
+//!
+//! Every floating-point operation is the one the per-orientation form
+//! (``amp::polarity`` and ``amp::ray_in_frame``) performs, on the same
+//! values in the same order: Rust never fuses or reassociates, so the
+//! results are bit-identical to it whatever the instruction set. On x86-64
+//! the kernels are also compiled for AVX2 and FMA (x86-64-v3) and selected
+//! at run time; set ``ASEIS_HASH_KERNEL=baseline`` to force the baseline
+//! build.
+
+use crate::amp::{AmpTable, NormalFrame};
+use crate::grid::{GridColumns, RotationGrid};
+use aseis_core::geom::Vec3;
+use ndarray::ArrayView1;
+use rayon::prelude::*;
+use std::sync::OnceLock;
+
+/// Instruction set of the fit kernels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Isa {
+    /// The target's baseline (SSE2 on x86-64).
+    Baseline,
+    /// AVX2 and FMA, detected at run time.
+    #[cfg(target_arch = "x86_64")]
+    Avx2,
+}
+
+impl Isa {
+    /// The best instruction set of this CPU, unless the environment
+    /// variable ``ASEIS_HASH_KERNEL`` is ``baseline``. Decided once.
+    pub(crate) fn detect() -> Self {
+        static ISA: OnceLock<Isa> = OnceLock::new();
+        *ISA.get_or_init(|| Self::choose(std::env::var("ASEIS_HASH_KERNEL").ok().as_deref()))
+    }
+
+    fn choose(setting: Option<&str>) -> Self {
+        if setting == Some("baseline") {
+            return Self::Baseline;
+        }
+        Self::best()
+    }
+
+    /// The best instruction set this CPU supports.
+    pub(crate) fn best() -> Self {
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            return Self::Avx2;
+        }
+        Self::Baseline
+    }
+}
+
+/// Orientations per parallel task, rounded to whole normals.
+const CHUNK: usize = 512;
+
+/// A kernel over one chunk: ``(instruction set, columns, observations,
+/// fits)``.
+type Kernel<T> = fn(Isa, &GridColumns, &Observed, &mut [T]);
+
+/// Defines kernel ``$name`` calling ``$body`` (an ``#[inline(always)]``
+/// function) through a copy compiled for the chosen instruction set.
+macro_rules! kernel {
+    ($name:ident, $body:ident, $fit:ty) => {
+        fn $name(isa: Isa, c: &GridColumns, o: &Observed, out: &mut [$fit]) {
+            match isa {
+                Isa::Baseline => $body(c, o, out),
+                #[cfg(target_arch = "x86_64")]
+                Isa::Avx2 => {
+                    #[target_feature(enable = "avx2,fma")]
+                    fn avx2(c: &GridColumns, o: &Observed, out: &mut [$fit]) {
+                        $body(c, o, out)
+                    }
+                    // SAFETY: Isa::Avx2 is only chosen when the CPU has
+                    // AVX2 and FMA (Isa::best).
+                    unsafe { avx2(c, o, out) }
+                }
+            }
+        }
+    };
+}
+
+kernel!(polarity_kernel, polarity_chunk, (usize, usize));
+kernel!(amplitude_kernel, amplitude_chunk, (usize, f64));
+
+/// One trial's observations, split by kind.
+pub(crate) struct Observed<'a> {
+    /// First motions: ray, polarity up, impulsive.
+    polarities: Vec<(Vec3, bool, bool)>,
+    /// S/P ratios: ray and log10 ratio, in observation order.
+    ratios: Vec<(Vec3, f64)>,
+    table: Option<&'a AmpTable>,
+}
+
+/// Runs ``kernel`` over chunks of whole normals of ``grid``.
+fn run<T: Copy + Default + Send>(grid: &RotationGrid, obs: &Observed, kernel: Kernel<T>) -> Vec<T> {
+    let n_slips = grid.n_slips();
+    let per_chunk = (CHUNK / n_slips).max(1);
+    let isa = grid.isa();
+    let mut fit = vec![T::default(); grid.len()];
+    fit.par_chunks_mut(per_chunk * n_slips)
+        .enumerate()
+        .for_each(|(k, out)| {
+            let cols = grid.columns(k * per_chunk, out.len() / n_slips);
+            kernel(isa, &cols, obs, out);
+        });
+    fit
+}
+
+/// Impulsive and total polarity misfits of every orientation for one
+/// trial (FOCALMC). ``pol`` is +1 or -1; the prediction is "up" when
+/// ``(a . b3)(a . b1) > 0`` and "down" otherwise, as in
+/// [`crate::amp::polarity`].
+pub(crate) fn polarity_fits(
+    grid: &RotationGrid,
+    rays: &[Vec3],
+    pol: &ArrayView1<i64>,
+    impulsive: &ArrayView1<bool>,
+) -> Vec<(usize, usize)> {
+    let obs = Observed {
+        polarities: rays
+            .iter()
+            .zip(pol.iter().zip(impulsive))
+            .map(|(a, (&p, &i))| (*a, p > 0, i))
+            .collect(),
+        ratios: Vec::new(),
+        table: None,
+    };
+    run(grid, &obs, polarity_kernel)
+}
+
+/// Polarity misfits and summed absolute log10 S/P misfits of every
+/// orientation for one trial (FOCALAMP_MC), with ratios predicted from
+/// HASH's lookup table. Observations with ``pol`` 0 are ratios; the others
+/// polarities.
+pub(crate) fn amplitude_fits(
+    grid: &RotationGrid,
+    rays: &[Vec3],
+    pol: &ArrayView1<i64>,
+    sp: &ArrayView1<f64>,
+) -> Vec<(usize, f64)> {
+    let kept = |ratio: bool| {
+        rays.iter()
+            .zip(pol.iter())
+            .zip(sp.iter())
+            .filter(move |((_, p), _)| (**p == 0) == ratio)
+    };
+    let obs = Observed {
+        polarities: kept(false).map(|((a, &p), _)| (*a, p > 0, true)).collect(),
+        ratios: kept(true).map(|((a, _), &s)| (*a, s)).collect(),
+        table: Some(AmpTable::get()),
+    };
+    run(grid, &obs, amplitude_kernel)
+}
+
+/// Adds the polarity misfits of ``obs`` to ``miss`` (all) and, with
+/// ``IMPULSIVE``, to ``miss0`` (impulsive only).
+///
+/// The counts are accumulated in ``u32`` (more lanes per vector) over
+/// batches of at most ``u32::MAX`` observations, so they cannot overflow.
+#[inline(always)]
+fn count_polarity_misfits<const IMPULSIVE: bool>(
+    c: &GridColumns,
+    obs: &[(Vec3, bool, bool)],
+    miss: &mut [usize],
+    miss0: &mut [usize],
+) {
+    let (ns, n) = (c.n_slips, miss.len());
+    let (mut m, mut m0) = (vec![0u32; n], vec![0u32; n]);
+    for batch in obs.chunks(u32::MAX as usize) {
+        m.fill(0);
+        m0.fill(0);
+        for &(a, up, imp) in batch {
+            let imp = u32::from(imp);
+            for j in 0..c.b3[0].len() {
+                // geom::dot(a, b3), once per normal.
+                let p3 = a[0] * c.b3[0][j] + a[1] * c.b3[1][j] + a[2] * c.b3[2][j];
+                let r = j * ns..(j + 1) * ns;
+                let (x, y, z) = (
+                    &c.b1[0][r.clone()],
+                    &c.b1[1][r.clone()],
+                    &c.b1[2][r.clone()],
+                );
+                let (m, m0) = (&mut m[r.clone()], &mut m0[r]);
+                for i in 0..ns {
+                    // geom::dot(a, b1), and the product of amp::polarity.
+                    let p1 = a[0] * x[i] + a[1] * y[i] + a[2] * z[i];
+                    let miss = u32::from((p3 * p1 > 0.0) != up);
+                    m[i] += miss;
+                    if IMPULSIVE {
+                        m0[i] += miss & imp;
+                    }
+                }
+            }
+        }
+        for (total, &k) in miss.iter_mut().zip(&m) {
+            *total += k as usize;
+        }
+        if IMPULSIVE {
+            for (total, &k) in miss0.iter_mut().zip(&m0) {
+                *total += k as usize;
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn polarity_chunk(c: &GridColumns, o: &Observed, out: &mut [(usize, usize)]) {
+    let n = out.len();
+    let (mut miss, mut miss0) = (vec![0; n], vec![0; n]);
+    count_polarity_misfits::<true>(c, &o.polarities, &mut miss, &mut miss0);
+    for ((f, m0), m) in out.iter_mut().zip(miss0).zip(miss) {
+        *f = (m0, m);
+    }
+}
+
+#[inline(always)]
+fn amplitude_chunk(c: &GridColumns, o: &Observed, out: &mut [(usize, f64)]) {
+    let n = out.len();
+    let ns = c.n_slips;
+    let mut miss = vec![0; n];
+    count_polarity_misfits::<false>(c, &o.polarities, &mut miss, &mut []);
+    let mut qmis = vec![0.0; n];
+    let table = o.table.expect("amplitude kernels have a table");
+    let [b1x, b1y, b1z] = c.b1;
+    let [b2x, b2y, b2z] = c.b2;
+    for &(a, sp) in &o.ratios {
+        for (j, q) in qmis.chunks_exact_mut(ns).enumerate() {
+            let frame = NormalFrame::new(&a, &[c.b3[0][j], c.b3[1][j], c.b3[2][j]]);
+            let row = table.theta_row(frame.cos_theta);
+            let r = j * ns..(j + 1) * ns;
+            let (x1, y1, z1) = (&b1x[r.clone()], &b1y[r.clone()], &b1z[r.clone()]);
+            let (x2, y2, z2) = (&b2x[r.clone()], &b2y[r.clone()], &b2z[r]);
+            for (i, q) in q.iter_mut().enumerate() {
+                let (p1, p2) = frame.projections(&[x1[i], y1[i], z1[i]], &[x2[i], y2[i], z2[i]]);
+                *q += (sp - table.ratio_at(row, p1, p2)).abs();
+            }
+        }
+    }
+    for ((f, m), q) in out.iter_mut().zip(miss).zip(qmis) {
+        *f = (m, q);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::amp::{AmpTable, polarity, ray_in_frame};
+    use aseis_core::geom::ray_vector;
+    use aseis_core::rng::Rng;
+    use ndarray::aview1;
+
+    /// The fits evaluated one orientation at a time, as before the kernels.
+    fn polarity_reference(
+        grid: &RotationGrid,
+        rays: &[Vec3],
+        pol: &[i64],
+        imp: &[bool],
+    ) -> Vec<(usize, usize)> {
+        (0..grid.len())
+            .map(|i| {
+                let (n, s) = (grid.normal(i), grid.slip(i));
+                let (mut m0, mut m) = (0, 0);
+                for (k, a) in rays.iter().enumerate() {
+                    if polarity(a, &n, &s, false) != pol[k] {
+                        m += 1;
+                        m0 += usize::from(imp[k]);
+                    }
+                }
+                (m0, m)
+            })
+            .collect()
+    }
+
+    fn amplitude_reference(
+        grid: &RotationGrid,
+        rays: &[Vec3],
+        pol: &[i64],
+        sp: &[f64],
+    ) -> Vec<(usize, f64)> {
+        let table = AmpTable::get();
+        (0..grid.len())
+            .map(|i| {
+                let (b1, b2, b3) = (grid.slip(i), grid.null_axis(i), grid.normal(i));
+                let (mut n, mut q) = (0, 0.0);
+                for (k, a) in rays.iter().enumerate() {
+                    if pol[k] == 0 {
+                        q += (sp[k] - table.lookup(&ray_in_frame(a, &b1, &b2, &b3))).abs();
+                    } else if polarity(a, &b3, &b1, false) != pol[k] {
+                        n += 1;
+                    }
+                }
+                (n, q)
+            })
+            .collect()
+    }
+
+    /// Random rays plus rays on the axes and on nodal planes of the grid,
+    /// where products are zero or within rounding of zero.
+    fn observations(
+        grid: &RotationGrid,
+        n: usize,
+        seed: u64,
+    ) -> (Vec<Vec3>, Vec<i64>, Vec<bool>, Vec<f64>) {
+        let mut rng = Rng::new(seed);
+        let mut rays: Vec<Vec3> = (0..n)
+            .map(|_| ray_vector(180.0 * rng.uniform(), 360.0 * rng.uniform()))
+            .collect();
+        rays.extend([
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ]);
+        rays.extend([
+            ray_vector(0.0, 0.0),
+            ray_vector(90.0, 90.0),
+            ray_vector(180.0, 45.0),
+        ]);
+        // Along a normal and a slip vector of the grid.
+        rays.extend([grid.normal(grid.len() / 3), grid.slip(grid.len() / 2)]);
+        let k = rays.len();
+        let pol = (0..k)
+            .map(|i| match i % 5 {
+                0 => 0,
+                1 | 3 => 1,
+                _ => -1,
+            })
+            .collect();
+        let imp = (0..k).map(|_| rng.uniform() < 0.6).collect();
+        let sp = (0..k).map(|_| 2.0 * rng.uniform() - 0.5).collect();
+        (rays, pol, imp, sp)
+    }
+
+    fn isas() -> Vec<Isa> {
+        let mut v = vec![Isa::Baseline];
+        if Isa::best() != Isa::Baseline {
+            v.push(Isa::best());
+        }
+        v
+    }
+
+    #[test]
+    fn kernels_match_the_per_orientation_form_bit_for_bit() {
+        for (spacing, n_obs) in [(5.0, 30), (7.0, 13), (13.0, 1), (30.0, 40), (100.0, 9)] {
+            for isa in isas() {
+                let grid = RotationGrid::new(spacing).unwrap().with_isa(isa);
+                let (rays, pol, imp, sp) = observations(&grid, n_obs, spacing as u64);
+                let only_pol: Vec<i64> = pol.iter().map(|&p| if p == 0 { 1 } else { p }).collect();
+                assert_eq!(
+                    polarity_fits(&grid, &rays, &aview1(&only_pol), &aview1(&imp)),
+                    polarity_reference(&grid, &rays, &only_pol, &imp),
+                    "{spacing} {isa:?}"
+                );
+                let got = amplitude_fits(&grid, &rays, &aview1(&pol), &aview1(&sp));
+                let want = amplitude_reference(&grid, &rays, &pol, &sp);
+                assert_eq!(got.len(), want.len());
+                for (g, w) in got.iter().zip(&want) {
+                    assert_eq!(
+                        (g.0, g.1.to_bits()),
+                        (w.0, w.1.to_bits()),
+                        "{spacing} {isa:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_observations_fit_everything() {
+        for isa in isas() {
+            let grid = RotationGrid::new(20.0).unwrap().with_isa(isa);
+            let (p, i, s) = (aview1(&[0i64; 0]), aview1(&[false; 0]), aview1(&[0.0; 0]));
+            assert!(
+                polarity_fits(&grid, &[], &p, &i)
+                    .iter()
+                    .all(|f| *f == (0, 0))
+            );
+            assert!(
+                amplitude_fits(&grid, &[], &p, &s)
+                    .iter()
+                    .all(|f| *f == (0, 0.0))
+            );
+        }
+    }
+
+    #[test]
+    fn instruction_set_choice() {
+        assert_eq!(Isa::choose(Some("baseline")), Isa::Baseline);
+        assert_eq!(Isa::choose(None), Isa::best());
+        assert_eq!(Isa::choose(Some("other")), Isa::best());
+        assert_eq!(Isa::detect(), Isa::detect());
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            assert_eq!(Isa::best(), Isa::Avx2);
+        }
+    }
+}

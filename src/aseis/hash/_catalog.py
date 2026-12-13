@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import math
 import warnings
+from collections import namedtuple
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -140,6 +141,26 @@ def _arrival_ray(arrival, takeoff_uncertainty):
     return arrival.azimuth, arrival.takeoff_angle, sigma, km
 
 
+#: The pick table columns collect_events reads.
+PickRow = namedtuple(
+    "PickRow",
+    ["network", "station", "location", "channel", "pick_id", "polarity", "onset"],
+)
+
+
+def _picks_by_event(picks: pd.DataFrame) -> dict[int, list[PickRow]]:
+    """
+    The rows of ``picks`` grouped by event index, in table order. One pass
+    over plain column lists: a groupby and itertuples per event cost about
+    0.5 ms per event.
+    """
+    columns = [picks[c].tolist() for c in ("event_index", *PickRow._fields)]
+    by_event: dict[int, list[PickRow]] = {}
+    for index, *values in zip(*columns, strict=True):
+        by_event.setdefault(index, []).append(PickRow(*values))
+    return by_event
+
+
 def collect_events(
     catalog: Catalog,
     stations: StationsLike | None,
@@ -166,7 +187,7 @@ def collect_events(
     """
     lookup = StationLookup(stations) if use_tables else None
     picks = pick_table(catalog, phases=("P",))
-    by_event = dict(iter(picks.groupby("event_index"))) if len(picks) else {}
+    by_event = _picks_by_event(picks)
     sp_by_event = _sp_lookup(sp_ratios)
     events, skipped = [], []
     for index, event in enumerate(catalog):
@@ -194,8 +215,7 @@ def collect_events(
             h_error,
             depth_error,
         )
-        rows = by_event.get(index)
-        rows = [] if rows is None else list(rows.itertuples(index=False))
+        rows = by_event.get(index, [])
         if use_tables:
 
             def ray(network, station, location="", channel="", pick_id=None, _o=origin):

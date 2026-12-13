@@ -170,8 +170,8 @@ fn compare(tag: &str, events: &[Event], control: &Control) -> Stats {
             // Same input to MECH_PROB in the same (grid) order.
             st.identical_sets += 1;
             check_codes(&mut st);
-            let normals = as_rows(&all.iter().map(|&i| grid.normals()[i]).collect::<Vec<_>>());
-            let slips = as_rows(&all.iter().map(|&i| grid.slips()[i]).collect::<Vec<_>>());
+            let normals = as_rows(&all.iter().map(|&i| grid.normal(i)).collect::<Vec<_>>());
+            let slips = as_rows(&all.iter().map(|&i| grid.slip(i)).collect::<Vec<_>>());
             let (nv, sv) = (normals.view(), slips.view());
             let lsol = mech_prob(nv, sv, control.cangle, control.prob_max, true).unwrap();
             let fsol = mech_prob(nv, sv, control.cangle, control.prob_max, false).unwrap();

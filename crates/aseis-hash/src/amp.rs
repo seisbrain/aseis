@@ -49,23 +49,51 @@ pub(crate) struct RayInFrame {
 
 #[inline]
 pub(crate) fn ray_in_frame(a: &Vec3, b1: &Vec3, b2: &Vec3, b3: &Vec3) -> RayInFrame {
-    let cos_theta = dot(a, b3);
-    let p = [
-        a[0] - cos_theta * b3[0],
-        a[1] - cos_theta * b3[1],
-        a[2] - cos_theta * b3[2],
-    ];
-    let len = dot(&p, &p).sqrt();
-    let (proj_b1, proj_b2) = if len > 0.0 {
-        (dot(b1, &p) / len, dot(b2, &p) / len)
-    } else {
-        (1.0, 0.0)
-    };
+    let f = NormalFrame::new(a, b3);
+    let (proj_b1, proj_b2) = f.projections(b1, b2);
     RayInFrame {
-        cos_theta,
-        sin_theta: len,
+        cos_theta: f.cos_theta,
+        sin_theta: f.len,
         proj_b1,
         proj_b2,
+    }
+}
+
+/// The part of [`ray_in_frame`] that depends only on the fault normal
+/// ``b3``: ``cos_theta``, the projection ``p`` of the ray on the fault
+/// plane and its length. The fit kernels compute it once per normal for
+/// all slip directions.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NormalFrame {
+    pub(crate) cos_theta: f64,
+    p: Vec3,
+    len: f64,
+}
+
+impl NormalFrame {
+    #[inline(always)]
+    pub(crate) fn new(a: &Vec3, b3: &Vec3) -> Self {
+        let cos_theta = dot(a, b3);
+        let p = [
+            a[0] - cos_theta * b3[0],
+            a[1] - cos_theta * b3[1],
+            a[2] - cos_theta * b3[2],
+        ];
+        Self {
+            cos_theta,
+            p,
+            len: dot(&p, &p).sqrt(),
+        }
+    }
+
+    /// ``(proj_b1, proj_b2)`` for slip ``b1`` and null axis ``b2``.
+    #[inline(always)]
+    pub(crate) fn projections(&self, b1: &Vec3, b2: &Vec3) -> (f64, f64) {
+        if self.len > 0.0 {
+            (dot(b1, &self.p) / self.len, dot(b2, &self.p) / self.len)
+        } else {
+            (1.0, 0.0)
+        }
     }
 }
 
@@ -182,21 +210,41 @@ impl AmpTable {
         TABLE.get_or_init(Self::new)
     }
 
-    #[inline]
+    /// Index of ``x`` in the direction-cosine grid: ``(x + 1) * NTAB``
+    /// rounded half away from zero like Fortran NINT, and clamped so that
+    /// values slightly outside [-1, 1] (or NaN) stay in the table.
+    ///
+    /// ``f64::round`` is a libm call on baseline x86-64, so the rounding is
+    /// done by hand: for ``v >= 0``, ``v - trunc(v)`` is exact, so adding 1
+    /// when it is at least 0.5 is exactly ``round``. Negative and NaN ``v``
+    /// truncate to 0 and stay 0, as ``round(v).max(0)`` gives.
+    #[inline(always)]
     fn cos_index(x: f64) -> usize {
-        // Rounds half away from zero like Fortran NINT; clamped so rounding
-        // slightly outside [-1, 1] stays in the table.
-        (((x + 1.0) * NTAB as f64).round().max(0.0) as usize).min(NCOS - 1)
+        let v = (x + 1.0) * NTAB as f64;
+        let t = v as usize;
+        t.saturating_add(usize::from(v - t as f64 >= 0.5))
+            .min(NCOS - 1)
+    }
+
+    /// Offset of the row of ``ratio`` for a ray with ``cos_theta``.
+    #[inline(always)]
+    pub(crate) fn theta_row(&self, cos_theta: f64) -> usize {
+        self.theta_index[Self::cos_index(cos_theta)] as usize * 2 * NTAB
+    }
+
+    /// Predicted log10 S/P ratio in row ``row`` (from [`Self::theta_row`])
+    /// for projections ``proj_b1`` and ``proj_b2``.
+    #[inline(always)]
+    pub(crate) fn ratio_at(&self, row: usize, proj_b1: f64, proj_b2: f64) -> f64 {
+        let i = Self::cos_index(proj_b2);
+        let j = Self::cos_index(proj_b1);
+        self.ratio[row + self.phi_index[i * NCOS + j] as usize]
     }
 
     /// Predicted log10 S/P ratio of a ray, as looked up by FOCALAMP_MC.
-    #[inline]
+    #[cfg(test)]
     pub(crate) fn lookup(&self, ray: &RayInFrame) -> f64 {
-        let t = self.theta_index[Self::cos_index(ray.cos_theta)] as usize;
-        let i = Self::cos_index(ray.proj_b2);
-        let j = Self::cos_index(ray.proj_b1);
-        let p = self.phi_index[i * NCOS + j] as usize;
-        self.ratio[t * 2 * NTAB + p]
+        self.ratio_at(self.theta_row(ray.cos_theta), ray.proj_b1, ray.proj_b2)
     }
 }
 
@@ -211,6 +259,43 @@ mod tests {
             sin_theta: theta.sin(),
             proj_b1: phi.cos(),
             proj_b2: phi.sin(),
+        }
+    }
+
+    /// The previous ``cos_index``, with libm ``round``.
+    fn cos_index_round(x: f64) -> usize {
+        (((x + 1.0) * NTAB as f64).round().max(0.0) as usize).min(NCOS - 1)
+    }
+
+    #[test]
+    fn cos_index_rounds_like_libm() {
+        let step = 1.0 / NTAB as f64;
+        let mut xs = vec![
+            f64::NAN,
+            f64::INFINITY,
+            -f64::INFINITY,
+            1e300,
+            -1e300,
+            0.0,
+            -0.0,
+        ];
+        for k in -10..=(2 * NTAB as i64 + 10) {
+            // Grid points, half-way points and their neighbours.
+            for off in [0.0, 0.5, -0.5, 0.25] {
+                let x = -1.0 + (k as f64 + off) * step;
+                xs.extend([x, x.next_up(), x.next_down()]);
+            }
+        }
+        // Exact half-way values of v = (x + 1) * NTAB.
+        for k in 0..=2 * NTAB {
+            let v = k as f64 + 0.5;
+            let x = v / NTAB as f64 - 1.0;
+            xs.extend([x, x.next_up(), x.next_down()]);
+        }
+        let mut rng = aseis_core::rng::Rng::new(3);
+        xs.extend((0..100_000).map(|_| 2.2 * rng.uniform() - 1.1));
+        for x in xs {
+            assert_eq!(AmpTable::cos_index(x), cos_index_round(x), "{x:e}");
         }
     }
 

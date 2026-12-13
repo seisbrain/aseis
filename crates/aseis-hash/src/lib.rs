@@ -38,6 +38,7 @@ mod amp;
 pub mod driver;
 pub mod error;
 pub mod grid;
+mod kernel;
 pub mod misfit;
 pub mod prob;
 pub mod search;
@@ -83,7 +84,7 @@ mod testutil {
         azi: &[f64],
         the: &[f64],
     ) -> Array1<i64> {
-        let (b1, b3) = (grid.slips()[irot], grid.normals()[irot]);
+        let (b1, b3) = (grid.slip(irot), grid.normal(irot));
         azi.iter()
             .zip(the)
             .map(|(&a, &t)| {
