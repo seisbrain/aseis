@@ -13,6 +13,7 @@ from collections import Counter
 
 import numpy as np
 import pytest
+from aseis._aseis import common
 from aseis._aseis import hash as _hash
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
@@ -97,10 +98,6 @@ def test_inputs_reach_rust_without_copies(table):
     for key, value in by_tables.items():
         assert out["_input_addresses"][key] == value.ctypes.data, key
     assert "_input_addresses" not in focal_mechanisms_from_arrays(**ev, n_trials=1)
-    for a in (np.arange(5.0), np.arange(5), np.ones(5, bool)):
-        assert _hash._data_address(a) == a.ctypes.data
-    with pytest.raises(TypeError):
-        _hash._data_address(np.zeros(3, np.float32))
 
 
 def test_misaligned_or_odd_strided_inputs_are_rejected(table):
@@ -116,8 +113,6 @@ def test_misaligned_or_odd_strided_inputs_are_rejected(table):
     packed = np.zeros(12, dtype=[("tag", "u1"), ("pol", "i8")])
     with pytest.raises(ValueError, match="polarity"):
         run(**dict(ev, polarity=packed["pol"]))
-    with pytest.raises(ValueError, match="ascontiguousarray"):
-        _hash._data_address(record["az"])
     with pytest.raises(ValueError, match="ascontiguousarray"):
         table.takeoff(record["az"], np.zeros(12))
     with pytest.raises(ValueError, match="ascontiguousarray"):
@@ -209,8 +204,13 @@ def test_validation(table):
         TakeoffTable(LAYERS[0], LAYERS[1][:-1])
     with pytest.raises(ValueError, match="above the model"):
         TakeoffTable(*LAYERS, min_depth=-2.0)
-    with pytest.raises(ValueError, match="same length"):
+    with pytest.raises(ValueError, match="depth has 3 elements but distance has 2"):
         table.takeoff(np.zeros(2), np.zeros(3))
+    # Lookups are allocated per row: a broadcast input cannot ask for more
+    # than common.MAX_ROWS.
+    many = np.broadcast_to(np.zeros(1), common.MAX_ROWS + 1)
+    with pytest.raises(ValueError, match="more than the limit"):
+        table.takeoff(many, many)
 
 
 def test_invalid_observation_fails_only_its_event():

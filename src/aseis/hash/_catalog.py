@@ -1,104 +1,54 @@
 """
-Event collection and focal mechanism building shared by :mod:`aseis.hash`
-and the reference wrapper :mod:`aseis.reference.hash`, so both read a
-catalog the same way.
+Event collection and focal mechanism rows shared by :mod:`aseis.hash` and
+the reference wrapper :mod:`aseis.reference.hash`, so both read a catalog
+the same way. Both work on the shared event tables
+(:mod:`aseis.core.tables`), so ObsPy and obsplus pydantic catalogs and
+event tables are all accepted.
 """
 
 from __future__ import annotations
 
-import hashlib
-import math
-import warnings
-from collections import namedtuple
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-from obspy import Catalog
-from obspy.core.event import (
-    Comment,
-    FocalMechanism,
-    NodalPlane,
-    NodalPlanes,
-    ResourceIdentifier,
-)
 from obspy.geodetics import degrees2kilometers, gps2dist_azimuth
 
 from aseis._aseis import common
-from aseis.core.events import creation_info, new_id, pick_table, reference_origin
-from aseis.core.stations import StationLookup, StationsLike
+from aseis.core import tables as T
+from aseis.core import warnings as aw
+from aseis.core.checks import require_columns
+from aseis.core.select import (
+    join_stations,
+    phase_picks,
+    polarity_codes,
+    preferred_origins,
+)
+from aseis.core.stations import StationsLike
 from aseis.core.velocity import VelocityModel
 
 PROGRAM = "hash"
 
-#: Event ids listed in one warning; the count covers all of them.
-MAX_LISTED = 20
 
-
-class HashWarning(UserWarning):
+class HashWarning(aw.AseisWarning):
     """Base class of the warnings of :mod:`aseis.hash`."""
 
 
-class EventSkippedWarning(HashWarning):
+class EventSkippedWarning(HashWarning, aw.EventSkippedWarning):
     """Events left out: no usable origin, or a source below the tables."""
 
 
-class MechanismFailedWarning(HashWarning):
+class MechanismFailedWarning(HashWarning, aw.LocationFailedWarning):
     """Events for which HASH found no mechanism (quality E or F)."""
 
 
-class DepthClampedWarning(HashWarning):
+class DepthClampedWarning(HashWarning, aw.DepthClampedWarning):
     """Perturbed source depths below the takeoff tables, clamped to them."""
 
 
-def warn(category: type[HashWarning], what: str, items: Sequence[str]) -> None:
+def warn(category: type[HashWarning], what: str, items) -> None:
     """One warning of ``category`` about ``items`` (event ids and details)."""
-    if not items:
-        return
-    listed = ", ".join(items[:MAX_LISTED])
-    more = f" and {len(items) - MAX_LISTED} more" if len(items) > MAX_LISTED else ""
-    warnings.warn(
-        f"{len(items)} event(s) {what}: {listed}{more}", category, stacklevel=3
-    )
-
-
-@dataclass
-class Observation:
-    """One polarity or S/P ratio observation of an event."""
-
-    azimuth: float  # degrees clockwise from north
-    takeoff: float  # degrees from the downward vertical; NaN with tables
-    takeoff_sigma: float  # degrees
-    distance: float  # epicentral, km
-    polarity: int  # +1 up, -1 down, 0 for an S/P ratio
-    impulsive: bool
-    log_sp: float = 0.0  # log10 S/P ratio
-    pick_id: str | None = None
-
-
-@dataclass
-class EventInput:
-    """The observations of one event and its origin."""
-
-    index: int  # position in the catalog
-    event_id: str
-    latitude: float
-    longitude: float
-    depth: float  # km below sea level
-    horizontal_error: float  # km, 0 when unknown
-    depth_error: float | None  # km, None when unknown
-    observations: list[Observation] = field(default_factory=list)
-
-
-def stream_id(resource_id) -> int:
-    """
-    Random stream of an event: the first 8 bytes of the BLAKE2b hash of its
-    resource id, as a signed 64-bit integer. It does not depend on the
-    event's position or on the rest of the catalog.
-    """
-    digest = hashlib.blake2b(str(resource_id).encode(), digest_size=8).digest()
-    return int.from_bytes(digest, "little", signed=True)
+    aw.warn_events(category, what, items)
 
 
 def models(velocity_models) -> list[VelocityModel]:
@@ -113,250 +63,372 @@ def models(velocity_models) -> list[VelocityModel]:
     return out
 
 
-def _sp_lookup(sp_ratios: pd.DataFrame | None) -> dict:
-    if sp_ratios is None:
-        return {}
-    required = {"event_id", "network", "station", "sp_ratio"}
-    missing = required - set(sp_ratios.columns)
-    if missing:
-        raise ValueError(f"sp_ratios is missing columns {sorted(missing)}")
-    out: dict = {}
-    for row in sp_ratios.itertuples(index=False):
-        if row.sp_ratio is not None and row.sp_ratio > 0:
-            out.setdefault(str(row.event_id), []).append(
-                (row.network, row.station, float(row.sp_ratio))
-            )
-    return out
+def check_sp_ratios(sp_ratios: pd.DataFrame | None) -> pd.DataFrame | None:
+    """The S/P ratio table with its columns checked (before any work)."""
+    if sp_ratios is not None:
+        require_columns(
+            sp_ratios, ("event_id", "network", "station", "sp_ratio"), "sp_ratios"
+        )
+    return sp_ratios
 
 
-def _arrival_ray(arrival, takeoff_uncertainty):
-    """(azimuth, takeoff, takeoff sigma, distance km) of an arrival, or None."""
-    if arrival is None or arrival.azimuth is None or arrival.takeoff_angle is None:
-        return None
-    sigma = takeoff_uncertainty
-    if arrival.takeoff_angle_errors and arrival.takeoff_angle_errors.uncertainty:
-        sigma = arrival.takeoff_angle_errors.uncertainty
-    distance = arrival.distance
-    km = 0.0 if distance is None else degrees2kilometers(distance)
-    return arrival.azimuth, arrival.takeoff_angle, sigma, km
-
-
-#: The pick table columns collect_events reads.
-PickRow = namedtuple(
-    "PickRow",
-    ["network", "station", "location", "channel", "pick_id", "polarity", "onset"],
+#: Columns of :attr:`Inputs.observations`.
+OBSERVATION_COLUMNS = (
+    "azimuth",  # degrees clockwise from north
+    "takeoff",  # degrees from the downward vertical; NaN with tables
+    "takeoff_sigma",  # degrees
+    "distance",  # epicentral, km
+    "polarity",  # +1 up, -1 down, 0 for an S/P ratio
+    "impulsive",
+    "log_sp",  # log10 S/P ratio, 0 for a polarity
 )
 
 
-def _picks_by_event(picks: pd.DataFrame) -> dict[int, list[PickRow]]:
+@dataclass
+class Inputs:
     """
-    The rows of ``picks`` grouped by event index, in table order, in one
-    pass over plain column lists. A groupby with itertuples per event cost
-    about 0.5 ms per event, measured by timing ``collect_events`` on a
-    1000-event ``make_synthetic_dataset`` catalog.
+    The observations of the events HASH runs on, in columns.
+
+    ``events`` has one row per event, in the order of the catalog:
+    ``event_id``, ``origin_id`` (the reference origin), ``latitude``,
+    ``longitude``, ``depth`` (km below sea level), ``horizontal_error`` (km,
+    0 when unknown), ``depth_error`` (km, NaN when unknown) and ``stream``
+    (the event's random stream, :func:`aseis.core.tables.stream_ids`).
+    ``observations`` (:data:`OBSERVATION_COLUMNS`) of event ``i`` are rows
+    ``offsets[i]:offsets[i + 1]``: its polarities in pick order, then its
+    S/P ratios in the order of the ratio table.
     """
-    columns = [picks[c].tolist() for c in ("event_index", *PickRow._fields)]
-    by_event: dict[int, list[PickRow]] = {}
-    for index, *values in zip(*columns, strict=True):
-        by_event.setdefault(index, []).append(PickRow(*values))
-    return by_event
+
+    tables: T.EventTables
+    events: pd.DataFrame
+    observations: pd.DataFrame
+    offsets: np.ndarray
+    skipped: list[str]
 
 
-def collect_events(
-    catalog: Catalog,
+def _known(values) -> np.ndarray:
+    """Finite and nonzero (an uncertainty of 0 means unknown, as in HASH)."""
+    v = np.asarray(values, dtype=np.float64)
+    return np.isfinite(v) & (v != 0.0)
+
+
+def _events(tables: T.EventTables, bottom: float | None):
+    """The events with a usable reference origin, and the skipped ones."""
+    ev = tables.events
+    origins = preferred_origins(tables)
+    pos = pd.Index(origins.index).get_indexer(ev["event_id"])
+    ids = ev["event_id"].to_numpy(dtype=object)
+    rows = origins.iloc[np.maximum(pos, 0)] if len(origins) else None
+    coords = np.full((len(ev), 3), np.nan)
+    if rows is not None:
+        coords = np.column_stack(
+            [rows[c].to_numpy(dtype=np.float64) for c in ("latitude", "longitude")]
+            + [rows["depth"].to_numpy(dtype=np.float64) / 1000.0]
+        )
+        coords[pos < 0] = np.nan
+    complete = (pos >= 0) & np.isfinite(coords).all(axis=1)
+    skipped = [
+        f"{eid} (no origin)"
+        if p < 0
+        else f"{eid} (origin without latitude, longitude or depth)"
+        for eid, p, ok in zip(ids, pos, complete, strict=True)
+        if not ok
+    ]
+    if bottom is not None:
+        deep = complete & (coords[:, 2] > bottom)
+        skipped += [f"{eid} (below the takeoff tables)" for eid in ids[deep]]
+        complete &= ~deep
+    keep = np.flatnonzero(complete)
+    o = origins.iloc[pos[keep]] if len(keep) else origins.iloc[:0]
+    h_err = o["horizontal_uncertainty"].to_numpy(dtype=np.float64)
+    d_err = o["depth_uncertainty"].to_numpy(dtype=np.float64)
+    events = pd.DataFrame(
+        {
+            "event_id": ids[keep],
+            "source_id": ev["source_id"].to_numpy(dtype=object)[keep],
+            "origin_id": o["resource_id"].to_numpy(dtype=object),
+            "latitude": coords[keep, 0],
+            "longitude": coords[keep, 1],
+            "depth": coords[keep, 2],
+            "horizontal_error": np.where(_known(h_err), h_err / 1000.0, 0.0),
+            "depth_error": np.where(_known(d_err), d_err / 1000.0, np.nan),
+            "stream": T.stream_ids(ev.iloc[keep]),
+        }
+    )
+    return events, skipped
+
+
+def _station_rays(events: pd.DataFrame, rows: pd.DataFrame, stations) -> pd.DataFrame:
+    """
+    Azimuth and distance (km) from each row's event (``event`` position) to
+    its station (``network``, ``station``, ``location``, ``channel``),
+    taking the coordinates as :func:`aseis.core.select.join_stations` does;
+    rows at unknown stations are dropped.
+    """
+    nslc = ["network", "station", "location", "channel"]
+    joined = join_stations(rows[nslc], stations, how="left")
+    found = joined["latitude"].notna().to_numpy()
+    rows = rows[found]
+    ev = rows["event"].to_numpy()
+    lat0 = events["latitude"].to_numpy()[ev]
+    lon0 = events["longitude"].to_numpy()[ev]
+    lat = joined["latitude"].to_numpy()[found]
+    lon = joined["longitude"].to_numpy()[found]
+    rays = [
+        gps2dist_azimuth(a, b, c, d)
+        for a, b, c, d in zip(lat0, lon0, lat, lon, strict=True)
+    ]
+    return rows.assign(
+        azimuth=[r[1] for r in rays],
+        takeoff=np.nan,
+        takeoff_sigma=0.0,
+        distance=[r[0] / 1000.0 for r in rays],
+    )
+
+
+def _arrival_rays(tables, picks: pd.DataFrame, takeoff_uncertainty: float):
+    """
+    The ray (azimuth, takeoff, takeoff_sigma, distance in km) of each P
+    pick from the reference origin's arrival that uses it (the last one if
+    several do), NaN where it has none or the arrival lacks an azimuth or
+    takeoff angle, and the first such ray of each station of each event.
+    """
+    ref = preferred_origins(tables)
+    arr = tables.arrivals
+    if len(arr):
+        own = pd.MultiIndex.from_arrays(
+            [ref["event_id"].to_numpy(), ref["resource_id"].to_numpy()]
+        )
+        at = pd.MultiIndex.from_arrays(
+            [arr["event_id"].to_numpy(), arr["origin_id"].to_numpy()]
+        )
+        arr = arr[at.isin(own)].drop_duplicates(["event_id", "pick_id"], keep="last")
+    cols = ["azimuth", "takeoff_angle", "takeoff_angle_uncertainty", "distance"]
+    merged = picks[["event_id", "resource_id"]].merge(
+        arr[["event_id", "pick_id", *cols]],
+        how="left",
+        left_on=["event_id", "resource_id"],
+        right_on=["event_id", "pick_id"],
+    )
+    sigma = merged["takeoff_angle_uncertainty"].to_numpy(dtype=np.float64)
+    dist = merged["distance"].to_numpy(dtype=np.float64)
+    rays = picks.assign(
+        azimuth=merged["azimuth"].to_numpy(dtype=np.float64),
+        takeoff=merged["takeoff_angle"].to_numpy(dtype=np.float64),
+        takeoff_sigma=np.where(_known(sigma), sigma, float(takeoff_uncertainty)),
+        distance=np.where(np.isnan(dist), 0.0, degrees2kilometers(dist)),
+    )
+    usable = rays["azimuth"].notna() & rays["takeoff"].notna()
+    by_station = rays[usable].drop_duplicates(["event", "network", "station"])
+    return rays, usable.to_numpy(), by_station
+
+
+#: The ray columns of an observation.
+RAY = ["azimuth", "takeoff", "takeoff_sigma", "distance"]
+
+
+def _station_ray(rows: pd.DataFrame, by_station: pd.DataFrame) -> pd.DataFrame:
+    """The ray of each row's event and station (NaN where none), row for row."""
+    key = ["event", "network", "station"]
+    # A left merge on unique right keys keeps the rows and their order.
+    return rows[key].merge(by_station[key + RAY], how="left", on=key)[RAY]
+
+
+def _sp_rows(events: pd.DataFrame, sp_ratios: pd.DataFrame) -> pd.DataFrame:
+    """
+    The usable (positive) S/P ratios of the events as observation rows
+    without a ray, in table order. A ratio belongs to the events whose
+    event id or own resource id (``source_id``: an event and its copy in
+    one catalog share it) is its ``event_id``.
+    """
+    ratio = pd.to_numeric(sp_ratios["sp_ratio"], errors="coerce")
+    ok = (ratio > 0).to_numpy()
+    sp = pd.DataFrame(
+        {
+            "key": sp_ratios["event_id"].astype(str).to_numpy(dtype=object)[ok],
+            "network": sp_ratios["network"].astype(str).to_numpy(dtype=object)[ok],
+            "station": sp_ratios["station"].astype(str).to_numpy(dtype=object)[ok],
+            "log_sp": np.log10(ratio.to_numpy(dtype=np.float64)[ok]),
+        }
+    )
+    n = np.arange(len(events))
+    keys = pd.DataFrame(
+        {
+            "key": np.concatenate(
+                [events["event_id"].to_numpy(dtype=object), events["source_id"]]
+            ),
+            "event": np.concatenate([n, n]),
+        }
+    )
+    keys = keys[keys["key"] != ""].drop_duplicates()
+    # An inner merge keeps the order of the left keys.
+    out = sp.merge(keys, on="key", how="inner").drop(columns="key")
+    return out.assign(location="", channel="", polarity=0, impulsive=True, pick_id="")
+
+
+def collect(
+    catalog,
     stations: StationsLike | None,
     use_tables: bool,
     *,
     sp_ratios: pd.DataFrame | None,
     takeoff_uncertainty: float,
-) -> tuple[list[EventInput], list[str]]:
+    bottom: float | None = None,
+) -> Inputs:
     """
     Collect the polarity (and S/P ratio) observations of each event.
 
-    Each event's reference origin (preferred, else last) must have a
-    latitude, longitude and depth; other events are returned in the second
-    list (``"<event id> (<reason>)"``). P picks with a positive or negative
-    polarity become observations; the others are not used. With
-    ``use_tables`` the azimuth and distance of an observation come from the
-    station coordinates; observations at unknown stations are left out.
-    Otherwise they come from the origin's arrival for the pick (azimuth,
-    takeoff angle, its uncertainty or ``takeoff_uncertainty``, and distance,
-    0 when missing); a pick without a usable arrival takes the ray of
-    another P arrival at the same station (any P pick, whatever its
-    polarity), and is left out if there is none. S/P ratios take the
-    station's ray the same way.
+    ``catalog`` is anything :func:`aseis.core.tables.to_tables` reads. Each
+    event's reference origin (preferred, else last) must have a latitude,
+    longitude and depth, and with ``bottom`` (km below sea level) be no
+    deeper; other events are listed in :attr:`Inputs.skipped` (``"<event
+    id> (<reason>)"``). P picks with a positive or negative polarity become
+    observations; the others are not used. With ``use_tables`` the azimuth
+    and distance of an observation come from the station coordinates (by
+    channel, else the station's first channel); observations at unknown
+    stations are left out. Otherwise they come from the reference origin's
+    arrival for the pick (azimuth, takeoff angle, its uncertainty or
+    ``takeoff_uncertainty``, and distance, 0 when missing); a pick without
+    a usable arrival takes the ray of another P arrival at the same station
+    (the first in pick order, whatever its polarity), and is left out if
+    there is none. S/P ratios (``sp_ratios``: event_id, network, station,
+    sp_ratio; only positive ratios are used) take the station's ray the
+    same way.
     """
-    lookup = StationLookup(stations) if use_tables else None
-    picks = pick_table(catalog, phases=("P",))
-    by_event = _picks_by_event(picks)
-    sp_by_event = _sp_lookup(sp_ratios)
-    events, skipped = [], []
-    for index, event in enumerate(catalog):
-        event_id = str(event.resource_id)
-        origin = reference_origin(event)
-        if origin is None:
-            skipped.append(f"{event_id} (no origin)")
-            continue
-        if None in (origin.latitude, origin.longitude, origin.depth):
-            skipped.append(f"{event_id} (origin without latitude, longitude or depth)")
-            continue
-        depth_error = None
-        if origin.depth_errors and origin.depth_errors.uncertainty:
-            depth_error = origin.depth_errors.uncertainty / 1000.0
-        h_error = 0.0
-        unc = origin.origin_uncertainty
-        if unc and unc.horizontal_uncertainty:
-            h_error = unc.horizontal_uncertainty / 1000.0
-        ev = EventInput(
-            index,
-            event_id,
-            origin.latitude,
-            origin.longitude,
-            origin.depth / 1000.0,
-            h_error,
-            depth_error,
-        )
-        rows = by_event.get(index, [])
-        if use_tables:
-
-            def ray(network, station, location="", channel="", pick_id=None, _o=origin):
-                coords = lookup.get(network, station, location, channel)
-                if coords is None:
-                    return None
-                dist_m, az, _ = gps2dist_azimuth(
-                    _o.latitude, _o.longitude, coords.latitude, coords.longitude
-                )
-                return az, math.nan, 0.0, dist_m / 1000.0
-
-        else:
-            arrivals = {str(a.pick_id): a for a in origin.arrivals if a.pick_id}
-            by_pick, by_station = {}, {}
-            for row in rows:
-                r = _arrival_ray(arrivals.get(row.pick_id), takeoff_uncertainty)
-                if r is not None:
-                    by_pick[row.pick_id] = r
-                    by_station.setdefault((row.network, row.station), r)
-
-            def ray(
-                network,
-                station,
-                location="",
-                channel="",
-                pick_id=None,
-                _p=by_pick,
-                _s=by_station,
-            ):
-                return _p.get(pick_id) or _s.get((network, station))
-
-        for row in rows:
-            pol = {"positive": 1, "negative": -1}.get(row.polarity)
-            if pol is None:
-                continue
-            r = ray(row.network, row.station, row.location, row.channel, row.pick_id)
-            if r is not None:
-                ev.observations.append(
-                    Observation(*r, pol, row.onset == "impulsive", 0.0, row.pick_id)
-                )
-        for network, station, ratio in sp_by_event.get(event_id, []):
-            r = ray(network, station)
-            if r is not None:
-                ev.observations.append(Observation(*r, 0, True, math.log10(ratio)))
-        events.append(ev)
-    return events, skipped
+    tables = T.to_tables(catalog)
+    events, skipped = _events(tables, bottom)
+    picks = phase_picks(tables, ("P",), arrivals=False)
+    picks["event"] = pd.Index(events["event_id"]).get_indexer(picks["event_id"])
+    picks = picks[picks["event"].to_numpy() >= 0]
+    polarity = polarity_codes(picks["polarity"]).astype(np.int64)
+    picks = picks.assign(
+        polarity=polarity,
+        impulsive=(picks["onset"] == "impulsive").to_numpy(),
+        log_sp=0.0,
+        pick_id=picks["resource_id"].to_numpy(dtype=object),
+    )
+    sp = _sp_rows(events, sp_ratios) if sp_ratios is not None else None
+    if use_tables:
+        pol = _station_rays(events, picks[polarity != 0], stations)
+        if sp is not None:
+            sp = _station_rays(events, sp, stations)
+    else:
+        rays, usable, by_station = _arrival_rays(tables, picks, takeoff_uncertainty)
+        station = _station_ray(rays, by_station)
+        for c in RAY:
+            rays[c] = np.where(usable, rays[c].to_numpy(), station[c].to_numpy())
+        pol = rays[(polarity != 0) & rays["azimuth"].notna().to_numpy()]
+        if sp is not None:
+            sp = sp.assign(**_station_ray(sp, by_station))
+            sp = sp[sp["azimuth"].notna()]
+    parts = [pol.assign(_kind=0)]
+    if sp is not None:
+        parts.append(sp.assign(_kind=1))
+    columns = ["event", "_kind", *OBSERVATION_COLUMNS, "pick_id"]
+    obs = pd.concat([p[columns] for p in parts], ignore_index=True)
+    order = np.lexsort((obs["_kind"].to_numpy(), obs["event"].to_numpy()))
+    obs = obs.iloc[order].reset_index(drop=True)
+    counts = np.bincount(obs["event"].to_numpy(dtype=np.int64), minlength=len(events))
+    offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+    observations = pd.DataFrame(
+        {
+            "azimuth": obs["azimuth"].to_numpy(dtype=np.float64),
+            "takeoff": obs["takeoff"].to_numpy(dtype=np.float64),
+            "takeoff_sigma": obs["takeoff_sigma"].to_numpy(dtype=np.float64),
+            "distance": obs["distance"].to_numpy(dtype=np.float64),
+            "polarity": obs["polarity"].to_numpy(dtype=np.int64),
+            "impulsive": obs["impulsive"].to_numpy(dtype=bool),
+            "log_sp": obs["log_sp"].to_numpy(dtype=np.float64),
+            "pick_id": obs["pick_id"].to_numpy(dtype=object),
+        }
+    )
+    return Inputs(tables, events, observations, offsets, skipped)
 
 
-@dataclass
-class Solution:
-    """One HASH solution of an event."""
+#: Columns of the solutions given to :func:`mechanism_rows`.
+SOLUTION_COLUMNS = (
+    "event",  # row of Inputs.events
+    "solution",  # 1 for the preferred one
+    "n_solutions",
+    "strike",
+    "dip",
+    "rake",
+    "fault_plane_uncertainty",
+    "aux_plane_uncertainty",
+    "n_polarities",
+    "n_sp_ratios",
+    "misfit",
+    "sp_misfit",
+    "station_distribution_ratio",
+    "probability",
+    "azimuthal_gap",
+    "takeoff_gap",
+    "n_acceptable",
+    "quality",
+)
 
-    solution: int  # 1 for the preferred one
-    n_solutions: int
-    strike: float
-    dip: float
-    rake: float
-    fault_plane_uncertainty: float
-    aux_plane_uncertainty: float
-    n_polarities: int
-    n_sp_ratios: int
-    misfit: float
-    sp_misfit: float
-    station_distribution_ratio: float
-    probability: float
-    azimuthal_gap: float
-    takeoff_gap: float
-    n_acceptable: int
-    quality: str
+
+def _comment(s) -> str:
+    text = (
+        f"HASH quality {s.quality}; probability {s.probability:.2f}; "
+        f"fault plane uncertainty {s.fault_plane_uncertainty:.0f} deg; "
+        f"auxiliary plane uncertainty {s.aux_plane_uncertainty:.0f} deg; "
+        f"takeoff gap {s.takeoff_gap:.0f} deg; "
+        f"acceptable mechanisms {s.n_acceptable}; "
+        f"solution {s.solution} of {s.n_solutions}"
+    )
+    if s.n_sp_ratios:
+        text += f"; S/P ratios {s.n_sp_ratios}, misfit {s.sp_misfit:.2f}"
+    return text
 
 
-def _shallow(obj):
+def mechanism_rows(inputs: Inputs, solutions: pd.DataFrame) -> pd.DataFrame:
     """
-    A copy of an ObsPy event or catalog sharing all attributes with
-    ``obj`` (``copy.copy`` goes through ObsPy's attribute machinery and is
-    about 800 times slower).
+    New ``focal_mechanisms`` rows (:func:`aseis.core.tables.new_rows`) of
+    ``solutions`` (:data:`SOLUTION_COLUMNS`): nodal plane 1 is the
+    solution, plane 2 its auxiliary plane, and solution 1 becomes the
+    event's preferred mechanism. Quality, probability, plane uncertainties,
+    takeoff gap and the number of acceptable mechanisms go into a comment.
     """
-    new = type(obj).__new__(type(obj))
-    new.__dict__.update(obj.__dict__)
-    return new
+    s = solutions
+    planes = [s[k].to_numpy(dtype=np.float64) for k in ("strike", "dip", "rake")]
+    aux = common.auxiliary_plane(*planes)
+    ev = s["event"].to_numpy(dtype=np.int64)
+    texts = [(_comment(row),) for row in s.itertuples(index=False)]
+    return T.new_rows(
+        "focal_mechanisms",
+        PROGRAM,
+        event_id=inputs.events["event_id"].to_numpy(dtype=object)[ev],
+        triggering_origin_id=inputs.events["origin_id"].to_numpy(dtype=object)[ev],
+        strike_1=planes[0],
+        dip_1=planes[1],
+        rake_1=planes[2],
+        strike_2=aux[0],
+        dip_2=aux[1],
+        rake_2=aux[2],
+        preferred_plane=np.ones(len(s)),
+        azimuthal_gap=s["azimuthal_gap"].to_numpy(dtype=np.float64),
+        station_polarity_count=s["n_polarities"].to_numpy(dtype=np.float64),
+        misfit=s["misfit"].to_numpy(dtype=np.float64),
+        station_distribution_ratio=s["station_distribution_ratio"].to_numpy(
+            dtype=np.float64
+        ),
+        preferred=s["solution"].to_numpy() == 1,
+        comments=texts,
+    )
 
 
-def add_mechanisms(
-    catalog: Catalog, solutions: Sequence[tuple[int, Solution]], inplace: bool
-) -> Catalog:
-    """
-    Add ``(catalog index, solution)`` pairs to the events as
-    ``FocalMechanism`` objects; solution 1 becomes the preferred one.
-    Quality, probability, plane uncertainties, takeoff gap and the number of
-    acceptable mechanisms go into a comment.
-
-    With ``inplace`` the events of ``catalog`` are changed and ``catalog``
-    is returned. Otherwise a new catalog is returned in which each event
-    that gets a mechanism is a shallow copy with its own list of focal
-    mechanisms; every other object (picks, origins, unchanged events) is
-    shared with ``catalog``, which is not changed.
-    """
-    if not inplace:
-        catalog = _shallow(catalog)
-        catalog.__dict__["events"] = events = list(catalog.events)
-        for index in {index for index, _ in solutions}:
-            event = events[index] = _shallow(events[index])
-            event.__dict__["focal_mechanisms"] = list(event.focal_mechanisms)
-    if not solutions:
-        return catalog
-    cols = [
-        np.array([getattr(s, k) for _, s in solutions])
-        for k in ("strike", "dip", "rake")
-    ]
-    aux = common.auxiliary_plane(*(np.asarray(c, dtype=np.float64) for c in cols))
-    for k, (index, s) in enumerate(solutions):
-        event = catalog[index]
-        origin = reference_origin(event)
-        text = (
-            f"HASH quality {s.quality}; probability {s.probability:.2f}; "
-            f"fault plane uncertainty {s.fault_plane_uncertainty:.0f} deg; "
-            f"auxiliary plane uncertainty {s.aux_plane_uncertainty:.0f} deg; "
-            f"takeoff gap {s.takeoff_gap:.0f} deg; "
-            f"acceptable mechanisms {s.n_acceptable}; "
-            f"solution {s.solution} of {s.n_solutions}"
-        )
-        if s.n_sp_ratios:
-            text += f"; S/P ratios {s.n_sp_ratios}, misfit {s.sp_misfit:.2f}"
-        fm = FocalMechanism(
-            resource_id=new_id(PROGRAM, "focal_mechanism"),
-            triggering_origin_id=origin.resource_id if origin else None,
-            nodal_planes=NodalPlanes(
-                nodal_plane_1=NodalPlane(float(s.strike), float(s.dip), float(s.rake)),
-                nodal_plane_2=NodalPlane(*(float(a[k]) for a in aux)),
-                preferred_plane=1,
-            ),
-            azimuthal_gap=float(s.azimuthal_gap),
-            station_polarity_count=int(s.n_polarities),
-            misfit=float(s.misfit),
-            station_distribution_ratio=float(s.station_distribution_ratio),
-            method_id=ResourceIdentifier("smi:local/aseis/method/hash"),
-            creation_info=creation_info(PROGRAM),
-            comments=[Comment(text=text)],
-        )
-        event.focal_mechanisms.append(fm)
-        if s.solution == 1:
-            event.preferred_focal_mechanism_id = fm.resource_id
-    return catalog
+__all__ = [
+    "OBSERVATION_COLUMNS",
+    "SOLUTION_COLUMNS",
+    "DepthClampedWarning",
+    "EventSkippedWarning",
+    "HashWarning",
+    "Inputs",
+    "MechanismFailedWarning",
+    "check_sp_ratios",
+    "collect",
+    "mechanism_rows",
+    "models",
+    "warn",
+]

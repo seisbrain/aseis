@@ -26,6 +26,10 @@ pub enum HashError {
         index: usize,
         reason: String,
     },
+    /// A size beyond its limit, or event offsets that do not split the
+    /// observations into events (``aseis_core::limits``).
+    #[error(transparent)]
+    Limit(#[from] aseis_core::limits::LimitError),
     /// The 1D velocity model cannot be used for ray tracing.
     #[error("invalid velocity model: {0}")]
     VelocityModel(String),

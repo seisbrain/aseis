@@ -11,52 +11,16 @@
 use std::sync::Arc;
 
 use aseis_hash::{
-    Events, FocalMechanisms, HashError, HashParams, Lookup, Observations, RaySource, TableGrid,
-    TakeoffTable,
+    Events, FocalMechanisms, HashParams, Lookup, Observations, RaySource, TableGrid, TakeoffTable,
 };
-use numpy::ndarray::{Array2, ArrayView1};
-use numpy::{
-    Element, IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1,
-    PyUntypedArrayMethods,
-};
+use numpy::ndarray::Array2;
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rayon::prelude::*;
 
-fn value_error(e: HashError) -> PyErr {
-    PyValueError::new_err(e.to_string())
-}
-
-fn count(name: &str, v: i64) -> PyResult<usize> {
-    usize::try_from(v)
-        .map_err(|_| PyValueError::new_err(format!("{name} must not be negative, got {v}")))
-}
-
-/// View of a borrowed one-dimensional array, after checking that its data
-/// is aligned and its stride is a whole number of items (a field of a
-/// structured array, for example, is neither, and ``as_array`` would
-/// misread it).
-fn view<'a, T: Element>(
-    name: &str,
-    array: &'a PyReadonlyArray1<'_, T>,
-) -> PyResult<ArrayView1<'a, T>> {
-    let item = std::mem::size_of::<T>() as isize;
-    if !array.is_aligned() || array.strides().iter().any(|s| s % item != 0) {
-        return Err(PyValueError::new_err(format!(
-            "{name} is not an aligned array of whole items; pass np.ascontiguousarray({name})"
-        )));
-    }
-    Ok(array.as_array())
-}
-
-/// Optional [`view`].
-fn view_opt<'a, T: Element>(
-    name: &str,
-    array: &'a Option<PyReadonlyArray1<'_, T>>,
-) -> PyResult<Option<ArrayView1<'a, T>>> {
-    array.as_ref().map(|a| view(name, a)).transpose()
-}
+use crate::common::{Addresses, Columns, MAX_ROWS, count, detach, same_len, value_error, view};
 
 /// HASH's takeoff angle (from the upward vertical) as QuakeML's (from the
 /// downward vertical), and back: the conversion is its own inverse.
@@ -117,10 +81,9 @@ impl PyTakeoffTable {
             distance_step: distance_step.unwrap_or(d.distance_step),
             n_rays: n_rays.map_or(Ok(d.n_rays), |n| count("n_rays", n))?,
         };
-        let (depth, velocity) = (view("depth", &depth)?, view("velocity", &velocity)?);
-        let table = py
-            .detach(|| TakeoffTable::new(depth, velocity, &grid))
-            .map_err(value_error)?;
+        let (depth, velocity) = (view(&depth, "depth")?, view(&velocity, "velocity")?);
+        let table =
+            detach(py, || TakeoffTable::new(depth, velocity, &grid))?.map_err(value_error)?;
         Ok(Self(Arc::new(table)))
     }
 
@@ -159,15 +122,11 @@ impl PyTakeoffTable {
         distance: PyReadonlyArray1<'py, f64>,
         depth: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>)> {
-        let (x, z) = (view("distance", &distance)?, view("depth", &depth)?);
-        if x.len() != z.len() {
-            return Err(PyValueError::new_err(
-                "distance and depth must have the same length",
-            ));
-        }
+        let (x, z) = (view(&distance, "distance")?, view(&depth, "depth")?);
+        let n = same_len(&[("distance", x.len()), ("depth", z.len())], MAX_ROWS)?;
         let table = &self.0;
-        let (angle, kind): (Vec<f64>, Vec<i64>) = py.detach(|| {
-            (0..x.len())
+        let (angle, kind): (Vec<f64>, Vec<i64>) = detach(py, || {
+            (0..n)
                 .into_par_iter()
                 .map(|i| match table.takeoff(x[i], z[i]) {
                     None => (f64::NAN, 0),
@@ -175,16 +134,17 @@ impl PyTakeoffTable {
                     Some((a, Lookup::Extrapolated)) => (flip(a), 2),
                 })
                 .unzip()
-        });
+        })?;
         Ok((angle.into_pyarray(py), kind.into_pyarray(py)))
     }
 }
 
-fn columns<'py>(py: Python<'py>, r: FocalMechanisms) -> PyResult<Bound<'py, PyDict>> {
-    let out = PyDict::new(py);
+/// The result columns, moved into numpy without a copy.
+fn columns(py: Python<'_>, r: FocalMechanisms) -> PyResult<Bound<'_, PyDict>> {
+    let out = Columns::new(py);
     macro_rules! put {
         ($($name:ident),*) => {
-            $(out.set_item(stringify!($name), r.$name.into_pyarray(py))?;)*
+            $(out.put(stringify!($name), r.$name)?;)*
         };
     }
     put!(
@@ -218,7 +178,7 @@ fn columns<'py>(py: Python<'py>, r: FocalMechanisms) -> PyResult<Bound<'py, PyDi
         used_azimuth,
         used_takeoff
     );
-    Ok(out)
+    Ok(out.into_dict())
 }
 
 /// Fill ``HashParams`` from optional arguments (``None``: the default).
@@ -340,43 +300,27 @@ fn focal_mechanisms<'py>(
         seed,
         legacy_hash_v12,
     )?;
+    let mut a = Addresses::new(_debug_input_addresses);
     let obs = Observations {
-        azimuth: view("azimuth", &azimuth)?,
-        distance: view("distance", &distance)?,
-        polarity: view("polarity", &polarity)?,
-        impulsive: view("impulsive", &impulsive)?,
-        sp_ratio: view_opt("sp_ratio", &sp_ratio)?,
+        azimuth: a.view(&azimuth, "azimuth")?,
+        distance: a.view(&distance, "distance")?,
+        polarity: a.view(&polarity, "polarity")?,
+        impulsive: a.view(&impulsive, "impulsive")?,
+        sp_ratio: a.view_opt(&sp_ratio, "sp_ratio")?,
     };
     let events = Events {
-        offsets: view("offsets", &offsets)?,
-        stream: view_opt("stream", &stream)?,
+        offsets: a.view(&offsets, "offsets")?,
+        stream: a.view_opt(&stream, "stream")?,
     };
     let given = (
-        view_opt("takeoff", &takeoff)?,
-        view_opt("azimuth_sigma", &azimuth_sigma)?,
-        view_opt("takeoff_sigma", &takeoff_sigma)?,
+        a.view_opt(&takeoff, "takeoff")?,
+        a.view_opt(&azimuth_sigma, "azimuth_sigma")?,
+        a.view_opt(&takeoff_sigma, "takeoff_sigma")?,
     );
     let at_depth = (
-        view_opt("depth", &depth)?,
-        view_opt("depth_sigma", &depth_sigma)?,
+        a.view_opt(&depth, "depth")?,
+        a.view_opt(&depth_sigma, "depth_sigma")?,
     );
-    let mut addresses: Vec<(&str, usize)> = vec![
-        ("azimuth", obs.azimuth.as_ptr() as usize),
-        ("distance", obs.distance.as_ptr() as usize),
-        ("polarity", obs.polarity.as_ptr() as usize),
-        ("impulsive", obs.impulsive.as_ptr() as usize),
-        ("offsets", events.offsets.as_ptr() as usize),
-    ];
-    let optional = [
-        ("sp_ratio", obs.sp_ratio.map(|a| a.as_ptr() as usize)),
-        ("stream", events.stream.map(|a| a.as_ptr() as usize)),
-        ("takeoff", given.0.map(|a| a.as_ptr() as usize)),
-        ("azimuth_sigma", given.1.map(|a| a.as_ptr() as usize)),
-        ("takeoff_sigma", given.2.map(|a| a.as_ptr() as usize)),
-        ("depth", at_depth.0.map(|a| a.as_ptr() as usize)),
-        ("depth_sigma", at_depth.1.map(|a| a.as_ptr() as usize)),
-    ];
-    addresses.extend(optional.iter().filter_map(|&(k, a)| a.map(|a| (k, a))));
     let result = match (given, &tables, at_depth) {
         ((Some(takeoff), Some(azimuth_sigma), Some(takeoff_sigma)), None, (None, None)) => {
             let rays = RaySource::Given {
@@ -384,12 +328,14 @@ fn focal_mechanisms<'py>(
                 azimuth_sigma,
                 takeoff_sigma,
             };
-            py.detach(|| aseis_hash::focal_mechanisms(&obs, &events, &rays, &params))
+            detach(py, || {
+                aseis_hash::focal_mechanisms(&obs, &events, &rays, &params)
+            })?
         }
         ((None, None, None), Some(tables), (Some(depth), Some(depth_sigma))) => {
             let owned: Vec<Arc<TakeoffTable>> =
                 tables.iter().map(|t| Arc::clone(&t.get().0)).collect();
-            py.detach(|| {
+            detach(py, || {
                 let refs: Vec<&TakeoffTable> = owned.iter().map(|t| t.as_ref()).collect();
                 let rays = RaySource::Tables {
                     tables: &refs,
@@ -397,7 +343,7 @@ fn focal_mechanisms<'py>(
                     depth_sigma,
                 };
                 aseis_hash::focal_mechanisms(&obs, &events, &rays, &params)
-            })
+            })?
         }
         _ => {
             return Err(PyValueError::new_err(
@@ -407,28 +353,8 @@ fn focal_mechanisms<'py>(
         }
     };
     let out = columns(py, result.map_err(value_error)?)?;
-    if _debug_input_addresses {
-        let a = PyDict::new(py);
-        for (k, v) in addresses {
-            a.set_item(k, v)?;
-        }
-        out.set_item("_input_addresses", a)?;
-    }
+    a.attach(&out)?;
     Ok(out)
-}
-
-/// Address of the first element of a borrowed float64, int64 or bool array,
-/// for tests that check inputs are not copied.
-#[pyfunction]
-fn _data_address(array: &Bound<'_, PyAny>) -> PyResult<usize> {
-    if let Ok(a) = array.extract::<PyReadonlyArray1<'_, f64>>() {
-        return Ok(view("array", &a)?.as_ptr() as usize);
-    }
-    if let Ok(a) = array.extract::<PyReadonlyArray1<'_, i64>>() {
-        return Ok(view("array", &a)?.as_ptr() as usize);
-    }
-    let a = array.extract::<PyReadonlyArray1<'_, bool>>()?;
-    Ok(view("array", &a)?.as_ptr() as usize)
 }
 
 /// Name of the fit kernel build in use, ``"avx2"`` or ``"baseline"``
@@ -458,6 +384,10 @@ fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     d.set_item("sp_noise", p.sp_noise)?;
     d.set_item("seed", p.seed)?;
     d.set_item("legacy_hash_v12", p.legacy_hash_v12)?;
+    // Ray uncertainties (degrees) of the catalog API without velocity
+    // models, which fills the per-observation arrays from them.
+    d.set_item("azimuth_uncertainty", 5.0)?;
+    d.set_item("takeoff_uncertainty", 10.0)?;
     d.set_item("table_min_depth", g.depth_min)?;
     d.set_item("table_max_depth", g.depth_max)?;
     d.set_item("table_depth_step", g.depth_step)?;
@@ -473,7 +403,6 @@ fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTakeoffTable>()?;
     m.add_function(wrap_pyfunction!(focal_mechanisms, m)?)?;
-    m.add_function(wrap_pyfunction!(_data_address, m)?)?;
     m.add_function(wrap_pyfunction!(kernel, m)?)?;
     m.add("DEFAULTS", defaults(m.py())?)?;
     Ok(())

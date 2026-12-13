@@ -16,7 +16,7 @@ The original is HASH v1.2 by Jeanne L. Hardebeck and Peter M. Shearer (Fortran 7
 | `vel_subs.f`: MK_TABLE, GET_TTS, LAYERTRACE (method 3) | `table::TakeoffTable::new`, `TakeoffTable::takeoff`, `table::layer_trace` (private) |
 | `util_subs.f`: FPCOOR, TO_CAR, CROSS | `aseis_core::geom::{sdr_to_vectors, vectors_to_sdr, ray_vector, cross}` |
 | `aseis_driver.f` (= hash_driver1 rays, hash_driver2 tables and grading, hash_driver3 S/P ratios and grading) | `driver::focal_mechanisms` |
-| hash_driver1/2/3 input assembly (picks, station geometry, S/P ratios) | `aseis.hash._catalog` (Python, ObsPy catalogs; shared with `aseis.reference.hash`, so the rewrite and the oracle read a catalog identically), `aseis.hash.focal_mechanisms`, `aseis.hash.focal_mechanisms_from_arrays` and `aseis._aseis.hash` (bindings) |
+| hash_driver1/2/3 input assembly (picks, station geometry, S/P ratios) | `aseis.hash._catalog` (Python, on the shared event tables of `aseis.core.tables`, so ObsPy and obsplus pydantic catalogs and event tables are all read; shared with `aseis.reference.hash`, so the rewrite and the oracle read a catalog identically), `aseis.hash.focal_mechanisms`, `aseis.hash.focal_mechanisms_from_arrays` and `aseis._aseis.hash` (bindings, on the helpers of `crates/aseis-py/src/common.rs`) |
 
 ## Out of scope
 
@@ -50,7 +50,7 @@ Each entry gives the original location, the change, the reason and the tests tha
 
 11. **Takeoff tables.** The depth and distance grids and the number of rays are parameters (`TableGrid`, default matching the aseis build: 0 to 100 km depth and 0 to 300 km distance in 2 km steps, 9000 rays). Nodes no ray reaches are NaN; the original leaves them 0 (zero-initialised COMMON). The zero-distance row is still set to 0 and, as in GET_TTS, 0 still makes a node unusable for interpolation (see Kept behaviour). GET_TTS checks the depth against `d(nd0)`, the array dimension, which is only the last depth when the grid fills the array; the rewrite uses the last depth. MK_TABLE reads one ray past the last one traced (uninitialised memory, harmless when zero); the rewrite does not. Both grid axes count nodes with the 1/20-step rounding allowance that MK_TABLE applies to depths only. Depths are absolute (km below sea level in the Python API): the model's first depth is the surface where rays arrive (HASH requires 0 there), and the table's depths and lookups are on the same scale, so a model whose surface is above or below sea level needs no shifting of event depths; the depth grid may not start above the surface. Tests: `table::tests::depths_are_absolute`, `tests/hash/test_api.py::test_model_depths_are_below_sea_level`, `tests/hash/test_reference.py::test_depths_below_sea_level` (the reference wrapper shifts model and event depths by the common surface depth for the oracle), `table::tests::*`, including `table_matches_direct_ray_tracing` (each tabulated angle's ray and its neighbour in the fan bracket the node distance when traced again) and `half_space_angles_are_geometric`; `tests/diff_tables.rs`.
 
-12. **Validation instead of silent behaviour.** Bad parameters (including `bad_fraction` outside 0 to 1), array lengths, offsets that do not partition the observations, and invalid velocity models return `HashError` for the whole call. Bad values in the data are handled per event, as the original's per-event processing would be: observations that would be dropped anyway (polarity codes other than +1, −1 and 0, distances beyond `max_distance`, emergent polarities or S/P ratios not used in the mode) are dropped before their values are checked, as in `aseis_driver.f`; a used observation with a NaN or negative distance or a non-finite azimuth, takeoff angle, uncertainty or S/P ratio, a non-finite event depth or depth uncertainty, or a perturbed ray that overflows, gives that event `Failure::InvalidData` (code F) with the observation's index in `FocalMechanisms::invalid_observation` (-1 for the depth), and the other events are unaffected. The original would produce NaN results or read out of bounds. Misfit limits use saturating arithmetic. Tests: `driver::tests::invalid_input`, `driver::tests::invalid_observations_fail_their_event`, `table::tests::validation`, `search::tests::search_validation`, `prob::tests::small_and_invalid_inputs`, `tests/hash/test_bindings.py::test_invalid_observation_fails_only_its_event`.
+12. **Validation instead of silent behaviour.** Bad parameters (including `bad_fraction` outside 0 to 1), array lengths, offsets that do not partition the observations (checked by `aseis_core::limits::check_offsets`, as in every aseis program: `HashError::Limit`), and invalid velocity models return `HashError` for the whole call. Bad values in the data are handled per event, as the original's per-event processing would be: observations that would be dropped anyway (polarity codes other than +1, −1 and 0, distances beyond `max_distance`, emergent polarities or S/P ratios not used in the mode) are dropped before their values are checked, as in `aseis_driver.f`; a used observation with a NaN or negative distance or a non-finite azimuth, takeoff angle, uncertainty or S/P ratio, a non-finite event depth or depth uncertainty, or a perturbed ray that overflows, gives that event `Failure::InvalidData` (code F) with the observation's index in `FocalMechanisms::invalid_observation` (-1 for the depth), and the other events are unaffected. The original would produce NaN results or read out of bounds. Misfit limits use saturating arithmetic. Tests: `driver::tests::invalid_input`, `driver::tests::invalid_observations_fail_their_event`, `table::tests::validation`, `search::tests::search_validation`, `prob::tests::small_and_invalid_inputs`, `tests/hash/test_bindings.py::test_invalid_observation_fails_only_its_event`.
 
 13. **Gaps reported for failed events.** The oracle prints gaps of 0 for events that fail for too few observations; the rewrite reports the gaps of the observations it has. Informational only.
 
@@ -86,7 +86,7 @@ These are implementation choices, not deviations. Each output is bit-identical t
   - Libm `round` in the table lookup, a function call on baseline x86-64, is replaced by truncation plus a test of the fraction. That is exact for non-negative arguments, and negative or NaN arguments give index 0, as before.
 - **MECH_ROT** computes once the dot and cross products its four equivalent forms share; the forms differ from each other only by exact sign changes, and each angle sums its terms in the original order.
 - **Tests:**
-  - `tests/golden.rs`: FNV-1a digests of every output column on fixed synthetic sets (polarities only and with S/P ratios, given rays and tables, grid spacings 5, 7, 13 and 20, events with 0, 1 and 8 observations and with rays on the axes), in the default and the legacy mode, with one thread and with all threads. The digests were generated from commit fdbfd96; the module documentation says how to regenerate them.
+  - `tests/golden.rs`: results of every output column on fixed synthetic sets (polarities only and with S/P ratios, given rays and tables, grid spacings 5, 7, 13 and 20, events with 0, 1 and 8 observations and with rays on the axes), in the default and the legacy mode, with one thread and with all threads; see "Golden results" below. The digests were generated from commit fdbfd96 and are unchanged; the module documentation says how to regenerate them.
   - `kernel::tests::kernels_match_the_per_orientation_form_bit_for_bit`: both instruction sets, five grid spacings, rays on axes and nodal planes, against copies of the pre-kernel `ray_in_frame` and table lookup.
   - `amp::tests::cos_index_rounds_like_libm`.
   - `prob::tests::shared_terms_are_bit_identical` and `exact_ties_keep_the_first_form`, against a copy of the pre-change MECH_ROT.
@@ -104,6 +104,42 @@ These are implementation choices, not deviations. Each output is bit-identical t
   | syn1000 | 1000 | 95.44 | 18.47 | 5.2x | 2.87 |
 
   On the whole engine at one thread the AVX2 build is 1.04 to 1.30 times faster than the baseline build (`ASEIS_HASH_KERNEL=baseline`).
+
+## Golden results
+
+`tests/golden.rs` checks three things on every run of the golden cases:
+
+- **One thread equals all threads**, bit for bit (FNV-1a digests of every column). Always asserted.
+- **Tolerance pins**, always asserted: per case and mode, a digest of the integer and quality columns and of where the float columns are NaN (exact), and the sum of the finite values of each float column within `1e-9 + 1e-13 * |sum|` (at most 7.4e-9; the largest sum is 63774).
+- **Exact digests** of every column, bit for bit. Asserted only when `ASEIS_GOLDEN_EXACT` is on (set, not empty and not `0`) on linux x86-64. Otherwise a mismatch prints a `note:` naming the case (to stderr, also without `--nocapture`) and the test passes on the pins.
+
+Exact digests depend on the math library: `sin`, `cos`, `atan2`, `acos`, `exp` and `log` may differ in the last bit between libms and between code paths of one libm. Measured 2026-12-14 on x86-64 (glibc, release build, all 12 case-modes):
+
+| math library | exact digests changed | integer and quality columns | largest change of a pinned sum |
+|---|---|---|---|
+| glibc, default (FMA) path | 0 of 12 | unchanged | 0 |
+| glibc without FMA (`GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA`) | 2 of 12 (default mode of `polarity_7_tables` and `amplitude_7_tables`) | unchanged | 8.9e-16 (1.3e-16 relative) |
+| OpenLibm (`LD_PRELOAD` of Julia 1.12's `libopenlibm.so`) | 12 of 12 | unchanged | 3.6e-12 (4.2e-15 relative) |
+| OpenLibm, glibc without FMA and `ASEIS_HASH_KERNEL=baseline` | 12 of 12 | unchanged | 3.6e-12 (4.2e-15 relative) |
+
+The tolerance is about 2000 times the largest measured change. A change of 1e-6 fails the pins: `pins_catch_a_change_of_one_millionth` adds 1e-6 to one value of each float column in turn, and changes one acceptable-mechanism count and one quality letter, and each is caught. Changes to the engine were caught as well. These were tried by hand and reverted. Adding 1e-6 to every solution strike failed `sum of strike`. Scaling the first component of MECH_AVG's summed normal by `1 + 1e-6` failed the sums of strike, dip, rake, both plane uncertainties, the misfit fraction and the station distribution ratio.
+
+A CI job may set `ASEIS_GOLDEN_EXACT=1` on a linux x86-64 runner once its digests match; every other platform relies on the pins.
+
+## Migration onto the shared core (2026-12-14)
+
+HASH now uses the shared layer: `aseis_core::limits` for offsets, `common.rs` (`view`, `value_error`, `count`, `same_len`, `Addresses`, `Columns`, `detach`) in the bindings, and in Python `aseis.core.tables`, `select`, `params`, `checks` and `warnings`. The golden digests and the catalog results did not change. A before/after run of the catalog API compared the planes, gaps, counts, misfits, comments and preferred flags of 24 synthetic events with one failing event. It covered tables, given rays, S/P ratios with tables and with given rays, legacy mode, and the oracle with tables and with S/P ratios. All were identical. Behaviour that changed:
+
+- **Inputs and outputs.** `focal_mechanisms` (and the reference wrapper) take ObsPy or obsplus pydantic catalogs or events, or event tables, and return `output=None` (the input's kind), `"pydantic"`, `"obspy"` or `"tables"`. The output and `inplace` are checked before the catalog is read. Tests: `tests/hash/test_api.py::test_input_and_output_kinds`, `test_inplace_needs_the_input_kind`.
+- **Warnings** subclass the shared kinds as well as `HashWarning`: `EventSkippedWarning` subclasses `aseis.core.warnings.EventSkippedWarning`, `MechanismFailedWarning` subclasses `LocationFailedWarning`, and `DepthClampedWarning` subclasses `DepthClampedWarning`. The messages are unchanged. Events that `aseis.core.tables.to_tables` leaves out, such as times out of range, get its own `EventSkippedWarning`. Test: `test_warnings_are_shared_kinds`.
+- **Missing values are NaN.** An origin whose latitude, longitude or depth is NaN is skipped like one where it is None. Before, only None was caught.
+- **Repeated events.** An event and its copy in one catalog (`x` and `x#2` in the tables) share their random stream (`stream_ids`, from `source_id`) and their S/P ratios. A ratio's `event_id` may be the resource id or the table id. Test: `test_repeated_events_get_the_same_result`.
+- **Defaults.** `azimuth_uncertainty` and `takeoff_uncertainty` default to `None`. The values (5 and 10 degrees) live in the binding's `DEFAULTS`, which `aseis.hash.DEFAULTS` (an `aseis.core.params.Defaults`) exposes read-only.
+- **Bindings.**
+  - The rayon work (`focal_mechanisms`, `TakeoffTable`, `TakeoffTable.takeoff`) runs on aseis's pool via `common::detach`. That pool shrinks instead of panicking when threads cannot start.
+  - `TakeoffTable.takeoff` rejects more than `common.MAX_ROWS` (2^25) lookups before allocating. A broadcast input could ask for any number. Test: `tests/hash/test_bindings.py::test_validation`.
+  - Some error messages changed: offsets, a length mismatch in `takeoff`, and an input that is not one-dimensional.
+  - `aseis._aseis.hash._data_address` was removed. Use `aseis._aseis.common._data_address`.
 
 ## Differential tests and tolerances
 

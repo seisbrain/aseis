@@ -17,11 +17,14 @@ from hash_helpers import (
     sp_ratios,
     true_origins,
 )
+from obsplus.events import schema as sc
 from obspy import Catalog
 from obspy.core.event import Event, Origin
 from obspy.geodetics import gps2dist_azimuth
 
+from aseis.core import warnings as aw
 from aseis.core.stations import channel_table
+from aseis.core.tables import EventTables, to_tables
 from aseis.core.traveltime import first_arrival
 from aseis.core.velocity import VelocityModel
 from aseis.hash import (
@@ -82,7 +85,24 @@ def check_catalog(cat, original, max_rotation):
 
 
 def mechanisms(cat):
-    """Every focal mechanism's planes and comment, per event."""
+    """
+    Every focal mechanism's planes and comment, per event, of an ObsPy or
+    pydantic catalog or of event tables.
+    """
+    if isinstance(cat, EventTables):
+        fms = cat.focal_mechanisms
+        return [
+            [
+                (
+                    (r.strike_1, r.dip_1, r.rake_1),
+                    r.misfit,
+                    r.station_distribution_ratio,
+                    r.comments[0],
+                )
+                for r in fms[fms.event_id == eid].itertuples()
+            ]
+            for eid in cat.events.event_id
+        ]
     return [
         [
             (
@@ -93,7 +113,7 @@ def mechanisms(cat):
             )
             for fm in ev.focal_mechanisms
         ]
-        for ev in cat
+        for ev in cat.events
     ]
 
 
@@ -360,6 +380,72 @@ def test_results_do_not_depend_on_other_events(dataset):
     assert mechanisms(other) != mechanisms(full)
 
 
+def test_input_and_output_kinds(dataset):
+    """
+    ObsPy, obsplus pydantic and table inputs give the same mechanisms, by
+    default as the input's kind; ``output`` converts.
+    """
+    args = (dataset.inventory, dataset.model)
+    kw = dict(n_trials=4, seed=2)
+    want = mechanisms(focal_mechanisms(dataset.catalog, *args, **kw))
+    assert all(want)
+    pyd = sc.Catalog.model_validate(dataset.catalog)
+    out = focal_mechanisms(pyd, *args, **kw)
+    assert isinstance(out, sc.Catalog) and out is not pyd
+    assert mechanisms(out) == want
+    assert all(not e.focal_mechanisms for e in pyd.events)
+    for event in out.events:
+        fm = event.focal_mechanisms[0]
+        assert event.preferred_focal_mechanism_id == fm.resource_id
+        assert fm.triggering_origin_id == event.preferred_origin_id
+        assert fm.method_id.id == "smi:local/aseis/method/hash"
+    obspy_out = focal_mechanisms(pyd, *args, output="obspy", **kw)
+    assert isinstance(obspy_out, Catalog) and mechanisms(obspy_out) == want
+    tables = to_tables(dataset.catalog)
+    tab = focal_mechanisms(tables, *args, **kw)
+    assert isinstance(tab, EventTables) and tab is not tables
+    assert len(tables.focal_mechanisms) == 0
+    assert mechanisms(tab) == want
+    fm = tab.focal_mechanisms
+    first = fm[fm.comments.map(lambda c: "solution 1 of" in c[0])]
+    assert list(fm.preferred) == list(fm.resource_id.isin(first.resource_id))
+    assert list(tab.events.preferred_focal_mechanism_id) == list(first.resource_id)
+    as_tables = focal_mechanisms(dataset.catalog, *args, output="tables", **kw)
+    assert mechanisms(as_tables) == want
+    # In place on tables.
+    same = focal_mechanisms(tables, *args, inplace=True, **kw)
+    assert same is tables and mechanisms(tables) == want
+
+
+def test_inplace_needs_the_input_kind(dataset):
+    with pytest.raises(ValueError, match="inplace"):
+        focal_mechanisms(Unreadable(), output="tables", inplace=True)
+    with pytest.raises(ValueError, match="output must be one of"):
+        focal_mechanisms(Unreadable(), output="xml")
+
+
+def test_repeated_events_get_the_same_result(dataset):
+    """
+    An event and its copy in one catalog (the same resource id) share their
+    random stream and their S/P ratios, so they get the same mechanisms.
+    """
+    cat = dataset.catalog[:1] + dataset.catalog[:1].copy()
+    ratios = sp_ratios(dataset, double_couple_tensor(*MECHANISM))
+    out = focal_mechanisms(
+        cat, dataset.inventory, dataset.model, sp_ratios=ratios, n_trials=6
+    )
+    first, second = mechanisms(out)
+    assert first == second and first
+    assert "S/P ratios" in first[0][3]
+
+
+def test_warnings_are_shared_kinds():
+    assert issubclass(HashWarning, aw.AseisWarning)
+    assert issubclass(EventSkippedWarning, aw.EventSkippedWarning)
+    assert issubclass(MechanismFailedWarning, aw.LocationFailedWarning)
+    assert issubclass(DepthClampedWarning, aw.DepthClampedWarning)
+
+
 def one_warning(record, category):
     found = [w for w in record if issubclass(w.category, category)]
     assert len(found) == 1, [str(w.message) for w in record]
@@ -448,7 +534,10 @@ def test_defaults_come_from_rust():
     catalog_names = set(inspect.signature(focal_mechanisms).parameters)
     array_names = set(inspect.signature(focal_mechanisms_from_arrays).parameters)
     hash_names = {k for k in DEFAULTS if not k.startswith(("table_", "max_"))}
-    assert hash_names - {"use_sp_ratios"} <= catalog_names & array_names
+    # The catalog's ray uncertainties fill the arrays' per-observation ones.
+    catalog_only = {"azimuth_uncertainty", "takeoff_uncertainty"}
+    assert catalog_only <= catalog_names - array_names
+    assert hash_names - {"use_sp_ratios"} - catalog_only <= catalog_names & array_names
     assert {"max_mechanisms", "max_distance"} <= catalog_names & array_names
 
 

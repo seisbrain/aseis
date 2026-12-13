@@ -11,6 +11,7 @@ use crate::search::{
     AmplitudeCriteria, PolarityCriteria, amplitude_search, polarity_search, sample_acceptable,
 };
 use crate::table::TakeoffTable;
+use aseis_core::limits;
 use aseis_core::rng::Rng;
 use ndarray::{Array1, Array2, ArrayView1};
 use rayon::prelude::*;
@@ -524,29 +525,7 @@ fn check_input(
         None => {}
     }
     let off = &events.offsets;
-    if off.len() > MAX_EVENTS + 1 {
-        return Err(HashError::param(
-            "offsets",
-            format!(
-                "{} events exceed the limit of {MAX_EVENTS} per call",
-                off.len() - 1
-            ),
-        ));
-    }
-    if off.is_empty() || off[0] != 0 || off[off.len() - 1] != n as i64 {
-        return Err(HashError::param(
-            "offsets",
-            format!("must start at 0 and end at the number of observations ({n})"),
-        ));
-    }
-    if let Some(i) = off.windows(2).into_iter().position(|w| w[1] < w[0]) {
-        return Err(HashError::value(
-            "offsets",
-            i + 1,
-            "offsets must not decrease",
-        ));
-    }
-    let n_events = off.len() - 1;
+    let n_events = limits::check_offsets(off.iter().copied(), n, MAX_EVENTS)?;
     let ranges: Vec<(usize, usize)> = off
         .windows(2)
         .into_iter()
@@ -1014,6 +993,7 @@ mod tests {
     use crate::misfit::predicted_sp_ratio;
     use crate::table::TableGrid;
     use crate::testutil::polarities;
+    use aseis_core::limits::LimitError;
 
     use ndarray::{Array1, aview1};
 
@@ -1531,10 +1511,7 @@ mod tests {
         let err = focal_mechanisms(&obs, &ev, &rays, &params()).unwrap_err();
         assert!(matches!(
             err,
-            HashError::InvalidParameter {
-                name: "offsets",
-                ..
-            }
+            HashError::Limit(LimitError::TooLarge { size, .. }) if size == MAX_EVENTS + 1
         ));
         // Acceptable-mechanism rows: events times max_output (at most the
         // grid size) is checked before the search.
@@ -1645,16 +1622,9 @@ mod tests {
             }
             let err = b.run(&ok).unwrap_err();
             if edit == 2 {
-                assert!(
-                    matches!(
-                        err,
-                        HashError::InvalidValue {
-                            name: "offsets",
-                            index: 2,
-                            ..
-                        }
-                    ),
-                    "{err:?}"
+                assert_eq!(
+                    err.to_string(),
+                    "offsets must not decrease (offsets[2] = 10 < 12)"
                 );
             }
         }

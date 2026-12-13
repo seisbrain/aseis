@@ -5,22 +5,24 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
+import numpy as np
 import pandas as pd
-from obspy import Catalog
 
+from aseis.core import tables as T
 from aseis.core.programs import ProgramError, run_program
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import VelocityModel
 from aseis.core.workdir import working_directory
 from aseis.hash._catalog import (
-    EventInput,
+    SOLUTION_COLUMNS,
     EventSkippedWarning,
+    Inputs,
     MechanismFailedWarning,
-    Solution,
-    add_mechanisms,
-    collect_events,
+    check_sp_ratios,
+    collect,
+    mechanism_rows,
     models,
     warn,
 )
@@ -36,10 +38,27 @@ MAX_OUTPUT = 500
 
 
 @dataclass
-class Mechanism(Solution):
-    """One HASH solution of the event with input index ``index``."""
+class Mechanism:
+    """One solution of HASH's output: of the event with input index ``index``."""
 
-    index: int = 0
+    index: int
+    solution: int  # 1 for the preferred one
+    n_solutions: int
+    strike: float
+    dip: float
+    rake: float
+    fault_plane_uncertainty: float
+    aux_plane_uncertainty: float
+    n_polarities: int
+    n_sp_ratios: int
+    misfit: float
+    sp_misfit: float
+    station_distribution_ratio: float
+    probability: float
+    azimuthal_gap: float
+    takeoff_gap: float
+    n_acceptable: int
+    quality: str
 
 
 def _velocity_file(path, model: VelocityModel) -> None:
@@ -53,27 +72,29 @@ def _velocity_file(path, model: VelocityModel) -> None:
 
 def write_input(
     path,
-    events: Sequence[EventInput],
+    inputs: Inputs,
     *,
     azimuth_uncertainty: float,
     depth_uncertainty: float,
     top: float = 0.0,
 ) -> None:
     """
-    Write the aseis HASH driver input file. Depths are written below
-    ``top`` (km below sea level), the surface of the velocity models, and
-    takeoff angles from the upward vertical (HASH's convention; 0 when the
-    tables provide them).
+    Write the aseis HASH driver input file of ``inputs`` (events numbered
+    from 1 in their order). Depths are written below ``top`` (km below sea
+    level), the surface of the velocity models, and takeoff angles from the
+    upward vertical (HASH's convention; 0 when the tables provide them).
     """
+    obs = inputs.observations
     with open(path, "w") as fh:
-        for ev in events:
-            sez = depth_uncertainty if ev.depth_error is None else ev.depth_error
+        for k, ev in enumerate(inputs.events.itertuples(index=False)):
+            lo, hi = inputs.offsets[k], inputs.offsets[k + 1]
+            sez = depth_uncertainty if math.isnan(ev.depth_error) else ev.depth_error
             fh.write(
-                f"{ev.index + 1} {len(ev.observations)} {ev.latitude:.6f} "
+                f"{k + 1} {hi - lo} {ev.latitude:.6f} "
                 f"{ev.longitude:.6f} {ev.depth - top:.4f} {ev.horizontal_error:.4f} "
                 f"{sez:.4f}\n"
             )
-            for ob in ev.observations:
+            for ob in obs.iloc[lo:hi].itertuples(index=False):
                 the = 0.0 if math.isnan(ob.takeoff) else 180.0 - ob.takeoff
                 fh.write(
                     f"{ob.azimuth:.3f} {the:.3f} {azimuth_uncertainty:.3f} "
@@ -133,7 +154,7 @@ def read_output(path) -> tuple[list[Mechanism], pd.DataFrame, pd.DataFrame]:
 
 
 def focal_mechanisms(
-    catalog: Catalog,
+    catalog,
     stations: StationsLike | None = None,
     velocity_models: VelocityModel | Sequence[VelocityModel] | None = None,
     *,
@@ -151,25 +172,30 @@ def focal_mechanisms(
     azimuth_uncertainty: float = 5.0,
     takeoff_uncertainty: float = 10.0,
     depth_uncertainty: float | None = None,
+    output: str | None = None,
     workdir: str | os.PathLike | None = None,
     timeout: float | None = None,
-) -> Catalog:
+):
     """
     Compute focal mechanisms of a catalog with the original HASH v1.2.
 
     The catalog is read as :func:`aseis.hash.focal_mechanisms` reads it (the
-    same events, observations and warnings) and the parameters have the
+    same events, observations and warnings; any input kind, returned as
+    ``output``, by default the input's kind) and the parameters have the
     same names and meanings, within the limits compiled into HASH: up to 10
     velocity models, which must share their surface depth; tables to 100 km
     below the models' surface (deeper events are skipped) and to 300 km
     distance; at most 500 trials and 1000 observations per event; a grid
     spacing of at least 2 degrees; integer gap limits. Each event's
-    preferred solution and its multiples are added as focal mechanisms.
+    preferred solution and its multiples are added as focal mechanisms;
+    ``catalog`` is not changed.
     """
+    output = T.check_output(output, source=catalog)
     if grid_spacing < MIN_GRID_SPACING:
         raise ValueError(f"grid_spacing must be at least {MIN_GRID_SPACING}")
     if not 1 <= n_trials <= MAX_TRIALS:
         raise ValueError(f"n_trials must be between 1 and {MAX_TRIALS}")
+    check_sp_ratios(sp_ratios)
     model_list = models(velocity_models)
     top = 0.0
     if model_list:
@@ -181,68 +207,95 @@ def focal_mechanisms(
         if len(tops) > 1:
             raise ValueError("HASH needs velocity models with the same surface depth")
         (top,) = tops
-    catalog = catalog.copy()
-    events, skipped = collect_events(
+    inputs = collect(
         catalog,
         stations,
         bool(model_list),
         sp_ratios=sp_ratios,
         takeoff_uncertainty=takeoff_uncertainty,
+        bottom=top + MAX_TABLE_DEPTH_KM if model_list else None,
     )
-    if model_list:
-        deep = [e for e in events if e.depth - top > MAX_TABLE_DEPTH_KM]
-        skipped += [f"{e.event_id} (below the takeoff tables)" for e in deep]
-        events = [e for e in events if e.depth - top <= MAX_TABLE_DEPTH_KM]
-    warn(EventSkippedWarning, "skipped", skipped)
-    for ev in events:
-        if len(ev.observations) > MAX_OBSERVATIONS:
-            raise ValueError(
-                f"event {ev.event_id} has more than {MAX_OBSERVATIONS} observations"
-            )
-    if not events:
-        return catalog
-    use_amp = sp_ratios is not None
+    warn(EventSkippedWarning, "skipped", inputs.skipped)
+    counts = np.diff(inputs.offsets)
+    if (counts > MAX_OBSERVATIONS).any():
+        big = inputs.events["event_id"].iloc[int(np.argmax(counts > MAX_OBSERVATIONS))]
+        raise ValueError(f"event {big} has more than {MAX_OBSERVATIONS} observations")
+    results = {}
+    if len(inputs.events):
+        mechs = _run(
+            inputs,
+            model_list,
+            top,
+            sp_ratios is not None,
+            control=f"{min_observations} {max_azimuthal_gap} {max_takeoff_gap} "
+            f"{grid_spacing} {n_trials} {MAX_OUTPUT} {bad_fraction} {max_distance} "
+            f"{cutoff_angle} {min_multiple_probability}",
+            sp_noise=sp_noise,
+            azimuth_uncertainty=azimuth_uncertainty,
+            depth_uncertainty=0.0 if depth_uncertainty is None else depth_uncertainty,
+            workdir=workdir,
+            timeout=timeout,
+        )
+        reasons = {"E": "gap too large", "F": "too few observations or none acceptable"}
+        ok = [m.quality not in ("E", "F") and m.strike < 999 for m in mechs]
+        good = pd.DataFrame(
+            [asdict(m) for m, keep in zip(mechs, ok, strict=True) if keep],
+            columns=["index", *SOLUTION_COLUMNS[1:]],
+        ).rename(columns={"index": "event"})
+        results["focal_mechanisms"] = mechanism_rows(inputs, good)
+        ids = inputs.events["event_id"].to_numpy(dtype=object)
+        warn(
+            MechanismFailedWarning,
+            "without a mechanism",
+            [
+                f"{ids[m.index]} ({m.quality}: {reasons.get(m.quality, '')})"
+                for m, keep in zip(mechs, ok, strict=True)
+                if not keep
+            ],
+        )
+    return T.output_results(catalog, inputs.tables, results, output=output)
+
+
+def _run(
+    inputs: Inputs,
+    model_list: list[VelocityModel],
+    top: float,
+    use_amp: bool,
+    *,
+    control: str,
+    sp_noise: float,
+    azimuth_uncertainty: float,
+    depth_uncertainty: float,
+    workdir,
+    timeout,
+) -> list[Mechanism]:
+    """Run hash_aseis on ``inputs`` and read its mechanisms."""
     with working_directory(workdir) as wd:
         write_input(
             os.path.join(wd, "hash.inp"),
-            events,
+            inputs,
             azimuth_uncertainty=azimuth_uncertainty,
-            depth_uncertainty=0.0 if depth_uncertainty is None else depth_uncertainty,
+            depth_uncertainty=depth_uncertainty,
             top=top,
         )
-        control = [
+        lines = [
             "hash.inp",
             "hash.out",
-            f"{min_observations} {max_azimuthal_gap} {max_takeoff_gap} {grid_spacing} "
-            f"{n_trials} {MAX_OUTPUT} {bad_fraction} {max_distance} "
-            f"{cutoff_angle} {min_multiple_probability}",
+            control,
             f"{int(use_amp)} {sp_noise}",
             f"{1 if model_list else 0}",
         ]
         if model_list:
-            control.append(str(len(model_list)))
+            lines.append(str(len(model_list)))
             for k, model in enumerate(model_list):
                 name = f"vz{k + 1}.txt"
                 _velocity_file(os.path.join(wd, name), model)
-                control.append(name)
+                lines.append(name)
         proc = run_program(
-            "hash_aseis", cwd=wd, stdin="\n".join(control) + "\n", timeout=timeout
+            "hash_aseis", cwd=wd, stdin="\n".join(lines) + "\n", timeout=timeout
         )
         out = os.path.join(wd, "hash.out")
         if not os.path.exists(out):
             raise ProgramError("hash_aseis", proc.returncode, proc.stdout, proc.stderr)
         mechs, _, _ = read_output(out)
-    reasons = {"E": "gap too large", "F": "too few observations or none acceptable"}
-    ok = [m.quality not in ("E", "F") and m.strike < 999 for m in mechs]
-    add_mechanisms(
-        catalog,
-        [(m.index, m) for m, good in zip(mechs, ok, strict=True) if good],
-        inplace=True,
-    )
-    failed = [
-        f"{catalog[m.index].resource_id} ({m.quality}: {reasons.get(m.quality, '')})"
-        for m, good in zip(mechs, ok, strict=True)
-        if not good
-    ]
-    warn(MechanismFailedWarning, "without a mechanism", failed)
-    return catalog
+    return mechs
