@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-import numpy as np
 from obspy import UTCDateTime
 
 from aseis.core.fortran import implied, read_field, read_text
@@ -153,10 +151,36 @@ def summary_header(
 
 
 def terminator_line(
-    event_id: int, fix: str = " ", trial_depth: float | None = None
+    event_id: int,
+    fix: str = " ",
+    trial_depth: float | None = None,
+    *,
+    time: UTCDateTime | None = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
 ) -> str:
-    """Return a Hypoinverse terminator line with an ID and optional fix flag."""
-    line = " " * 29
+    """
+    Return a Hypoinverse terminator line with an ID, an optional fix flag
+    and an optional trial (hour, minute and seconds of ``time``, epicenter
+    and depth in km), as read with ``H71`` terminator format 1. Omitted
+    values are blank (Hypoinverse's "not given").
+    """
+    line = " " * 6
+    if time is not None:
+        sec = time.second + time.microsecond / 1e6
+        line += f"{time.hour:2d}{time.minute:2d}{implied(sec, 4, 2)}"
+    else:
+        line += " " * 8
+    if latitude is not None and longitude is not None:
+        lat_deg, lat_hemi, lat_min, lon_deg, lon_hemi, lon_min = _lat_lon_fields(
+            latitude, longitude, 4, 2
+        )
+        line += (
+            f"{lat_deg:2d}{lat_hemi}{implied(lat_min, 4, 2)}"
+            f"{lon_deg:3d}{'E' if lon_hemi == 'E' else ' '}{implied(lon_min, 4, 2)}"
+        )
+    else:
+        line += " " * 15
     line += implied(trial_depth, 5, 2) if trial_depth is not None else " " * 5
     line += fix
     return line.ljust(62) + f"{event_id:10d}"
@@ -322,17 +346,3 @@ def read_archive(path) -> list[ArchiveEvent]:
             else:
                 current.phases.append(_parse_phase(line))
     return events
-
-
-def weight_code(uncertainty: float, thresholds: Iterable[float]) -> int:
-    """
-    Map a pick uncertainty (s) to a Hypoinverse weight code: 0 if below the
-    first threshold, 1 below the second and so on; 4 (unused) above the last
-    threshold. NaN uncertainties get full weight (0).
-    """
-    if uncertainty is None or np.isnan(uncertainty):
-        return 0
-    for code, limit in enumerate(thresholds):
-        if uncertainty <= limit:
-            return code
-    return 4

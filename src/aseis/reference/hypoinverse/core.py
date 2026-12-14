@@ -4,108 +4,98 @@ from __future__ import annotations
 
 import math
 import os
-import warnings
 from collections.abc import Sequence
 
-from obspy import Catalog
-from obspy.core.event import OriginUncertainty, QuantityError
-from obspy.geodetics import kilometers2degrees
+import numpy as np
+from obspy import UTCDateTime
 
-from aseis.core.events import (
-    attach_origin,
-    make_arrival,
-    make_origin,
-    origin_quality,
-    pick_table,
-    reference_origin,
-)
+from aseis.core import tables as T
 from aseis.core.programs import ProgramError, run_program
 from aseis.core.stations import StationLookup, StationsLike
+from aseis.core.times import to_datetime64, to_utcdatetimes
 from aseis.core.velocity import VelocityModel
 from aseis.core.workdir import working_directory
+from aseis.hypoinverse import DEFAULTS, _catalog
 from aseis.reference.hypoinverse.formats import (
     PhaseLine,
     read_archive,
     station_line,
     summary_header,
     terminator_line,
-    weight_code,
     write_crh,
 )
-
-PROGRAM = "hypoinverse"
 
 _ONSET = {"impulsive": "I", "emergent": "E"}
 _POLARITY = {"positive": "U", "negative": "D"}
 
 
+def _given(x: float) -> float | None:
+    return None if math.isnan(x) else x
+
+
 def write_inputs(
     workdir,
-    catalog: Catalog,
+    inputs: _catalog.Inputs,
     stations: StationsLike,
     velocity_model: VelocityModel,
     *,
-    weight_thresholds: Sequence[float],
-    use_catalog_trial: bool,
+    trials_on_terminator: bool,
     fix_depth: bool,
-    trial_depth: float,
 ) -> dict:
     """
     Write the station, crust and phase files for a run into ``workdir``.
 
-    Event numbers (the Hypoinverse event IDs) are catalog positions plus 1.
-    Returns a mapping from (event number, network, station, location,
-    channel, phase) to pick ids.
+    Event numbers (the Hypoinverse event IDs) are rows of ``inputs.events``
+    plus 1. Each event's trial (if any) is written to its archive header,
+    or with ``trials_on_terminator`` (``H71`` terminator format 1) to its
+    terminator. Returns a mapping from (event number, network, station,
+    location, channel, phase) to the row of the pick in ``inputs.picks``.
+
+    The station file has a line for each picked channel, with coordinates
+    looked up in ``stations`` here, not taken from the port's station table,
+    so that the oracle checks the port's station handling.
     """
-    lookup = StationLookup(stations)
-    picks = pick_table(catalog)
     write_crh(os.path.join(workdir, "aseis_p.crh"), velocity_model, "P")
     write_crh(os.path.join(workdir, "aseis_s.crh"), velocity_model, "S")
 
-    station_lines = {}
+    lookup = StationLookup(stations)
+    station_lines = []
+    for net, sta, loc, cha in inputs.stations[list(_catalog.NSLC)].itertuples(
+        index=False
+    ):
+        c = lookup.get(net, sta, loc, cha)
+        station_lines.append(
+            station_line(sta, net, cha, loc, c.latitude, c.longitude, c.elevation)
+        )
     phase_text = []
-    pick_ids = {}
-    missing = set()
-    for index, event in enumerate(catalog):
-        event_number = index + 1
-        ev_picks = picks[picks["event_index"] == index]
-        lines: dict[tuple, PhaseLine] = {}
-        for row in ev_picks.itertuples(index=False):
-            key = (row.network, row.station, row.location, row.channel)
-            coords = lookup.get(*key)
-            if coords is None:
-                missing.add(".".join(key))
-                continue
-            station_lines[key] = station_line(
-                row.station,
-                row.network,
-                row.channel,
-                row.location,
-                coords.latitude,
-                coords.longitude,
-                coords.elevation,
-            )
-            pkey = (event_number, *key, row.phase)
-            if pkey in pick_ids:
-                warnings.warn(
-                    f"Event {event_number}: more than one {row.phase} pick on "
-                    f"{'.'.join(key)}; using the first.",
-                    stacklevel=3,
-                )
-                continue
-            pick_ids[pkey] = row.pick_id
-            line = lines.setdefault(
-                key, PhaseLine(row.station, row.network, row.channel, row.location)
-            )
-            code = weight_code(row.uncertainty, weight_thresholds)
-            onset = _ONSET.get(row.onset, " ")
-            if row.phase == "P":
-                line.p_time, line.p_onset, line.p_weight = row.time, onset, code
-                line.p_polarity = _POLARITY.get(row.polarity, " ")
-            else:
-                line.s_time, line.s_onset, line.s_weight = row.time, onset, code
-        if not lines:
+    pick_rows = {}
+    picks = inputs.picks
+    times = to_utcdatetimes(picks["time"].to_numpy())
+    rows = list(
+        zip(
+            *(picks[c].tolist() for c in (*_catalog.NSLC, "phase", "onset")),
+            picks["polarity"].tolist(),
+            picks["code"].tolist(),
+            times,
+            strict=True,
+        )
+    )
+    offsets = inputs.offsets
+    for e, ev in enumerate(inputs.events.itertuples(index=False)):
+        if offsets[e] == offsets[e + 1]:
             continue
+        event_number = e + 1
+        lines: dict[tuple, PhaseLine] = {}
+        for k in range(offsets[e], offsets[e + 1]):
+            net, sta, loc, cha, phase, onset, polarity, code, time = rows[k]
+            pick_rows[(event_number, net, sta, loc, cha, phase)] = k
+            line = lines.setdefault((net, sta, loc, cha), PhaseLine(sta, net, cha, loc))
+            onset = _ONSET.get(onset, " ")
+            if phase == "P":
+                line.p_time, line.p_onset, line.p_weight = time, onset, code
+                line.p_polarity = _POLARITY.get(polarity, " ")
+            else:
+                line.s_time, line.s_onset, line.s_weight = time, onset, code
         # S times share the base minute of P on the same line; split lines
         # whose S is too late for the 5-column seconds field.
         out_lines = []
@@ -127,48 +117,48 @@ def write_inputs(
                     line.s_time = None
                     out_lines.append(s_only)
             out_lines.append(line)
-        origin = reference_origin(event)
-        first = min(
-            t for ln in out_lines for t in (ln.p_time, ln.s_time) if t is not None
-        )
-        if use_catalog_trial and origin is not None and origin.latitude is not None:
-            depth = (origin.depth or trial_depth * 1000.0) / 1000.0
-            header = summary_header(
-                origin.time or first,
-                origin.latitude,
-                origin.longitude,
-                max(depth, 0.0),
+        first = min(times[offsets[e] : offsets[e + 1]])
+        time = first if math.isnan(ev.origin_time) else UTCDateTime(ev.origin_time)
+        lat, lon = _given(ev.latitude), _given(ev.longitude)
+        depth = _given(ev.model_depth)
+        if trials_on_terminator:
+            header = summary_header(time, 0.0, 0.0, 0.0, event_number)
+            given = not math.isnan(ev.origin_time)
+            terminator = terminator_line(
                 event_number,
+                "-" if fix_depth else " ",
+                depth,
+                time=time if given else None,
+                latitude=lat if lat is not None and lon is not None else None,
+                longitude=lon if lat is not None and lon is not None else None,
             )
         else:
-            header = summary_header(first, 0.0, 0.0, 0.0, event_number)
+            # A zero value in the header is Hypoinverse's "not given".
+            header = summary_header(
+                time, lat or 0.0, lon or 0.0, depth or 0.0, event_number
+            )
+            terminator = terminator_line(event_number, "-" if fix_depth else " ")
         phase_text.append(header)
         phase_text.extend(ln.format() for ln in out_lines)
-        phase_text.append(terminator_line(event_number, "-" if fix_depth else " "))
-    if missing:
-        warnings.warn(
-            f"No coordinates for {len(missing)} channel(s), their picks are "
-            f"skipped: {sorted(missing)[:10]}",
-            stacklevel=3,
-        )
+        phase_text.append(terminator)
     with open(os.path.join(workdir, "aseis.sta"), "w") as fh:
-        fh.write("\n".join(station_lines.values()) + "\n")
+        fh.write("\n".join(station_lines) + "\n")
     with open(os.path.join(workdir, "aseis.phs"), "w") as fh:
         fh.write("\n".join(phase_text) + "\n")
-    return pick_ids
+    return pick_rows
 
 
 def command_file(
     *,
     trial_depth: float,
     fix_depth: bool,
-    use_catalog_trial: bool,
+    trials_on_terminator: bool,
     min_stations: int,
     reading_error: float,
     commands: Sequence[str] = (),
 ) -> str:
     """Return the Hypoinverse command (.hyp) file for a location run."""
-    terminator = 3 if use_catalog_trial else 1
+    terminator = 1 if trials_on_terminator else 3
     lines = [
         "200 T 1900 0",
         "LET 5 2 3 2 2",
@@ -197,28 +187,36 @@ def command_file(
 
 
 def locate(
-    catalog: Catalog,
+    catalog,
     stations: StationsLike,
     velocity_model: VelocityModel,
     *,
-    trial_depth: float = 5.0,
-    fix_depth: bool = False,
-    use_catalog_trial: bool = True,
-    min_stations: int = 4,
-    reading_error: float = 0.10,
-    weight_thresholds: Sequence[float] = (0.05, 0.1, 0.2, 0.4),
+    trial_depth: float | None = None,
+    fix_depth: bool | None = None,
+    use_catalog_trial: bool | None = None,
+    min_stations: int | None = None,
+    reading_error: float | None = None,
+    weight_thresholds: Sequence[float] | None = None,
     commands: Sequence[str] = (),
     workdir: str | os.PathLike | None = None,
     timeout: float | None = None,
-) -> Catalog:
+    output: str | None = None,
+    inplace: bool = False,
+):
     """
     Locate the events of a catalog with Hypoinverse.
+
+    The catalog is read, and the results written, by the same code as
+    :func:`aseis.hypoinverse.locate` (``aseis.hypoinverse._catalog``), and
+    the defaults are its :data:`aseis.hypoinverse.DEFAULTS`.
 
     Parameters
     ----------
     catalog
-        Events with P and S picks. The preferred origin, if any, is used as
-        the trial hypocenter (see ``use_catalog_trial``).
+        An ObsPy or obsplus pydantic ``Catalog`` (or ``Event``) or event
+        tables, with P and S picks. Picks on channels without coordinates
+        or without a time, and second P or S picks of a channel, are left
+        out with a warning.
     stations
         Inventory or DataFrame with the coordinates of the picked channels.
     velocity_model
@@ -226,14 +224,18 @@ def locate(
         homogeneous-layer (CRH) models place stations on the model surface,
         and S travel times use the model's S velocities.
     trial_depth
-        Trial depth in km below the model top, used when the catalog has no
-        origin (or ``use_catalog_trial`` is False), and the fixed depth with
-        ``fix_depth``.
+        Trial depth in km below the model top (ZTR command), used for
+        events without a catalog depth.
     fix_depth
-        Hold the depth fixed (at the trial depth).
+        Hold each event's depth fixed at its trial depth: the catalog depth
+        when used, else ``trial_depth``. The trials are then written to the
+        terminators (``H71`` terminator format 1), as Hypoinverse ignores
+        fix codes with trials from the archive headers (format 3).
     use_catalog_trial
-        Start from each event's preferred origin; otherwise Hypoinverse
-        starts below the earliest station.
+        Start from each event's reference origin, as
+        :func:`aseis.hypoinverse.locate` describes (the depth converted to
+        a model depth with the depth datum at the origin's epicenter);
+        otherwise Hypoinverse starts below the earliest station.
     min_stations
         Minimum number of stations for a location (MIN command).
     reading_error
@@ -250,31 +252,51 @@ def locate(
         and deleted when None.
     timeout
         Seconds after which the run is aborted.
+    output, inplace
+        As in :func:`aseis.hypoinverse.locate`.
 
     Returns
     -------
-    A copy of the catalog in which every located event has a new preferred
-    origin with arrivals linked to the picks. Events Hypoinverse could not
-    locate are unchanged.
+    The catalog in which every located event has a new preferred origin
+    with arrivals linked to the picks. Events Hypoinverse could not locate
+    are unchanged, listed in one ``LocationFailedWarning``.
     """
-    catalog = catalog.copy()
+    output = T.check_output(output, source=catalog, inplace=inplace)
+    trial_depth = float(DEFAULTS.value("trial_depth", trial_depth))
+    fix_depth = bool(DEFAULTS.value("fix_depth", fix_depth))
+    use_catalog_trial = DEFAULTS.value("use_catalog_trial", use_catalog_trial)
+    min_stations = int(DEFAULTS.value("min_stations", min_stations))
+    reading_error = float(DEFAULTS.value("reading_error", reading_error))
+    inputs = _catalog.collect(
+        catalog,
+        stations,
+        weight_thresholds=DEFAULTS.value("weight_thresholds", weight_thresholds),
+        use_catalog_trial=use_catalog_trial,
+    )
+    if use_catalog_trial:
+        _catalog.trial_model_depths(
+            inputs,
+            _catalog.layered_model(velocity_model, "P"),
+            trial_depths=[trial_depth],
+        )
+    # Hypoinverse honours fix codes only with terminator trials, and takes
+    # the header time as a trial origin time.
+    trials_on_terminator = fix_depth or not use_catalog_trial
     with working_directory(workdir) as wd:
-        pick_ids = write_inputs(
+        pick_rows = write_inputs(
             wd,
-            catalog,
+            inputs,
             stations,
             velocity_model,
-            weight_thresholds=weight_thresholds,
-            use_catalog_trial=use_catalog_trial,
+            trials_on_terminator=trials_on_terminator,
             fix_depth=fix_depth,
-            trial_depth=trial_depth,
         )
         with open(os.path.join(wd, "aseis.hyp"), "w") as fh:
             fh.write(
                 command_file(
                     trial_depth=trial_depth,
                     fix_depth=fix_depth,
-                    use_catalog_trial=use_catalog_trial,
+                    trials_on_terminator=trials_on_terminator,
                     min_stations=min_stations,
                     reading_error=reading_error,
                     commands=commands,
@@ -286,46 +308,61 @@ def locate(
         arc = os.path.join(wd, "aseis.arc")
         if not os.path.exists(arc):
             raise ProgramError("hyp2000", proc.returncode, proc.stdout, proc.stderr)
-        results = read_archive(arc)
-    _add_origins(catalog, results, pick_ids)
-    return catalog
-
-
-def _add_origins(catalog: Catalog, results, pick_ids: dict) -> None:
-    pick_stations = {
-        str(p.resource_id): (p.waveform_id.network_code, p.waveform_id.station_code)
-        for ev in catalog
-        for p in ev.picks
-        if p.waveform_id is not None
+        archive = read_archive(arc)
+    n_events = len(inputs.events)
+    located = {
+        res.event_id - 1: res
+        for res in archive
+        if res.event_id is not None and 1 <= res.event_id <= n_events
     }
-    for res in results:
-        if res.event_id is None or not 1 <= res.event_id <= len(catalog):
-            continue
-        event = catalog[res.event_id - 1]
-        comments = [
-            f"Hypoinverse model depth {res.depth_km:.2f} km, depth datum "
-            f"{res.datum_m:.0f} m",
-            "Hypoinverse principal errors (azimuth, dip, size km): "
-            + "; ".join(f"{a:.0f} {d:.0f} {s:.2f}" for a, d, s in res.principal_errors),
-        ]
-        if res.fix_flag:
-            comments.append(f"Hypoinverse remark: {res.fix_flag}")
-        origin = make_origin(
-            PROGRAM,
-            time=res.time,
-            latitude=res.latitude,
-            longitude=res.longitude,
-            depth_km=res.depth,
-            comments=comments,
-            depth_type="from location",
-        )
-        if not math.isnan(res.erz):
-            origin.depth_errors = QuantityError(uncertainty=res.erz * 1000.0)
-        if not math.isnan(res.erh):
-            origin.origin_uncertainty = OriginUncertainty(
-                horizontal_uncertainty=res.erh * 1000.0,
-                preferred_description="horizontal uncertainty",
+    _catalog.warn_failed(
+        inputs,
+        {e: "not located by Hypoinverse" for e in range(n_events) if e not in located},
+    )
+    results = _results(inputs, located, pick_rows)
+    return T.output_results(
+        catalog, inputs.tables, results, output=output, inplace=inplace
+    )
+
+
+def _results(inputs: _catalog.Inputs, located: dict, pick_rows: dict) -> dict:
+    """
+    The origin and arrival rows (:func:`aseis.hypoinverse._catalog.results`)
+    of the archive events ``located`` (event row: archive event), their
+    readings matched to the picks.
+    """
+    events = sorted(located)
+    sols = [located[e] for e in events]
+    axes = np.array([s.principal_errors for s in sols], dtype=np.float64).reshape(
+        len(sols), 3, 3
+    )
+    solutions = {
+        "event": np.array(events, dtype=np.int64),
+        "time": to_datetime64([s.time for s in sols]),
+        **{
+            key: np.array([getattr(s, attr) for s in sols], dtype=np.float64)
+            for key, attr in (
+                ("latitude", "latitude"),
+                ("longitude", "longitude"),
+                ("depth", "depth"),
+                ("model_depth", "depth_km"),
+                ("datum", "datum_m"),
+                ("rms", "rms"),
+                ("erh", "erh"),
+                ("erz", "erz"),
+                ("gap", "gap"),
+                ("min_distance", "min_distance_km"),
             )
+        },
+        "error_azimuth": axes[:, :, 0],
+        "error_dip": axes[:, :, 1],
+        "error_length": axes[:, :, 2],
+        "remark": [s.fix_flag for s in sols],
+        "quality": [""] * len(sols),
+    }
+    picks = inputs.picks
+    readings = {c: [] for c in _catalog.READING_COLUMNS}
+    for e, res in zip(events, sols, strict=True):
         for ph in res.phases:
             key = (
                 ph.network,
@@ -337,26 +374,21 @@ def _add_origins(catalog: Catalog, results, pick_ids: dict) -> None:
                 ("P", ph.p_time, ph.p_residual, ph.p_weight),
                 ("S", ph.s_time, ph.s_residual, ph.s_weight),
             ):
-                pick_id = pick_ids.get((res.event_id, *key, phase))
-                if time is None or pick_id is None:
+                row = pick_rows.get((e + 1, *key, phase))
+                if time is None or row is None:
                     continue
-                origin.arrivals.append(
-                    make_arrival(
-                        PROGRAM,
-                        pick_id,
-                        phase,
-                        time_residual=None if abs(resid) >= 9.99 else resid,
-                        time_weight=weight,
-                        distance=kilometers2degrees(ph.distance_km),
-                        azimuth=ph.azimuth,
-                        takeoff_angle=ph.takeoff,
-                    )
-                )
-        origin.quality = origin_quality(
-            origin,
-            pick_stations,
-            standard_error=res.rms,
-            azimuthal_gap=res.gap,
-            minimum_distance=kilometers2degrees(res.min_distance_km),
-        )
-        attach_origin(event, origin)
+                for column, value in (
+                    ("event", e),
+                    ("pick_id", picks["pick_id"].iat[row]),
+                    ("network", ph.network),
+                    ("station", ph.station),
+                    ("phase", phase),
+                    # 9.99 s is the largest residual the archive can hold.
+                    ("residual", math.nan if abs(resid) >= 9.99 else resid),
+                    ("weight", weight),
+                    ("distance", ph.distance_km),
+                    ("azimuth", ph.azimuth),
+                    ("takeoff", ph.takeoff),
+                ):
+                    readings[column].append(value)
+    return _catalog.results(inputs, solutions, readings)
