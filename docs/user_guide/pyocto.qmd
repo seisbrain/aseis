@@ -56,4 +56,4 @@ Options left `None` take the value in `aseis.pyocto.DEFAULTS`. For `output` see 
 - A bug in PyOcto's cache of tried pick groups (it skipped groups whose hash bucket held another group and retried known ones) is fixed, and the EDT loss is computed in linear rather than quadratic time. Results agree with PyOcto except for the rare groups the cache got wrong; `legacy_pyocto=True` reproduces it bit for bit.
 - Inputs are checked (non-finite values, unknown stations and phases, settings that made the original loop, crash or divide by zero), and results are identical for any thread count.
 - Travel-time tables come from aseis's eikonal solvers, which are exact in a half-space where pyrocko's first-order solver is up to 2.4% slow.
-- The port is 5 to 12 times faster than PyOcto on one thread and on all of them.
+- The port is 2 to 9 times faster than PyOcto, on one thread and on all of them (the benchmark table is in `crates/aseis-pyocto/PORTING.md`).

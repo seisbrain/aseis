@@ -202,6 +202,26 @@ def run_one(
     }
 
 
+def agreement(res: dict, ref: dict) -> tuple[float, float]:
+    """The fraction of events with the same set of picks in both results,
+    and the largest difference of those events' time, x, y or z (s, km)."""
+
+    def groups(r):
+        picks: dict[int, list[int]] = {}
+        for e, p in r["pairs"]:
+            picks.setdefault(e, []).append(p)
+        t = r["events_table"]
+        return {
+            tuple(sorted(v)): np.array([t[c][e] for c in ("time", "x", "y", "z")])
+            for e, v in picks.items()
+        }
+
+    a, b = groups(res), groups(ref)
+    shared = a.keys() & b.keys()
+    diff = max((float(np.max(np.abs(a[k] - b[k]))) for k in shared), default=0.0)
+    return len(shared) / max(len(a), len(b), 1), diff
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
@@ -219,6 +239,8 @@ def main():
         extra = {"legacy_pyocto": True} if impl == "legacy" else {}
         impl = "orig" if impl == "orig" else "port"
         res = run_one(Path(case_dir), impl, model, int(threads), args.reps, extra)
+        name = f"run_{args._run[1]}_{model}_{threads}.json"
+        (Path(case_dir) / name).write_text(json.dumps(res))
         print(json.dumps(res))
         return
     args.out.mkdir(parents=True, exist_ok=True)
@@ -259,29 +281,9 @@ def main():
                         res = json.loads(out.stdout.strip().splitlines()[-1])
                         results[(impl, threads)] = res
                         ref = results.get(("orig", threads)) or results.get(("orig", 1))
-                        same = (
-                            "-"
-                            if ref is None or impl == "orig"
-                            else len(
-                                set(map(tuple, res["pairs"]))
-                                & set(map(tuple, ref["pairs"]))
-                            )
-                            / max(len(ref["pairs"]), 1)
-                        )
-                        dloc = "-"
-                        if (
-                            ref is not None
-                            and impl != "orig"
-                            and (res["events"] == ref["events"])
-                        ):
-                            a, b = res["events_table"], ref["events_table"]
-                            dloc = max(
-                                (
-                                    float(np.max(np.abs(np.subtract(a[c], b[c]))))
-                                    for c in ("time", "x", "y", "z")
-                                ),
-                                default=0.0,
-                            )
+                        same, dloc = "-", "-"
+                        if ref is not None and impl != "orig":
+                            same, dloc = agreement(res, ref)
                         row = dict(
                             network=name,
                             events=n,
@@ -293,7 +295,7 @@ def main():
                             found=res["events"],
                             assignments=res["assignments"],
                             true_assignments=res["true_assignments"],
-                            shared_with_orig=same if same == "-" else round(same, 4),
+                            same_events=same if same == "-" else round(same, 4),
                             max_diff_txyz=dloc,
                         )
                         rows.append(row)
