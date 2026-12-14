@@ -6,11 +6,19 @@ Precision. The event tables store times as ``datetime64[ns]`` (UTC). ObsPy
 ``UTCDateTime`` values convert exactly (they hold integer nanoseconds);
 Python ``datetime`` values, which the obsplus pydantic models hold, have
 microseconds. Rust takes times as float64 seconds, either since 1970
-(:func:`epoch_seconds`: about 0.24 microsecond resolution for present-day
-dates) or relative to a reference such as the origin time
-(:func:`seconds_since`: the difference is formed exactly in integer
-nanoseconds, then converted, so it is exact to 1 ns for differences up to
-about 104 days).
+(:func:`epoch_seconds`) or relative to a reference such as the origin
+time (:func:`seconds_since`). Integer nanoseconds become the float64
+seconds nearest to the exact value: beyond 2**53 ns (about 104 days)
+the whole seconds and the fraction are converted separately
+(``ns // 10**9 + (ns % 10**9) / 1e9``), since ``ns / 1e9`` would first
+round ``ns`` itself to a float (to 256 ns for present-day dates) and
+lands one step off for about a quarter of present-day times.
+Seconds since 1970 still resolve only about 0.24 microseconds for
+present-day dates (the spacing of float64 near 1.7e9); differences
+formed in integer nanoseconds (:func:`seconds_since`) are exact to 1 ns
+up to about 104 days. Where a program needs more, :func:`epoch_ns`
+gives int64 nanoseconds and :func:`epoch_split` the whole seconds
+(int64) and the fraction (float64, exact to well below 1 ns).
 
 Units are never assumed: pandas 3 gives ``datetime64[us]`` for ``datetime``
 objects and for strings without sub-microsecond digits, and numpy arrays
@@ -183,6 +191,14 @@ def checked_ns(values) -> tuple[np.ndarray, np.ndarray]:
         values = arr.ravel().tolist()
     else:
         shape = (len(values),)
+    if values and all(
+        (type(v) is _dt.datetime and v.tzinfo is None) or v is None for v in values
+    ):
+        # Naive datetimes (obsplus pydantic times) at once: pandas reads
+        # them to the microsecond, over their whole range.
+        return _datetime_ns(
+            pd.array(values, dtype="datetime64[us]").to_numpy().reshape(shape)
+        )
     if values and all(isinstance(v, str) or _missing(v) for v in values):
         # Vectorized ISO 8601 parsing; the unit pandas picks is converted
         # (and range checked) explicitly.
@@ -252,14 +268,43 @@ def epoch_ns(times) -> np.ndarray:
     return to_datetime64(times).view(np.int64)
 
 
+def _seconds(ns: np.ndarray) -> np.ndarray:
+    """
+    Float seconds of int64 nanoseconds (not NaT), the float64 nearest to
+    the exact value: ``ns / 1e9`` below 2**53 ns (``ns`` is then exact as a
+    float: one rounding), else the whole seconds and the fraction
+    converted separately (``ns / 1e9`` would round ``ns`` first).
+    """
+    small = np.abs(ns) < 2**53
+    return np.where(small, ns / 1e9, (ns // 1_000_000_000) + (ns % 1_000_000_000) / 1e9)
+
+
 def epoch_seconds(times):
     """
     Float seconds since 1970 (float64 array; NaN for NaT); a scalar time
-    gives a numpy float.
+    gives a numpy float. The nearest float64 to the exact value (see the
+    module docstring); about 0.24 microsecond resolution for present-day
+    dates.
     """
     ns = epoch_ns(times)
-    out = np.where(ns == _NAT, np.nan, ns / 1e9)
+    out = np.where(ns == _NAT, np.nan, _seconds(np.where(ns == _NAT, 0, ns)))
     return out[()] if out.ndim == 0 else out
+
+
+def epoch_split(times) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Times since 1970 as whole seconds (int64, floor) and the fraction of a
+    second (float64 in [0, 1), exact to well below a nanosecond:
+    ``round(fraction * 1e9)`` is the nanoseconds); ``-2**63`` and NaN for
+    NaT. For programs that need times since 1970 finer than float64 epoch
+    seconds resolve (about 0.24 microseconds).
+    """
+    ns = epoch_ns(times)
+    missing = ns == _NAT
+    ns = np.where(missing, 0, ns)
+    whole = np.where(missing, _NAT, ns // 1_000_000_000)
+    fraction = np.where(missing, np.nan, (ns % 1_000_000_000) / 1e9)
+    return whole, fraction
 
 
 def _add_ns(a: np.ndarray, b: np.ndarray, sign: int) -> tuple:
@@ -291,7 +336,7 @@ def seconds_since(times, reference) -> np.ndarray:
     t = t.reshape(-1)
     r = np.broadcast_to(epoch_ns(reference), shape).reshape(-1)
     diff, missing, wrapped = _add_ns(t, r, -1)
-    out = diff.astype(np.float64) / 1e9
+    out = _seconds(np.where(missing | wrapped, 0, diff))
     # Differences beyond int64 (about 292 years) are formed in float.
     out[wrapped] = t[wrapped] / 1e9 - r[wrapped] / 1e9
     out[missing] = np.nan
@@ -348,6 +393,7 @@ def to_pydatetimes(times) -> list:
 __all__ = [
     "epoch_ns",
     "epoch_seconds",
+    "epoch_split",
     "from_seconds",
     "seconds_since",
     "to_datetime64",

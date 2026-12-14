@@ -107,14 +107,15 @@ if limit:
 import numpy as np
 from aseis._aseis import common
 from aseis._aseis.common import _testing
+if one_cpu:  # (the halving alone, without the address-space cap)
+    n = _testing._build_pool(int(os.environ["RAYON_NUM_THREADS"]))
+    from aseis.testing import thread_census
+    print(n, thread_census()["aseis"])
+    sys.exit()
 n = _testing._pool_threads()
 z = np.zeros(1000)
 normal, slip = common.sdr_to_vectors(z, np.full(1000, 45.0), z)
-out = [n, normal.shape[0]]
-if one_cpu:
-    from aseis.testing import thread_census
-    out.append(thread_census()["aseis"])
-print(*out)
+print(n, normal.shape[0])
 """
 
 
@@ -192,8 +193,105 @@ class TestPool:
         stacks made it shrink to 128 or less.)
         """
         for _ in range(3):
-            threads, rows, named = _pool_probe(512, 3 * 2**29, one_cpu=True)
-            assert threads == 256 and rows == 1000 and named == 256
+            threads, named = _pool_probe(512, 3 * 2**29, one_cpu=True)
+            assert threads == named == 256
+        # aseis's own pool stays within the limit to begin with (see
+        # TestAddressSpaceLimit): it does not reach the halving.
+        threads, rows = _pool_probe(512, 3 * 2**29)
+        assert 1 <= threads < 256 and rows == 1000
+
+
+RLIMIT_CALL = """
+import resource, sys
+import numpy as np
+import pandas  # (Arrow's threads too, as in real use)
+def size():
+    status = open("/proc/self/status").read()
+    return int(status.split("VmSize:")[1].split()[0]) * 1024
+n = int(sys.argv[2])
+lat = np.linspace(-80.0, 80.0, n)
+lon, far = np.zeros(n), lat[::-1].copy()
+args = (lon,) * 4 if sys.argv[3] == "zeros" else (lat, lon, far, lon + 1.0)
+from aseis._aseis import common
+from aseis._aseis.common import _testing
+limit = size() + int(sys.argv[1]) * 2**20
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+try:
+    out = common.wgs84_inverse(*args)
+    print("ok", _testing._pool_threads(), len(out[0]))
+except RuntimeError as e:
+    print("RuntimeError", e)
+"""
+
+
+def _rlimit_call(
+    headroom_mib: int, n: int = 2**20, min_stack: int | None = None, args="spread"
+) -> list[str]:
+    # All CPUs and glibc's own arenas: none of the settings that hide it.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS", "MALLOC_ARENA_MAX")
+        and "NUM_THREADS" not in k
+        and k != "RUST_MIN_STACK"
+    }
+    if min_stack is not None:
+        env["RUST_MIN_STACK"] = str(min_stack)
+    proc = subprocess.run(
+        [sys.executable, "-c", RLIMIT_CALL, str(headroom_mib), str(n), args],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    return proc.stdout.split()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is Linux-specific")
+class TestAddressSpaceLimit:
+    """
+    Under a finite RLIMIT_AS, aseis's pool takes at most half the address
+    space left, at 66 MiB a worker (its stack and its glibc malloc arena),
+    so the work keeps the other half. Without the cap, every CPU's worker
+    reserved an arena and the work's own allocations then failed, which
+    aborts the process (on 16 CPUs, 400 MiB above the process's size).
+    """
+
+    def test_parallel_work_fits(self):
+        word, threads, rows = _rlimit_call(400)
+        assert word == "ok" and int(rows) == 2**20
+        assert 1 <= int(threads) <= min(os.cpu_count(), 3)
+
+    def test_too_small_a_limit_is_an_error(self):
+        word, *message = _rlimit_call(40)
+        assert word == "RuntimeError"
+        assert "less than twice the 66 MiB one worker thread needs" in " ".join(message)
+
+    def test_no_worker_beyond_half_the_space_left(self):
+        # A 256 MiB stack makes a worker 320 MiB: one would fit in 400 MiB
+        # but leave 80 MiB, too little for this work, and abort the process
+        # (forcing one worker did).
+        word, *message = _rlimit_call(400, 2**21, 256 * 2**20, "zeros")
+        assert word == "RuntimeError"
+        assert "less than twice the 320 MiB one worker thread needs" in " ".join(
+            message
+        )
+
+    def test_reading_the_limit(self):
+        status = "Name:\tpython\nVmSize:\t  1048576 kB\nVmRSS:\t 10 kB\n"
+        limits = (
+            "Limit                     Soft Limit   Hard Limit   Units\n"
+            "Max address space         {} {} bytes\n"
+        )
+        read = testing._address_space
+        assert read(limits.format(2**31, 2**31), status, 4)[0] == 2**30
+        assert read(limits.format(2**29, 2**31), status, 4)[0] == 0
+        assert read(limits.format("unlimited", "unlimited"), status, 4)[0] is None
+        assert read("", status, 4)[0] is None
+        assert read(limits.format(2**31, 2**31), "", 4)[0] is None
+        # This process has no limit: the threads asked for.
+        assert read("", "", 7)[1] == 7
 
 
 class TestTimes:
@@ -387,9 +485,52 @@ class TestArrowStrings:
         assert out["codes"].tolist() == [0, 1, 1, 2] and out["n_chunks"] == 2
         assert "values[1].data" in out["_input_addresses"]
 
+    @pytest.mark.parametrize(
+        "values",
+        [
+            pa.array(["a", "b", "a"], type=pa.large_string()),
+            pa.array(["a", "b", "a"], type=pa.string()),
+            ["a", "b", "a"],
+            ("a", "b", "a"),
+            np.array(["a", "b", "a"]),
+            pd.Series(["a", "b", "a"], dtype="str"),
+            pd.Series(["a", "b", "a"], dtype=object),
+        ],
+        ids=["large_string", "string", "list", "tuple", "numpy", "str", "object"],
+    )
+    def test_every_text_form(self, values):
+        # Binding text is large_string, and bindings take it (and the other
+        # usual forms) back.
+        for valid in (False, True):
+            out = testing._factorize_strings(values, valid=valid)
+            assert out["codes"].tolist() == [0, 1, 0]
+            assert out["uniques"].type == pa.large_string()
+        back = testing._factorize_strings(out["uniques"])  # round trip
+        assert back["uniques"].to_pylist() == ["a", "b"]
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            pa.array(["a", None], type=pa.large_string()),
+            pa.array(["a", None], type=pa.string()),
+            ["a", None],
+            pd.Series(["a", None], dtype="str"),
+        ],
+    )
+    def test_nulls_kept_or_refused(self, values):
+        out = testing._factorize_strings(values)
+        assert out["codes"].tolist() == [0, -1] and out["null_count"] == 1
+        with pytest.raises(ValueError, match="values must not hold missing values"):
+            testing._factorize_strings(values, valid=True)
+
+    def test_copied_sequences_record_no_addresses(self):
+        out = testing._factorize_strings(["a"], _debug_input_addresses=True)
+        assert out["_input_addresses"] == {} and out["n_chunks"] == 0
+
     def test_rejected(self):
-        with pytest.raises(ValueError, match="Arrow string array"):
-            testing._factorize_strings(np.array(["a"]))
+        for bad in ("abc", 5, [1, 2], np.array([1.0])):
+            with pytest.raises(ValueError, match="or a sequence of str"):
+                testing._factorize_strings(bad)
         with pytest.raises(ValueError, match="not a string type"):
             testing._factorize_strings(pa.array([1, 2]))
         with pytest.raises(ValueError, match=r"Arrow type Dictionary.*not supported"):

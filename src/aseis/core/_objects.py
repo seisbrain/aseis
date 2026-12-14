@@ -370,7 +370,9 @@ KINDS = {
 }
 
 
-def read_events(events: list, brief: bool = False) -> dict[str, dict]:
+def read_events(
+    events: list, brief: bool = False, read_picks: bool = True
+) -> dict[str, dict]:
     """
     Columns of every table of a list of ObsPy or pydantic events. A table's
     ``OUT_OF_RANGE`` entry, when present, maps time columns to the rows
@@ -378,17 +380,32 @@ def read_events(events: list, brief: bool = False) -> dict[str, dict]:
     the arrivals' ``ORIGIN_ROW`` entry is the origins row of each arrival.
     With ``brief``, pick columns that :func:`aseis.core.events.pick_table`
     does not use are left blank (an internal shortcut: the ids, and so the
-    checks of :func:`aseis.core.tables.to_tables`, are complete).
+    checks of :func:`aseis.core.tables.to_tables`, are complete). Without
+    ``read_picks``, the picks, arrivals and amplitudes are left unread
+    (empty columns).
     """
     keys = event_keys(events)
+    # (The pick tables of no events: empty columns of the right kinds.)
+    phases, phase_keys = (events, keys) if read_picks else ([], [])
     return {
         "events": _event_columns(events, keys),
         "origins": _origin_columns(events, keys),
+        **pick_columns(phases, phase_keys, brief),
+        "focal_mechanisms": _focal_mechanism_columns(events, keys),
+        "magnitudes": _magnitude_columns(events, keys),
+    }
+
+
+def pick_columns(events: list, keys: list, brief: bool = False) -> dict[str, dict]:
+    """
+    The picks, arrivals and amplitudes columns of :func:`read_events` for
+    ``events`` with event ids ``keys`` (their :func:`event_keys` in the
+    whole list, so some of a list's events can be read alone).
+    """
+    return {
         "picks": _pick_columns(events, keys, brief),
         "arrivals": _arrival_columns(events, keys),
         "amplitudes": _amplitude_columns(events, keys),
-        "focal_mechanisms": _focal_mechanism_columns(events, keys),
-        "magnitudes": _magnitude_columns(events, keys),
     }
 
 
@@ -574,29 +591,46 @@ def _arrival_columns(events, keys) -> dict:
                 rids.extend(child_ids(arrivals, oid, "arrival"))
                 rows.extend([row] * len(arrivals))
             row += 1
+    # (All fields in one pass over the arrivals.)
+    v = dict(zip(_ARRIVAL_ATTRS, _fields(objs, *_ARRIVAL_ATTRS), strict=True))
     out = {
         ORIGIN_ROW: np.array(rows, dtype=np.int64),
         "event_id": ids,
         "origin_id": origin_ids,
         "resource_id": rids,
-        "pick_id": _rids(_get(objs, "pick_id")),
-        "phase": _texts(_get(objs, "phase")),
+        "pick_id": _rids(v["pick_id"]),
+        "phase": _texts(v["phase"]),
     }
     for name in ("time_correction", "azimuth", "distance", "takeoff_angle"):
-        out[name] = _floats(_get(objs, name))
-    out.update(_errors(objs, "takeoff_angle_errors", "takeoff_angle_"))
-    for name in (
-        "time_residual",
-        "horizontal_slowness_residual",
-        "backazimuth_residual",
-        "time_weight",
-        "horizontal_slowness_weight",
-        "backazimuth_weight",
-    ):
-        out[name] = _floats(_get(objs, name))
-    out["earth_model_id"] = _rids(_get(objs, "earth_model_id"))
-    _creation(objs, out)
+        out[name] = _floats(v[name])
+    out.update(_errors(objs, "", "takeoff_angle_", v["takeoff_angle_errors"]))
+    for name in _ARRIVAL_FLOATS:
+        out[name] = _floats(v[name])
+    out["earth_model_id"] = _rids(v["earth_model_id"])
+    _creation(objs, out, v["creation_info"])
     return out
+
+
+_ARRIVAL_FLOATS = (
+    "time_residual",
+    "horizontal_slowness_residual",
+    "backazimuth_residual",
+    "time_weight",
+    "horizontal_slowness_weight",
+    "backazimuth_weight",
+)
+_ARRIVAL_ATTRS = (
+    "pick_id",
+    "phase",
+    "time_correction",
+    "azimuth",
+    "distance",
+    "takeoff_angle",
+    "takeoff_angle_errors",
+    *_ARRIVAL_FLOATS,
+    "earth_model_id",
+    "creation_info",
+)
 
 
 def _amplitude_columns(events, keys) -> dict:
@@ -1830,6 +1864,7 @@ __all__ = [
     "lacks_ids",
     "own_lists",
     "paused_gc",
+    "pick_columns",
     "read_events",
     "updated",
     "with_ids",
