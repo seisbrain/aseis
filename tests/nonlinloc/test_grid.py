@@ -209,7 +209,9 @@ def test_time_grids_with_angles_round_trip(tmp_path):
     # without the angle file
     (tmp_path / "m.S.XX_S02_--.angle.hdr").unlink()
     assert nll.read_grid(tmp_path / "m.S.XX_S02_--.time", phase="P").angles is None
-    # a short buffer is refused
+    # a short buffer is refused; release the map before truncating the
+    # file in place, which Windows refuses for a mapped file
+    del back
     (tmp_path / "m.S.XX_S02_--.time.buf").write_bytes(b"\0" * 8)
     with pytest.raises(ValueError, match="bytes"):
         nll.read_grid(tmp_path / "m.S.XX_S02_--.time")
@@ -355,6 +357,24 @@ def test_writing_a_mapped_grid(tmp_path, same_root):
     )
 
 
+def test_replacing_a_mapped_file_keeps_the_old_map(tmp_path):
+    """Writing new values over files that live grids and views map works on
+    every OS (Windows included: the rename has POSIX semantics); the maps
+    keep the old values and a new read gets the new ones."""
+    g = linear_grid(np.float32)
+    root = g.write(tmp_path / "v")
+    row = nll.read_grid(root).data[1]  # a view alone holds this map
+    other = nll.read_grid(root)
+    new = nll.Grid(g.data * 2 + 1, g.origin, g.spacing, g.grid_type)
+    assert new.write(root) == root
+    np.testing.assert_array_equal(row, g.data[1])
+    np.testing.assert_array_equal(other.data, g.data)
+    np.testing.assert_array_equal(nll.read_grid(root).data, new.data)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["v.buf", "v.hdr"]
+    with pytest.raises(FileNotFoundError):
+        _nll.rename(str(tmp_path / "missing"), str(tmp_path / "v.buf"))
+
+
 def test_failed_write_leaves_no_temporary_file(tmp_path):
     path = tmp_path / "v.buf"
     path.write_bytes(b"old")
@@ -367,6 +387,11 @@ def test_failed_write_leaves_no_temporary_file(tmp_path):
         _replace(path, fail)
     assert [p.name for p in tmp_path.iterdir()] == ["v.buf"]
     assert path.read_bytes() == b"old"
+    # each write has its own temporary file (threads never share one)
+    names = []
+    for _ in range(2):
+        _replace(path, lambda f: names.append(f.name))
+    assert len(set(names)) == 2 and str(path) not in names
 
 
 def test_null_angles_are_nan():
@@ -402,6 +427,11 @@ def test_null_angles_are_nan():
     assert np.isfinite(out["takeoff_angle"][2]) and out["ray_quality"][2] > 0
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX only: on Windows each map holds a file handle, of which "
+    "there is no small limit (and no resource module to set one)",
+)
 def test_many_mapped_grids_hold_no_file_descriptors(tmp_path):
     """300 grids stay usable with a limit of 64 open files."""
     g = linear_grid(np.float32)

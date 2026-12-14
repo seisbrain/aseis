@@ -14,12 +14,18 @@ import pytest
 from aseis._aseis import nonlinloc as _nll
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from nll_helpers import SEARCH, is_mapped, pick_arrays, small_grids
+from nll_helpers import (
+    SAMPLE_SEED,
+    SEARCH,
+    Draws,
+    is_mapped,
+    pick_arrays,
+    small_grids,
+)
 
 from aseis import nonlinloc as nll
 from aseis.testing import assert_runs_on_aseis_pool, make_synthetic_dataset
 
-OUTCOMES: Counter = Counter()
 SPECIAL = [np.nan, np.inf, -np.inf, 1e300, -1e300, 0.0, -1.0]
 LAYERS = np.array(
     [[-1.0, 5.0, 0.0, 2.9, 0.0, 2.7, 0.0], [5.0, 6.0, 0.0, 3.4, 0.0, 2.7, 0.0]]
@@ -473,45 +479,58 @@ def test_defaults_and_control_kwargs():
 
 @st.composite
 def locate_inputs(draw, grids, picks):
+    return build_locate_inputs(Draws(draw=draw), picks)
+
+
+LOCATE_PARAMS = [
+    ("num_scatter", -1),
+    ("sigma_time", np.nan),
+    ("correlation_length", np.inf),
+    ("min_phases", -3),
+    ("max_phases", -1),
+    ("octree", (1, 1, 1, np.nan, 10, True)),
+    ("octree", (1, 1, 1, 0.1, -10, True)),
+    ("seed", -1),
+    ("max_station_distance", np.nan),
+]
+
+
+def build_locate_inputs(d: Draws, picks):
     """Valid picks of three events, then at most one perturbation."""
     kw = {
         k: (v.copy() if isinstance(v, np.ndarray) else list(v))
         for k, v in picks.items()
     }
-    kw["time"] = kw["time"] + draw(st.floats(-0.05, 0.05))
-    kw["search"] = draw(st.sampled_from(["octree", "grid"]))
+    kw["time"] = kw["time"] + d.real(-0.05, 0.05)
+    kw["search"] = d.choice(["octree", "grid"])
     if kw["search"] == "octree":
         kw["octree"] = (
-            draw(st.integers(2, 5)),
-            draw(st.integers(2, 5)),
-            draw(st.integers(1, 3)),
+            d.integer(2, 5),
+            d.integer(2, 5),
+            d.integer(1, 3),
             0.1,
             300,
             True,
         )
-    kw["num_scatter"] = draw(st.integers(0, 30))
-    kw["keep_scatter"] = draw(st.booleans())
-    kw["keep_pdf"] = draw(st.booleans())
-    kw["method"] = draw(
-        st.sampled_from(["EDT", "EDT_OT_WT", "EDT_OT_WT_ML", "GAU_ANALYTIC"])
-    )
-    kw["legacy_nonlinloc"] = draw(st.booleans())
-    kw["min_phases"] = draw(st.integers(1, 10))
-    perturb = draw(
-        st.sampled_from(
-            [None, None, None, "value", "length", "offsets", "phase", "param"]
-        )
+    kw["num_scatter"] = d.integer(0, 30)
+    kw["keep_scatter"] = d.boolean()
+    kw["keep_pdf"] = d.boolean()
+    kw["method"] = d.choice(["EDT", "EDT_OT_WT", "EDT_OT_WT_ML", "GAU_ANALYTIC"])
+    kw["legacy_nonlinloc"] = d.boolean()
+    kw["min_phases"] = d.integer(1, 10)
+    perturb = d.choice(
+        [None, None, None, "value", "length", "offsets", "phase", "param"]
     )
     n = len(kw["time"])
     if perturb == "value":
-        key = draw(st.sampled_from(["time", "error"]))
-        kw[key][draw(st.integers(0, n - 1))] = draw(st.sampled_from(SPECIAL))
+        key = d.choice(["time", "error"])
+        kw[key][d.integer(0, n - 1)] = d.choice(SPECIAL)
     elif perturb == "length":
-        key = draw(st.sampled_from(["time", "error", "station", "phase"]))
+        key = d.choice(["time", "error", "station", "phase"])
         kw[key] = kw[key][:-1]
     elif perturb == "offsets":
         off = kw["offsets"]
-        choice = draw(st.sampled_from(["start", "end", "order", "empty"]))
+        choice = d.choice(["start", "end", "order", "empty"])
         if choice == "start":
             off[0] = 1
         elif choice == "end":
@@ -522,107 +541,90 @@ def locate_inputs(draw, grids, picks):
             off = off[:0]
         kw["offsets"] = off
     elif perturb == "phase":
-        i = draw(st.integers(0, n - 1))
-        kw[draw(st.sampled_from(["phase", "station"]))][i] = draw(
-            st.sampled_from(["", "$P", "*P", "X", "é", "P" * 50])
+        i = d.integer(0, n - 1)
+        kw[d.choice(["phase", "station"])][i] = d.choice(
+            ["", "$P", "*P", "X", "é", "P" * 50]
         )
     elif perturb == "param":
-        name, value = draw(
-            st.sampled_from(
-                [
-                    ("num_scatter", -1),
-                    ("sigma_time", np.nan),
-                    ("correlation_length", np.inf),
-                    ("min_phases", -3),
-                    ("max_phases", -1),
-                    ("octree", (1, 1, 1, np.nan, 10, True)),
-                    ("octree", (1, 1, 1, 0.1, -10, True)),
-                    ("seed", -1),
-                    ("max_station_distance", np.nan),
-                ]
-            )
-        )
+        name, value = d.choice(LOCATE_PARAMS)
         kw[name] = value
     return perturb, kw
 
 
+def check_locate(case, grids, outcomes: Counter) -> None:
+    """Locate one fuzz case: ValueError exactly for the invalid inputs."""
+    perturb, kw = case
+    must_fail = perturb in ("length", "offsets", "param")
+    try:
+        out = nll.locate_arrays(**kw, grids=grids, search_grid=SEARCH)
+    except ValueError:
+        outcomes["locate error"] += 1
+        assert must_fail or perturb == "value", perturb
+        return
+    assert not must_fail, perturb
+    n_events = len(kw["offsets"]) - 1
+    assert len(out["status"]) == n_events
+    ok = out["status"] == 0
+    # located and rejected (on the search-grid boundary, as NLLoc) events
+    # have a hypocenter; not-located and invalid ones have none
+    found = np.isin(out["status"], [0, 1])
+    assert np.all(np.isfinite(out["hypocenter"][found]))
+    assert np.all(np.isnan(out["hypocenter"][~found]))
+    outcomes["rejected events"] += int((out["status"] == 1).sum())
+    assert np.all(np.diff(out["arrival_event"]) >= 0)
+    assert np.all(np.isin(out["status"], list(nll.STATUS)))
+    if kw["keep_scatter"]:
+        assert np.all(out["scatter_event"] < n_events)
+    outcomes["located events"] += int(ok.sum())
+    outcomes["events"] += n_events
+    outcomes["locate calls"] += 1
+
+
 def test_fuzz_locate(grids, picks):
-    @settings(
-        max_examples=120,
-        deadline=None,
-        derandomize=True,
-        suppress_health_check=list(HealthCheck),
-    )
+    @settings(max_examples=120, deadline=None, suppress_health_check=list(HealthCheck))
     @given(locate_inputs(grids, picks))
     def check(case):
-        perturb, kw = case
-        must_fail = perturb in ("length", "offsets", "param")
-        try:
-            out = nll.locate_arrays(**kw, grids=grids, search_grid=SEARCH)
-        except ValueError:
-            OUTCOMES["locate error"] += 1
-            assert must_fail or perturb == "value", perturb
-            return
-        assert not must_fail, perturb
-        n_events = len(kw["offsets"]) - 1
-        assert len(out["status"]) == n_events
-        ok = out["status"] == 0
-        assert np.all(np.isfinite(out["hypocenter"][ok]))
-        assert np.all(np.isnan(out["hypocenter"][~ok]))
-        assert np.all(np.diff(out["arrival_event"]) >= 0)
-        assert np.all(np.isin(out["status"], list(nll.STATUS)))
-        if kw["keep_scatter"]:
-            assert np.all(out["scatter_event"] < n_events)
-        OUTCOMES["located events"] += int(ok.sum())
-        OUTCOMES["events"] += n_events
-        OUTCOMES["locate calls"] += 1
+        check_locate(case, grids, Counter())
 
     check()
 
 
 @st.composite
 def grid_inputs(draw):
+    return build_grid_inputs(Draws(draw=draw))
+
+
+def build_grid_inputs(d: Draws):
     """A valid layered model and grid, then at most one perturbation."""
-    n = draw(st.integers(1, 4))
-    depth = np.sort(
-        np.concatenate(
-            [[-1.0], draw(st.lists(st.floats(0, 8), min_size=n - 1, max_size=n - 1))]
-        )
-    )
-    vp = np.array(draw(st.lists(st.floats(2.0, 8.0), min_size=n, max_size=n)))
+    n = d.integer(1, 4)
+    depth = np.sort(np.concatenate([[-1.0], [d.real(0, 8) for _ in range(n - 1)]]))
+    vp = np.array([d.real(2.0, 8.0) for _ in range(n)])
     layers = np.column_stack(
         [depth, vp, np.zeros(n), vp / 1.75, np.zeros(n), np.full(n, 2.7), np.zeros(n)]
     )
-    shape = [2, draw(st.integers(3, 25)), draw(st.integers(3, 20))]
-    spacing = draw(st.sampled_from([0.25, 0.5, 1.0]))
-    sta = np.array([[0.0, 0.0, draw(st.floats(-1.0, -1.0 + (shape[2] - 1) * spacing))]])
-    mode = draw(st.sampled_from(["2D", "3D"]))
+    shape = [2, d.integer(3, 25), d.integer(3, 20)]
+    spacing = d.choice([0.25, 0.5, 1.0])
+    sta = np.array([[0.0, 0.0, d.real(-1.0, -1.0 + (shape[2] - 1) * spacing)]])
+    mode = d.choice(["2D", "3D"])
     if mode == "3D":
         shape[0] = shape[1]
         sta[0, :2] = (
-            draw(st.floats(0, (shape[0] - 1) * spacing)),
-            draw(st.floats(0, (shape[1] - 1) * spacing)),
+            d.real(0, (shape[0] - 1) * spacing),
+            d.real(0, (shape[1] - 1) * spacing),
         )
-    perturb = draw(st.sampled_from([None, None, None, "layer", "shape", "station"]))
+    perturb = d.choice([None, None, None, "layer", "shape", "station"])
     if perturb == "layer":
-        layers[draw(st.integers(0, n - 1)), draw(st.integers(0, 6))] = draw(
-            st.sampled_from(SPECIAL)
-        )
+        layers[d.integer(0, n - 1), d.integer(0, 6)] = d.choice(SPECIAL)
     elif perturb == "shape":
-        shape[draw(st.integers(0, 2))] = draw(st.sampled_from([0, 1, -1]))
+        shape[d.integer(0, 2)] = d.choice([0, 1, -1])
     elif perturb == "station":
-        sta[0, draw(st.integers(0, 2))] = draw(st.sampled_from([*SPECIAL, 100.0]))
+        sta[0, d.integer(0, 2)] = d.choice([*SPECIAL, 100.0])
     return perturb, layers, shape, spacing, sta, mode
 
 
-@settings(
-    max_examples=150,
-    deadline=None,
-    derandomize=True,
-    suppress_health_check=[HealthCheck.too_slow],
-)
-@given(grid_inputs(), st.integers(0, 2**31))
-def test_fuzz_grids(case, seed):
+def check_grids(case, seed: int, outcomes: Counter) -> None:
+    """Compute one fuzz grid and read times from it; ValueError (or a
+    station error) only for a perturbed case."""
     perturb, layers, shape, spacing, sta, mode = case
     origin = [0.0, 0.0, -1.0]
     try:
@@ -631,14 +633,14 @@ def test_fuzz_grids(case, seed):
             model, origin, [spacing] * 3, ["S"], sta, phase="P", mode=mode, angles=True
         )
     except ValueError:
-        OUTCOMES["grid error"] += 1
+        outcomes["grid error"] += 1
         assert perturb is not None
         return
     if "error" in res:
-        OUTCOMES["station error"] += 1
+        outcomes["station error"] += 1
         assert perturb is not None
         return
-    OUTCOMES["grids"] += 1
+    outcomes["grids"] += 1
     t = res["times"]
     assert np.all(np.isfinite(t)) and np.all(t >= 0)
     rng = np.random.default_rng(seed)
@@ -657,25 +659,45 @@ def test_fuzz_grids(case, seed):
         t, origin, [spacing] * 3, list(sta[0]), *pts, mode=mode, angles=packed
     )
     inside = np.isfinite(out["time"])
-    OUTCOMES["lookups"] += 30
-    OUTCOMES["lookup times"] += int(inside.sum())
+    outcomes["lookups"] += 30
+    outcomes["lookup times"] += int(inside.sum())
     assert np.all(out["time"][inside] >= 0)
     q = out["ray_quality"]
     assert np.all((q >= 0) & (q <= 10))
 
 
-def test_fuzzing_reached_the_success_path():
-    """Run after the fuzz tests (``pytest -s`` prints the counts)."""
-    if not OUTCOMES["locate calls"] or not OUTCOMES["grids"]:
-        pytest.skip("the fuzz tests did not run")
-    print(dict(OUTCOMES))
-    total = OUTCOMES["locate calls"] + OUTCOMES["locate error"]
-    assert OUTCOMES["locate calls"] >= 0.5 * total
-    assert OUTCOMES["located events"] >= 0.5 * OUTCOMES["events"]
-    assert OUTCOMES["locate error"] >= 0.1 * total
-    grids_total = OUTCOMES["grids"] + OUTCOMES["grid error"] + OUTCOMES["station error"]
-    assert OUTCOMES["grids"] >= 0.5 * grids_total
-    assert OUTCOMES["lookup times"] >= 0.5 * OUTCOMES["lookups"]
+@settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(grid_inputs(), st.integers(0, 2**31))
+def test_fuzz_grids(case, seed):
+    check_grids(case, seed, Counter())
+
+
+def test_fuzzing_reached_the_success_path(grids, picks):
+    """
+    Over a fixed sample of fuzz cases (from a seeded numpy generator, so the
+    same in every run, install and test selection) most locate calls and
+    grids succeed and some inputs are refused (``pytest -s`` prints the
+    counts). Measured: 77 of 120 locate calls succeed (0.64) and 43 are
+    refused (0.36), 217 of their 231 events located (0.94; 2 rejected on
+    the search-grid boundary); 95 of 150 grids computed (0.63; 35 refused,
+    20 station errors), 1961 of 2850 lookups inside a grid (0.69).
+    """
+    outcomes: Counter = Counter()
+    d = Draws(rng=np.random.default_rng(SAMPLE_SEED))
+    for _ in range(120):
+        check_locate(build_locate_inputs(d, picks), grids, outcomes)
+    for _ in range(150):
+        check_grids(build_grid_inputs(d), d.integer(0, 2**31), outcomes)
+    print(dict(outcomes))
+    total = outcomes["locate calls"] + outcomes["locate error"]
+    assert total == 120
+    assert outcomes["locate calls"] >= 0.5 * total
+    assert outcomes["located events"] >= 0.5 * outcomes["events"]
+    assert outcomes["locate error"] >= 0.1 * total
+    grids_total = outcomes["grids"] + outcomes["grid error"] + outcomes["station error"]
+    assert grids_total == 150
+    assert outcomes["grids"] >= 0.5 * grids_total
+    assert outcomes["lookup times"] >= 0.5 * outcomes["lookups"]
 
 
 SCRIPT = """

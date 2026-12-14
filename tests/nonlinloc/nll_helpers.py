@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 import pandas as pd
+from hypothesis import strategies as st
 from obspy.geodetics import gps2dist_azimuth
 
 from aseis.core.velocity import VelocityModel
@@ -74,3 +75,51 @@ def epicentral_km(lat1, lon1, lat2, lon2) -> float:
     """Distance (km) between two points."""
     assert all(math.isfinite(v) for v in (lat1, lon1, lat2, lon2))
     return gps2dist_azimuth(lat1, lon1, lat2, lon2)[0] / 1000.0
+
+
+#: Characters of the random text of :meth:`Draws.text` with a generator.
+TEXT_CHARS = "abcXYZ019 .-+e*$#_/\t\né\x00"
+#: Seed of the samples of the statistics (success-path) tests.
+SAMPLE_SEED = 20261214
+
+
+class Draws:
+    """
+    The choices of a fuzz case builder: from hypothesis (``draw``) for the
+    robustness properties, or from a seeded numpy ``rng`` for the
+    statistics tests, whose samples must not depend on hypothesis's example
+    sequence (which mixes in constants from local modules, so it differs
+    between an editable install and a wheel, and with the modules imported).
+    """
+
+    def __init__(self, draw=None, rng=None):
+        self.draw, self.rng = draw, rng
+
+    def integer(self, lo: int, hi: int) -> int:
+        if self.draw is not None:
+            return self.draw(st.integers(lo, hi))
+        return int(self.rng.integers(lo, hi, endpoint=True))
+
+    def boolean(self) -> bool:
+        return self.choice([False, True])
+
+    def choice(self, items):
+        if self.draw is not None:
+            return self.draw(st.sampled_from(items))
+        return items[int(self.rng.integers(len(items)))]
+
+    def real(self, lo: float, hi: float) -> float:
+        if self.draw is not None:
+            return self.draw(st.floats(lo, hi))
+        return float(self.rng.uniform(lo, hi))
+
+    def text(self, max_size: int) -> str:
+        if self.draw is not None:
+            return self.draw(st.text(max_size=max_size))
+        n = self.integer(0, max_size)
+        return "".join(self.choice(TEXT_CHARS) for _ in range(n))
+
+    def binary(self, max_size: int) -> bytes:
+        if self.draw is not None:
+            return self.draw(st.binary(max_size=max_size))
+        return self.rng.bytes(self.integer(0, max_size))
