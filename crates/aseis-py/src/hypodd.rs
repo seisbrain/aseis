@@ -36,8 +36,7 @@ use pyo3::types::PyDict;
 use rayon::prelude::*;
 
 use crate::common::{
-    Addresses, ArrowStrings, Columns, MAX_ROWS, count, detach, rows_checked, value_error, view,
-    view_opt,
+    Addresses, Columns, MAX_ROWS, Strings, count, detach, rows_checked, value_error, view, view_opt,
 };
 
 /// Borrowed columns of a table passed as a dict: the float64 columns
@@ -849,25 +848,15 @@ fn travel_times<'py>(
     Ok(out.into_dict())
 }
 
-/// Station codes: an Arrow string array or stream (the ``code`` and
-/// ``station`` columns the parsers return, a pandas ``str`` Series) or a
-/// sequence of ``str`` (a list, a numpy ``U`` array).
+/// Station codes, a text column without nulls ([`Strings::extract_valid`]:
+/// an Arrow string array or stream, such as the ``code`` and ``station``
+/// columns the parsers return, or a sequence of ``str``), as the owned
+/// strings the I/O functions index (station lists are short).
 fn codes(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<String>> {
-    if obj.hasattr("__arrow_c_array__")? || obj.hasattr("__arrow_c_stream__")? {
-        let column = ArrowStrings::extract(obj, name)?;
-        return column
-            .iter()
-            .map(|v| {
-                v.map(str::to_owned)
-                    .ok_or_else(|| PyValueError::new_err(format!("{name} must not hold nulls")))
-            })
-            .collect();
-    }
-    obj.extract::<Vec<String>>().map_err(|_| {
-        PyValueError::new_err(format!(
-            "{name} must be a sequence of str or an Arrow string array"
-        ))
-    })
+    let column = Strings::extract_valid(obj, name)?;
+    let out: Vec<String> = column.iter().flatten().map(str::to_owned).collect();
+    debug_assert_eq!(out.len(), column.len());
+    Ok(out)
 }
 
 /// Read station.dat: dict with ``code`` (pyarrow large_string array), ``latitude``,

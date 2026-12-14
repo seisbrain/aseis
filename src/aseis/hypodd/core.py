@@ -460,12 +460,10 @@ def catalog_differential_times(
     ``event_id_2`` (the event ids of :func:`aseis.core.tables.to_tables`),
     ``network``, ``station``, ``phase``, ``dt`` (travel time at event 1
     minus at event 2, s), ``weight`` (ph2dt's (|w1| + |w2|) / 2 of the two
-    picks: never negative, unlike the (w1 + w2) / 2 of
-    :func:`aseis.core.relative.catalog_differential_times`, which is the
-    same without negative weights) and ``cc`` (NaN: no correlation)) with
-    the columns
-    ``pick_id_1``, ``pick_id_2``, ``travel_time_1`` and ``travel_time_2``
-    (s) added. Events without a complete origin are skipped with an
+    picks, as in :func:`aseis.core.relative.catalog_differential_times`;
+    never negative), ``cc`` (NaN: no correlation) and ``kind`` ("ct"))
+    with the columns ``pick_id_1``, ``pick_id_2``, ``travel_time_1`` and
+    ``travel_time_2`` (s) added. Events without a complete origin are skipped with an
     ``EventSkippedWarning``; picks at stations not in ``stations`` are
     dropped with a ``MissingStationWarning``.
 
@@ -775,16 +773,17 @@ _PARAMETERS = """
         :func:`aseis.core.relative.catalog_differential_times`: event_id_1,
         event_id_2, network, station, phase, dt, weight). ``dt`` and
         ``weight`` are used; optional travel_time_1 and travel_time_2
-        columns must agree with dt. Rows with a weight below 1e-5 are not
-        used, negative ones with a warning (the core table averages
-        negative pick weights with their sign). By default they are made from the
-        picks with :func:`catalog_differential_times` and the ph2dt
-        parameters below.
+        columns must agree with dt; a ``kind`` column, where given, must
+        be "ct". Rows with a weight below 1e-5 are not used, negative ones
+        with a warning (the tables of aseis have none). By default they
+        are made from the picks with :func:`catalog_differential_times`
+        and the ph2dt parameters below.
     cross_dt
         Waveform cross-correlation differential times, in the same table
         format (dt is the travel time at event 1 minus at event 2; the
         ``weight`` column is the data weight, which may be the correlation
-        coefficient; ``cc`` is not used).
+        coefficient; ``cc`` is not used; ``kind``, where given, must be
+        "cc").
     use_catalog
         Use catalog differential times (default True).
     min_weight, max_separation, max_neighbors, min_links,

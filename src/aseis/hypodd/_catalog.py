@@ -398,11 +398,10 @@ class Dropped:
             aw.warn(
                 DataDroppedWarning,
                 f"{self.negative} differential time(s) with a negative weight not "
-                "used: hypoDD uses no weight below 1e-5. A negative pick weight "
-                "is ph2dt's flag of a pick to use always; a pair weighs "
-                "(|w1| + |w2|) / 2 in aseis.hypodd.catalog_differential_times, "
-                "but (w1 + w2) / 2 in aseis.core.relative."
-                "catalog_differential_times; give abs(weight) to use them",
+                "used: hypoDD uses no weight below 1e-5. (A negative pick weight "
+                "is ph2dt's flag of a pick to use always; the tables of aseis "
+                "weigh a pair (|w1| + |w2|) / 2, never negative.) Give "
+                "abs(weight) to use them",
             )
 
 
@@ -417,6 +416,28 @@ def _station_rows_of(table: pd.DataFrame, keys: list) -> np.ndarray:
     codes, uniques = pd.factorize(pairs)
     known = pd.Index([f"{n}{_SEP}{c}" for n, c in keys], dtype=object)
     return known.get_indexer(np.asarray(uniques, dtype=object))[codes].astype(np.int64)
+
+
+#: The keyword that takes each kind of differential time.
+_KIND_KEYWORDS = {"ct": "catalog_dt", "cc": "cross_dt"}
+
+
+def _check_kind(dt: pd.DataFrame, table: pd.DataFrame, kind: str) -> None:
+    """ValueError if rows of ``dt`` say they are of the other kind (its
+    ``kind`` column, where given; a kind inferred from ``cc`` is not
+    checked, since a cross-correlation table without ``cc`` reads as
+    catalog times)."""
+    if "kind" not in dt.columns:
+        return
+    given = dt["kind"].fillna("").astype(str).to_numpy() != ""
+    wrong = given & (table["kind"].to_numpy(dtype=object) != kind)
+    if wrong.any():
+        other = "cc" if kind == "ct" else "ct"
+        raise ValueError(
+            f"{_KIND_KEYWORDS[kind]} holds {int(wrong.sum())} row(s) of kind "
+            f"{other!r}; pass them as {_KIND_KEYWORDS[other]} (e.g. "
+            f"dt[dt['kind'] == {other!r}])"
+        )
 
 
 def differential_time_columns(
@@ -435,6 +456,7 @@ def differential_time_columns(
     as the original does. Returns the columns and what was dropped.
     """
     table = check_differential_times(dt)
+    _check_kind(dt, table, kind)
     events = dt_events(table, inputs.event_ids)
     e1, e2, events_ok = events.event_1, events.event_2, events.known
     sta = _station_rows_of(table, inputs.station_keys)

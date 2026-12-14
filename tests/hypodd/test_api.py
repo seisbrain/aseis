@@ -481,11 +481,12 @@ def test_unknown_differential_time_rows_are_dropped(dataset):
 
 @pytest.mark.filterwarnings("ignore::aseis.hypodd.PickWeightChangeWarning")
 def test_negative_weights_of_the_core_table_are_named(dataset):
-    """aseis.core.relative.catalog_differential_times averages negative
-    pick weights with their sign; hypoDD does not use a negative weight
-    (none below 1e-5, as the original). The rows are not dropped silently:
-    a DataDroppedWarning names them and the difference to ph2dt's
-    (|w1| + |w2|) / 2."""
+    """Picks flagged by a negative weight: aseis.core.relative.
+    catalog_differential_times weighs their pairs (|w1| + |w2|) / 2, as
+    ph2dt does, so its table is used whole and nothing is reported dropped.
+    A table that does hold negative weights is not dropped silently either:
+    hypoDD does not use them (none below 1e-5, as the original), and a
+    DataDroppedWarning names them."""
     from obspy.core.event import Arrival
 
     catalog = dataset.catalog.copy()
@@ -497,17 +498,18 @@ def test_negative_weights_of_the_core_table_are_named(dataset):
     ph2dt = hypodd.relocate_df(*args, **SMALL)
     assert ph2dt["relocated"].all()
     table = core_dt(catalog)
-    assert (table["weight"] == -0.5).all()
-    with pytest.warns(hypodd.HypoddWarning) as record:
+    assert (table["weight"] == 0.5).all()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", hypodd.DataDroppedWarning)
         frame = hypodd.relocate_df(*args, catalog_dt=table, **SMALL)
+    assert frame["relocated"].all()
+    with pytest.warns(hypodd.HypoddWarning) as record:
+        frame = hypodd.relocate_df(*args, catalog_dt=table.assign(weight=-0.5), **SMALL)
     assert not frame["relocated"].any()
     (dropped,) = [w for w in record if w.category is hypodd.DataDroppedWarning]
     text = str(dropped.message)
     assert text.startswith(f"{len(table)} differential time(s) with a negative weight")
     assert "(|w1| + |w2|) / 2" in text and "abs(weight)" in text
-    # abs(weight) uses them.
-    fixed = hypodd.relocate_df(*args, catalog_dt=table.assign(weight=0.5), **SMALL)
-    assert fixed["relocated"].all()
 
 
 def test_empty_and_unusable_catalogs(dataset):
@@ -1070,3 +1072,25 @@ def test_picks_are_read_only_where_needed(dataset, monkeypatch):
     read.clear()
     hypodd.relocate_df(dataset.catalog, *args, iterations=PLAIN, **SMALL)
     assert read == [True]
+
+
+def test_rows_of_the_other_kind_are_refused(dataset):
+    """A table's kind column, where given, must match the keyword: catalog
+    rows ("ct") in catalog_dt, cross-correlation rows ("cc") in cross_dt.
+    Without one (or where it is missing), the kind is not checked."""
+    args = (dataset.catalog, dataset.inventory, dataset.model)
+    dt = hypodd.catalog_differential_times(
+        *args, min_links=2, min_observations=4, max_distance=200.0
+    )
+    assert set(dt["kind"]) == {"ct"}
+    mixed = dt.assign(kind=np.where(np.arange(len(dt)) % 2, "cc", None))
+    with pytest.raises(ValueError, match=r"catalog_dt holds \d+ row\(s\) of kind 'cc'"):
+        hypodd.relocate_df(*args, catalog_dt=mixed, **SMALL)
+    cc = dt.assign(cc=0.9, kind="cc")
+    with pytest.raises(ValueError, match="cross_dt holds 1 row"):
+        hypodd.relocate_df(
+            *args, cross_dt=cc.assign(kind=["ct"] + ["cc"] * (len(cc) - 1)), **SMALL
+        )
+    # Missing kinds, and none at all, are not checked.
+    hypodd.relocate_df(*args, catalog_dt=dt.assign(kind=None), **SMALL)
+    hypodd.relocate_df(*args, cross_dt=cc.drop(columns="kind"), **SMALL)

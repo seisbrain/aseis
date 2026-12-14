@@ -665,11 +665,13 @@ def test_text_columns_go_back_into_the_bindings():
     for key in p["picks"]:
         np.testing.assert_array_equal(q["picks"][key], p["picks"][key], err_msg=key)
     assert q["picks"]["weight"][0] == -0.00001
-    with pytest.raises(ValueError, match="must not hold nulls"):
+    with pytest.raises(ValueError, match=r"codes must not hold missing values"):
         _hypodd.format_stations(pa.array(["AAA", None]), s)
+    with pytest.raises(ValueError, match=r"codes must not hold missing values"):
+        _hypodd.format_stations(["AAA", None], s)
     with pytest.raises(ValueError, match="not a string type"):
         _hypodd.format_stations(pa.array([1, 2]), s)
-    with pytest.raises(ValueError, match="sequence of str or an Arrow string"):
+    with pytest.raises(ValueError, match=r"Arrow string array .* or a sequence of str"):
         _hypodd.format_stations(5, s)
 
 
