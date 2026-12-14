@@ -22,7 +22,7 @@ use aseis_waveform::detrend::{Detrend, detrend};
 use aseis_waveform::filter::{Band, Butterworth, design};
 use aseis_waveform::merge::{Fill, MergeSpec, MergeTrace, Sample, merge};
 use aseis_waveform::normalize::{normalize, trace_max};
-use aseis_waveform::taper::{Side, Taper, taper};
+use aseis_waveform::taper::{Side, Taper, half_length, taper};
 use aseis_waveform::trim::{Bound as TrimBound, Piece, Segment, TrimSpec, trim_plan};
 use aseis_waveform::window::{Window, WindowParams};
 use aseis_waveform::{Result as WResult, for_each};
@@ -204,21 +204,28 @@ enum Out {
 
 /// Runs `op` on every array in parallel (see the module docs) and returns
 /// the outputs, the per-trace results of `op` and, when `addresses`, the
-/// data address Rust read or wrote for each array.
+/// data address Rust read or wrote for each array. `check(i, len)` runs
+/// for every array first and fails exactly when `op` would, so a failing
+/// call changes no array, even in place.
 #[allow(clippy::type_complexity)]
-fn run<'py, R, F>(
+fn run<'py, R, F, K>(
     py: Python<'py>,
     arrays: &[Bound<'py, PyAny>],
     inplace: bool,
     keep_float32: bool,
     addresses: bool,
+    check: K,
     op: F,
 ) -> PyResult<(Bound<'py, PyList>, Vec<R>, Option<Vec<usize>>)>
 where
     R: Send,
     F: Fn(usize, &mut [f64]) -> WResult<R> + Sync,
+    K: Fn(usize, usize) -> WResult<()>,
 {
     let mut inputs = inputs(arrays, inplace)?;
+    for (i, a) in arrays.iter().enumerate() {
+        check(i, a.len()?).map_err(|e| value_error(e.at(i)))?;
+    }
     let mut work = Vec::with_capacity(inputs.len());
     for (i, input) in inputs.iter_mut().enumerate() {
         work.push(match input {
@@ -381,6 +388,7 @@ fn detrend_arrays<'py>(
         inplace,
         keep_float32,
         _debug_input_addresses,
+        |_, n| m.check(n),
         |_, d| detrend(d, &m, legacy_obspy),
     )?;
     result(py, list, seen)
@@ -452,6 +460,7 @@ fn taper_arrays<'py>(
         inplace,
         keep_float32,
         _debug_input_addresses,
+        |i, n| half_length(n, rates[i], &spec).map(|_| ()),
         |i, d| taper(d, mviews[i], rates[i], &spec).map(|o| o.shortened),
     )?;
     let out = result(py, list, seen)?;
@@ -528,6 +537,7 @@ fn filter_arrays<'py>(
         inplace,
         false,
         _debug_input_addresses,
+        |_, _| Ok(()),
         |i, d| {
             aseis_waveform::filter::apply(&designs[i].sos, d, zerophase);
             Ok(designs[i].became_highpass)
@@ -624,6 +634,13 @@ fn calculus_arrays<'py>(
         inplace,
         keep_float32,
         _debug_input_addresses,
+        |_, n| {
+            if differentiate {
+                calculus::check_differentiate(n)
+            } else {
+                Ok(())
+            }
+        },
         |i, d| {
             if differentiate {
                 calculus::differentiate(d, deltas[i])
@@ -663,6 +680,7 @@ fn normalize_arrays<'py>(
         inplace,
         keep_float32,
         _debug_input_addresses,
+        |_, _| Ok(()),
         |i, d| {
             let norm = if given {
                 Some(norms[i])
@@ -697,9 +715,15 @@ fn max_arrays<'py>(
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>)> {
     let masks = check_masks(masks, &arrays)?;
     let mviews = mask_views(&masks)?;
-    let (_, r, _) = run(py, &arrays, false, false, false, |i, d| {
-        Ok(trace_max(d, mviews[i]).map_or((f64::NAN, -1), |(v, k)| (v, k as i64)))
-    })?;
+    let (_, r, _) = run(
+        py,
+        &arrays,
+        false,
+        false,
+        false,
+        |_, _| Ok(()),
+        |i, d| Ok(trace_max(d, mviews[i]).map_or((f64::NAN, -1), |(v, k)| (v, k as i64))),
+    )?;
     let (v, k): (Vec<f64>, Vec<i64>) = r.into_iter().unzip();
     Ok((v.into_pyarray(py), k.into_pyarray(py)))
 }

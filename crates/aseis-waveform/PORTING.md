@@ -31,7 +31,10 @@ Options of the overridden methods that run ObsPy's code (on a copy, unless `inpl
 - `integrate("spline")`; `differentiate` with another method (ObsPy raises);
 - `detrend`, `differentiate` and `integrate` on masked arrays (ObsPy raises for masked samples in `detrend`; its masked results of `differentiate` and `integrate` come from its code);
 - data of other dtypes than float64, float32, int64, int32 and int16 in native byte order (for example uint8, bool, float16, big-endian, complex);
-- `merge` with fills other than `None`, a number, `latest` and `interpolate`, a non-integer method, other dtypes, or `method=-1` on traces whose sampling rates or dtypes differ (ObsPy's clean-up does not check them).
+- `merge` with fills other than `None`, a number, `latest` and `interpolate`, a non-integer method, other dtypes, or `method=-1` on traces whose sampling rates or dtypes differ (ObsPy's clean-up does not check them);
+- `normalize` of masked arrays where numpy's masked division would mask samples (an infinite sample, or `|sample| * tiny >= |norm|`);
+- `trim` and `slice` with a `UTCDateTime` bound whose `precision` is not the default 6 (ObsPy rounds time differences to it);
+- `trim` padding of object, string or other non-numeric data, and of non-native byte order (numpy assembles those, as in ObsPy).
 
 ## Deviations
 
@@ -47,7 +50,7 @@ Options of the overridden methods that run ObsPy's code (on a copy, unless `inpl
 
 5. **`merge` checks its parameters and orders its output.** A method other than -1, 0 and 1, or `interpolation_samples` below -1, raises `ValueError` before merging; ObsPy only fails (or silently does something else) when an overlap needs the method. ObsPy restores the input order of merged traces with `id()` of the input traces, and CPython reuses the ids of traces freed while merging, so the place of merged traces in ObsPy's output varies from run to run; aseis puts traces joined by the merge first, in id order, then the others, as ObsPy's comment intends. Tests: `test_waveform_api.py::test_merge_errors`, `test_waveform_reference.py::test_merge_order`, `merged` in the same file (comparisons with ObsPy sort by id and start).
 
-6. **Batches are atomic.** A stream method validates every trace before changing any, so an error (named with the trace index) leaves an `inplace=True` stream unchanged; ObsPy stops part way. Test: `test_waveform_api.py::test_stream_error_names_the_trace`.
+6. **Batches are atomic.** A stream method validates every trace before changing any (filter designs, taper lengths, detrend breakpoints, differentiate lengths), so an error (named with the trace index) leaves an `inplace=True` stream unchanged; ObsPy stops part way. Tests: `test_waveform_api.py::test_stream_error_names_the_trace`, `test_failing_batch_changes_nothing_in_place`.
 
 7. **Numerics.** `detrend("polynomial")` projects onto orthonormal discrete polynomials (three-term recurrence) instead of solving numpy's scaled Vandermonde least-squares problem, which loses accuracy as `n**order` grows; the results agree within the tolerances below and aseis's are closer to exact. `detrend("linear")` uses the closed-form least-squares line per segment instead of LAPACK's `gelsd`. float32 data is processed in float64 and rounded once (ObsPy computes some steps in float32). Int64 values beyond 2^53 are rounded to float64, as numpy does.
 
@@ -66,4 +69,25 @@ From `tests/waveform/test_waveform_reference.py`, relative to the largest absolu
 
 ## Speed
 
-See the table at the end, measured by `benches/bench_vs_obspy.py`.
+Measured with `crates/aseis-waveform/benches/bench_vs_obspy.py` (ObsPy 1.5.2, numpy 2.5.5, 16 CPUs; best of 3, wall clock). aseis runs with the default `inplace=False`, so its times include allocating the new arrays and copying the stats; ObsPy's exclude the copy it needs to keep the input. Traces are processed in parallel, so one long trace runs on one thread. aseis is slower than ObsPy for `normalize`, padded `trim` and the taper of one long trace.
+
+| shape | method | ObsPy (s) | aseis 1 thread (s) | aseis all threads (s) | speed-up 1 / all |
+|---|---|---:|---:|---:|---:|
+| 1 x 1e6 | detrend linear | 0.0418 | 0.0023 | 0.0027 | 18.3x / 15.3x |
+| 1 x 1e6 | detrend demean | 0.0016 | 0.0011 | 0.0012 | 1.5x / 1.3x |
+| 1 x 1e6 | taper 5% hann | 0.0044 | 0.0059 | 0.0059 | 0.7x / 0.7x |
+| 1 x 1e6 | filter bandpass zerophase | 0.0134 | 0.0112 | 0.0113 | 1.2x / 1.2x |
+| 1 x 1e6 | differentiate | 0.0022 | 0.0010 | 0.0010 | 2.2x / 2.2x |
+| 1 x 1e6 | integrate | 0.0044 | 0.0015 | 0.0014 | 3.0x / 3.1x |
+| 1 x 1e6 | normalize | 0.0010 | 0.0026 | 0.0027 | 0.4x / 0.4x |
+| 1 x 1e6 | trim with padding | 0.0006 | 0.0013 | 0.0034 | 0.4x / 0.2x |
+| 1 x 1e6 | merge (gaps, overlaps) | 0.0016 | 0.0006 | 0.0005 | 3.0x / 3.3x |
+| 500 x 1e5 | detrend linear | 1.0877 | 0.2299 | 0.0541 | 4.7x / 20.1x |
+| 500 x 1e5 | detrend demean | 0.2312 | 0.1697 | 0.0501 | 1.4x / 4.6x |
+| 500 x 1e5 | taper 5% hann | 0.2264 | 0.2078 | 0.0854 | 1.1x / 2.7x |
+| 500 x 1e5 | filter bandpass zerophase | 1.1194 | 0.6787 | 0.0839 | 1.6x / 13.3x |
+| 500 x 1e5 | differentiate | 0.1758 | 0.1697 | 0.0502 | 1.0x / 3.5x |
+| 500 x 1e5 | integrate | 0.3111 | 0.1903 | 0.0498 | 1.6x / 6.2x |
+| 500 x 1e5 | normalize | 0.0734 | 0.2454 | 0.0505 | 0.3x / 1.5x |
+| 500 x 1e5 | trim with padding | 0.0737 | 0.1007 | 0.0741 | 0.7x / 1.0x |
+| 500 x 1e5 | merge (gaps, overlaps) | 0.2506 | 0.0505 | 0.0467 | 5.0x / 5.4x |

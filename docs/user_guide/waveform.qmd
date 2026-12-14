@@ -55,15 +55,36 @@ Each takes ObsPy's arguments plus `inplace=False` and `legacy_obspy=False`. The 
 | `taper` | `hann`, `hamming`, `blackman`, `blackmanharris`, `nuttall`, `flattop`, `barthann`, `bartlett`, `bohman`, `boxcar`, `parzen`, `triang`, `kaiser`, `gaussian`, `general_gaussian`, `cosine`; `sym`, `side`, `max_length` | `chebwin`, `dpss`, others |
 | `filter` | Butterworth `bandpass`, `bandstop`, `lowpass`, `highpass`, `corners`, `zerophase` | Chebyshev, FIR, other `ftype` |
 | `differentiate`, `integrate` | `gradient`, `cumtrapz` | `spline`; masked arrays |
-| `normalize` | `norm`, `Stream.normalize(global_max)` | |
-| `trim`, `slice` | all options | |
+| `normalize` | `norm`, `Stream.normalize(global_max)` | masked arrays with infinite samples |
+| `trim`, `slice` | all options | bounds with a non-default `UTCDateTime.precision` |
 | `Stream.merge` | methods -1, 0, 1; fills `None`, number, `latest`, `interpolate`; `interpolation_samples`; `misalignment_threshold`; masked traces | other fills |
 
 float64, float32, int64, int32 and int16 data are processed in Rust; other dtypes run ObsPy's code. Where ObsPy's code runs, it runs on a copy unless `inplace=True`. ObsPy's own code calling these methods (for example `resample`, `decimate`, `Stream.cutout`) gets `inplace=True`, as it expects.
 
 ## Speed
 
-SPEED_TABLE
+Measured with `crates/aseis-waveform/benches/bench_vs_obspy.py` (ObsPy 1.5.2, numpy 2.5.5, 16 CPUs; best of 3, wall clock). aseis runs with the default `inplace=False`, so its times include allocating the new arrays and copying the stats; ObsPy's exclude the copy it needs to keep the input. Traces are processed in parallel, so one long trace runs on one thread. aseis is slower than ObsPy for `normalize`, padded `trim` and the taper of one long trace.
+
+| shape | method | ObsPy (s) | aseis 1 thread (s) | aseis all threads (s) | speed-up 1 / all |
+|---|---|---:|---:|---:|---:|
+| 1 x 1e6 | detrend linear | 0.0418 | 0.0023 | 0.0027 | 18.3x / 15.3x |
+| 1 x 1e6 | detrend demean | 0.0016 | 0.0011 | 0.0012 | 1.5x / 1.3x |
+| 1 x 1e6 | taper 5% hann | 0.0044 | 0.0059 | 0.0059 | 0.7x / 0.7x |
+| 1 x 1e6 | filter bandpass zerophase | 0.0134 | 0.0112 | 0.0113 | 1.2x / 1.2x |
+| 1 x 1e6 | differentiate | 0.0022 | 0.0010 | 0.0010 | 2.2x / 2.2x |
+| 1 x 1e6 | integrate | 0.0044 | 0.0015 | 0.0014 | 3.0x / 3.1x |
+| 1 x 1e6 | normalize | 0.0010 | 0.0026 | 0.0027 | 0.4x / 0.4x |
+| 1 x 1e6 | trim with padding | 0.0006 | 0.0013 | 0.0034 | 0.4x / 0.2x |
+| 1 x 1e6 | merge (gaps, overlaps) | 0.0016 | 0.0006 | 0.0005 | 3.0x / 3.3x |
+| 500 x 1e5 | detrend linear | 1.0877 | 0.2299 | 0.0541 | 4.7x / 20.1x |
+| 500 x 1e5 | detrend demean | 0.2312 | 0.1697 | 0.0501 | 1.4x / 4.6x |
+| 500 x 1e5 | taper 5% hann | 0.2264 | 0.2078 | 0.0854 | 1.1x / 2.7x |
+| 500 x 1e5 | filter bandpass zerophase | 1.1194 | 0.6787 | 0.0839 | 1.6x / 13.3x |
+| 500 x 1e5 | differentiate | 0.1758 | 0.1697 | 0.0502 | 1.0x / 3.5x |
+| 500 x 1e5 | integrate | 0.3111 | 0.1903 | 0.0498 | 1.6x / 6.2x |
+| 500 x 1e5 | normalize | 0.0734 | 0.2454 | 0.0505 | 0.3x / 1.5x |
+| 500 x 1e5 | trim with padding | 0.0737 | 0.1007 | 0.0741 | 0.7x / 1.0x |
+| 500 x 1e5 | merge (gaps, overlaps) | 0.2506 | 0.0505 | 0.0467 | 5.0x / 5.4x |
 
 ## Differences from ObsPy
 

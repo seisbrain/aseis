@@ -40,6 +40,22 @@ impl Detrend {
             _ => Ok(()),
         }
     }
+
+    /// Checks the parameters for a trace of `npts` samples: [`detrend`]
+    /// fails exactly when this does.
+    pub fn check(&self, npts: usize) -> Result<()> {
+        self.validate()?;
+        match self {
+            Self::Linear { breakpoints }
+                if npts > 0 && breakpoints.iter().any(|&b| b as u64 > npts as u64) =>
+            {
+                Err(WaveformError::invalid(
+                    "Breakpoints must be less than length of data along given axis.",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Detrends `data` in place. `legacy_obspy` reproduces ObsPy's NaN result
@@ -277,5 +293,15 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.to_string().contains("non-negative"));
+    }
+
+    #[test]
+    fn check_matches_detrend() {
+        let m = Detrend::Linear {
+            breakpoints: vec![3],
+        };
+        assert!(m.check(2).is_err() && m.check(3).is_ok() && m.check(0).is_ok());
+        assert!(Detrend::Polynomial { order: -1 }.check(5).is_err());
+        assert!(Detrend::Simple.check(1).is_ok());
     }
 }

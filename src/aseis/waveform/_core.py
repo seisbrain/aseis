@@ -154,9 +154,9 @@ def _fallback(obj: Any, name: str, inplace: bool, *args: Any, **kwargs: Any) -> 
     is_stream = isinstance(target, obspy.Stream)
     traces = list(target) if is_stream else [target]
     classes = {id(tr): type(tr) for tr in traces}
-    for tr in traces:
-        tr.__class__ = obspy.Trace
     try:
+        for tr in traces:
+            tr.__class__ = obspy.Trace
         base = obspy.Stream if is_stream else obspy.Trace
         out = getattr(base, name)(target, *args, **kwargs)
     finally:
@@ -167,6 +167,17 @@ def _fallback(obj: Any, name: str, inplace: bool, *args: Any, **kwargs: Any) -> 
         if id(tr) not in classes:
             tr.__class__ = Trace
     return out
+
+
+def _odd_precision(*times: Any) -> bool:
+    """Whether a time bound has a ``UTCDateTime.precision`` other than the
+    default 6 (ObsPy then rounds differences and comparisons to it; aseis's
+    time arithmetic assumes 6, so ObsPy's code runs). Trace start times
+    always have the default (``Stats`` converts them)."""
+    return any(
+        isinstance(t, UTCDateTime) and t.precision != UTCDateTime.DEFAULT_PRECISION
+        for t in times
+    )
 
 
 def _int_like(v: Any) -> bool:
@@ -427,12 +438,29 @@ def _calculus(traces, inplace, name, method, options):
     return b.finish(res, inplace, info, keep_mask=False)
 
 
+def _masked_division(traces, norm) -> bool:
+    """Whether numpy's masked in-place division would mask samples:
+    unmasked samples ``a`` of masked arrays with ``|a| * tiny >= |norm|``
+    (``norm`` None: the trace's largest absolute sample, which only an
+    infinite sample reaches). ObsPy's code handles those traces."""
+    tiny = np.finfo(np.float64).tiny
+    for tr in traces:
+        if isinstance(tr.data, np.ma.MaskedArray) and len(tr.data):
+            a = np.abs(np.ma.compressed(tr.data).astype(np.float64))
+            limit = np.inf if norm is None else abs(float(norm))
+            if np.any(a * tiny >= limit):
+                return True
+    return False
+
+
 def _normalize(traces, inplace, norm, info_norm=None):
     if not _supported(traces):
         return None
+    if norm is not None and not _number(norm):
+        return None
+    if _masked_division(traces, norm):
+        return None
     if norm is not None:
-        if not _number(norm):
-            return None
         if norm < 0:
             _emit(
                 ["Normalizing with negative values is forbidden. Using absolute value."]
@@ -539,6 +567,8 @@ def _trim(
     )
     off, kind, a, b = plan["offsets"], plan["kind"], plan["a"], plan["b"]
     filled = pad is True and fill_value is not None
+    # A two-value fill interpolates across each gap (create_empty_data_chunk).
+    repeat = not (isinstance(fill_value, list | tuple) and len(fill_value) == 2)
     out: list = [None] * n
     rust: list[int] = []
     for i, tr in enumerate(traces):
@@ -554,8 +584,10 @@ def _trim(
             out[i] = data
         elif len(pieces) == 1 and pieces[0][0] == 0 and not copy_data:
             out[i] = tr.data[pieces[0][1] : pieces[0][2]]
-        elif dtype.itemsize in _WORDS and (
-            all(p[0] == 0 for p in pieces) or dtype.isnative
+        elif (
+            dtype.kind in "biuf"
+            and dtype.itemsize in _WORDS
+            and (all(p[0] == 0 for p in pieces) or (dtype.isnative and repeat))
         ):
             rust.append(i)
         else:
@@ -844,7 +876,7 @@ class Trace(obspy.Trace):
         :meth:`obspy.core.trace.Trace.trim`. With ``inplace=False`` the
         result's data is a new array."""
         inplace = inplace or _obspy_caller()
-        if legacy_obspy:
+        if legacy_obspy or _odd_precision(starttime, endtime):
             return _fallback(
                 self,
                 "trim",
@@ -867,6 +899,8 @@ class Trace(obspy.Trace):
         """A new trace from ``starttime`` to ``endtime`` whose data is a
         view of this trace's (as in ObsPy); see
         :meth:`obspy.core.trace.Trace.slice`."""
+        if _odd_precision(starttime, endtime):
+            return _fallback(self, "slice", True, starttime, endtime, nearest_sample)
         res = _trim([self], starttime, endtime, False, nearest_sample, None, False)
         info = _processing_info(
             "trim", starttime=starttime, endtime=endtime, nearest_sample=nearest_sample
@@ -959,7 +993,11 @@ class Stream(obspy.Stream):
         stream's largest absolute sample; see
         :meth:`obspy.core.stream.Stream.normalize`."""
         inplace = inplace or _obspy_caller()
-        if legacy_obspy:
+        if (
+            legacy_obspy
+            or not _supported(self.traces)
+            or _masked_division(self.traces, None)
+        ):
             return _fallback(self, "normalize", inplace, global_max)
         if not global_max:
             return self._done(_normalize(self.traces, inplace, None), inplace)
@@ -1006,7 +1044,7 @@ class Stream(obspy.Stream):
     ):
         """Cut every trace; see :meth:`obspy.core.stream.Stream.trim`."""
         inplace = inplace or _obspy_caller()
-        if legacy_obspy:
+        if legacy_obspy or _odd_precision(starttime, endtime):
             return _fallback(
                 self,
                 "trim",
@@ -1052,6 +1090,16 @@ class Stream(obspy.Stream):
         :meth:`obspy.core.stream.Stream.slice`."""
         if not self:
             return copy.copy(self)
+        if _odd_precision(starttime, endtime):
+            return _fallback(
+                self,
+                "slice",
+                True,
+                starttime,
+                endtime,
+                keep_empty_traces,
+                nearest_sample,
+            )
         starttime, endtime = _stream_bounds(
             self, starttime, endtime, nearest_sample, "slice"
         )

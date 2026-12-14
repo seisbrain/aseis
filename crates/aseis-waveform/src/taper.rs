@@ -52,6 +52,27 @@ pub fn taper_window(
     sampling_rate: f64,
     t: &Taper,
 ) -> Result<(Vec<f64>, TaperOutcome)> {
+    let (wlen, outcome) = half_length(npts, sampling_rate, t)?;
+    let m = if 2 * wlen == npts {
+        2 * wlen
+    } else {
+        2 * wlen + 1
+    };
+    let sides = t.window.values(m, t.sym);
+    let mut w = vec![1.0; npts];
+    let right = &sides[sides.len() - wlen..];
+    if t.side != Side::Right {
+        w[..wlen].copy_from_slice(&sides[..wlen]);
+    }
+    if t.side != Side::Left {
+        w[npts - wlen..].copy_from_slice(right);
+    }
+    Ok((w, outcome))
+}
+
+/// The taper half-length in samples (checks the lengths without building
+/// the window; [`taper`] fails exactly when this does).
+pub fn half_length(npts: usize, sampling_rate: f64, t: &Taper) -> Result<(usize, TaperOutcome)> {
     let n = i64::try_from(npts).map_err(|_| WaveformError::invalid("trace too long"))?;
     let mut lengths = Vec::with_capacity(3);
     if let Some(p) = t.max_percentage {
@@ -68,22 +89,7 @@ pub fn taper_window(
             "the taper length is negative (negative max_percentage or max_length)",
         ));
     }
-    let wlen = wlen as usize;
-    let m = if 2 * wlen == npts {
-        2 * wlen
-    } else {
-        2 * wlen + 1
-    };
-    let sides = t.window.values(m, t.sym);
-    let mut w = vec![1.0; npts];
-    let right = &sides[sides.len() - wlen..];
-    if t.side != Side::Right {
-        w[..wlen].copy_from_slice(&sides[..wlen]);
-    }
-    if t.side != Side::Left {
-        w[npts - wlen..].copy_from_slice(right);
-    }
-    Ok((w, TaperOutcome { shortened }))
+    Ok((wlen as usize, TaperOutcome { shortened }))
 }
 
 /// Tapers `data` in place; masked samples (`mask` true) are left as they

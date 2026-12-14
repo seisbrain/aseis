@@ -742,3 +742,76 @@ def test_integrate_integers_do_not_overflow():
     assert out.data.dtype == np.float64
     assert np.abs(ref.data - expected).max() > 1e9  # ObsPy wraps around
     assert_same(legacy, ref)
+
+
+# --------------------------------------------------------------------------
+# cases from the counterpart review
+# --------------------------------------------------------------------------
+
+
+def _tr(data, t, mask=None, sr=1.0):
+    data = np.array(data, dtype=float)
+    if mask is not None:
+        data = np.ma.masked_array(data, mask=mask)
+    return obspy.Trace(data, header={"starttime": T0 + t, "sampling_rate": sr})
+
+
+@pytest.mark.parametrize("interpolation_samples", [0, 2, -1])
+def test_merge_interpolation_from_masked_samples_is_masked(interpolation_samples):
+    for traces in (
+        [_tr([1, 2, 3], 0), _tr([10, 11], 5), _tr([20, 21, 22, 23], 5)],
+        [_tr([1, 2, 3, 4], 0, [0, 0, 1, 1]), _tr([30, 31, 32, 33], 2)],
+        [_tr([1, 2, 3, 4], 0), _tr([30, 31, 32, 33], 2, [0, 0, 1, 0])],
+    ):
+        out, ref = run_merge(
+            obspy.Stream(traces), method=1, interpolation_samples=interpolation_samples
+        )
+        assert_same(out, ref)
+
+
+@pytest.mark.parametrize("fill_value", [(0, 10), [5.0, -5.0]])
+def test_trim_two_value_fill_interpolates(fill_value):
+    tr = _tr(np.arange(10.0), 0)
+    out, ref = run(tr, "trim", T0 - 3, T0 + 12, True, True, fill_value)
+    assert_same(out, ref)
+
+
+def test_trim_object_data():
+    tr = obspy.Trace(np.array(list("abcdef"), dtype=object))
+    t0 = tr.stats.starttime
+    for args in [(t0 + 1, t0 + 3), (t0 - 2, t0 + 7, True)]:
+        out, ref = run(tr, "trim", *args)
+        assert out.data.tolist() == ref.data.tolist()
+        assert out.stats.starttime == ref.stats.starttime
+
+
+def test_non_default_precision_runs_obspy():
+    tr = _tr(np.arange(20.0), 10.0, sr=100.0)
+    t = UTCDateTime(ns=10_004_999_999, precision=9)
+    out, ref = run(tr, "slice", t, None)
+    assert_same(out, ref)
+    out, ref = run(tr, "trim", t, None)
+    assert_same(out, ref)
+    out, ref = run(obspy.Stream([tr]), "slice", t, None)
+    assert_same(out, ref)
+    out, ref = run(obspy.Stream([tr]), "trim", t, None)
+    assert_same(out, ref)
+
+
+@pytest.mark.parametrize("norm", [None, np.inf, 1e-310, 2.0])
+def test_masked_normalize_masks_like_numpy(norm):
+    tr = _tr([1.0, np.inf, 3.0, 1e10, 5.0], 0, [0, 0, 0, 0, 1])
+    out, ref = run(tr, "normalize", norm)
+    assert_same(out, ref)
+    st = obspy.Stream([tr, _tr([1.0, 2.0], 0)])
+    for global_max in (False, True):
+        out, ref = run(st, "normalize", global_max=global_max)
+        assert_same(out, ref)
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "float16", "complex128", ">f8"])
+@pytest.mark.parametrize("global_max", [False, True])
+def test_stream_normalize_other_dtypes(dtype, global_max):
+    st = obspy.Stream([obspy.Trace((np.arange(1, 8) % 5 + 1).astype(dtype))])
+    out, ref = run(st, "normalize", global_max=global_max)
+    assert_same(out, ref)

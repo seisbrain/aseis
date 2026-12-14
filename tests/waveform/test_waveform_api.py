@@ -623,3 +623,28 @@ def test_aseis_pick_takes_an_aseis_stream():
         ),
         rtol=1e-9,
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "kwargs"),
+    [("differentiate", (), {}), ("detrend", ("linear",), {"bp": [3]})],
+)
+def test_failing_batch_changes_nothing_in_place(name, args, kwargs):
+    a = Trace(np.array([1.0, 4.0, 9.0, 16.0]))
+    b = Trace(np.array([2.0]))
+    st = Stream([a, b])
+    before = snapshot(st)
+    with pytest.raises(ValueError, match="trace 1"):
+        getattr(st, name)(*args, inplace=True, **kwargs)
+    assert snapshot(st) == before
+
+
+def test_fallback_restores_classes_when_a_trace_cannot_be_swapped():
+    class Slotted(Trace):
+        __slots__ = ("extra",)
+
+    first = Trace(np.arange(10.0))
+    st = Stream([first, Slotted(np.arange(10.0))])
+    with pytest.raises(TypeError):
+        st.detrend("spline", order=2, dspline=5, inplace=True)
+    assert type(first) is Trace

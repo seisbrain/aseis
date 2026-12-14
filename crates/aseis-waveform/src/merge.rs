@@ -521,10 +521,10 @@ impl<T: Sample> Merger<'_, '_, T> {
                 out.append(&self.gap(d, spec.fill, &lt, &rt));
                 out.append(&rt.py_slice(Some(di), None));
             } else {
-                let ls = if d < lt.len() {
-                    lt.get(lt.len() - d - 1, self.inputs).0
+                let (ls, ls_masked) = if d < lt.len() {
+                    lt.get(lt.len() - d - 1, self.inputs)
                 } else {
-                    lt.get(0, self.inputs).0
+                    lt.get(0, self.inputs)
                 };
                 let is = if spec.interpolation_samples == -1 {
                     d
@@ -534,16 +534,21 @@ impl<T: Sample> Merger<'_, '_, T> {
                 if is >= rl {
                     out = lt.clone();
                 } else {
-                    let rs = rt.get(is, self.inputs).0;
-                    let values: Arc<[T]> = T::linspace_inner(ls, rs, is).into();
-                    out.push(
+                    let (rs, rs_masked) = rt.get(is, self.inputs);
+                    // np.linspace from or to a masked sample is all masked.
+                    let part = if ls_masked || rs_masked {
+                        Part::Fill {
+                            value: T::GAP,
+                            masked: true,
+                        }
+                    } else {
                         Part::Owned {
-                            values,
+                            values: T::linspace_inner(ls, rs, is).into(),
                             mask: None,
                             offset: 0,
-                        },
-                        is,
-                    );
+                        }
+                    };
+                    out.push(part, is);
                     out.append(&rt.py_slice(Some(is as i64), None));
                 }
             }
@@ -2687,5 +2692,27 @@ mod tests {
         let far = tr(&a, i64::MAX / 2, 0);
         assert!(merge(&[tr(&a, 0, 0), far], &s).is_err());
         assert!(merge::<f64>(&[], &s).unwrap().is_empty());
+    }
+
+    #[test]
+    fn interpolation_from_a_masked_sample_is_masked() {
+        // ObsPy 1.5.2: Stream.merge(method=1, interpolation_samples=2).
+        check(
+            &[
+                inp(vec![1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(
+                    vec![30.0, 31.0, 32.0, 33.0],
+                    Some(vec![false, false, true, false]),
+                    true,
+                    2 * S,
+                ),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(
+                0,
+                vec![1.0, 2.0, 0.0, 0.0, 0.0, 33.0],
+                Some(vec![false, false, true, true, true, false]),
+            )]),
+        );
     }
 }

@@ -4,16 +4,22 @@
 
 use crate::error::{Result, WaveformError};
 
-/// ``np.gradient(data, dx)``: central differences inside, one-sided first
-/// differences at the ends.
-pub fn differentiate(data: &mut [f64], dx: f64) -> Result<()> {
-    let n = data.len();
-    if n < 2 {
+/// Fails, as [`differentiate`] does, for fewer than two samples.
+pub fn check_differentiate(npts: usize) -> Result<()> {
+    if npts < 2 {
         return Err(WaveformError::invalid(
             "Shape of array too small to calculate a numerical gradient, at least \
              (edge_order + 1) elements are required.",
         ));
     }
+    Ok(())
+}
+
+/// ``np.gradient(data, dx)``: central differences inside, one-sided first
+/// differences at the ends.
+pub fn differentiate(data: &mut [f64], dx: f64) -> Result<()> {
+    check_differentiate(data.len())?;
+    let n = data.len();
     let (first, last) = ((data[1] - data[0]) / dx, (data[n - 1] - data[n - 2]) / dx);
     let two_dx = 2.0 * dx;
     let mut prev = data[0];
@@ -72,5 +78,11 @@ mod tests {
         assert_eq!(one, vec![0.0]);
         let mut empty: Vec<f64> = vec![];
         integrate(&mut empty, 1.0);
+    }
+
+    #[test]
+    fn check_matches_differentiate() {
+        assert!(check_differentiate(1).is_err());
+        assert!(check_differentiate(2).is_ok());
     }
 }
