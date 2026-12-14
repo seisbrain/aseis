@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -501,7 +502,7 @@ def catalog_differential_times(
     Parameters are checked before the catalog is read.
     """
     check_keywords("catalog_differential_times", removed, PH2DT_KEYWORDS)
-    options = {
+    options: dict[str, Any] = {
         "min_weight": min_weight,
         "max_distance": max_distance,
         "max_separation": max_separation,
@@ -510,7 +511,9 @@ def catalog_differential_times(
         "min_observations": min_observations,
         "max_observations": max_observations,
     }
-    model = velocity_model or VelocityModel([0.0], [6.0], [3.5])
+    model = velocity_model or VelocityModel(
+        np.array([0.0]), np.array([6.0]), np.array([3.5])
+    )
     model_columns(model)
     _check_ph2dt(options)
     inputs = collect(catalog, stations, model)
@@ -652,7 +655,9 @@ def _warn_type_weights(iterations, kinds: list[str]) -> None:
     if iterations is None:
         return
     columns = [c for k in kinds for c in _TYPE_WEIGHT_COLUMNS[k]]
-    weights = _iterations(iterations)[:, columns]
+    table = _iterations(iterations)
+    assert table is not None  # (iterations is not None)
+    weights = table[:, columns]
     sets = np.flatnonzero((weights == -9).any(axis=1))
     if len(sets):
         aw.warn(
@@ -683,7 +688,7 @@ def _run(
     """Collect, relocate and tabulate; see :func:`relocate_df`. Returns the
     inputs and the table. The picks are read only for ph2dt, or when
     ``keep_picks`` (an output built from the tables)."""
-    opt = dict.fromkeys(RELOCATE_KEYWORDS) | options
+    opt: dict[str, Any] = dict.fromkeys(RELOCATE_KEYWORDS) | options
     use_catalog = _check(opt, velocity_model)
     ph2dt_picks = use_catalog and opt["catalog_dt"] is None
     inputs = collect(
@@ -1073,6 +1078,7 @@ def relocate(
 
 
 for _f in (relocate_df, relocate):
+    assert _f.__doc__ is not None
     _f.__doc__ = _f.__doc__.replace("{parameters}", _PARAMETERS).replace(
         "{raises_warns}", _RAISES_WARNS
     )

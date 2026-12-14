@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import os
 import warnings
+from collections.abc import Iterable
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -417,7 +419,9 @@ def relocate(
     are stored in origin comments. Unrelocated events are unchanged.
     """
     given = {k: v for k, v in locals().items() if k in DEFAULTS}
-    control = {k: DEFAULTS[k] if v is None else v for k, v in given.items()}
+    control: dict[str, Any] = {
+        k: DEFAULTS[k] if v is None else v for k, v in given.items()
+    }
     namelist = {
         NAMELIST[k]: v for k, v in locals().items() if k in NAMELIST and v is not None
     }
@@ -449,7 +453,8 @@ def relocate(
 
 
 def _add_origins(catalog: Catalog, result: pd.DataFrame, n_bootstrap: int) -> None:
-    for row in result.itertuples(index=False):
+    # itertuples gives namedtuples (the stubs say plain tuples)
+    for row in cast(Iterable[Any], result.itertuples(index=False)):
         if not 1 <= row.evid <= len(catalog):
             continue
         if row.n_branch <= 1:
