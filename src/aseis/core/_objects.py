@@ -319,15 +319,16 @@ def generated_id(parent: str, kind: str, i: int) -> str:
     return f"{parent}/{kind}/{i}"
 
 
-def child_ids(objs, parent: str, kind: str) -> list[str]:
+def child_ids(objs, parent: str, kind: str, given=frozenset()) -> list[str]:
     """
     The resource id of each of a list of sibling objects (an event's picks,
     an origin's arrivals, ...): its own, else :func:`generated_id`, or,
     when a sibling already has that id, the generated id with ``#2``
     (``#3``, ...) appended. The reader, the converter and the output all
-    use this, so they give the same ids.
+    use this, so they give the same ids. Objects whose ``id()`` is in
+    ``given`` count as without an id (see :func:`with_ids`).
     """
-    ids = [_rid(o.__dict__.get("resource_id")) for o in objs]
+    ids = ["" if id(o) in given else _rid(o.__dict__.get("resource_id")) for o in objs]
     if all(ids):
         return ids
     used = set(ids)
@@ -1102,40 +1103,61 @@ def own_lists(obj, updates: dict | None = None) -> dict[str, list]:
     return out
 
 
-def with_ids(event, key: str, k, inplace: bool) -> dict[str, list]:
+def with_ids(event, key: str, k, inplace: bool, given: set | None = None) -> dict:
     """
     The child lists of an event that hold objects without a resource id
     (or origins with arrivals without one), with those objects replaced by
     copies (the objects themselves with ``inplace``) that carry the ids the
     tables gave them, so that outputs can refer to them; an event without
     an id also takes its id of the tables (``resource_id``).
+
+    ``given`` (one set for all the events of a call) collects the ``id()``
+    of the objects given an id in place. An object shared by events gets
+    an id of the tables of each (``.../e/pick/0``, ``.../f/pick/0``): the
+    first event's id is written onto the object, and a later event that
+    gives it another id gets a copy carrying that id, so every event's
+    objects carry the ids its tables (and new arrivals) name.
     """
+    given = set() if given is None else given
+
+    def has_id(o) -> bool:
+        return bool(_rid(o.resource_id)) and id(o) not in given
+
+    def with_id(o, changes):
+        if inplace and id(o) not in given:
+            if "resource_id" in changes:
+                given.add(id(o))
+            return updated(o, changes, True)
+        return updated(o, changes, False)  # (another event's id is on it)
+
     out = {} if _rid(event.resource_id) else {"resource_id": k.rid(key)}
     for attr, kind in KINDS.items():
         if attr == "arrivals":
             continue
         objs = getattr(event, attr)
         if all(
-            _rid(o.resource_id)
-            and (attr != "origins" or all(_rid(a.resource_id) for a in o.arrivals))
+            has_id(o) and (attr != "origins" or all(has_id(a) for a in o.arrivals))
             for o in objs
         ):
             continue
         new = []
-        for o, rid in zip(objs, child_ids(objs, key, kind), strict=True):
+        for o, rid in zip(objs, child_ids(objs, key, kind, given), strict=True):
             changes = {}
-            if not _rid(o.resource_id):
+            if _rid(o.resource_id) != rid:
                 changes["resource_id"] = k.rid(rid)
-            if attr == "origins" and not all(_rid(a.resource_id) for a in o.arrivals):
-                changes["arrivals"] = [
-                    a
-                    if _rid(a.resource_id)
-                    else updated(a, {"resource_id": k.rid(arrival_id)}, inplace)
-                    for a, arrival_id in zip(
-                        o.arrivals, child_ids(o.arrivals, rid, "arrival"), strict=True
-                    )
-                ]
-            new.append(updated(o, changes, inplace) if changes else o)
+            if attr == "origins":
+                arrival_ids = child_ids(o.arrivals, rid, "arrival", given)
+                if any(
+                    _rid(a.resource_id) != i
+                    for a, i in zip(o.arrivals, arrival_ids, strict=True)
+                ):
+                    changes["arrivals"] = [
+                        a
+                        if _rid(a.resource_id) == i
+                        else with_id(a, {"resource_id": k.rid(i)})
+                        for a, i in zip(o.arrivals, arrival_ids, strict=True)
+                    ]
+            new.append(with_id(o, changes) if changes else o)
         out[attr] = new
     return out
 

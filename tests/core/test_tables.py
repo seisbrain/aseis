@@ -2271,3 +2271,183 @@ class TestEventStreams:
         assert _objects.content_digest(self._anonymous(0)) == "1920a3af841f9cb7"
         t = T.to_tables(ev.Catalog(events=[self._anonymous(0)]))
         assert T.stream_ids(t.events).tolist() == [465652030417972177]
+
+
+def _idless(obj):
+    """``obj`` without a resource id (as an object made without one)."""
+    obj.resource_id = None
+    return obj
+
+
+class TestDroppedPickArrivals:
+    """Arrivals of a pick left out for its time leave with it."""
+
+    def test_objects(self):
+        far = UTCDateTime(2500, 1, 1)
+        picks = [ev.Pick(time=T0), ev.Pick(time=far)]
+        origin = ev.Origin(
+            time=T0, arrivals=[ev.Arrival(pick_id=p.resource_id) for p in picks]
+        )
+        event = ev.Event(picks=picks, origins=[origin])
+        with pytest.warns(aw.TimeOutOfRangeWarning):
+            t = T.to_tables(event)
+        assert t.arrivals["pick_id"].tolist() == [picks[0].resource_id.id]
+        for output in ("obspy", "pydantic"):
+            back = T.from_tables(t, output).events[0]
+            pick_ids = {p.resource_id.id for p in back.picks}
+            named = {a.pick_id.id for o in back.origins for a in o.arrivals}
+            assert named == pick_ids == {picks[0].resource_id.id}
+
+    def test_frames(self):
+        picks = pd.DataFrame(
+            {
+                "event_id": "a",
+                "resource_id": ["p1", "p2"],
+                "time": np.array(["2024-01-01", "2500-01-01"], dtype="datetime64[us]"),
+            }
+        )
+        origins = pd.DataFrame({"event_id": ["a"], "resource_id": ["o"], "time": 0.0})
+        arrivals = pd.DataFrame(
+            {"event_id": "a", "origin_id": "o", "pick_id": ["p1", "p2"]}
+        )
+        frames = {"picks": picks, "origins": origins, "arrivals": arrivals}
+        with pytest.warns(aw.TimeOutOfRangeWarning):
+            t = T.to_tables(frames)
+        assert t.arrivals["pick_id"].tolist() == ["p1"]
+
+
+class TestRepeatedIdBinding:
+    """References to a repeated id bind to the first object, the one the
+    tables keep."""
+
+    def test_new_arrival_binds_to_the_first_pick(self):
+        pick = ev.Pick(time=T0, waveform_id=_wid("A"))
+        twin = copy.copy(pick)  # the same id, another time
+        twin.time = T0 + 5
+        event = ev.Event(picks=[pick, twin], origins=[ev.Origin(time=T0)])
+        with pytest.warns(aw.DuplicateWarning):
+            t = T.to_tables(event)
+        assert t.picks["time"].tolist() == [pd.Timestamp(T0.ns, unit="ns")]
+        out = T.output_results(event, t, _one_origin(t), output="obspy")
+        arrival = out.origins[-1].arrivals[0]
+        assert arrival.pick_id.get_referred_object() is out.picks[0]
+
+    def test_relinked_reference_binds_to_the_first_origin(self):
+        # Both origins get copies (their arrivals get ids); the magnitude's
+        # reference to their id is bound to the first copy.
+        rid = ev.ResourceIdentifier
+        origin = ev.Origin(resource_id=rid("smi:x/o"), time=T0)
+        origin.arrivals = [_idless(ev.Arrival(phase="P"))]
+        twin = copy.copy(origin)
+        twin.arrivals = [_idless(ev.Arrival(phase="S"))]
+        twin.time = T0 + 5
+        event = ev.Event(
+            resource_id=rid("smi:x/e"),
+            picks=[ev.Pick(time=T0, waveform_id=_wid("A"))],
+            origins=[origin, twin],
+            magnitudes=[ev.Magnitude(mag=1.0, origin_id=rid("smi:x/o"))],
+        )
+        with pytest.warns(aw.DuplicateWarning):
+            t = T.to_tables(event)
+        out = T.output_results(event, t, _one_origin(t), output="obspy")
+        target = out.magnitudes[0].origin_id.get_referred_object()
+        assert target is out.origins[0]
+        assert target.time == T0
+
+
+class TestSharedObjectsInplace:
+    """An id-less object shared by two events, attached in place: each
+    event's object carries the id its tables gave it."""
+
+    @staticmethod
+    def _catalog():
+        pick = _idless(ev.Pick(time=T0, waveform_id=_wid("A")))
+        origin = ev.Origin(time=T0, latitude=1.0)
+        origin.arrivals = [_idless(ev.Arrival(phase="P"))]
+        _idless(origin)
+        events = [
+            ev.Event(resource_id=ev.ResourceIdentifier(f"smi:x/{e}"))
+            for e in ("e", "f")
+        ]
+        for event in events:
+            event.picks = [pick]
+            event.origins = [origin]
+        return ev.Catalog(events=events)
+
+    def test_each_event_carries_its_ids(self):
+        # (Only ObsPy objects can lack an id.)
+        cat = self._catalog()
+        t = T.to_tables(cat)
+        assert t.picks["resource_id"].tolist() == ["smi:x/e/pick/0", "smi:x/f/pick/0"]
+        out = T.output_results(cat, t, _one_origin(t), inplace=True)
+        assert out is cat
+        for event in out.events:
+            eid = event.resource_id.id
+            rows = {
+                name: df.loc[df["event_id"] == eid, "resource_id"].tolist()
+                for name, df in (("picks", t.picks), ("arrivals", t.arrivals))
+            }
+            assert [p.resource_id.id for p in event.picks] == rows["picks"]
+            assert event.origins[0].resource_id.id == f"{eid}/origin/0"
+            arrivals = [a.resource_id.id for o in event.origins for a in o.arrivals]
+            assert arrivals[:1] == rows["arrivals"][:1]
+            # The new arrival names the event's own pick.
+            assert event.origins[-1].arrivals[0].pick_id.id == rows["picks"][0]
+        assert len({id(e.picks[0]) for e in out.events}) == 2
+
+
+class TestNeedOrigin:
+    """``need_origin=False``: an unreadable reference origin leaves only
+    itself (and its arrivals) out, not the event."""
+
+    @staticmethod
+    def _event():
+        far = UTCDateTime(1500, 1, 1)
+        pick = ev.Pick(time=T0)
+        origin = ev.Origin(time=far, arrivals=[ev.Arrival(pick_id=pick.resource_id)])
+        return ev.Event(
+            picks=[pick], origins=[origin], preferred_origin_id=origin.resource_id
+        )
+
+    def test_default_skips_the_event(self):
+        with pytest.warns(aw.EventSkippedWarning):
+            t = T.to_tables(self._event())
+        assert len(t.events) == 0
+
+    def test_objects(self):
+        event = self._event()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", aw.EventSkippedWarning)
+            with pytest.warns(
+                aw.TimeOutOfRangeWarning,
+                match=re.escape(event.origins[0].resource_id.id),
+            ):
+                t = T.to_tables(event, need_origin=False)
+        assert len(t.events) == len(t.picks) == 1
+        assert len(t.origins) == len(t.arrivals) == 0
+        assert t.events["preferred_origin_id"].tolist() == [""]
+        back = T.from_tables(t, "obspy").events[0]
+        assert back.preferred_origin_id is None and len(back.picks) == 1
+
+    def test_frames(self):
+        origins = pd.DataFrame(
+            {
+                "event_id": ["a", "b"],
+                "resource_id": ["oa", "ob"],
+                "time": np.array(["2024-01-01", "1500-01-01"], dtype="datetime64[us]"),
+            }
+        )
+        arrivals = pd.DataFrame(
+            {"event_id": ["b"], "origin_id": ["ob"], "pick_id": "p"}
+        )
+        picks = pd.DataFrame({"event_id": ["b"], "resource_id": ["p"], "time": 0.0})
+        frames = {"origins": origins, "arrivals": arrivals, "picks": picks}
+        with pytest.warns(aw.EventSkippedWarning):
+            assert T.to_tables(frames).events["event_id"].tolist() == ["a"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", aw.EventSkippedWarning)
+            with pytest.warns(aw.TimeOutOfRangeWarning, match=r"origins ob"):
+                t = T.to_tables(frames, need_origin=False)
+        assert t.events["event_id"].tolist() == ["a", "b"]
+        assert t.origins["resource_id"].tolist() == ["oa"]
+        assert len(t.arrivals) == 0 and len(t.picks) == 1
