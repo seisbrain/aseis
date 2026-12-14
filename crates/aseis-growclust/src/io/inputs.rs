@@ -422,7 +422,7 @@ pub struct XcorData {
     /// Differential time (s).
     pub dt: Vec<f64>,
     /// Cross-correlation coefficient.
-    pub weight: Vec<f64>,
+    pub rxcor: Vec<f64>,
     /// Phase code (1 = P, 2 = S).
     pub phase: Vec<i64>,
 }
@@ -441,7 +441,7 @@ pub struct DiffTimeArrays {
     /// Differential time (s).
     pub dt: Vec<f64>,
     /// Weight (correlation coefficient).
-    pub weight: Vec<f64>,
+    pub rxcor: Vec<f64>,
 }
 
 impl DiffTimeArrays {
@@ -452,7 +452,7 @@ impl DiffTimeArrays {
             station: Vec::with_capacity(n),
             phase: Vec::with_capacity(n),
             dt: Vec::with_capacity(n),
-            weight: Vec::with_capacity(n),
+            rxcor: Vec::with_capacity(n),
         }
     }
 
@@ -464,7 +464,7 @@ impl DiffTimeArrays {
             station: (&self.station[..]).into(),
             phase: (&self.phase[..]).into(),
             dt: (&self.dt[..]).into(),
-            weight: (&self.weight[..]).into(),
+            rxcor: (&self.rxcor[..]).into(),
         }
     }
 }
@@ -502,7 +502,7 @@ impl<'a> Resolver<'a> {
         out.station.push(s as i64);
         out.phase.push(o.phase);
         out.dt.push(o.dt);
-        out.weight.push(o.weight);
+        out.rxcor.push(o.rxcor);
         Ok(())
     }
 }
@@ -521,7 +521,7 @@ impl XcorData {
                 id2: self.id2[k],
                 station: &self.station[k],
                 dt: self.dt[k],
-                weight: self.weight[k],
+                rxcor: self.rxcor[k],
                 phase: self.phase[k],
             };
             r.push(&o, &mut out)?;
@@ -536,7 +536,7 @@ struct XcorObs<'l> {
     id2: i64,
     station: &'l str,
     dt: f64,
-    weight: f64,
+    rxcor: f64,
     /// Phase code.
     phase: i64,
 }
@@ -581,7 +581,7 @@ impl XcorScanner {
             ));
         }
         let dt = need(parse_real(t[1]), path, ln, "differential time")?;
-        let weight = need(parse_real(t[2]), path, ln, "correlation")?;
+        let rxcor = need(parse_real(t[2]), path, ln, "correlation")?;
         let phase = if t[3].starts_with(['S', 's']) {
             Phase::S
         } else {
@@ -593,7 +593,7 @@ impl XcorScanner {
             id2,
             station: t[0],
             dt,
-            weight,
+            rxcor,
             phase,
         }))
     }
@@ -612,7 +612,7 @@ pub fn parse_xcor(text: &str, path: &str) -> Result<XcorData> {
             x.id2.push(o.id2);
             x.station.push(o.station.to_string());
             x.dt.push(o.dt);
-            x.weight.push(o.weight);
+            x.rxcor.push(o.rxcor);
             x.phase.push(o.phase);
         }
     }
@@ -709,11 +709,7 @@ pub fn format_xcor(x: &XcorData) -> String {
         } else {
             'P'
         };
-        let _ = writeln!(
-            s,
-            "{:>7} {:?} {:?} {ph}",
-            x.station[k], x.dt[k], x.weight[k]
-        );
+        let _ = writeln!(s, "{:>7} {:?} {:?} {ph}", x.station[k], x.dt[k], x.rxcor[k]);
     }
     s
 }

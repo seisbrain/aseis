@@ -4,12 +4,13 @@ relative relocation from differential times, computed by the Rust rewrite.
 
 :func:`relocate_tables` works on plain tables (events, stations,
 differential times) and returns a result table; :func:`relocate` wraps it
-for ObsPy catalogs; :func:`relocate_arrays` takes numpy arrays. Table and
-catalog depths are in m; array depths and distances in km.
+for catalogs (ObsPy, obsplus pydantic, or the shared event tables of
+:mod:`aseis.core.tables`); :func:`relocate_arrays` takes numpy arrays.
+Table and catalog depths are in m; array depths and distances in km.
 """
 
 from aseis.core.relative import catalog_differential_times
-from aseis.growclust._catalog import events_table, relocate, shallow_copy_catalog
+from aseis.growclust._catalog import events_table, origin_rows, relocate
 from aseis.growclust.core import (
     DEFAULTS,
     RESULT_COLUMNS,
@@ -45,11 +46,11 @@ __all__ = [
     "as_travel_time_grid",
     "catalog_differential_times",
     "events_table",
+    "origin_rows",
     "read_nll_grid",
     "relocate",
     "relocate_arrays",
     "relocate_tables",
-    "shallow_copy_catalog",
     "table_grid",
     "travel_time_tables",
 ]

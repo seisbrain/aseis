@@ -18,13 +18,9 @@ pub const MAX_STATIONS: usize = 1_000_000;
 /// Largest number of differential times (about 10 GB of working memory).
 pub const MAX_DIFF_TIMES: usize = 100_000_000;
 
+/// `n` entries of `name`, at most `max` ([`aseis_core::limits::check_size`]).
 fn check_count(name: &'static str, n: usize, max: usize) -> Result<()> {
-    if n > max {
-        return Err(GrowClustError::param(
-            name,
-            format!("{n} entries exceed the limit of {max}"),
-        ));
-    }
+    aseis_core::limits::check_size(&format!("the number of {name}"), n, max)?;
     Ok(())
 }
 
@@ -168,8 +164,9 @@ pub struct DiffTimes<'a> {
     /// Differential travel time (s), in the sign convention of
     /// [`Config::tdif_fmt`] (by default t(ev1) - t(ev2)).
     pub dt: ArrayView1<'a, f64>,
-    /// Cross-correlation coefficient (or other weight in the same role).
-    pub weight: ArrayView1<'a, f64>,
+    /// Cross-correlation coefficient (GrowClust's `rxcor`), which `rmin`,
+    /// `rpsavgmin` and `rmincut` select on.
+    pub rxcor: ArrayView1<'a, f64>,
 }
 
 impl DiffTimes<'_> {
@@ -190,7 +187,7 @@ impl DiffTimes<'_> {
         check_len("ev2", self.ev2.len(), n)?;
         check_len("station", self.station.len(), n)?;
         check_len("phase", self.phase.len(), n)?;
-        check_len("weight", self.weight.len(), n)?;
+        check_len("rxcor", self.rxcor.len(), n)?;
         for (name, v, max) in [
             ("ev1", &self.ev1, n_events),
             ("ev2", &self.ev2, n_events),
@@ -212,7 +209,7 @@ impl DiffTimes<'_> {
             return Err(GrowClustError::input("phase", i, "must be 1 (P) or 2 (S)"));
         }
         check_finite("dt", &self.dt)?;
-        check_finite("weight", &self.weight)
+        check_finite("rxcor", &self.rxcor)
     }
 }
 
@@ -352,7 +349,7 @@ pub(crate) fn select_pairs_by(
         for &k in obs {
             let k = k as usize;
             let d = dist_of(q1, q2, dts.station[k] as usize);
-            let r = dts.weight[k];
+            let r = dts.rxcor[k];
             rps += r;
             let is_p = dts.phase[k] == Phase::P.code();
             let kept = !(cfg.p_only && !is_p) && r >= cfg.rmincut;
@@ -381,7 +378,7 @@ pub(crate) fn select_pairs_by(
                         Phase::P
                     });
                     out.obs.dist.push(dist[j]);
-                    out.obs.rxcor.push(dts.weight[k]);
+                    out.obs.rxcor.push(dts.rxcor[k]);
                     out.obs.station.push(s as u32);
                 }
             }
@@ -423,7 +420,7 @@ mod tests {
             station: vec![0, 1, 0, 0, 1],
             phase: vec![1, 2, 1, 2, 2],
             dt: vec![0.1, 0.2, 0.3, 0.4, 0.5],
-            weight: vec![0.9, 0.5, 0.8, 0.7, 0.3],
+            rxcor: vec![0.9, 0.5, 0.8, 0.7, 0.3],
         }
     }
 
@@ -455,7 +452,7 @@ mod tests {
             station: k,
             phase: k,
             dt: b,
-            weight: b,
+            rxcor: b,
         };
         assert!(d.validate(1, 1).unwrap_err().to_string().contains("limit"));
     }
@@ -575,7 +572,7 @@ mod tests {
         assert!(edit_dt(&|x| x.phase[0] = 3));
         assert!(edit_dt(&|x| x.phase[0] = 257));
         assert!(edit_dt(&|x| x.dt[0] = f64::INFINITY));
-        assert!(edit_dt(&|x| x.weight.clear()));
+        assert!(edit_dt(&|x| x.rxcor.clear()));
         assert!(edit_dt(&|x| x.phase.truncate(4)));
     }
 }

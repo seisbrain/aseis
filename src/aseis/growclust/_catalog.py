@@ -1,134 +1,249 @@
 """
-ObsPy catalogs for :mod:`aseis.growclust`: the only module of the package
-that handles ObsPy objects. It turns a catalog into the events table of
-:func:`aseis.growclust.relocate_tables` and attaches the results as new
-origins. (It is to be replaced by the shared event-table layer of
-``aseis.core``.)
+Catalogs for :mod:`aseis.growclust`, on the shared event tables
+(:mod:`aseis.core.tables`): ObsPy and obsplus pydantic catalogs and event
+tables are read with :func:`aseis.core.tables.to_tables`, relocated with
+:func:`aseis.growclust.relocate_tables`, and the results returned as new
+preferred origins with :func:`aseis.core.tables.output_results`.
 """
 
 from __future__ import annotations
 
-import copy
 import time as _time
 from collections.abc import Mapping
 
 import numpy as np
 import pandas as pd
-from obspy import Catalog, UTCDateTime
-from obspy.core.event import OriginQuality, OriginUncertainty, QuantityError
 
-from aseis.core.events import attach_origin, make_origin, reference_origin
-from aseis.core.stations import StationsLike, station_table
+from aseis.core import tables as T
+from aseis.core.select import preferred_origins
+from aseis.core.stations import StationsLike, channel_table
 from aseis.core.velocity import VelocityModel
-from aseis.growclust.core import PROGRAM, _check_sizes, _config, relocate_tables
+from aseis.growclust.core import (
+    _KEYWORDS,
+    PROGRAM,
+    _check_sizes,
+    _config,
+    relocate_tables,
+)
 
-_OUTPUTS = ("obspy", "tables", "pydantic")
 
-
-def events_table(catalog: Catalog) -> pd.DataFrame:
+def _events(tables: T.EventTables) -> pd.DataFrame:
     """
-    The events table of a catalog: ``event_id``, ``time``, ``latitude``,
-    ``longitude`` and ``depth`` (m) of each event's preferred origin (else
-    its last origin; NaN without one), in catalog order.
+    The events table of :func:`relocate_tables` from event tables: each
+    event's id and reference origin (:func:`aseis.core.select.preferred_origins`:
+    the preferred origin, else the last), NaN or NaT where it has none.
     """
-    rows = []
-    for event in catalog:
-        o = reference_origin(event)
-        t = o.time if o is not None and o.time is not None else None
-        rows.append(
-            (
-                str(event.resource_id),
-                np.nan if t is None else t.ns,
-                np.nan if o is None or o.latitude is None else o.latitude,
-                np.nan if o is None or o.longitude is None else o.longitude,
-                np.nan if o is None or o.depth is None else o.depth,
-            )
-        )
-    table = pd.DataFrame(
-        rows, columns=["event_id", "time", "latitude", "longitude", "depth"]
+    ev = tables.events
+    ref = preferred_origins(tables)
+    pos = pd.Index(ref.index).get_indexer(ev["event_id"])
+    given = pos >= 0
+
+    def column(values, missing):
+        values = np.asarray(values)
+        out = np.full(len(ev), missing, dtype=values.dtype)
+        out[given] = values[pos[given]]
+        return out
+
+    return pd.DataFrame(
+        {
+            "event_id": ev["event_id"].to_numpy(dtype=object),
+            "time": column(
+                ref["time"].to_numpy("datetime64[ns]"), np.datetime64("NaT", "ns")
+            ),
+            **{
+                c: column(ref[c].to_numpy(np.float64), np.nan)
+                for c in ("latitude", "longitude", "depth")
+            },
+        }
     )
-    table["time"] = pd.to_datetime(table["time"], unit="ns")
-    return table
+
+
+def events_table(catalog) -> pd.DataFrame:
+    """
+    The events table of :func:`aseis.growclust.relocate_tables` for
+    ``catalog`` (anything :func:`aseis.core.tables.to_tables` reads):
+    ``event_id`` (the tables' event ids: an event's resource id, ``x#2``
+    for the second event with id ``x``), ``time`` (``datetime64[ns]``),
+    ``latitude``, ``longitude`` and ``depth`` (m below sea level) of each
+    event's reference origin (the preferred one, else the last; NaN or NaT
+    without one), in catalog order.
+    """
+    return _events(T.to_tables(catalog))
+
+
+def _n_events(catalog) -> int:
+    """The number of events of a catalog input, without reading them."""
+    if T.object_kind(catalog) != "tables":
+        return len(T.events_of(catalog))
+    if isinstance(catalog, T.EventTables):
+        return len(catalog.events)
+    events = catalog.get("events")
+    return 0 if events is None else len(events)
+
+
+def _comment(row) -> str:
+    return (
+        f"GrowClust cluster {row.cluster} with {row.cluster_size} events; "
+        f"{row.n_pairs} pairs, {row.n_dt_p} P and {row.n_dt_s} S differential "
+        f"times; rms P {row.rms_p:.3f} s, rms S {row.rms_s:.3f} s"
+    )
+
+
+def origin_rows(table: pd.DataFrame) -> pd.DataFrame:
+    """
+    New ``origins`` rows (:func:`aseis.core.tables.new_rows`) of the
+    relocated rows of a result table of :func:`relocate_tables`: the
+    location (depth in m below sea level), ``depth_type`` "from
+    location", the RMS residual as ``standard_error``, the bootstrap MAD
+    uncertainties (horizontal and depth in m, time in s; NaN without
+    them) and a comment with the cluster number and size and the pair and
+    differential-time counts and residuals. Each becomes its event's
+    preferred origin.
+    """
+    rows = table[table["relocated"].to_numpy()]
+    h = rows["horizontal_uncertainty"].to_numpy(np.float64)
+    return T.new_rows(
+        "origins",
+        PROGRAM,
+        event_id=rows["event_id"].to_numpy(dtype=object),
+        time=rows["time"].to_numpy("datetime64[ns]"),
+        latitude=rows["latitude"].to_numpy(np.float64),
+        longitude=rows["longitude"].to_numpy(np.float64),
+        depth=rows["depth"].to_numpy(np.float64),
+        depth_type="from location",
+        standard_error=rows["standard_error"].to_numpy(np.float64),
+        horizontal_uncertainty=h,
+        preferred_description=np.where(
+            np.isfinite(h), "horizontal uncertainty", ""
+        ).astype(object),
+        depth_uncertainty=rows["depth_uncertainty"].to_numpy(np.float64),
+        time_uncertainty=rows["time_uncertainty"].to_numpy(np.float64),
+        comments=[_comment(r) for r in rows.itertuples(index=False)],
+    )
 
 
 def relocate(
-    catalog: Catalog | pd.DataFrame,
+    catalog,
     stations: StationsLike,
     differential_times: pd.DataFrame,
     velocity_model: VelocityModel | None = None,
     *,
     grids: Mapping | None = None,
     projection=None,
+    min_cc: float | None = None,
+    max_station_distance_km: float | None = None,
+    max_rms: float | None = None,
+    min_pair_cc: float | None = None,
+    min_cc_keep: float | None = None,
+    min_good: int | None = None,
+    p_only: bool | None = None,
+    n_bootstrap: int | None = None,
+    min_ray_parameter: float | None = None,
+    distmax: float | None = None,
+    distmax2: float | None = None,
+    nclustshiftmin: int | None = None,
+    hshiftmax: float | None = None,
+    vshiftmax: float | None = None,
+    rmedmax: float | None = None,
+    boxwid: float | None = None,
+    nit: int | None = None,
+    norm: int | None = None,
+    tdifmax: float | None = None,
+    seed: int | None = None,
+    samp_type: int | None = None,
+    vpvs_factor: float | None = None,
+    maxlink: int | None = None,
+    nbeststa: int | None = None,
+    torgdifmax: float | None = None,
+    shallow: str | None = None,
     output: str | None = None,
     inplace: bool = False,
     return_results: bool = False,
-    **options,
+    **replaced,
 ):
     """
     Relocate a catalog with GrowClust (Trugman & Shearer, 2017) or, with a
     projection or travel-time grids, GrowClust3D (Trugman et al., 2023),
     rewritten in Rust.
 
-    ``catalog`` is an ObsPy :class:`~obspy.core.event.Catalog` (the
-    starting locations are the preferred origins, depths in m) or an events
-    table (see :func:`aseis.growclust.relocate_tables`). ``stations`` is an
-    ObsPy Inventory or a station table (elevations in m).
-    ``differential_times``, ``velocity_model``, ``grids``, ``projection``
-    and the keyword ``options`` (algorithm parameters, defaults in
-    :data:`aseis.growclust.DEFAULTS`) are those of
-    :func:`~aseis.growclust.relocate_tables`.
+    Parameters
+    ----------
+    catalog
+        An ObsPy or obsplus pydantic ``Catalog`` (or ``Event``) or event
+        tables (:class:`aseis.core.tables.EventTables`, or a mapping of
+        table names to DataFrames). The starting locations are the
+        events' reference origins (the preferred one, else the last; depths
+        in m below sea level); events without a time, latitude or longitude
+        there are left out with an :class:`UnusableEventWarning`. Events
+        are named by the tables' event ids (``x#2`` for the second event
+        with id ``x``), as :func:`aseis.core.relative.catalog_differential_times`
+        names them. For a plain events table use
+        :func:`aseis.growclust.relocate_tables`.
+    stations
+        An ObsPy Inventory or a station or channel table (elevations in
+        m); see :func:`aseis.growclust.relocate_tables`.
+    differential_times, velocity_model, grids, projection
+        Those of :func:`aseis.growclust.relocate_tables` (``cc`` is the
+        correlation GrowClust reads; ``weight`` is not read).
+    min_cc, max_station_distance_km, max_rms, ..., shallow
+        The algorithm parameters of :func:`aseis.growclust.relocate_tables`;
+        None takes the default in :data:`aseis.growclust.DEFAULTS`.
+    output
+        ``"pydantic"``, ``"obspy"`` or ``"tables"``; None (default) returns
+        the kind of ``catalog`` (:func:`aseis.core.tables.check_output`).
+    inplace
+        Add the origins to the events of ``catalog`` (of the output's kind)
+        and return it. Otherwise (default) ``catalog`` is not changed; an
+        object output of the input's kind shares every unchanged object
+        with ``catalog`` (the existing origins, picks, ... of every event),
+        so a full copy is avoided: results share unchanged objects with the
+        input; deepcopy to edit them. Every output event has its own lists.
+    return_results
+        Also return the binding's result dict (see
+        :func:`aseis.growclust.relocate_arrays`; depths in km) with
+        ``catalog_index`` (the event of each result row) and ``timings``
+        (seconds: ``catalog`` (reading the tables), ``collect``,
+        ``tables``, ``rust`` and ``output``).
 
-    ``output`` selects the result: ``"obspy"`` (the default for a Catalog)
-    returns a catalog in which every relocated event has a new preferred
-    origin (depth in m) with the cluster number, size, data counts and
-    residuals in a comment, the RMS residual as ``quality.standard_error``
-    and, with enough bootstrap resamples, the MAD uncertainties; other
-    events keep their origins.
-    ``"tables"`` (the default for a table) returns the result table of
-    :func:`~aseis.growclust.relocate_tables`. ``"pydantic"`` is reserved
-    for the shared event model and not available yet.
+    Parameters and sizes are checked before the catalog is read.
 
-    With ``inplace=False`` (default) the input catalog is not changed: the
-    result holds shallow copies of its events (see
-    :func:`shallow_copy_catalog`), each with its own lists, so adding or
-    removing origins, picks, magnitudes, focal mechanisms, comments and so
-    on in the result (for example by a later ``inplace=True`` step) leaves
-    the input unchanged. The objects in those lists (the existing origins,
-    picks, ...) are shared with the input; replace rather than modify them.
-    With ``inplace=True`` the new origins are added to the input catalog,
-    which is returned.
-
-    With ``return_results``, a tuple ``(result, results)`` where
-    ``results`` is the binding's dict (depths in km) with
-    ``catalog_index`` and ``timings`` (seconds: ``catalog`` conversion,
-    ``collect``, ``tables``, ``rust``, ``copy``, ``attach``).
+    Returns
+    -------
+    The catalog in which every relocated event (part of a cluster of two
+    or more) has a new preferred origin (depth in m below sea level) with
+    the cluster number, size, data counts and residuals in a comment, the
+    RMS residual as ``quality.standard_error`` and, with enough bootstrap
+    resamples, the MAD uncertainties (horizontal in ``origin_uncertainty``,
+    depth and time errors). Other events keep their origins. With
+    ``return_results``, a tuple ``(catalog, results)``. All warnings
+    subclass :class:`aseis.growclust.GrowClustWarning` and, where one
+    exists, the shared kind of :mod:`aseis.core.warnings`. Objects that
+    repeat a resource id within an event are used once, with the shared
+    ``DuplicateWarning``; events that the event tables leave out are
+    unchanged, with the shared ``EventSkippedWarning``
+    (:mod:`aseis.core.tables`).
     """
-    is_catalog = isinstance(catalog, Catalog)
-    if not is_catalog and not isinstance(catalog, pd.DataFrame):
+    if replaced:
+        # The former names and the binding's names name their replacement.
+        _config(replaced, True)
+    if isinstance(catalog, pd.DataFrame):
         raise TypeError(
-            "catalog must be an ObsPy Catalog or a DataFrame, "
-            f"got {type(catalog).__name__}"
+            "catalog must be a Catalog, Event or event tables; for an events "
+            "table (event_id, time, latitude, longitude, depth) use "
+            "aseis.growclust.relocate_tables"
         )
-    output = output or ("obspy" if is_catalog else "tables")
-    if output not in _OUTPUTS:
-        raise ValueError(f"output must be one of {_OUTPUTS}, got {output!r}")
-    if output == "pydantic":
-        raise NotImplementedError(
-            "output='pydantic' arrives with the shared aseis event model"
-        )
-    if output == "obspy" and not is_catalog:
-        raise ValueError("output='obspy' needs an ObsPy Catalog")
-    if inplace and output != "obspy":
-        raise ValueError("inplace=True applies only to output='obspy'")
+    output = T.check_output(output, source=catalog, inplace=inplace)
+    options = {k: v for k, v in locals().items() if k in _KEYWORDS}
     if (velocity_model is None) == (grids is None):
         raise ValueError("give either a velocity_model or grids")
-    # Check the parameters and sizes before converting or copying anything.
+    # Parameters and sizes are checked before anything is read or copied.
     config = _config(options, grids is not None or projection is not None)
-    _check_sizes(catalog, (), differential_times, config)
+    _check_sizes(_n_events(catalog), None, len(differential_times), config)
 
     tic = _time.perf_counter()
-    events = events_table(catalog) if is_catalog else catalog
-    stas = station_table(stations)
+    tables = T.to_tables(catalog)
+    events = _events(tables)
+    stas = channel_table(stations)
     convert = _time.perf_counter() - tic
     table, results = relocate_tables(
         events,
@@ -140,82 +255,14 @@ def relocate(
         return_results=True,
         **options,
     )
-    results["timings"]["catalog"] = convert
-    if output == "tables":
-        return (table, results) if return_results else table
-    out = _attach(catalog, table, inplace, results["timings"])
+    timings = results["timings"]
+    timings["catalog"] = convert
+    tic = _time.perf_counter()
+    out = T.output_results(
+        catalog, tables, {"origins": origin_rows(table)}, output=output, inplace=inplace
+    )
+    timings["output"] = _time.perf_counter() - tic
     return (out, results) if return_results else out
 
 
-def shallow_copy_catalog(catalog: Catalog) -> Catalog:
-    """
-    A copy of ``catalog`` whose events are shallow copies, each with its own
-    list objects (``origins``, ``picks``, ``magnitudes``,
-    ``focal_mechanisms``, ``amplitudes``, ``comments`` and the other list
-    attributes), so appending to or removing from any list of the copy, or
-    of the copy's catalog, leaves the input unchanged. The objects in the
-    lists (an Origin, a Pick, ...) are shared: changing one of them in place
-    changes the input as well.
-
-    Self-contained, for adoption by ``aseis.core``. The attribute dict is
-    copied directly: ``copy.copy`` goes through ``__reduce_ex__`` and
-    ObsPy's attribute checks and is about 400 times slower (0.7 s per 1000
-    events).
-    """
-    events = []
-    for event in catalog:
-        e = object.__new__(type(event))
-        e.__dict__.update(
-            {
-                k: list(v) if isinstance(v, list) else v
-                for k, v in event.__dict__.items()
-            }
-        )
-        events.append(e)
-    out = copy.copy(catalog)
-    out.__dict__.update(
-        {k: list(v) if isinstance(v, list) else v for k, v in catalog.__dict__.items()}
-    )
-    out.events = events
-    return out
-
-
-def _attach(catalog: Catalog, table: pd.DataFrame, inplace: bool, timings: dict):
-    """New preferred origins for the relocated rows of ``table``."""
-    tic = _time.perf_counter()
-    out = catalog if inplace else shallow_copy_catalog(catalog)
-    timings["copy"] = _time.perf_counter() - tic
-    tic = _time.perf_counter()
-    ns = table["time"].to_numpy("datetime64[ns]").astype(np.int64)
-    cols = {c: table[c].to_numpy() for c in table.columns}
-    for k in np.flatnonzero(cols["relocated"]):
-        origin = make_origin(
-            PROGRAM,
-            time=UTCDateTime(ns=int(ns[k])),
-            latitude=float(cols["latitude"][k]),
-            longitude=float(cols["longitude"][k]),
-            depth_km=float(cols["depth"][k]) / 1000.0,
-            comments=[
-                f"GrowClust cluster {cols['cluster'][k]} with "
-                f"{cols['cluster_size'][k]} events; {cols['n_pairs'][k]} pairs, "
-                f"{cols['n_dt_p'][k]} P and {cols['n_dt_s'][k]} S differential "
-                f"times; rms P {cols['rms_p'][k]:.3f} s, rms S "
-                f"{cols['rms_s'][k]:.3f} s"
-            ],
-            depth_type="from location",
-            quality=OriginQuality(standard_error=float(cols["standard_error"][k])),
-        )
-        if np.isfinite(cols["horizontal_uncertainty"][k]):
-            origin.origin_uncertainty = OriginUncertainty(
-                horizontal_uncertainty=float(cols["horizontal_uncertainty"][k]),
-                preferred_description="horizontal uncertainty",
-            )
-            origin.depth_errors = QuantityError(
-                uncertainty=float(cols["vertical_uncertainty"][k])
-            )
-            origin.time_errors = QuantityError(
-                uncertainty=float(cols["time_uncertainty"][k])
-            )
-        attach_origin(out[k], origin)
-    timings["attach"] = _time.perf_counter() - tic
-    return out
+__all__ = ["events_table", "origin_rows", "relocate"]

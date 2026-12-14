@@ -107,7 +107,8 @@ def test_bootstrap_and_options(data):
 def test_missing_grids_and_projection_checks(data):
     grids = dict(data["grids"])
     del grids[("XX.S03", "P")]
-    with pytest.warns(MissingStationWarning, match=r"grids are dropped \(1\): XX.S03"):
+    only = r"^1 station\(s\) without travel-time grids.*: XX.S03$"
+    with pytest.warns(MissingStationWarning, match=only):
         relocate(data["catalog"], data["stations"], data["dts"], grids=grids)
     # An S grid alone serves P as well (scaled by 1/vpvs).
     s_only = {(k[0], "S"): v for k, v in data["grids"].items()}
@@ -200,7 +201,7 @@ def test_nonlinloc_grids_are_memory_mapped(tmp_path, data):
         s_grid=[-1],
         projection=data["projection"],
         _debug_input_addresses=True,
-    )
+    )["_input_addresses"]
     assert seen["grids[0]"] == r.data.ctypes.data
     # A distance grid without a transform, and unsupported headers.
     stem2 = tmp_path / "flat"
@@ -321,7 +322,7 @@ def test_projection():
     assert np.isfinite(x[0]) and np.isinf(x[1])
     with pytest.raises(ValueError, match="ellipsoid"):
         Projection.from_nll("MERC", "Mars", 0, 0)
-    with pytest.raises(ValueError, match="length"):
+    with pytest.raises(ValueError, match="elements but"):
         p.forward(np.zeros(2), np.zeros(3))
     rec = np.zeros(3, dtype=[("a", "i1"), ("b", "f8")])
     with pytest.raises(ValueError, match="ascontiguousarray"):
@@ -424,11 +425,11 @@ def test_grid_inputs_are_not_copied():
             (g32, "distance", (0, 0, 0), (1, 1, 1), 1.0),
         ],
         _debug_input_addresses=True,
-    )
+    )["_input_addresses"]
     assert seen["grids[0]"] == g64.ctypes.data
     assert seen["grids[1]"] == g32.ctypes.data
     assert seen["time"] == args[0].ctypes.data
-    assert seen["weight"] == args[12].ctypes.data
+    assert seen["rxcor"] == args[12].ctypes.data
 
 
 @st.composite

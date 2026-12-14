@@ -1,28 +1,7 @@
-//! Small statistics helpers (`stats_subs.f90`).
+//! Small statistics helpers (`stats_subs.f90`). The median and MAD
+//! (`MEDIAN`, `GETDPMAD`) are [`aseis_core::stats`]'s.
 
-/// Median of `x`, reordering `x` in place (`MEDIAN`; the original copies and
-/// insertion-sorts). Returns 0 for an empty slice.
-pub(crate) fn median_in_place(x: &mut [f64]) -> f64 {
-    let n = x.len();
-    if n == 0 {
-        return 0.0;
-    }
-    let half = n / 2;
-    let (lower, mid, _) = x.select_nth_unstable_by(half, f64::total_cmp);
-    let upper = *mid;
-    if n % 2 == 1 {
-        upper
-    } else {
-        let below = lower.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        0.5 * (below + upper)
-    }
-}
-
-/// Median of `x` (leaves `x` untouched).
-pub(crate) fn median(x: &[f64]) -> f64 {
-    let mut v = x.to_vec();
-    median_in_place(&mut v)
-}
+pub(crate) use aseis_core::stats::{mad, median_in_place};
 
 /// Arithmetic mean; 0 for an empty slice (`MEAN`).
 pub(crate) fn mean(x: &[f64]) -> f64 {
@@ -45,13 +24,6 @@ pub(crate) fn mean_std(x: &[f64]) -> (f64, f64) {
     }
     let ss: f64 = x.iter().map(|v| (v - m) * (v - m)).sum();
     (m, (ss / (n - 1) as f64).sqrt())
-}
-
-/// Median absolute deviation from the median (`GETDPMAD`).
-pub(crate) fn mad(x: &[f64]) -> f64 {
-    let med = median(x);
-    let mut dev: Vec<f64> = x.iter().map(|v| (v - med).abs()).collect();
-    median_in_place(&mut dev)
 }
 
 /// Robust (L1/L2 hybrid) mean by iterative reweighting (`ROBOMEAN2`).
@@ -141,22 +113,13 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
-    fn median_odd_even_empty() {
-        assert_eq!(median(&[]), 0.0);
-        assert_eq!(median(&[3.0]), 3.0);
-        assert_eq!(median(&[3.0, 1.0, 2.0]), 2.0);
-        assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), 2.5);
-    }
-
-    #[test]
-    fn mean_std_mad() {
+    fn mean_and_std() {
         assert_eq!(mean(&[]), 0.0);
         assert_eq!(mean_std(&[]), (0.0, 0.0));
         assert_eq!(mean_std(&[2.0]), (2.0, 0.0));
         let (m, s) = mean_std(&[1.0, 2.0, 3.0, 4.0]);
         assert!((m - 2.5).abs() < 1e-15);
         assert!((s - (5.0f64 / 3.0).sqrt()).abs() < 1e-15);
-        assert_eq!(mad(&[1.0, 2.0, 3.0, 4.0, 100.0]), 1.0);
     }
 
     #[test]
@@ -197,13 +160,5 @@ mod tests {
             prop_assert!(idx.windows(2).all(|w| keys[w[0]] <= keys[w[1]]));
         }
 
-        #[test]
-        fn median_matches_sorting(x in proptest::collection::vec(-1e3f64..1e3, 1..50)) {
-            let mut s = x.clone();
-            s.sort_by(f64::total_cmp);
-            let n = s.len();
-            let expect = if n % 2 == 1 { s[n / 2] } else { 0.5 * (s[n / 2 - 1] + s[n / 2]) };
-            prop_assert_eq!(median(&x), expect);
-        }
     }
 }

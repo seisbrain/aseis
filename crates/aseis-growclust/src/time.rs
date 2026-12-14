@@ -1,48 +1,8 @@
 //! Conversion between calendar dates and seconds since 1970-01-01 (UTC,
-//! proleptic Gregorian calendar, no leap seconds).
+//! proleptic Gregorian calendar, no leap seconds), with
+//! [`aseis_core::time`], plus the rules of GrowClust's file formats.
 
-/// Days since 1970-01-01 of a civil date (H. Hinnant's algorithm).
-fn days_from_civil(y: i128, m: i128, d: i128) -> i128 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// Civil date of a day count since 1970-01-01.
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (
-        if m <= 2 {
-            yoe + era * 400 + 1
-        } else {
-            yoe + era * 400
-        },
-        m,
-        d,
-    )
-}
-
-/// Seconds since 1970-01-01 of a calendar time. Out-of-range fields
-/// (month 13, day 0, second 61.5, ...) carry over arithmetically; any i64
-/// field values are accepted without overflow.
-pub fn epoch_seconds(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: f64) -> f64 {
-    let month = i128::from(month);
-    let y = i128::from(year) + (month - 1).div_euclid(12);
-    let m = (month - 1).rem_euclid(12) + 1;
-    let days = days_from_civil(y, m, 1) + i128::from(day) - 1;
-    ((days * 24 + i128::from(hour)) * 60 + i128::from(minute)) as f64 * 60.0 + second
-}
+pub use aseis_core::time::{CivilTime, epoch_seconds};
 
 /// Largest field magnitude accepted by [`file_time`] for the month, day,
 /// hour and minute.
@@ -64,7 +24,7 @@ pub(crate) fn file_time(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: f64) -> Opt
 
 /// [`calendar`] of `t` rounded to the millisecond, as the writers print
 /// it: a second of 59.9996 becomes 0.000 of the next minute, not 60.000.
-pub(crate) fn calendar_ms(t: f64) -> CalendarTime {
+pub(crate) fn calendar_ms(t: f64) -> CivilTime {
     calendar((t * 1000.0).round() / 1000.0)
 }
 
@@ -72,50 +32,11 @@ pub(crate) fn calendar_ms(t: f64) -> CalendarTime {
 /// (about 3 million years).
 const MAX_CALENDAR_SECONDS: f64 = 1e14;
 
-/// A calendar time.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CalendarTime {
-    /// Year.
-    pub year: i64,
-    /// Month (1-12).
-    pub month: i64,
-    /// Day (1-31).
-    pub day: i64,
-    /// Hour (0-23).
-    pub hour: i64,
-    /// Minute (0-59).
-    pub minute: i64,
-    /// Second in [0, 60).
-    pub second: f64,
-}
-
-/// Calendar time of `t` seconds since 1970-01-01. `t` is clamped to
-/// +-10^14 s; NaN gives 1970-01-01 00:00 with a NaN second.
-pub fn calendar(t: f64) -> CalendarTime {
-    if t.is_nan() {
-        let mut c = calendar(0.0);
-        c.second = f64::NAN;
-        return c;
-    }
-    let t = t.clamp(-MAX_CALENDAR_SECONDS, MAX_CALENDAR_SECONDS);
-    let minutes = (t / 60.0).floor();
-    let mut second = t - minutes * 60.0;
-    let mut minutes = minutes as i64;
-    if second >= 60.0 {
-        second -= 60.0;
-        minutes += 1;
-    }
-    let days = minutes.div_euclid(1440);
-    let rem = minutes.rem_euclid(1440);
-    let (year, month, day) = civil_from_days(days);
-    CalendarTime {
-        year,
-        month,
-        day,
-        hour: rem / 60,
-        minute: rem % 60,
-        second,
-    }
+/// Calendar time of `t` seconds since 1970-01-01
+/// ([`CivilTime::from_epoch`]). `t` is clamped to +-10^14 s, as the port
+/// always did; NaN gives 1970-01-01 00:00 with a NaN second.
+pub fn calendar(t: f64) -> CivilTime {
+    CivilTime::from_epoch(t.clamp(-MAX_CALENDAR_SECONDS, MAX_CALENDAR_SECONDS))
 }
 
 #[cfg(test)]
@@ -174,7 +95,37 @@ mod tests {
         assert!(calendar(f64::NAN).second.is_nan());
     }
 
+    /// GrowClust's own split of `t` (the port's before it used
+    /// `aseis_core::time`): whole minutes first, then the second.
+    fn former_split(t: f64) -> (i64, f64) {
+        let minutes = (t / 60.0).floor();
+        let mut second = t - minutes * 60.0;
+        let mut minutes = minutes as i64;
+        if second >= 60.0 {
+            second -= 60.0;
+            minutes += 1;
+        }
+        (minutes, second)
+    }
+
     proptest! {
+        /// The core's split agrees with the former one: bit for bit from
+        /// 1970 on, and to 1e-10 s before (the core shifts by whole days
+        /// first, which rounds a negative time to about 1e-11 s).
+        #[test]
+        fn calendar_matches_the_former_split(t in -1e11f64..1e11) {
+            let c = calendar(t);
+            let (minutes, second) = former_split(t);
+            let core = ((epoch_seconds(c.year, c.month, c.day, c.hour, c.minute, 0.0)) / 60.0) as i64;
+            if t >= 0.0 {
+                prop_assert_eq!(core, minutes);
+                prop_assert_eq!(c.second.to_bits(), second.to_bits());
+            } else {
+                let diff = (core - minutes) as f64 * 60.0 + c.second - second;
+                prop_assert!(diff.abs() < 1e-10, "{} {} {}", t, c.second, second);
+            }
+        }
+
         #[test]
         fn round_trip(y in 1800i64..2200, mo in 1i64..=12, d in 1i64..=28, h in 0i64..24, mi in 0i64..60, s in 0.0f64..59.999) {
             let c = calendar(epoch_seconds(y, mo, d, h, mi, s));

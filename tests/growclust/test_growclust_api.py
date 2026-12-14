@@ -11,6 +11,8 @@ from growclust_helpers import COMMENT, cluster_arrays, small_tables
 from obspy import Catalog, UTCDateTime
 from obspy.core.event import Comment, Event, FocalMechanism, Origin
 
+from aseis.core import warnings as aw
+from aseis.core.stations import channel_table
 from aseis.growclust import (
     GrowClustWarning,
     MissingStationWarning,
@@ -152,7 +154,7 @@ def test_unrelocated_and_unusable_events(dataset, dts):
     cat.append(Event(resource_id="smi:local/empty"))
     extra = pd.DataFrame(
         [
-            ("smi:local/far", "smi:local/nowhere", "XX", "S000", "P", 0.1, 0.9),
+            ("smi:local/far", "smi:local/nowhere", "XX", "S000", "P", 0.1, 0.9, 0.9),
             (
                 str(cat[0].resource_id),
                 str(cat[1].resource_id),
@@ -160,6 +162,7 @@ def test_unrelocated_and_unusable_events(dataset, dts):
                 "NONE",
                 "P",
                 0.0,
+                0.9,
                 0.9,
             ),
         ],
@@ -178,9 +181,17 @@ def test_unrelocated_and_unusable_events(dataset, dts):
     # event that is not clustered is routine and not warned about.
     kinds = {type(w.message): str(w.message) for w in record}
     assert len(record) == len(kinds) == 3, [str(w.message) for w in record]
-    assert kinds[MissingStationWarning].endswith("(1): ZZ.NONE")
-    assert kinds[UnknownEventWarning].endswith("(1): smi:local/nowhere")
-    assert kinds[UnusableEventWarning].endswith("(1): smi:local/empty")
+    assert kinds[MissingStationWarning].startswith("1 station(s) without coordinates")
+    assert kinds[MissingStationWarning].endswith(": ZZ.NONE")
+    assert kinds[UnknownEventWarning].startswith("1 event(s) not in the catalog")
+    assert kinds[UnknownEventWarning].endswith(": smi:local/nowhere")
+    assert kinds[UnusableEventWarning].startswith("1 event(s) without a usable")
+    assert kinds[UnusableEventWarning].endswith(": smi:local/empty")
+    # Each also is the shared aseis kind where one exists.
+    assert issubclass(UnusableEventWarning, aw.EventSkippedWarning)
+    assert issubclass(MissingStationWarning, aw.MissingStationWarning)
+    assert issubclass(GrowClustWarning, aw.AseisWarning)
+    assert not issubclass(UnknownEventWarning, aw.EventSkippedWarning)
     assert len(out[12].origins) == 1
     assert out[12].preferred_origin().latitude == 41.0
     assert len(out[13].origins) == 0
@@ -354,15 +365,20 @@ def test_relocate_tables_matches_the_catalog_api(dataset, dts):
     assert table["relocated"].all() and (table["cluster_size"] == 12).all()
     assert set(res["timings"]) == {"collect", "tables", "rust"}
     cat = relocate(dataset.catalog, dataset.inventory, dts, dataset.model, **SHIFTS)
+    assert type(cat) is Catalog
     for k, event in enumerate(cat):
         o = event.preferred_origin()
         assert o.latitude == table["latitude"][k]
         assert o.depth == pytest.approx(table["depth"][k])
         assert o.time.ns == table["time"][k].value
         assert o.quality.standard_error == table["standard_error"][k]
-    # The table API on the same input tables through relocate().
-    same = relocate(events, dataset.inventory, dts, dataset.model, **SHIFTS)
-    pd.testing.assert_frame_equal(same, table)
+    # A plain events table goes to relocate_tables, not relocate.
+    with pytest.raises(TypeError, match=r"use aseis\.growclust\.relocate_tables"):
+        relocate(events, dataset.inventory, dts, dataset.model, **SHIFTS)
+    # An Inventory, a station table and a channel table give one result.
+    for stations in (dataset.inventory, channel_table(dataset.inventory)):
+        same = relocate_tables(events, stations, dts, dataset.model, **SHIFTS)
+        pd.testing.assert_frame_equal(same, table)
 
 
 @pytest.mark.parametrize(
@@ -375,12 +391,12 @@ def test_relocate_tables_matches_the_catalog_api(dataset, dts):
     ],
 )
 def test_event_times_in_any_form(dataset, dts, convert):
-    from aseis.growclust import events_table
+    from aseis.growclust import events_table, relocate_tables
 
     events = events_table(dataset.catalog)
-    ref = relocate(events, dataset.inventory, dts, dataset.model, **SHIFTS)
+    ref = relocate_tables(events, dataset.inventory, dts, dataset.model, **SHIFTS)
     other = events.assign(time=convert(events["time"]))
-    got = relocate(other, dataset.inventory, dts, dataset.model, **SHIFTS)
+    got = relocate_tables(other, dataset.inventory, dts, dataset.model, **SHIFTS)
     # Microsecond agreement (float seconds carry about 0.2 us at 2024).
     diff = (got["time"] - ref["time"]).abs().max()
     assert diff < pd.Timedelta(microseconds=1), diff
@@ -404,7 +420,7 @@ def test_table_inputs_are_checked(dataset, dts):
         relocate_tables(dataset.catalog, stations, dts, dataset.model)
     doubled = pd.concat([events, events.iloc[:1]])
     with pytest.raises(ValueError, match="unique"):
-        relocate(doubled, dataset.inventory, dts, dataset.model)
+        relocate_tables(doubled, dataset.inventory, dts, dataset.model)
     # A missing time makes an event unusable.
     gap = events.copy()
     gap.loc[0, "time"] = pd.NaT
@@ -412,13 +428,13 @@ def test_table_inputs_are_checked(dataset, dts):
         pytest.warns(UnusableEventWarning, match=events["event_id"][0]) as record,
         pytest.warns(UnknownEventWarning),
     ):
-        table = relocate(gap, dataset.inventory, dts, dataset.model, **SHIFTS)
+        table = relocate_tables(gap, dataset.inventory, dts, dataset.model, **SHIFTS)
     # Warnings point at the caller.
     assert {w.filename for w in record} == {__file__}
     assert not table["relocated"][0] and pd.isna(table["time"][0])
     assert table["relocated"][1:].all()
     # Without a depth column events start at sea level.
-    _, res = relocate(
+    _, res = relocate_tables(
         events.drop(columns="depth"),
         dataset.inventory,
         dts,
@@ -429,23 +445,38 @@ def test_table_inputs_are_checked(dataset, dts):
 
 
 def test_outputs_and_inplace(dataset, dts):
-    from aseis.growclust import events_table
+    import obsplus.events.schema as pyd
 
-    events = events_table(dataset.catalog)
+    from aseis.core.tables import EventTables, convert, to_tables
+
     args = (dataset.inventory, dts, dataset.model)
     for kw, err, match in [
         (dict(output="xml"), ValueError, "output must be one of"),
-        (dict(output="pydantic"), NotImplementedError, "shared aseis event model"),
-        (dict(output="tables", inplace=True), ValueError, "inplace=True applies"),
+        (dict(output="tables", inplace=True), ValueError, "inplace=True modifies"),
     ]:
         with pytest.raises(err, match=match):
             relocate(dataset.catalog, *args, **kw)
-    with pytest.raises(ValueError, match="needs an ObsPy Catalog"):
-        relocate(events, *args, output="obspy")
-    with pytest.raises(TypeError, match="Catalog or a DataFrame"):
+    with pytest.raises(TypeError, match="ObsPy or obsplus pydantic Catalog"):
         relocate(list(dataset.catalog), *args)
-    table = relocate(dataset.catalog, *args, output="tables", **SHIFTS)
-    assert table["relocated"].all()
+
+    # output=None gives the input's kind; every kind gives the same origins.
+    tables = relocate(dataset.catalog, *args, output="tables", **SHIFTS)
+    assert isinstance(tables, EventTables)
+    new = tables.origins[tables.origins["method_id"].str.endswith("growclust")]
+    assert len(new) == 12 and new["preferred"].all()
+    pydantic = convert(dataset.catalog, "pydantic")
+    from_pydantic = relocate(pydantic, *args, **SHIFTS)
+    assert isinstance(from_pydantic, pyd.Catalog)
+    from_tables = relocate(to_tables(dataset.catalog), *args, **SHIFTS)
+    assert isinstance(from_tables, EventTables)
+    for other in (from_pydantic, from_tables):
+        o = to_tables(other).origins
+        o = o[o["method_id"].str.endswith("growclust")]
+        for col in ("latitude", "longitude", "depth", "standard_error"):
+            np.testing.assert_array_equal(o[col], new[col], err_msg=col)
+        # (ObsPy and pydantic times hold microseconds.)
+        dt = (o["time"].to_numpy() - new["time"].to_numpy()).astype(np.int64)
+        assert np.abs(dt).max() < 1000
 
     # inplace=False: the input is untouched; the result's events are new
     # objects with their own lists (the objects in them are shared).
@@ -461,6 +492,7 @@ def test_outputs_and_inplace(dataset, dts):
 
     before = snapshot(cat)
     out, res = relocate(cat, *args, return_results=True, **SHIFTS)
+    assert type(out) is Catalog
     assert snapshot(cat) == before
     assert all(a is not b for a, b in zip(out, cat, strict=True))
     assert all(len(e.origins) == 2 for e in out)
@@ -481,14 +513,7 @@ def test_outputs_and_inplace(dataset, dts):
     assert all(e.preferred_focal_mechanism_id is None for e in cat)
     assert out[0].preferred_origin().method_id.id.endswith("growclust")
     assert cat[0].preferred_origin().method_id is None
-    assert set(res["timings"]) == {
-        "catalog",
-        "collect",
-        "tables",
-        "rust",
-        "copy",
-        "attach",
-    }
+    assert set(res["timings"]) == {"catalog", "collect", "tables", "rust", "output"}
     # inplace=True: the input gains the origins and is returned.
     same = relocate(cat, *args, inplace=True, **SHIFTS)
     assert same is cat
@@ -497,8 +522,24 @@ def test_outputs_and_inplace(dataset, dts):
 
 
 class _Exploding(Catalog):
-    """A catalog that fails when read, to show that parameters are checked
-    before any conversion or copy."""
+    """A catalog that fails when its events are touched at all, to show
+    that parameters are checked before the catalog is read."""
+
+    @property
+    def events(self):
+        raise AssertionError("the catalog was read")
+
+    @events.setter
+    def events(self, value):
+        pass
+
+    def __iter__(self):
+        raise AssertionError("the catalog was read")
+
+
+class _Uniterable(Catalog):
+    """A catalog whose events can be counted but not read, to show that the
+    size limits are checked on the count before any conversion."""
 
     def __iter__(self):
         raise AssertionError("the catalog was read")
@@ -506,6 +547,8 @@ class _Exploding(Catalog):
 
 def test_parameters_fail_fast(dataset, dts):
     bad = _Exploding()
+    with pytest.raises(AssertionError, match="the catalog was read"):
+        relocate(bad, dataset.inventory, dts, dataset.model)
     args = (dataset.inventory, dts, dataset.model)
     for kw, err in [
         (dict(nit=0), ValueError),
@@ -521,10 +564,20 @@ def test_parameters_fail_fast(dataset, dts):
 
 
 def test_defaults_are_the_defaults(dataset, dts):
-    from aseis.growclust import DEFAULTS
+    from aseis._aseis import growclust as _gc
 
+    from aseis.core.params import Defaults
+    from aseis.growclust import DEFAULTS, events_table, relocate_tables
+    from aseis.reference.growclust.core import DEFAULTS as REFERENCE_DEFAULTS
+
+    assert isinstance(DEFAULTS, Defaults)
     with pytest.raises(TypeError):
         DEFAULTS["nit"] = 3  # read-only
+    # The values are the Rust crate's (the binding's DEFAULTS), and those
+    # the reference wrapper writes for None.
+    assert DEFAULTS["max_rms"] == _gc.DEFAULTS["rmsmax"] == 0.2
+    assert DEFAULTS["vpvs_factor"] == 1.732 and DEFAULTS["shallow"] == "flat"
+    assert {k: DEFAULTS[k] for k in REFERENCE_DEFAULTS} == REFERENCE_DEFAULTS
     one_d = {
         k: v
         for k, v in DEFAULTS.items()
@@ -532,17 +585,17 @@ def test_defaults_are_the_defaults(dataset, dts):
     }
     # With resamples, so that samp_type and seed count as well.
     one_d["n_bootstrap"] = 4
-    args = (dataset.catalog, dataset.inventory, dts, dataset.model)
-    implicit = relocate(*args, output="tables", n_bootstrap=4, **SHIFTS)
-    explicit = relocate(*args, output="tables", **{**one_d, **SHIFTS})
+    args = (events_table(dataset.catalog), dataset.inventory, dts, dataset.model)
+    implicit = relocate_tables(*args, n_bootstrap=4, **SHIFTS)
+    explicit = relocate_tables(*args, **{**one_d, **SHIFTS})
     pd.testing.assert_frame_equal(implicit, explicit)
     assert implicit["horizontal_uncertainty"].notna().all()
     # None is the default too.
     nones = {**dict.fromkeys(one_d), "n_bootstrap": 4, **SHIFTS}
-    pd.testing.assert_frame_equal(implicit, relocate(*args, output="tables", **nones))
+    pd.testing.assert_frame_equal(implicit, relocate_tables(*args, **nones))
     # The documented default resampling is whole vectors (2), which differs
     # from per-pair resampling (1).
-    per_pair = relocate(*args, output="tables", n_bootstrap=4, samp_type=1, **SHIFTS)
+    per_pair = relocate_tables(*args, n_bootstrap=4, samp_type=1, **SHIFTS)
     assert not per_pair.equals(implicit)
 
 
@@ -657,7 +710,7 @@ def test_large_differential_times_are_skipped(dataset, dts):
 
     big = dts.copy()
     big.loc[big.index[:3], "dt"] = [40.0, -45.0, np.inf]
-    with pytest.warns(DifferentialTimeWarning, match="3 differential times"):
+    with pytest.warns(DifferentialTimeWarning, match=r"^3 differential time\(s\)"):
         out = relocate(dataset.catalog, dataset.inventory, big, dataset.model, **SHIFTS)
     assert len(out) == 12
     # Phases other than P and S are an error, not silently dropped.
@@ -673,7 +726,7 @@ def test_large_differential_times_are_skipped(dataset, dts):
 def test_size_limits_are_checked_first(dataset, dts, monkeypatch):
     from aseis._aseis import growclust as _gc
 
-    bad = _Exploding(events=list(dataset.catalog))
+    bad = _Uniterable(events=list(dataset.catalog))
     args = (dataset.inventory, dts, dataset.model)
     for name, limit, match in [
         ("MAX_EVENTS", 5, "events: 12 rows"),

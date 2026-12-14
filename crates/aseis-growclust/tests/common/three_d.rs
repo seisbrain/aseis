@@ -186,7 +186,7 @@ impl Scenario {
                 station: v(&self.sta),
                 phase: v(&self.phase),
                 dt: v(&self.dt),
-                weight: v(&self.w),
+                rxcor: v(&self.w),
             },
             model,
             projection,

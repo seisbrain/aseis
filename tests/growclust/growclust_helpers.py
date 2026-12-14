@@ -84,7 +84,7 @@ def cluster_arrays(n_events=8, n_stations=10, seed=0, noise=0.002):
         station=st.astype(np.int64),
         phase=ph.astype(np.int64),
         dt=dt,
-        weight=w,
+        rxcor=w,
     )
     truth = dict(latitude=true_lat, longitude=true_lon, depth=z)
     return arrays, truth
@@ -108,8 +108,9 @@ def heterogeneous_dataset(n_events=12, n_stations=8, seed=3, noise=0.002):
     """
     An ObsPy catalog (events in a 3 km cluster at 8 km depth, catalog
     errors up to 0.6 km), a station DataFrame, P and S differential times
-    (t1 - t2) from the true field, float32 P volume grids of the field by
-    ``("XX.Snn", "P")``, the projection and the true projected positions.
+    (t1 - t2) from the true field with correlations ``cc``, float32 P
+    volume grids of the field by ``("XX.Snn", "P")``, the projection and
+    the true projected positions.
     """
 
     proj = Projection("tmerc", "WGS84", 36.0, -117.0, 20.0)
@@ -151,6 +152,7 @@ def heterogeneous_dataset(n_events=12, n_stations=8, seed=3, noise=0.002):
                 tb = true_time(*true[b], sx[k], sy[k])
                 for phase, f in (("P", 1.0), ("S", VPVS)):
                     dt = (ta - tb) * f + rng.normal(0, noise)
+                    cc = 0.7 + 0.25 * rng.uniform()
                     rows.append(
                         (
                             f"smi:local/e{a}",
@@ -159,7 +161,8 @@ def heterogeneous_dataset(n_events=12, n_stations=8, seed=3, noise=0.002):
                             names[k],
                             phase,
                             dt,
-                            0.7 + 0.25 * rng.uniform(),
+                            1.0,
+                            cc,
                         )
                     )
     dts = pd.DataFrame(
@@ -172,6 +175,7 @@ def heterogeneous_dataset(n_events=12, n_stations=8, seed=3, noise=0.002):
             "phase",
             "dt",
             "weight",
+            "cc",
         ],
     )
     gx = -6.0 + 0.25 * np.arange(49)

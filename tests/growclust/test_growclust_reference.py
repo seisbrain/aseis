@@ -2,7 +2,7 @@
 
 Both run on the same catalog, stations, differential times and model. The
 reference writes its inputs as text (latitudes to 1e-6 degrees, depths to
-0.1 m, origin times to 0.1 ms, dt to 0.01 ms, weights to 1e-4), so the
+0.1 m, origin times to 0.1 ms, dt to 0.01 ms, cc to 1e-4), so the
 test data are rounded to these digits first. It computes in single
 precision and prints locations to 1e-5 degrees, depths to 1 m and times
 to 1 ms, and RMS to 0.01 s (0.00 for none, NaN in the rewrite).
@@ -44,7 +44,9 @@ CASES = {
             p_only=True,
             min_cc=0.5,
             max_rms=0.3,
-            params={"hshiftmax": 10.0, "vshiftmax": 10.0, "irelonorm": 2},
+            hshiftmax=10.0,
+            vshiftmax=10.0,
+            norm=2,
         ),
         0.003,
         LOOSE,
@@ -54,14 +56,12 @@ CASES = {
             min_pair_cc=0.2,
             min_good=6,
             max_station_distance_km=40.0,
-            params={
-                "hshiftmax": 4.0,
-                "vshiftmax": 3.0,
-                "irelonorm": 3,
-                "distmax": 5.0,
-                "distmax2": 4.0,
-                "rmedmax": 0.02,
-            },
+            hshiftmax=4.0,
+            vshiftmax=3.0,
+            norm=3,
+            distmax=5.0,
+            distmax2=4.0,
+            rmedmax=0.02,
         ),
         0.005,
         TIGHT,
@@ -100,30 +100,17 @@ def noisy_dts(dataset, noise, seed=0):
     dts = catalog_differential_times(dataset.catalog)
     rng = np.random.default_rng(seed)
     dts["dt"] = (dts["dt"] + rng.normal(0, noise, len(dts))).round(5)
-    dts["weight"] = rng.uniform(0.5, 1.0, len(dts)).round(4)
+    # The correlation both programs read as rxcor (min_cc and the other
+    # cuts select on it); the weight is not read.
+    dts["cc"] = rng.uniform(0.5, 1.0, len(dts)).round(4)
     return dts
-
-
-#: The reference wrapper takes GrowClust's names in a ``params`` dict; the
-#: rewrite takes flat keywords.
-FLAT_NAMES = {"irelonorm": "norm", "iseed": "seed"}
-
-
-def flat(kw):
-    """The rewrite's keywords for the reference wrapper's arguments."""
-    params = kw.get("params", {})
-    out = {k: v for k, v in kw.items() if k != "params"}
-    out.update({FLAT_NAMES.get(k, k): v for k, v in params.items()})
-    return out
 
 
 def run_both(dataset, dts, kw):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         ref = reference(dataset.catalog, dataset.inventory, dts, dataset.model, **kw)
-        new = relocate(
-            dataset.catalog, dataset.inventory, dts, dataset.model, **flat(kw)
-        )
+        new = relocate(dataset.catalog, dataset.inventory, dts, dataset.model, **kw)
     return ref, new
 
 
@@ -169,7 +156,7 @@ def test_matches_reference(dataset, case):
 
 def test_cuts_leave_events_out(dataset):
     """A tight RMS cut splits the catalog in both programs the same way."""
-    kw = dict(max_rms=0.02, params={"hshiftmax": 10.0, "vshiftmax": 10.0})
+    kw = dict(max_rms=0.02, hshiftmax=10.0, vshiftmax=10.0)
     ref, new = run_both(dataset, noisy_dts(dataset, 0.01, seed=4), kw)
     n = assert_same(ref, new)
     assert 2 <= n < len(dataset.catalog), n
@@ -178,7 +165,7 @@ def test_cuts_leave_events_out(dataset):
 def test_bootstrap_matches_reference_statistically(dataset):
     # The original reseeds on every draw with a nonzero iseed (PORTING.md,
     # deviation 7), which leaves every resample unclustered.
-    kw = dict(n_bootstrap=30, params={"hshiftmax": 10.0, "vshiftmax": 10.0, "iseed": 0})
+    kw = dict(n_bootstrap=30, hshiftmax=10.0, vshiftmax=10.0, seed=0)
     ref, new = run_both(dataset, noisy_dts(dataset, 0.01, seed=2), kw)
     # The resamples differ (different random numbers), so the solutions are
     # the same but the uncertainties agree only statistically: the medians

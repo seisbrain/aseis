@@ -9,7 +9,7 @@ use crate::cluster::{Catalog, ClusterResult, Merge, grow_clusters, similarity};
 use crate::config::{Config, Datum, MAX_BOOT_VALUES, SampleType};
 use crate::data::{DiffTimes, Events, PairData, Stations, select_pairs};
 use crate::error::{GrowClustError, Result};
-use crate::geo::{DEGKM, flat_km};
+use crate::geo::{DEGKM, flat_km, flat_xy_km};
 use crate::stats::{mad, mean, mean_std};
 use crate::velocity::{Phase, TravelTimeTables, VelocityModel};
 
@@ -589,8 +589,9 @@ fn relocate_cancellable(
     for q in 0..nq {
         let c = main.cluster[q] - 1;
         let cosq = main.clat[c].to_radians().cos();
-        ev.x_km.push((main.lon[q] - main.clon[c]) * DEGKM * cosq);
-        ev.y_km.push((main.lat[q] - main.clat[c]) * DEGKM);
+        let (x, y) = flat_xy_km(main.lat[q] - main.clat[c], main.lon[q] - main.clon[c], cosq);
+        ev.x_km.push(x);
+        ev.y_km.push(y);
         ev.z_km.push(main.dep[q] - main.cdep[c]);
     }
     let bootstrap = match resamples {
@@ -905,7 +906,7 @@ pub(crate) mod tests {
                 station: (&self.sta[..]).into(),
                 phase: (&self.phase[..]).into(),
                 dt: (&self.dt[..]).into(),
-                weight: (&self.w[..]).into(),
+                rxcor: (&self.w[..]).into(),
             };
             relocate(&ev, &st, &dts)
         }
@@ -1091,7 +1092,7 @@ pub(crate) mod tests {
             station: (&d.sta[..]).into(),
             phase: (&d.phase[..]).into(),
             dt: (&d.dt[..]).into(),
-            weight: (&d.w[..]).into(),
+            rxcor: (&d.w[..]).into(),
         };
         // make the pairs unequal so that a global draw moves counts between
         // them

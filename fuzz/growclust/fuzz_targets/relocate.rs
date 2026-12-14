@@ -28,7 +28,7 @@ fuzz_target!(|data: &[u8]| {
     let station = b.ints(nd, -1, ns as i64);
     let phase = b.ints(nd, 0, 3);
     let dt = b.floats(nd2, -2.0, 2.0);
-    let weight = b.floats(nd, 0.0, 1.0);
+    let rxcor = b.floats(nd, 0.0, 1.0);
     let mut cfg = small_config();
     b.config(&mut cfg);
     let events = Events {
@@ -48,7 +48,7 @@ fuzz_target!(|data: &[u8]| {
         station: station.view(),
         phase: phase.view(),
         dt: dt.view(),
-        weight: weight.view(),
+        rxcor: rxcor.view(),
     };
     if let Ok(out) = relocate_with_tables(&events, &stations, &dts, tables(), &cfg) {
         assert_eq!(out.events.lat.len(), nq);

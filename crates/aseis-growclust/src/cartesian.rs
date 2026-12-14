@@ -16,7 +16,7 @@ use crate::data::{DiffTimes, Events, PairData, Stations, select_pairs_by};
 use crate::error::{GrowClustError, Result};
 use crate::grid::{GridKind, ShallowMode, TravelTimeGrid, reflect};
 use crate::links::PairLists;
-use crate::projection::{Projection, wrap};
+use crate::projection::Projection;
 use crate::relocate::{Lookups, Scratch, box_search, misfit, zboxwid};
 use crate::run::{
     Bootstrap, Cancel, Clusters, Merges, Output, RelocatedEvents, Summary, check_pairs,
@@ -24,6 +24,7 @@ use crate::run::{
 };
 use crate::stats::{mad, mean};
 use crate::velocity::{Phase, TableLookup, TravelTimeTables};
+use aseis_core::geo::wrap_dlon;
 
 /// Fewest bootstrap resamples for which uncertainties are computed
 /// (`compute_bootstats` requires `nboot > 1`; the Fortran program 3).
@@ -866,7 +867,7 @@ pub(crate) fn relocate_3d_cancellable(
             let (lat2, lon2) = projection.inverse(c2[0], c2[1]);
             Merge {
                 dlat: lat2 - lat1,
-                dlon: wrap(lon2 - lon1),
+                dlon: wrap_dlon(lon2 - lon1),
                 ..m.clone()
             }
         })
@@ -891,7 +892,7 @@ pub(crate) fn relocate_3d_cancellable(
 /// `lon` moved by whole turns to within 180 degrees of `reference`
 /// (degrees).
 fn near(lon: f64, reference: f64) -> f64 {
-    reference + wrap(lon - reference)
+    reference + wrap_dlon(lon - reference)
 }
 
 fn grid_shape(g: &TravelTimeGrid) -> [usize; 3] {

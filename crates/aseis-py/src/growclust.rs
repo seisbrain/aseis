@@ -10,6 +10,10 @@
 //! Units: depths and distances in km, positive down, below sea level (a
 //! ``datum`` moves only the top of the velocity model); station elevations
 //! in m; times in s; angles in degrees.
+//!
+//! The relocations and the table builds run on aseis's rayon pool
+//! (``common::detach``). ``DEFAULTS`` holds every parameter's default,
+//! named as the keywords.
 
 use std::sync::Arc;
 
@@ -21,45 +25,16 @@ use aseis_growclust::{
 };
 use numpy::ndarray::{Array2, ArrayView, ArrayView1, Dimension, aview1};
 use numpy::{
-    Element, IntoPyArray, PyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray,
-    PyReadonlyArray1, PyReadonlyArray3, PyUntypedArrayMethods,
+    IntoPyArray, PyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray3,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
-/// Most points one call of `Projection.forward` or `inverse` maps (bounds
-/// the output allocated from the input length, e.g. for broadcast arrays).
-const MAX_POINTS: usize = aseis_growclust::MAX_DIFF_TIMES;
-
-fn value_error(e: GrowClustError) -> PyErr {
-    PyValueError::new_err(e.to_string())
-}
+use crate::common::{Addresses, MAX_ROWS, count, detach, rows_checked, value_error, view};
 
 fn bad(name: &str, why: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(format!("{name}: {why}"))
-}
-
-fn count(name: &str, v: i64) -> PyResult<usize> {
-    usize::try_from(v).map_err(|_| bad(name, format!("must not be negative, got {v}")))
-}
-
-/// A view of a numpy array whose memory layout the view can represent:
-/// aligned, with byte strides that are multiples of the item size (not,
-/// e.g., a field of a structured array).
-fn view<'a, T: Element, D: Dimension>(
-    name: &str,
-    a: &'a PyReadonlyArray<'_, T, D>,
-) -> PyResult<ArrayView<'a, T, D>> {
-    let size = std::mem::size_of::<T>() as isize;
-    if !a.is_aligned() || a.strides().iter().any(|s| s % size != 0) {
-        return Err(bad(
-            name,
-            "unaligned memory or strides that are not a multiple of the item size; \
-             pass np.ascontiguousarray(x)",
-        ));
-    }
-    Ok(a.as_array())
 }
 
 /// A `Config` from keyword arguments named as its fields (None values are
@@ -187,13 +162,11 @@ impl PyTables {
     ) -> PyResult<Self> {
         let cfg = config(params, &[])?;
         let model = VelocityModel {
-            depth: view("depth", &depth)?,
-            vp: view("vp", &vp)?,
-            vs: view("vs", &vs)?,
+            depth: view(&depth, "depth")?,
+            vp: view(&vp, "vp")?,
+            vs: view(&vs, "vs")?,
         };
-        let t = py
-            .detach(|| TravelTimeTables::build(&model, &cfg))
-            .map_err(value_error)?;
+        let t = detach(py, || TravelTimeTables::build(&model, &cfg))?.map_err(value_error)?;
         Ok(Self(Arc::new(t)))
     }
 
@@ -397,7 +370,7 @@ impl PyProjection {
         latitude: PyReadonlyArray1<'py, f64>,
         longitude: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
-        let (a, b) = (view("latitude", &latitude)?, view("longitude", &longitude)?);
+        let (a, b) = (view(&latitude, "latitude")?, view(&longitude, "longitude")?);
         self.map(py, a, b, |u, v| self.projection.forward(u, v))
     }
 
@@ -410,7 +383,7 @@ impl PyProjection {
         x: PyReadonlyArray1<'py, f64>,
         y: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
-        let (a, b) = (view("x", &x)?, view("y", &y)?);
+        let (a, b) = (view(&x, "x")?, view(&y, "y")?);
         self.map(py, a, b, |u, v| self.projection.inverse(u, v))
     }
 
@@ -427,6 +400,9 @@ impl PyProjection {
 
 impl PyProjection {
     #[allow(clippy::type_complexity)]
+    /// `f` of each pair of `a` and `b` (the same length; at most
+    /// ``common.MAX_ROWS`` pairs when both are broadcast, any number
+    /// otherwise), without the GIL. Sequential: one point is cheap.
     fn map<'py>(
         &self,
         py: Python<'py>,
@@ -434,17 +410,10 @@ impl PyProjection {
         b: ArrayView1<'_, f64>,
         f: impl Fn(f64, f64) -> (f64, f64) + Sync,
     ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
-        if a.len() != b.len() {
-            return Err(PyValueError::new_err(
-                "the coordinate arrays differ in length",
-            ));
-        }
-        if a.len() > MAX_POINTS {
-            return Err(bad(
-                "coordinates",
-                format!("{} points exceed the limit of {MAX_POINTS}", a.len()),
-            ));
-        }
+        rows_checked(
+            &[("first coordinate", &a), ("second coordinate", &b)],
+            MAX_ROWS,
+        )?;
         let (u, v): (Vec<f64>, Vec<f64>) =
             py.detach(|| a.iter().zip(&b).map(|(&x, &y)| f(x, y)).unzip());
         Ok((u.into_pyarray(py), v.into_pyarray(py)))
@@ -580,7 +549,7 @@ const F_NAMES: [&str; 9] = [
     "station_longitude",
     "station_elevation",
     "dt",
-    "weight",
+    "rxcor",
 ];
 const I_NAMES: [&str; 4] = ["event1", "event2", "station", "phase"];
 
@@ -592,43 +561,37 @@ struct Inputs<'a> {
 }
 
 impl<'py> Arrays<'py> {
-    fn inputs(&self) -> PyResult<Inputs<'_>> {
-        let f = |k: usize| view(F_NAMES[k], &self.f[k]);
-        let i = |k: usize| view(I_NAMES[k], &self.i[k]);
+    /// The views of the arrays, their data addresses recorded in `a`.
+    fn inputs(&self, a: &mut Addresses) -> PyResult<Inputs<'_>> {
+        let mut f = Vec::with_capacity(self.f.len());
+        for (k, x) in self.f.iter().enumerate() {
+            f.push(a.view(x, F_NAMES[k])?);
+        }
+        let mut i = Vec::with_capacity(self.i.len());
+        for (k, x) in self.i.iter().enumerate() {
+            i.push(a.view(x, I_NAMES[k])?);
+        }
         Ok(Inputs {
             events: Events {
-                time: f(0)?,
-                lat: f(1)?,
-                lon: f(2)?,
-                depth: f(3)?,
+                time: f[0],
+                lat: f[1],
+                lon: f[2],
+                depth: f[3],
             },
             stations: Stations {
-                lat: f(4)?,
-                lon: f(5)?,
-                elev: f(6)?,
+                lat: f[4],
+                lon: f[5],
+                elev: f[6],
             },
             dts: DiffTimes {
-                ev1: i(0)?,
-                ev2: i(1)?,
-                station: i(2)?,
-                phase: i(3)?,
-                dt: f(7)?,
-                weight: f(8)?,
+                ev1: i[0],
+                ev2: i[1],
+                station: i[2],
+                phase: i[3],
+                dt: f[7],
+                rxcor: f[8],
             },
         })
-    }
-
-    /// The data pointers of the arrays as Rust reads them
-    /// (``_debug_input_addresses``).
-    fn addresses<'a>(&self, py: Python<'a>) -> PyResult<Bound<'a, PyDict>> {
-        let d = PyDict::new(py);
-        for (k, a) in self.f.iter().enumerate() {
-            d.set_item(F_NAMES[k], view(F_NAMES[k], a)?.as_ptr() as usize)?;
-        }
-        for (k, a) in self.i.iter().enumerate() {
-            d.set_item(I_NAMES[k], view(I_NAMES[k], a)?.as_ptr() as usize)?;
-        }
-        Ok(d)
     }
 }
 
@@ -642,8 +605,9 @@ impl<'py> Arrays<'py> {
 /// ``station_elevation`` (m; only used with ``datum="stations"``).
 /// Differential times, one row per observation: event indices ``event1``
 /// and ``event2``, station index ``station``, ``phase`` (1 = P, 2 = S),
-/// ``dt`` (s, t1 - t2 with the default ``tdif_fmt=12``) and ``weight``
-/// (correlation coefficient). The travel-time tables come from ``tables``
+/// ``dt`` (s, t1 - t2 with the default ``tdif_fmt=12``) and ``rxcor``
+/// (the cross-correlation coefficient, which ``rmin``, ``rpsavgmin`` and
+/// ``rmincut`` select on). The travel-time tables come from ``tables``
 /// (a ``TravelTimeTables``) or are built from ``model_depth`` (km),
 /// ``model_vp`` and ``model_vs`` (km/s).
 ///
@@ -653,11 +617,12 @@ impl<'py> Arrays<'py> {
 /// ``(nboot, n_events)`` and per-event statistics), ``datum_km``,
 /// ``warnings`` and ``settings`` (every parameter as resolved, named as the
 /// keywords). Missing values are NaN. With ``_debug_input_addresses``,
-/// returns the data pointers of the borrowed inputs instead.
+/// also ``_input_addresses``: the data address of each input array as Rust
+/// read it.
 #[pyfunction]
 #[pyo3(signature = (
     time, latitude, longitude, depth, station_latitude, station_longitude, station_elevation,
-    event1, event2, station, phase, dt, weight,
+    event1, event2, station, phase, dt, rxcor,
     *, tables=None, model_depth=None, model_vp=None, model_vs=None,
     _debug_input_addresses=false, **params
 ))]
@@ -676,7 +641,7 @@ fn relocate<'py>(
     station: PyReadonlyArray1<'py, i64>,
     phase: PyReadonlyArray1<'py, i64>,
     dt: PyReadonlyArray1<'py, f64>,
-    weight: PyReadonlyArray1<'py, f64>,
+    rxcor: PyReadonlyArray1<'py, f64>,
     tables: Option<Bound<'py, PyTables>>,
     model_depth: Option<PyReadonlyArray1<'py, f64>>,
     model_vp: Option<PyReadonlyArray1<'py, f64>>,
@@ -695,31 +660,33 @@ fn relocate<'py>(
             station_longitude,
             station_elevation,
             dt,
-            weight,
+            rxcor,
         ],
         i: [event1, event2, station, phase],
     };
-    if _debug_input_addresses {
-        return arrays.addresses(py);
-    }
+    let mut addresses = Addresses::new(_debug_input_addresses);
     let Inputs {
         events,
         stations,
         dts,
-    } = arrays.inputs()?;
+    } = arrays.inputs(&mut addresses)?;
     let nq = events.len();
     let out = match (&tables, &model_depth, &model_vp, &model_vs) {
         (Some(t), None, None, None) => {
             let t = Arc::clone(&t.get().0);
-            py.detach(|| aseis_growclust::relocate_with_tables(&events, &stations, &dts, &t, &cfg))
+            detach(py, || {
+                aseis_growclust::relocate_with_tables(&events, &stations, &dts, &t, &cfg)
+            })?
         }
         (None, Some(d), Some(p), Some(s)) => {
             let model = VelocityModel {
-                depth: view("model_depth", d)?,
-                vp: view("model_vp", p)?,
-                vs: view("model_vs", s)?,
+                depth: addresses.view(d, "model_depth")?,
+                vp: addresses.view(p, "model_vp")?,
+                vs: addresses.view(s, "model_vs")?,
             };
-            py.detach(|| aseis_growclust::relocate(&events, &stations, &dts, &model, &cfg))
+            detach(py, || {
+                aseis_growclust::relocate(&events, &stations, &dts, &model, &cfg)
+            })?
         }
         _ => {
             return Err(PyValueError::new_err(
@@ -729,6 +696,7 @@ fn relocate<'py>(
     };
     let result = into_dict(py, out.map_err(value_error)?, nq)?;
     result.set_item("settings", settings(py, &cfg, None)?)?;
+    addresses.attach(&result)?;
     Ok(result)
 }
 
@@ -865,7 +833,7 @@ fn grid_index(
     n_grids: usize,
     n_stations: usize,
 ) -> PyResult<Vec<Option<usize>>> {
-    let v = view(name, a)?;
+    let v = view(a, name)?;
     if v.len() != n_stations {
         return Err(bad(
             name,
@@ -944,12 +912,11 @@ fn options_3d(params: Option<&Bound<'_, PyDict>>) -> PyResult<GrowClust3DOptions
 /// keyword parameters are those of :func:`relocate`.
 ///
 /// Returns the dict of :func:`relocate`. With ``_debug_input_addresses``,
-/// returns the data pointers of the borrowed inputs (grids as
-/// ``"grids[k]"``) instead.
+/// also ``_input_addresses`` (the grids as ``"grids[k]"``).
 #[pyfunction]
 #[pyo3(signature = (
     time, latitude, longitude, depth, station_latitude, station_longitude, station_elevation,
-    event1, event2, station, phase, dt, weight,
+    event1, event2, station, phase, dt, rxcor,
     *, projection, tables=None, grids=None, p_grid=None, s_grid=None,
     _debug_input_addresses=false, **params
 ))]
@@ -968,7 +935,7 @@ fn relocate_3d<'py>(
     station: PyReadonlyArray1<'py, i64>,
     phase: PyReadonlyArray1<'py, i64>,
     dt: PyReadonlyArray1<'py, f64>,
-    weight: PyReadonlyArray1<'py, f64>,
+    rxcor: PyReadonlyArray1<'py, f64>,
     projection: Bound<'py, PyProjection>,
     tables: Option<Bound<'py, PyTables>>,
     grids: Option<Bound<'py, PyList>>,
@@ -989,7 +956,7 @@ fn relocate_3d<'py>(
             station_longitude,
             station_elevation,
             dt,
-            weight,
+            rxcor,
         ],
         i: [event1, event2, station, phase],
     };
@@ -997,13 +964,19 @@ fn relocate_3d<'py>(
         Some(g) => grid_arrays(g)?,
         None => Vec::new(),
     };
+    let mut addresses = Addresses::new(_debug_input_addresses);
+    let Inputs {
+        events,
+        stations,
+        dts,
+    } = arrays.inputs(&mut addresses)?;
     let mut station_grids = StationGrids::default();
     for (k, (a, kind, origin, spacing, scale)) in specs.iter().enumerate() {
         let name = format!("grids[{k}]");
         station_grids.grids.push(TravelTimeGrid {
             values: match a {
-                GridArray::F64(a) => GridValues::F64(view(&name, a)?),
-                GridArray::F32(a) => GridValues::F32(view(&name, a)?),
+                GridArray::F64(a) => GridValues::F64(addresses.view(a, &name)?),
+                GridArray::F32(a) => GridValues::F32(addresses.view(a, &name)?),
             },
             kind: *kind,
             origin: *origin,
@@ -1011,33 +984,13 @@ fn relocate_3d<'py>(
             scale: *scale,
         });
     }
-    if _debug_input_addresses {
-        let d = arrays.addresses(py)?;
-        for (k, g) in station_grids.grids.iter().enumerate() {
-            let p = match g.values {
-                GridValues::F64(a) => a.as_ptr() as usize,
-                GridValues::F32(a) => a.as_ptr() as usize,
-            };
-            d.set_item(format!("grids[{k}]"), p)?;
-        }
-        return Ok(d);
-    }
-    let Inputs {
-        events,
-        stations,
-        dts,
-    } = arrays.inputs()?;
     let nq = events.len();
-    let ns = stations.len();
-    if ns > aseis_growclust::MAX_STATIONS {
-        return Err(bad(
-            "stations",
-            format!(
-                "{ns} entries exceed the limit of {}",
-                aseis_growclust::MAX_STATIONS
-            ),
-        ));
-    }
+    // The grid indices below are allocated per station.
+    let ns = crate::common::limit(
+        "the number of stations",
+        stations.len(),
+        aseis_growclust::MAX_STATIONS,
+    )?;
     let table_arc;
     let model = match (&tables, &grids) {
         (Some(t), None) => {
@@ -1062,23 +1015,19 @@ fn relocate_3d<'py>(
         _ => return Err(PyValueError::new_err("give either tables or grids")),
     };
     let proj = &projection.get().projection;
-    let out = py.detach(|| {
+    let out = detach(py, || {
         aseis_growclust::relocate_3d(&events, &stations, &dts, model, proj, &cfg, &opts)
-    });
+    })?;
     let result = into_dict(py, out.map_err(value_error)?, nq)?;
     result.set_item("settings", settings(py, &cfg, Some(&opts))?)?;
+    addresses.attach(&result)?;
     Ok(result)
 }
 
-/// Address of the first element of a borrowed float64 or int64 array, for
-/// tests that check inputs are not copied.
-#[pyfunction]
-fn _data_address(array: &Bound<'_, PyAny>) -> PyResult<usize> {
-    if let Ok(a) = array.extract::<PyReadonlyArray1<'_, f64>>() {
-        return Ok(a.as_array().as_ptr() as usize);
-    }
-    let a = array.extract::<PyReadonlyArray1<'_, i64>>()?;
-    Ok(a.as_array().as_ptr() as usize)
+/// The defaults of every parameter, named as the keywords (the resolved
+/// ``settings`` of a run with none given, plus the GrowClust3D options).
+fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    settings(py, &Config::default(), Some(&GrowClust3DOptions::default()))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -1087,7 +1036,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(relocate, m)?)?;
     m.add_function(wrap_pyfunction!(relocate_3d, m)?)?;
     m.add_function(wrap_pyfunction!(parse_nll_header, m)?)?;
-    m.add_function(wrap_pyfunction!(_data_address, m)?)?;
+    m.add("DEFAULTS", defaults(m.py())?)?;
     m.add("MAX_EVENTS", aseis_growclust::MAX_EVENTS)?;
     m.add("MAX_STATIONS", aseis_growclust::MAX_STATIONS)?;
     m.add("MAX_DIFF_TIMES", aseis_growclust::MAX_DIFF_TIMES)?;

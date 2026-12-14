@@ -5,7 +5,7 @@ use ndarray::ArrayView1;
 use crate::config::Config;
 use crate::data::PairData;
 use crate::error::{GrowClustError, Result};
-use crate::geo::{DEGKM, flat_km};
+use crate::geo::{flat_km, flat_xy_km};
 use crate::links::PairLists;
 use crate::relocate::{LinkObs, Lookups, Scratch, SearchParams, difclust};
 use crate::stats::indexx;
@@ -211,8 +211,7 @@ pub(crate) fn grow_clusters(
         }
         let qlat0 = (qlat[i] + qlat[j]) / 2.0;
         let cosqlat = qlat0.to_radians().cos();
-        let dy = (tlat[ti] - tlat[tj]) * DEGKM;
-        let dx = (tlon[ti] - tlon[tj]) * DEGKM * cosqlat;
+        let (dx, dy) = flat_xy_km(tlat[ti] - tlat[tj], tlon[ti] - tlon[tj], cosqlat);
         let dz = tdep[ti] - tdep[tj];
         let distance = (dx * dx + dy * dy + dz * dz).sqrt();
         if distance > cfg.distmax {

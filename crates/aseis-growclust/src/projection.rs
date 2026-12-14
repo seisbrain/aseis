@@ -10,6 +10,7 @@
 //! projection uses exact geodesics (GeographicLib), as PROJ does; Mercator
 //! and Lambert conformal conic use the closed forms of Snyder (1987).
 
+use aseis_core::geo::wrap_dlon;
 use geographiclib_rs::{DirectGeodesic, Geodesic, InverseGeodesic};
 
 use crate::error::{GrowClustError, Result};
@@ -191,6 +192,11 @@ struct Tmerc {
     k0: f64,
 }
 
+/// Largest ellipsoid radius accepted (m): ten times Jupiter's, far above
+/// any body a GrowClust3D frame is used on, and small enough that every
+/// projection constant stays finite.
+const MAX_RADIUS_M: f64 = 1e9;
+
 impl Projection {
     /// A projection, validating its parameters: finite origin with
     /// |lat0| < 90, finite rotation, and standard parallels in (-90, 90)
@@ -212,14 +218,13 @@ impl Projection {
         if !rotation.is_finite() {
             return bad("rotANG", "must be finite");
         }
-        if !(ellipsoid.a.is_finite()
-            && ellipsoid.a >= 1.0
+        if !((1.0..=MAX_RADIUS_M).contains(&ellipsoid.a)
             && ellipsoid.f.is_finite()
             && (0.0..0.5).contains(&ellipsoid.f))
         {
             return bad(
                 "rellipse",
-                "radius must be at least 1 m and flattening in [0, 0.5)",
+                "radius must be within [1 m, 1e9 m] and flattening in [0, 0.5)",
             );
         }
         let e = ellipsoid.e();
@@ -373,7 +378,7 @@ impl Projection {
     /// azimuthal equidistant projection, points too far from the central
     /// meridian in transverse Mercator) give non-finite values.
     pub fn forward(&self, lat: f64, lon: f64) -> (f64, f64) {
-        let lam = wrap(lon - self.lon0).to_radians();
+        let lam = wrap_dlon(lon - self.lon0).to_radians();
         let phi = lat.to_radians();
         let e = self.ellipsoid.e();
         let (x, y) = match &self.inner {
@@ -406,7 +411,7 @@ impl Projection {
                 let s12 = x.hypot(y) * 1000.0;
                 let azi = x.atan2(y).to_degrees();
                 let (lat, lon): (f64, f64) = g.direct(self.lat0, self.lon0, azi, s12);
-                return (lat, wrap(lon));
+                return (lat, wrap_dlon(lon));
             }
             Inner::Merc { k } => (tau_to_phi(sinh_psi_inv(y / k, e)), x / k),
             Inner::Lcc { n, af, rho0 } => {
@@ -422,13 +427,8 @@ impl Projection {
                 }
             }
         };
-        (phi.to_degrees(), wrap(lam.to_degrees() + self.lon0))
+        (phi.to_degrees(), wrap_dlon(lam.to_degrees() + self.lon0))
     }
-}
-
-/// Longitude difference wrapped to [-180, 180).
-pub(crate) fn wrap(d: f64) -> f64 {
-    (d + 180.0).rem_euclid(360.0) - 180.0
 }
 
 /// Isometric latitude.
@@ -870,7 +870,16 @@ mod tests {
         assert!(Projection::new(tm, ok, 90.0, 0.0, 0.0).is_err());
         assert!(Projection::new(tm, ok, 0.0, f64::NAN, 0.0).is_err());
         assert!(Projection::new(tm, ok, 0.0, 0.0, f64::INFINITY).is_err());
-        for (a, f) in [(-1.0, 0.0), (4e-314, 0.0), (1e6, 0.5), (1e6, f64::NAN)] {
+        // (A radius of f64::MAX overflowed the transverse Mercator
+        // northing of the origin to -inf; found by fuzzing.)
+        for (a, f) in [
+            (-1.0, 0.0),
+            (4e-314, 0.0),
+            (1e6, 0.5),
+            (1e6, f64::NAN),
+            (f64::MAX, 0.0),
+            (1.1e9, 0.0),
+        ] {
             assert!(Projection::new(tm, Ellipsoid { a, f }, 0.0, 0.0, 0.0).is_err());
         }
         let lcc = ProjectionKind::LambertConformalConic {

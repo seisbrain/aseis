@@ -14,6 +14,9 @@ pub enum GrowClustError {
         /// What is wrong with it.
         reason: String,
     },
+    /// An input size beyond its limit.
+    #[error(transparent)]
+    Limit(#[from] aseis_core::limits::LimitError),
     /// Input arrays have inconsistent lengths.
     #[error("length mismatch: {name} has {got} entries, expected {expected}")]
     LengthMismatch {

@@ -12,13 +12,14 @@ from collections import Counter
 import numpy as np
 import pytest
 from aseis._aseis import growclust as _gc
+from aseis._aseis.common import _data_address
 from growclust_helpers import cluster_arrays, small_tables
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
 from aseis.growclust import TravelTimeTables, relocate_arrays
-from aseis.testing import DEFAULT_MODEL
+from aseis.testing import DEFAULT_MODEL, assert_runs_on_aseis_pool
 
 EVENT_COLUMNS = {
     "event_index",
@@ -72,7 +73,7 @@ def positional(a):
         "station",
         "phase",
         "dt",
-        "weight",
+        "rxcor",
     ]
     return [a[k] for k in keys]
 
@@ -83,19 +84,21 @@ def run(a, tables, **kw):
 
 def test_inputs_are_not_copied(data, tables):
     for a in (np.arange(5.0), np.arange(5)):
-        assert _gc._data_address(a) == a.ctypes.data
-    with pytest.raises(TypeError):
-        _gc._data_address(np.zeros(3, np.float32))
-    # Through the real entry points: the pointers Rust reads are the
-    # caller's arrays, also when strided.
+        assert _data_address(a) == a.ctypes.data
+    # Through the real entry points, which then relocate as usual: the
+    # pointers Rust reads are the caller's arrays, also when strided.
     strided = {k: np.repeat(v, 2)[::2] for k, v in data.items()}
+    plain = run(data, tables)
     for given_arrays in (data, strided):
-        seen = relocate_arrays(
+        out = relocate_arrays(
             **given_arrays, tables=tables, _debug_input_addresses=True
         )
+        seen = out["_input_addresses"]
         assert seen == {k: v.ctypes.data for k, v in given_arrays.items()}
         raw = run(given_arrays, tables, _debug_input_addresses=True)
-        assert raw == seen
+        assert raw["_input_addresses"] == seen
+        np.testing.assert_array_equal(out["events"]["depth"], plain["events"]["depth"])
+    assert "_input_addresses" not in plain
 
 
 def test_unrepresentable_layouts_are_rejected(data, tables):
@@ -377,7 +380,7 @@ def relocation_inputs(draw):
         station=i(nd, 0, ns - 1),
         phase=i(nd, 1, 2),
         dt=f(nd, -1.0, 1.0),
-        weight=f(nd, 0.0, 1.0),
+        rxcor=f(nd, 0.0, 1.0),
     )
     what = draw(st.sampled_from(PERTURBATIONS))
     key = draw(st.sampled_from(sorted(kw)))
@@ -619,9 +622,12 @@ except ValueError as exc:
 def test_broadcast_inputs_are_bounded_before_allocation(case):
     code = BROADCAST_SETUP.format(call=BROADCAST_CASES[case])
     # The test is about allocations sized by the inputs, not about threads:
-    # every rayon worker reserves a stack and a glibc malloc arena, which on
-    # a many-core machine can take the process past the 3 GiB limit, so the
-    # thread pool cannot start. Two threads and two arenas keep it well under.
+    # every worker of aseis's pool (sized like rayon's, by RAYON_NUM_THREADS
+    # or the core count) reserves a stack and a glibc malloc arena (64 MiB
+    # of address space each), which on a many-core machine takes the
+    # process past the 3 GiB limit before any input is read (16 cores:
+    # 3.8 GB of address space after building one table). Two threads and
+    # two arenas keep it well under.
     env = dict(os.environ, RAYON_NUM_THREADS="2", MALLOC_ARENA_MAX="2")
     proc = subprocess.run(
         [sys.executable, "-c", code],
@@ -632,3 +638,31 @@ def test_broadcast_inputs_are_bounded_before_allocation(case):
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert proc.stdout.startswith("ValueError"), proc.stdout
+
+
+#: A call of each binding entry point that runs parallel work.
+POOL_CALLS = {
+    "TravelTimeTables": "small_tables()",
+    "relocate": (
+        "a, _ = cluster_arrays(n_events=10, seed=3)\n"
+        "relocate_arrays(**a, tables=small_tables(), nboot=4)"
+    ),
+    "relocate_3d": (
+        "d = heterogeneous_dataset(n_events=6, n_stations=5)\n"
+        "relocate(d['catalog'], d['stations'], d['dts'], grids=d['grids'], "
+        "n_bootstrap=3)"
+    ),
+}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="thread census is Linux-only")
+@pytest.mark.parametrize("entry", sorted(POOL_CALLS))
+def test_parallel_work_runs_on_the_aseis_pool(entry):
+    here = os.path.dirname(os.path.abspath(__file__))
+    code = (
+        f"import sys; sys.path.insert(0, {here!r})\n"
+        "from growclust_helpers import cluster_arrays, heterogeneous_dataset, "
+        "small_tables\n"
+        "from aseis.growclust import relocate, relocate_arrays\n" + POOL_CALLS[entry]
+    )
+    assert_runs_on_aseis_pool(code, threads=3)

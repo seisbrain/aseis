@@ -64,7 +64,7 @@ fn main() -> Result<(), Fail> {
         column(&dt, 2)?,
         column(&dt, 3)?,
     );
-    let (dts, weight): (Vec<f64>, Vec<f64>) = (column(&dt, 4)?, column(&dt, 5)?);
+    let (dts, rxcor): (Vec<f64>, Vec<f64>) = (column(&dt, 4)?, column(&dt, 5)?);
     let cfg = Config {
         nboot,
         vpvs_factor: 1.732,
@@ -135,7 +135,7 @@ fn main() -> Result<(), Fail> {
             station: ArrayView1::from(&sta),
             phase: ArrayView1::from(&phase),
             dt: v(&dts),
-            weight: v(&weight),
+            rxcor: v(&rxcor),
         },
         model,
         &proj,
