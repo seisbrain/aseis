@@ -233,7 +233,9 @@ impl Step {
     /// The levels whose travel times fit in `bytes`: a level has the
     /// groups of the one above, each split into as many boxes.
     fn levels(c: &Config, n_stations: usize, bytes: usize) -> u32 {
-        let per_box = 2 * n_stations * std::mem::size_of::<f64>();
+        let Some(per_box) = n_stations.checked_mul(2 * std::mem::size_of::<f64>()) else {
+            return 0;
+        };
         let children = 1usize << c.location_split_depth;
         let groups = 1usize << (c.location_split_depth - c.location_split_return);
         let (mut total, mut level_boxes, mut levels) = (0usize, children, 0u32);
@@ -834,11 +836,11 @@ impl Search<'_> {
             }
             // Locating the same picks gives the same box, from which the
             // same picks are matched: the remaining iterations change
-            // nothing (the original runs them).
+            // nothing (the original runs them). (Its origin time is not
+            // NaN: that needs every located pick without a travel time,
+            // and a matched pick has one.)
             if picks == located {
-                if volume.t.is_nan() {
-                    return None;
-                }
+                debug_assert!(!volume.t.is_nan());
                 break;
             }
             volume = self.locate(&picks, all, locator);
@@ -1323,6 +1325,16 @@ mod tests {
             prop_assert_eq!(removed, got.len() < picks.len());
             prop_assert_eq!(got, expected);
         }
+    }
+
+    #[test]
+    fn window_stamps_wrap() {
+        let mut w = Windows::new(2);
+        assert_eq!(w.next(), 1);
+        w.entries[0].0 = 1;
+        w.stamp = u32::MAX;
+        assert_eq!(w.next(), 1);
+        assert!(w.entries.iter().all(|e| e.0 == 0));
     }
 
     #[test]
