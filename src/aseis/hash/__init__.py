@@ -12,6 +12,7 @@ from aseis.hash._catalog import (
     EventSkippedWarning,
     HashWarning,
     MechanismFailedWarning,
+    MissingRayWarning,
     MissingStationWarning,
     RatioSkippedWarning,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "EventSkippedWarning",
     "HashWarning",
     "MechanismFailedWarning",
+    "MissingRayWarning",
     "MissingStationWarning",
     "RatioSkippedWarning",
     "TakeoffTable",

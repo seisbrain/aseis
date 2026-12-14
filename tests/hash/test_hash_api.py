@@ -35,6 +35,7 @@ from aseis.hash import (
     EventSkippedWarning,
     HashWarning,
     MechanismFailedWarning,
+    MissingRayWarning,
     MissingStationWarning,
     RatioSkippedWarning,
     focal_mechanisms,
@@ -399,6 +400,7 @@ def test_missing_onset_and_distance(with_arrivals):
     base = with_arrivals.catalog.copy()[:2]
     kw = dict(n_trials=4, seed=1)
     ratios = sp_ratios(with_arrivals, double_couple_tensor(*MECHANISM))
+    ratios = ratios[ratios["event_id"].isin([str(e.resource_id) for e in base])]
     out = {}
     for onset in (None, "emergent", "impulsive"):
         cat = base.copy()
@@ -603,6 +605,7 @@ def test_repeated_events_get_the_same_result(dataset):
     """
     cat = dataset.catalog[:1] + dataset.catalog[:1].copy()
     ratios = sp_ratios(dataset, double_couple_tensor(*MECHANISM))
+    ratios = ratios[ratios["event_id"] == str(cat[0].resource_id)]
     out = focal_mechanisms(
         cat, dataset.inventory, dataset.model, sp_ratios=ratios, n_trials=6
     )
@@ -621,6 +624,7 @@ def test_warnings_are_shared_kinds():
     assert issubclass(MissingStationWarning, aw.MissingStationWarning)
     assert issubclass(MissingStationWarning, HashWarning)
     assert issubclass(RatioSkippedWarning, HashWarning)
+    assert issubclass(MissingRayWarning, HashWarning)
 
 
 def one_warning(record, category):
@@ -897,8 +901,52 @@ def test_arrival_details(with_arrivals):
     origin.arrivals[0].takeoff_angle = None
     p_picks[2].polarity = "undecidable"
     origin.arrivals[1].takeoff_angle_errors.uncertainty = 1.0
-    out = focal_mechanisms(cat, n_trials=1)
+    with pytest.warns(MissingRayWarning) as record:
+        out = focal_mechanisms(cat, n_trials=1)
     assert out[0].focal_mechanisms[0].station_polarity_count == count - 2
+    pick = next(p for p in p_picks if p.resource_id == origin.arrivals[0].pick_id)
+    wid = pick.waveform_id
+    assert [str(w.message) for w in record] == [
+        "1 observation(s) without an arrival ray at their station left out: "
+        f"{event.resource_id} {wid.network_code}.{wid.station_code}"
+    ]
+
+
+def test_sp_ratios_without_a_ray_or_an_event_warn(with_arrivals):
+    """
+    With given rays, S/P ratios at stations without an arrival ray are left
+    out with a MissingRayWarning; ratios of no event in the catalog with a
+    RatioSkippedWarning. Ratios of an event the run skips are not reported
+    again.
+    """
+    cat = with_arrivals.catalog.copy()[:2]
+    cat[1].origins = []  # skipped: no origin
+    eid, skipped = str(cat[0].resource_id), str(cat[1].resource_id)
+    ratios = pd.DataFrame(
+        {
+            "event_id": [eid, eid, "smi:local/elsewhere", "other", skipped],
+            "network": ["XX", "XX", "XX", "XX", "XX"],
+            "station": ["S000", "NOPE", "S000", "S001", "S000"],
+            "sp_ratio": [2.0, 2.0, 2.0, 3.0, 2.0],
+        }
+    )
+    with pytest.warns(HashWarning) as record:
+        out = focal_mechanisms(cat, sp_ratios=ratios, n_trials=2)
+    assert {w.category for w in record} == {
+        EventSkippedWarning,
+        MissingRayWarning,
+        RatioSkippedWarning,
+    }
+    assert len(record) == 3
+    assert one_warning(record, MissingRayWarning) == (
+        "1 observation(s) without an arrival ray at their station left out: "
+        f"{eid} XX.NOPE"
+    )
+    assert one_warning(record, RatioSkippedWarning) == (
+        "2 S/P ratio(s) of no event in the catalog left out: "
+        "smi:local/elsewhere XX.S000, other XX.S001"
+    )
+    assert "S/P ratios 1," in out[0].preferred_focal_mechanism().comments[0].text
 
 
 def test_catalog_api_asks_for_no_acceptable_mechanisms(dataset, monkeypatch):

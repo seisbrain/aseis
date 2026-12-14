@@ -296,7 +296,8 @@ def focal_mechanisms(
       (hash_driver1). An arrival without a distance counts as 0 km, so
       ``max_distance`` never leaves it out. A pick without a usable arrival
       takes the ray of another P arrival at the same station, and is not
-      used if there is none.
+      used if there is none (nor is an S/P ratio at such a station), with a
+      :class:`MissingRayWarning`.
 
     The first trial uses the unperturbed rays (or depth).
 
@@ -325,8 +326,9 @@ def focal_mechanisms(
         with columns event_id (the event's resource id), network, station,
         sp_ratio. When given, mechanisms are found from polarities and
         ratios together (hash_driver3) and only impulsive polarities are
-        used. Ratios that are not positive numbers are left out with a
-        :class:`RatioSkippedWarning`.
+        used. Ratios that are not positive numbers, and ratios of no event
+        in the catalog, are left out with a :class:`RatioSkippedWarning`
+        (one for each kind).
     min_observations, max_azimuthal_gap, max_takeoff_gap, grid_spacing,
     n_trials, max_mechanisms, bad_fraction, max_distance, cutoff_angle,
     min_multiple_probability, sp_noise, seed, legacy_hash_v12
