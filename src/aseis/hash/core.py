@@ -27,9 +27,15 @@ from aseis.hash._catalog import (
 #: Takeoff angle table of a 1D velocity model (``aseis._aseis.hash``).
 TakeoffTable = _hash.TakeoffTable
 
-#: Defaults of the parameters left ``None``, from the Rust binding. Those of
-#: the takeoff tables have a ``table_`` prefix; ``azimuth_uncertainty`` and
-#: ``takeoff_uncertainty`` are those of :func:`focal_mechanisms`.
+#: Defaults of the parameters left ``None``, from the Rust binding, shared
+#: by the functions of this module: each takes the ones it has. The search
+#: parameters are those of :func:`focal_mechanisms_from_arrays` (including
+#: ``max_output``, which :func:`focal_mechanisms` does not take: it asks for
+#: no acceptable mechanisms) and, except ``max_output`` and
+#: ``use_sp_ratios``, of :func:`focal_mechanisms`; ``azimuth_uncertainty``,
+#: ``takeoff_uncertainty`` and ``depth_uncertainty`` only of
+#: :func:`focal_mechanisms`; the ``table_*`` ones of :func:`takeoff_table`;
+#: ``max_events`` and ``max_output_rows`` are limits of a call.
 DEFAULTS = Defaults(_hash.DEFAULTS)
 
 #: Meaning of the ``failure`` codes of :func:`focal_mechanisms_from_arrays`
@@ -271,23 +277,26 @@ def focal_mechanisms(
     of table names to DataFrames). Each event's reference origin
     (preferred, else last) and its P picks with a positive or negative
     polarity are used; impulsive onsets weigh twice as much as emergent
-    ones. Picks of other phases, without a polarity or undecidable are not
-    used. Rays come from one of two sources:
+    ones; a pick without an ``onset`` counts as emergent (so it weighs half,
+    and is not used with ``sp_ratios``). Picks of other phases, without a
+    polarity or undecidable are not used. Rays come from one of two sources:
 
     * ``velocity_models`` given: takeoff angles are computed in these 1D
       models (see :func:`takeoff_table`; cycled through the trials) while
       the source depth is perturbed by its uncertainty, and azimuths and
       distances come from ``stations`` (by channel, else the station's
-      first channel; picks at unknown stations are not used). This is
+      first channel; polarities and S/P ratios at stations without
+      coordinates are not used, with a :class:`MissingStationWarning`). This is
       HASH's own approach (hash_driver2). Depths are in metres below sea
       level, as in QuakeML, and the models' depths in km below sea level.
     * otherwise: the azimuth, takeoff angle (and its uncertainty, else
       ``takeoff_uncertainty``) and distance of the origin's arrival for each
       pick are used (as written by Hypoinverse or NonLinLoc), perturbed by
       ``azimuth_uncertainty`` and the takeoff angle uncertainty
-      (hash_driver1). A pick without a usable arrival takes the ray of
-      another P arrival at the same station, and is not used if there is
-      none.
+      (hash_driver1). An arrival without a distance counts as 0 km, so
+      ``max_distance`` never leaves it out. A pick without a usable arrival
+      takes the ray of another P arrival at the same station, and is not
+      used if there is none.
 
     The first trial uses the unperturbed rays (or depth).
 
@@ -316,7 +325,8 @@ def focal_mechanisms(
         with columns event_id (the event's resource id), network, station,
         sp_ratio. When given, mechanisms are found from polarities and
         ratios together (hash_driver3) and only impulsive polarities are
-        used.
+        used. Ratios that are not positive numbers are left out with a
+        :class:`RatioSkippedWarning`.
     min_observations, max_azimuthal_gap, max_takeoff_gap, grid_spacing,
     n_trials, max_mechanisms, bad_fraction, max_distance, cutoff_angle,
     min_multiple_probability, sp_noise, seed, legacy_hash_v12
@@ -330,8 +340,9 @@ def focal_mechanisms(
     depth_uncertainty
         Standard deviation (km) of the source depth perturbations (with
         velocity models only) for origins without a depth uncertainty or
-        with 0 (their own, in metres, takes precedence). ``None``, 0 or less
-        means HASH's 1 km.
+        with 0 (their own, in metres, takes precedence). ``None`` takes the
+        value of :data:`DEFAULTS` (1 km); 0 or less also means 1 km, as in
+        HASH.
     max_depth
         Deepest source (km below sea level) of the takeoff tables (default
         100 km); deeper events are skipped.
@@ -355,10 +366,17 @@ def focal_mechanisms(
 
     Returns
     -------
-    The catalog with HASH focal mechanisms added; the most likely solution
-    of each event becomes its preferred focal mechanism. Quality (A-D),
-    probability, plane uncertainties, takeoff gap and the number of
-    acceptable mechanisms are stored in comments.
+    The catalog with HASH focal mechanisms added: each event's solutions
+    (the most likely one and its multiples), the most likely one as its
+    preferred focal mechanism. Nodal plane 1 is the solution and plane 2
+    its auxiliary plane; the mechanism holds the azimuthal gap, the
+    polarity count, the misfit fraction and the station distribution ratio.
+    Its comment holds the rest, as text: ``"HASH quality <A-D>; probability
+    <p>; fault plane uncertainty <deg> deg; auxiliary plane uncertainty
+    <deg> deg; takeoff gap <deg> deg; acceptable mechanisms <n>; solution
+    <k> of <n>"``, followed with S/P ratios by ``"; S/P ratios <n>, misfit
+    <m>"`` (the number of ratios used and their mean absolute log10
+    misfit).
     """
     output = T.check_output(output, source=catalog, inplace=inplace)
     model_list = models(velocity_models)
@@ -412,7 +430,7 @@ def focal_mechanisms(
     ev, obs = inputs.events, inputs.observations
     rays: dict = {}
     if tables:
-        sigma = 0.0 if depth_uncertainty is None else float(depth_uncertainty)
+        sigma = float(DEFAULTS.value("depth_uncertainty", depth_uncertainty))
         rays["tables"] = tables
         rays["depth"] = ev["depth"].to_numpy(dtype=np.float64)
         rays["depth_sigma"] = ev["depth_error"].fillna(sigma).to_numpy(np.float64)

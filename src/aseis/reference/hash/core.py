@@ -250,7 +250,7 @@ def focal_mechanisms(
             f"{cutoff_angle} {min_multiple_probability}",
             sp_noise=sp_noise,
             azimuth_uncertainty=azimuth_uncertainty,
-            depth_uncertainty=0.0 if depth_uncertainty is None else depth_uncertainty,
+            depth_uncertainty=DEFAULTS.value("depth_uncertainty", depth_uncertainty),
             workdir=workdir,
             timeout=timeout,
         )

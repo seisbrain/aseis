@@ -12,6 +12,8 @@ from aseis.hash._catalog import (
     EventSkippedWarning,
     HashWarning,
     MechanismFailedWarning,
+    MissingStationWarning,
+    RatioSkippedWarning,
 )
 from aseis.hash.core import (
     DEFAULTS,
@@ -30,6 +32,8 @@ __all__ = [
     "EventSkippedWarning",
     "HashWarning",
     "MechanismFailedWarning",
+    "MissingStationWarning",
+    "RatioSkippedWarning",
     "TakeoffTable",
     "focal_mechanisms",
     "focal_mechanisms_from_arrays",
