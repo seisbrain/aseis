@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import warnings
 
 import numpy as np
@@ -1108,12 +1109,12 @@ def test_type_weights_of_minus_nine_are_announced(dataset):
         quiet = hypodd.relocate_df(*args, iterations=PLAIN, **SMALL)
     assert quiet["relocated"].all()
     minus_nine = [PLAIN[0], [4, -9, -9, -9, -9, -9, 0.5, -9, -9, 0]]
-    match = r"set\(s\) 1 give a type weight"
+    match = r"set\(s\) 2 give a type weight"
     with pytest.warns(hypodd.HypoddWarning, match=match) as w:
         hypodd.relocate_df(*args, iterations=minus_nine, **SMALL)
     assert "weigh 999" in str(w[0].message) and "Give 0" in str(w[0].message)
     cc = hypodd.catalog_differential_times(*args, min_links=2, max_distance=200.0)
-    with pytest.warns(hypodd.HypoddWarning, match=r"set\(s\) 0 give a type weight"):
+    with pytest.warns(hypodd.HypoddWarning, match=r"set\(s\) 1 give a type weight"):
         hypodd.relocate_df(
             *args,
             cross_dt=cc.assign(cc=0.9, kind="cc"),
@@ -1121,6 +1122,30 @@ def test_type_weights_of_minus_nine_are_announced(dataset):
             iterations=PLAIN,
             max_distance=200.0,
         )
+
+
+def test_warnings_and_errors_number_iteration_sets_alike(dataset):
+    """The -9 warning (Python) and the errors of the Rust crate and binding
+    about the second iteration set all call it set 2: sets are numbered from
+    1 wherever a user reads them."""
+    args = (dataset.catalog, dataset.inventory, dataset.model)
+    niter, wtctp, damp = 0, 5, 9
+
+    def second(column, value):
+        row = [1, -9, -9, -9, -9, 1.0, 0.5, -9, -9, 0]
+        row[column] = value
+        return [PLAIN[0], row]
+
+    with pytest.warns(hypodd.HypoddWarning) as w:
+        hypodd.relocate_df(*args, iterations=second(wtctp, -9), **SMALL)
+    numbers = [re.search(r"iteration set\(s\) (\d+) give", str(w[0].message))[1]]
+    for column, value in ((damp, -1.0), (wtctp, np.nan), (niter, -1)):
+        with pytest.raises(ValueError, match=r"iteration set \d+:") as e:
+            hypodd.relocate_df(
+                *args, iterations=second(column, value), solver="lsqr", **SMALL
+            )
+        numbers.append(re.search(r"iteration set (\d+):", str(e.value))[1])
+    assert numbers == ["2"] * 4
 
 
 def test_cluster_status_codes():
