@@ -299,7 +299,8 @@ def test_station_elevation_sets_the_datum(dataset, dts):
         dataset.catalog, inv, dts, dataset.model, **SHIFTS, return_results=True
     )
     assert (res0["datum_km"], res1["datum_km"]) == (0.0, 1.0)
-    # Depths are below sea level in both; the model top moves up by 1 km.
+    # Depths are below sea level in both; the stations (the datum) move up
+    # by 1 km, with the top layer extended up to them.
     d0 = np.array(origins(flat)[2])
     d1 = np.array(origins(high)[2])
     assert np.all(np.abs(d1 - d0) < 1.5)
@@ -335,6 +336,83 @@ def test_lower_level_functions():
     t = travel_time_tables(DEFAULT_MODEL, 10.0, 50.0, tt_ddel=5.0)
     assert t.p.shape == (15, 51)
     assert t.fine_model[0][0] == 0.0
+
+
+def test_vpvs_factor_scales_the_s_ray_parameter_cut(dataset, dts):
+    """With a velocity model, ``vpvs_factor`` scales the S ray-parameter
+    cut (``min_ray_parameter`` x factor) and None means the model's mean
+    Vp/Vs, not ``DEFAULTS["vpvs_factor"]`` (as DEFAULTS and the docstring
+    say)."""
+    import aseis.growclust.core as core
+    from aseis.core.velocity import VelocityModel
+    from aseis.growclust import DEFAULTS
+
+    model = VelocityModel.from_vp_vs_ratio(
+        depth=[0.0, 4.0, 15.0, 30.0], vp=[5.0, 6.0, 6.6, 8.0], vp_vs=2.0
+    )
+
+    def tables(**kw):
+        return travel_time_tables(model, 10.0, 100.0, tt_ddel=5.0, **kw)
+
+    none = tables(min_ray_parameter=0.16)
+    mean = tables(min_ray_parameter=0.16, vpvs_factor=2.0)
+    default = tables(min_ray_parameter=0.16, vpvs_factor=DEFAULTS["vpvs_factor"])
+    s_cut = tables(min_ray_parameter=0.32, vpvs_factor=1.0)  # S cut 0.32 too
+    for a, b in ((none, mean), (none, s_cut)):
+        np.testing.assert_array_equal(a.s, b.s)
+    np.testing.assert_array_equal(none.p, default.p)  # the P cut is the same
+    assert not np.array_equal(none.s, default.s)  # but not the S cut
+    assert not np.array_equal(none.p, s_cut.p)
+    # relocate builds the same tables: None is the model's mean.
+    built = []
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(core, "travel_time_tables", _recording(core, built))
+        for kw in ({}, {"vpvs_factor": 2.0}, {"vpvs_factor": 1.732}):
+            relocate(
+                dataset.catalog,
+                dataset.inventory,
+                dts,
+                model,
+                output="tables",
+                min_ray_parameter=0.16,
+                **kw,
+            )
+    np.testing.assert_array_equal(built[0].s, built[1].s)
+    assert not np.array_equal(built[0].s, built[2].s)
+
+
+def test_model_nodes_are_below_the_datum():
+    """Model depths are km below sea level; the tables' nodes are km below
+    the datum (km above sea level), the top layer extended up to it or
+    the model cut off at it (before: the first depth was discarded, so
+    the model's top always sat at the datum)."""
+    from aseis.core.velocity import VelocityModel
+    from aseis.growclust.core import model_nodes
+
+    model = VelocityModel(depth=[0.0, 4.0], vp=[5.0, 6.0], vs=[3.0, 3.5])
+    depth, vp, vs = model_nodes(model, 5.0, datum_km=1.0)
+    # Top layer from the datum (1 km up) to 4 km below sea level.
+    assert depth.tolist()[:3] == [0.0, 5.0, 5.0]
+    assert vp.tolist()[:3] == [5.0, 5.0, 6.0] and vs.tolist()[:3] == [3.0, 3.0, 3.5]
+    # A model starting above the datum is cut off there.
+    high = VelocityModel(depth=[-2.0, -0.5, 4.0], vp=[3.0, 5.0, 6.0], vs=[2, 3, 3.5])
+    depth, vp, _ = model_nodes(high, 5.0, datum_km=1.0)
+    assert depth.tolist()[:3] == [0.0, 0.5, 0.5] and vp.tolist()[:3] == [3.0, 3.0, 5.0]
+    depth, vp, _ = model_nodes(high, 5.0, datum_km=0.0)
+    assert depth.tolist()[:2] == [0.0, 4.0] and vp.tolist()[:2] == [5.0, 5.0]
+    # A model whose top is at the datum is unchanged (only shifted).
+    low = VelocityModel(depth=[-1.0, 4.0], vp=[5.0, 6.0], vs=[3.0, 3.5])
+    np.testing.assert_array_equal(
+        model_nodes(low, 5.0, datum_km=1.0)[0], model_nodes(model, 5.0, 1.0)[0]
+    )
+    # The tables follow: 4.5 km below the datum is 0.5 km into the
+    # 6 km/s layer with the datum at sea level, still in the top layer
+    # with the datum 1 km up.
+    sea = travel_time_tables(model, 5.0, 20.0, tt_ddel=5.0)
+    up = travel_time_tables(model, 5.0, 20.0, tt_ddel=5.0, datum_km=1.0)
+    k = sea.depth.tolist().index(4.5)
+    assert sea.p[0, k] == pytest.approx(4.0 / 5.0 + 0.5 / 6.0, rel=1e-6)
+    assert up.p[0, k] == pytest.approx(4.5 / 5.0, rel=1e-6)
 
 
 def test_events_above_the_model_warn(dataset, dts):
@@ -657,7 +735,8 @@ def test_every_keyword_reaches_rust(dataset, dts):
     proj = Projection("tmerc", "WGS84", 35.0, -117.0)
     three_d = {"maxlink", "nbeststa", "torgdifmax", "shallow"}
     _, base = relocate(*args, output="tables", return_results=True)
-    assert base["settings"]["datum"] == "stations"
+    # The datum is the stations' mean elevation, given to Rust in km.
+    assert base["settings"]["datum"] == base["datum_km"] == 0.0
     for key, (rust, value) in NON_DEFAULT.items():
         kw = {key: value, "projection": proj} if key in three_d else {key: value}
         _, res = relocate(*args, output="tables", return_results=True, **kw)
