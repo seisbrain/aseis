@@ -110,26 +110,38 @@ These are implementation choices, not deviations. Each output is bit-identical t
 `tests/golden.rs` checks three things on every run of the golden cases:
 
 - **One thread equals all threads**, bit for bit (FNV-1a digests of every column). Always asserted.
-- **Tolerance pins**, always asserted: per case and mode, a digest of the integer and quality columns and of where the float columns are NaN (exact), and a position-weighted sum of each float column within `1e-9 + 1e-13 * |sum|` (at most 1.1e-8; the largest sum is 98528). Value `k` of a column of `n` weighs `1 + k / n` (NaN values left out), so the pins see values that move between rows as well as values that change.
+- **Elementwise pins**, always asserted. Every value of every output column of each case and mode is pinned in `tests/data/golden/<case>.tsv`: one line per mode and column, with floats in their shortest round-trip form. In all, 13,270 float values and the integer and quality columns take 201,650 bytes, so every row is pinned and none is sampled.
+  - Integer and quality values must be equal, and the column lengths must match.
+  - NaN must be NaN.
+  - Other floats must be within `1e-9 + 1e-13 * |pinned|`, which is at most 1.04e-9 because the pinned floats are at most 360 in magnitude.
+  - A failure lists the first 8 mismatches, each with its column, row and both values.
 - **Exact digests** of every column, bit for bit. Asserted only when `ASEIS_GOLDEN_EXACT` is on (set, not empty and not `0`) on linux x86-64. Otherwise a mismatch prints a `note:` that the exact digests of the case differ (to stderr, also without `--nocapture`) and the test passes on the pins. Set on another platform, it prints that the exact check was skipped.
 
-A change meant to keep the results bit for bit is proven to do so only by a run with `ASEIS_GOLDEN_EXACT=1` on linux x86-64.
+A change meant to keep the results bit for bit is proven to do so only by a run with `ASEIS_GOLDEN_EXACT=1` on linux x86-64. `ASEIS_GOLDEN_PRINT=1` rewrites the fixtures and prints the digests.
 
-Exact digests depend on the math library: `sin`, `cos`, `atan2`, `acos`, `exp` and `log` may differ in the last bit between libms and between code paths of one libm. Measured 2026-12-14 on x86-64 (glibc, release build, all 12 case-modes):
+Exact digests depend on the math library: `sin`, `cos`, `atan2`, `acos`, `exp` and `log` may differ in the last bit between libms and between code paths of one libm. Measured 2026-12-14 on x86-64 (glibc, release build, all 12 case-modes), against the fixtures:
 
-| math library | exact digests changed | integer and quality columns | largest change of a pinned weighted sum |
-|---|---|---|---|
-| glibc, default (FMA) path | 0 of 12 | unchanged | 0 |
-| glibc without FMA (`GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA`) | 2 of 12 (default mode of `polarity_7_tables` and `amplitude_7_tables`) | unchanged | 0 (plain column sums: 8.9e-16) |
-| OpenLibm (`LD_PRELOAD` of Julia 1.12's `libopenlibm.so`) | 12 of 12 | unchanged | 1.8e-12 (3.6e-15 relative) |
-| OpenLibm, glibc without FMA and `ASEIS_HASH_KERNEL=baseline` | 12 of 12 | unchanged | 1.8e-12 (3.6e-15 relative) |
+| math library | exact digests changed | float values changed | integer and quality columns | largest change of one value |
+|---|---|---|---|---|
+| glibc, default (FMA) path | 0 of 12 | 0 | unchanged | 0 |
+| glibc without FMA (`GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA`) | 2 of 12 (default mode of `polarity_7_tables` and `amplitude_7_tables`) | 4 | unchanged | 2.2e-16 |
+| OpenLibm (`LD_PRELOAD` of Julia 1.12's `libopenlibm.so`) | 12 of 12 | 1441 | unchanged | 5.7e-14 (5.5e-14 relative) |
+| OpenLibm, glibc without FMA and `ASEIS_HASH_KERNEL=baseline` | 12 of 12 | 1441 | unchanged | 5.7e-14 (5.5e-14 relative) |
 
-The tolerance is at least 500 times the largest measured change. A change of 1e-6 fails the pins: `pins_catch_a_change_of_one_millionth` adds 1e-6 to one value of each float column in turn, and changes one acceptable-mechanism count and one quality letter, and each is caught. Values moved between rows fail them too: `pins_catch_reordered_rows` reverses each event's acceptable mechanisms and swaps the strikes of two events' first solutions, in every case and mode. Changes to the engine were caught as well. These were tried by hand and reverted:
+The tolerance is at least 17,000 times the largest measured change. The pins pass under all four setups.
 
-- Adding 1e-6 to every solution strike failed the strike pin.
-- Scaling the first component of MECH_AVG's summed normal by `1 + 1e-6` failed the pins of strike, dip, rake, both plane uncertainties, the misfit fraction and the station distribution ratio.
-- Pushing each event's acceptable mechanisms in reverse order (`r.acceptable.iter().rev()` in `FocalMechanisms::push`) failed the acceptable strike, dip and rake pins. Unweighted column sums had passed it.
-- Swapping the strikes of the first solutions of events 0 and 1 in `FocalMechanisms::push` failed the strike pin.
+The tests below check that the pins catch changes:
+
+- **`pins_catch_a_change_of_one_millionth`** adds 1e-6 to one value of each float column in turn. It also turns a value into NaN, changes one acceptable-mechanism count and one quality letter, and drops a row. Each is caught exactly once, at its row.
+- **`pins_catch_reordered_rows`** runs on every case and mode. It reverses each event's acceptable mechanisms and swaps the strikes of two events' first solutions. Each moved value is reported.
+- **`pins_catch_swaps_that_cancel_in_weighted_sums`** covers a double swap found in review: in `polarity_5`'s default mode, `acceptable_strike` rows 0 and 126 and rows 1 and 92 are exchanged. The position-weighted sums used before this change keep exactly the same value under that swap, and the test asserts that they do. The elementwise pins report all four rows.
+
+Changes to the engine were tried by hand and reverted:
+
+- **Reverse order:** pushing each event's acceptable mechanisms in reverse order (`r.acceptable.iter().rev()` in `FocalMechanisms::push`) fails with 918 mismatches in `polarity_5` alone. Plain column sums had passed this.
+- **Strike swap:** swapping the strikes of the first solutions of events 0 and 1 in `FocalMechanisms::push` fails with 2 mismatches.
+- **Strike plus 1e-6:** adding 1e-6 to every solution strike fails with 20 mismatches in `polarity_5`.
+- **MECH_AVG scale:** scaling the first component of MECH_AVG's summed normal by `1 + 1e-6` fails with 136 mismatches in `polarity_5`.
 
 A CI job may set `ASEIS_GOLDEN_EXACT=1` on a linux x86-64 runner once its digests match; every other platform relies on the pins.
 

@@ -7,10 +7,10 @@
 //! Each case is checked three ways (PORTING.md, "Golden results"):
 //!
 //! - one thread gives the same as all threads, bit for bit (always);
-//! - tolerance pins [`PINS`]: the integer and quality columns exactly and a
-//!   position-weighted sum of each float column within [`tolerance`]
-//!   (always). The weights make the pins see values that move between rows
-//!   as well as values that change;
+//! - elementwise pins: every value of every column against the case's
+//!   fixture in `tests/data/golden/<case>.tsv` (always). Integer and
+//!   quality values must be equal, NaN must be NaN, and other floats must
+//!   be within [`tolerance`];
 //! - exact digests [`GOLDEN`] of every column, bit for bit, only when
 //!   ``ASEIS_GOLDEN_EXACT`` is on (set, not empty, not ``0``) on linux
 //!   x86-64; otherwise a mismatch prints a note, and setting it on another
@@ -19,21 +19,22 @@
 //!
 //! A change meant to keep the results bit for bit (an optimization, a
 //! refactoring) is proven to keep them only by a run with
-//! ``ASEIS_GOLDEN_EXACT=1`` on linux x86-64; without it the pins prove the
-//! results stayed within [`tolerance`].
+//! ``ASEIS_GOLDEN_EXACT=1`` on linux x86-64; without it the pins prove
+//! every value stayed within [`tolerance`].
 //!
-//! A change meant to alter results must update both tables: run
+//! A change meant to alter results must update the fixtures and the
+//! digests: run
 //!
 //! ```text
 //! ASEIS_GOLDEN_PRINT=1 cargo test -p aseis-hash --test golden -- --nocapture
 //! ```
 //!
-//! and replace [`GOLDEN`] and [`PINS`] with the printed tables, stating in
-//! the change why the results moved. The digests were generated from the
-//! crate before the fit kernels (commit fdbfd96, with this file copied into
-//! its `tests/`) and have not changed since. Run with
-//! `ASEIS_HASH_KERNEL=baseline` as well to cover the baseline build of the
-//! kernels on an AVX2 machine.
+//! which rewrites the fixtures and prints [`GOLDEN`]; replace it with the
+//! printed table, stating in the change why the results moved. The digests
+//! were generated from the crate before the fit kernels (commit fdbfd96,
+//! with this file copied into its `tests/`) and have not changed since. Run
+//! with `ASEIS_HASH_KERNEL=baseline` as well to cover the baseline build of
+//! the kernels on an AVX2 machine.
 
 mod common;
 
@@ -136,67 +137,153 @@ fn digest(out: &FocalMechanisms) -> u64 {
     h.0
 }
 
-/// Digest of the integer and text columns of `out` and of where its float
-/// columns are NaN (their lengths fix the lengths of the float columns).
-fn discrete_digest(out: &FocalMechanisms) -> u64 {
-    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    for c in discrete_columns(out) {
-        h.i64s(c);
-        h.bytes(&(c.len() as u64).to_le_bytes());
+/// Names of [`discrete_columns`], in order.
+const DISCRETE_NAMES: [&str; 11] = [
+    "failure",
+    "n_polarities",
+    "n_sp_ratios",
+    "n_acceptable",
+    "n_depth_above_table",
+    "n_depth_below_table",
+    "invalid_observation",
+    "solution_event",
+    "acceptable_event",
+    "used_event",
+    "used_observation",
+];
+
+/// Integer columns by name.
+type IntColumns = Vec<(&'static str, Vec<i64>)>;
+
+/// Float columns by name.
+type FloatColumns<'a> = Vec<(&'static str, &'a [f64])>;
+
+/// A fixture: (mode, column) to its values, as text.
+type Fixture = std::collections::HashMap<(String, String), Vec<String>>;
+
+/// Every column of `out` by name: integer columns (quality letters as
+/// their codes) and float columns.
+fn named_columns(out: &FocalMechanisms) -> (IntColumns, FloatColumns<'_>) {
+    let mut ints: Vec<(&str, Vec<i64>)> = DISCRETE_NAMES
+        .iter()
+        .zip(discrete_columns(out))
+        .map(|(&n, c)| (n, c.to_vec()))
+        .collect();
+    for (n, c) in [
+        ("quality", &out.quality),
+        ("solution_quality", &out.solution_quality),
+    ] {
+        ints.push((n, c.iter().map(|&q| i64::from(q)).collect()));
     }
-    for c in float_columns(out) {
-        let nan: Vec<u8> = c.iter().map(|x| u8::from(x.is_nan())).collect();
-        h.bytes(&nan);
-    }
-    h.bytes(&out.quality);
-    h.bytes(&out.solution_quality);
-    h.0
+    let floats = FLOAT_NAMES
+        .iter()
+        .copied()
+        .zip(float_columns(out))
+        .collect();
+    (ints, floats)
 }
 
-/// Weighted sum of each float column of `out`: value `k` of `n` (NaN
-/// values left out) weighs `1 + k / n`. The weights grow along the column,
-/// so the sum changes when values move between rows (two events' results
-/// swapped, an event's rows reordered), and they are at least 1, so it
-/// changes by at least as much as any one value.
-fn sums(out: &FocalMechanisms) -> [f64; 16] {
-    float_columns(out).map(|c| {
-        let n = c.len() as f64;
-        c.iter()
-            .enumerate()
-            .filter(|(_, x)| !x.is_nan())
-            .map(|(k, x)| (1.0 + k as f64 / n) * x)
-            .sum()
-    })
+const MODES: [&str; 2] = ["default", "legacy"];
+
+/// Path of the fixture of case `name`.
+fn fixture_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/golden")
+        .join(format!("{name}.tsv"))
 }
 
-/// Absolute tolerance of a pinned weighted sum of value `want`: 1e-9 plus
-/// 1e-13 of the value, at most 1.1e-8 for the largest sum. Other math
-/// libraries moved the sums by at most 5e-12 (PORTING.md, "Golden
-/// results"), and a change of 1e-6 in any one value, or values moved
-/// between rows, exceed the tolerance
-/// ([`pins_catch_a_change_of_one_millionth`], [`pins_catch_reordered_rows`]).
+/// The fixture text of both modes of a case: one line per mode and column,
+/// `mode<TAB>column<TAB>values` with values tab-separated, floats in their
+/// shortest round-trip form (`NaN` for NaN).
+fn fixture_text(outs: &[FocalMechanisms; 2]) -> String {
+    let mut text = String::new();
+    for (mode, out) in MODES.iter().zip(outs) {
+        let (ints, floats) = named_columns(out);
+        for (name, c) in ints {
+            let values: Vec<String> = c.iter().map(i64::to_string).collect();
+            text += &format!("{mode}\t{name}\t{}\n", values.join("\t"));
+        }
+        for (name, c) in floats {
+            let values: Vec<String> = c.iter().map(|x| format!("{x:?}")).collect();
+            text += &format!("{mode}\t{name}\t{}\n", values.join("\t"));
+        }
+    }
+    text
+}
+
+/// The fixture of a case: (mode, column) to its values, as text.
+fn read_fixture(name: &str) -> Fixture {
+    let path = fixture_path(name);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.lines()
+        .map(|line| {
+            let mut fields = line.split('\t').map(str::to_owned);
+            let mode = fields.next().unwrap();
+            let column = fields
+                .next()
+                .unwrap_or_else(|| panic!("{name}: bad line {line:?}"));
+            ((mode, column), fields.collect())
+        })
+        .collect()
+}
+
+/// Absolute tolerance of a pinned float of value `want`: 1e-9 plus 1e-13
+/// of the value (at most 1.04e-9: the pinned floats are at most 360 in
+/// magnitude). Other math libraries moved single values by at most 5.7e-14
+/// (PORTING.md, "Golden results"), and a change of 1e-6 in any one value
+/// exceeds the tolerance ([`pins_catch_a_change_of_one_millionth`]).
 fn tolerance(want: f64) -> f64 {
     1e-9 + 1e-13 * want.abs()
 }
 
-/// The mismatches of `out` against its pins, as messages (none: it
+/// Whether float `got` matches the pinned `want`: both NaN, equal, or
+/// within [`tolerance`].
+fn float_matches(got: f64, want: f64) -> bool {
+    (got.is_nan() && want.is_nan()) || got == want || (got - want).abs() <= tolerance(want)
+}
+
+/// The mismatches of `out` (mode `mode` of a case) against its fixture,
+/// as messages naming the column, the row and both values (none: it
 /// matches).
-fn check_pins(out: &FocalMechanisms, pins: &Pins) -> Vec<String> {
+fn check_pins(out: &FocalMechanisms, mode: &str, fixture: &Fixture) -> Vec<String> {
     let mut bad = Vec::new();
-    let discrete = discrete_digest(out);
-    if discrete != pins.discrete {
-        bad.push(format!(
-            "integer and quality columns: {discrete:#018x} != {:#018x}",
-            pins.discrete
-        ));
+    let pinned = |column: &str| {
+        fixture
+            .get(&(mode.to_owned(), column.to_owned()))
+            .unwrap_or_else(|| panic!("no fixture for {mode} {column}"))
+    };
+    let (ints, floats) = named_columns(out);
+    for (name, c) in &ints {
+        let want: Vec<i64> = pinned(name).iter().map(|v| v.parse().unwrap()).collect();
+        if c.len() != want.len() {
+            bad.push(format!("{name}: {} rows != {}", c.len(), want.len()));
+            continue;
+        }
+        for (row, (got, want)) in c.iter().zip(&want).enumerate() {
+            if got != want {
+                bad.push(format!("{name}[{row}]: {got} != {want}"));
+            }
+        }
     }
-    for ((name, got), want) in FLOAT_NAMES.iter().zip(sums(out)).zip(pins.sums) {
-        let off = (got - want).abs();
-        if off.is_nan() || off > tolerance(want) {
-            bad.push(format!("weighted sum of {name}: {got:?} != {want:?}"));
+    for (name, c) in &floats {
+        let want: Vec<f64> = pinned(name).iter().map(|v| v.parse().unwrap()).collect();
+        if c.len() != want.len() {
+            bad.push(format!("{name}: {} rows != {}", c.len(), want.len()));
+            continue;
+        }
+        for (row, (&got, &want)) in c.iter().zip(&want).enumerate() {
+            if !float_matches(got, want) {
+                bad.push(format!("{name}[{row}]: {got:?} != {want:?}"));
+            }
         }
     }
     bad
+}
+
+/// The first few of `bad`, and how many there are.
+fn first_few(bad: &[String]) -> String {
+    let shown: Vec<&str> = bad.iter().take(8).map(String::as_str).collect();
+    format!("{} mismatch(es), the first: {shown:#?}", bad.len())
 }
 
 /// Whether exact digests are asserted: ``ASEIS_GOLDEN_EXACT`` is set (not
@@ -364,299 +451,6 @@ const GOLDEN: &[(&str, [u64; 2])] = &[
     ),
 ];
 
-/// Tolerance pins of one case and mode: the digest of the integer and
-/// quality columns, and the sum of each float column ([`FLOAT_NAMES`]).
-struct Pins {
-    discrete: u64,
-    sums: [f64; 16],
-}
-
-/// Pins of the default and the legacy mode of each case.
-const PINS: &[(&str, [Pins; 2])] = &[
-    (
-        "polarity_5",
-        [
-            Pins {
-                discrete: 0x30a3d74a103a628d,
-                sums: [
-                    3234.532625,
-                    868.3899999999999,
-                    3896.943692664792,
-                    1796.714123931833,
-                    -2212.150786166532,
-                    1237.5305255294313,
-                    1264.8777808734678,
-                    10.261899999999999,
-                    3.526048869720132,
-                    0.0,
-                    18.588801815260183,
-                    62037.562470267694,
-                    29011.0625,
-                    -23244.59375,
-                    65240.80749609373,
-                    34973.04830468751,
-                ],
-            },
-            Pins {
-                discrete: 0x35dd775338eff8d0,
-                sums: [
-                    3227.125,
-                    854.25,
-                    4502.012301897541,
-                    1632.555403912262,
-                    -2324.4049788469883,
-                    1181.228475338625,
-                    1188.7198976129757,
-                    10.249894736842103,
-                    3.746236438796777,
-                    0.0,
-                    18.61735134039974,
-                    62037.562470267694,
-                    29011.0625,
-                    -23244.59375,
-                    65240.80749609373,
-                    34973.04830468751,
-                ],
-            },
-        ],
-    ),
-    (
-        "polarity_7_tables",
-        [
-            Pins {
-                discrete: 0xda2f0d66dd4ad5f2,
-                sums: [
-                    3005.7665,
-                    1603.8175322940974,
-                    2917.328883516066,
-                    1064.4571382755307,
-                    1395.2244646698568,
-                    679.1296961035063,
-                    683.6268095687843,
-                    5.291885187276491,
-                    3.0832270003917865,
-                    0.0,
-                    10.715033126299234,
-                    47547.14092693486,
-                    15855.489999999998,
-                    8904.519999999991,
-                    65240.80749609373,
-                    36864.82781748117,
-                ],
-            },
-            Pins {
-                discrete: 0x08d2ea8677fd427c,
-                sums: [
-                    2996.0625,
-                    1591.6875,
-                    3044.405535666208,
-                    1171.623829712642,
-                    177.90282339724843,
-                    785.5835297168633,
-                    775.7760691378818,
-                    5.644164596273292,
-                    4.90679607878776,
-                    0.0,
-                    6.271083730695529,
-                    47547.14092693486,
-                    15855.489999999998,
-                    8904.519999999991,
-                    65240.80749609373,
-                    36864.82781748117,
-                ],
-            },
-        ],
-    ),
-    (
-        "polarity_13_small",
-        [
-            Pins {
-                discrete: 0xe019e060161d9c2f,
-                sums: [
-                    1222.87,
-                    211.6853333333333,
-                    1872.773357105276,
-                    658.5238647210172,
-                    -728.6654560651752,
-                    629.8391245835173,
-                    638.0889543410505,
-                    1.9172348008385744,
-                    2.834493171037397,
-                    0.0,
-                    7.662600569246743,
-                    19675.266568627452,
-                    3246.425,
-                    -1236.525,
-                    2414.0236666666665,
-                    1390.6656666666668,
-                ],
-            },
-            Pins {
-                discrete: 0x302a269f5f9d7938,
-                sums: [
-                    1221.6666666666665,
-                    209.33333333333331,
-                    1439.9126328863774,
-                    394.249253477161,
-                    -89.61466606717767,
-                    463.20723278990334,
-                    473.6698355120624,
-                    1.6664835779175404,
-                    2.1125684750435743,
-                    0.0,
-                    6.198712520742589,
-                    19675.266568627452,
-                    3246.425,
-                    -1236.525,
-                    2414.0236666666665,
-                    1390.6656666666668,
-                ],
-            },
-        ],
-    ),
-    (
-        "amplitude_5",
-        [
-            Pins {
-                discrete: 0x334d077d457ada4e,
-                sums: [
-                    1996.5054545454545,
-                    606.054090909091,
-                    6267.692933294085,
-                    1815.2445513698117,
-                    -961.8022090469856,
-                    1376.427017601651,
-                    1394.5828500734897,
-                    10.44942857142857,
-                    6.4198637460361905,
-                    12.254098785414074,
-                    18.854312947817355,
-                    98527.84656860758,
-                    32520.458333333343,
-                    -5887.138888888883,
-                    46204.41103550294,
-                    22672.07228994083,
-                ],
-            },
-            Pins {
-                discrete: 0xa10c067ec23b32c8,
-                sums: [
-                    1989.7272727272727,
-                    596.090909090909,
-                    7562.618485599109,
-                    2193.672668782508,
-                    -1419.583792473416,
-                    1742.9912788120255,
-                    1757.6789209370622,
-                    11.27856,
-                    7.599127080372913,
-                    21.10638472043627,
-                    22.45812049016529,
-                    98527.84656860758,
-                    32520.458333333343,
-                    -5887.138888888883,
-                    46204.41103550294,
-                    22672.07228994083,
-                ],
-            },
-        ],
-    ),
-    (
-        "amplitude_7_tables",
-        [
-            Pins {
-                discrete: 0x103623a8a2681f59,
-                sums: [
-                    2142.938272727273,
-                    1046.315293885758,
-                    7228.104653742239,
-                    1839.9990225368851,
-                    -772.236816304257,
-                    1804.7329322526623,
-                    1754.9021635625109,
-                    8.858587875076548,
-                    10.458131126495188,
-                    14.738390027229773,
-                    19.660486723936714,
-                    75376.89474921682,
-                    21929.425000000003,
-                    -5000.253571428573,
-                    46204.41103550294,
-                    24426.749956393345,
-                ],
-            },
-            Pins {
-                discrete: 0xe1a53f0ac41a88e9,
-                sums: [
-                    2136.7272727272725,
-                    1038.0,
-                    6439.229454147809,
-                    1722.5946230574712,
-                    -921.0295079376465,
-                    1709.851559133123,
-                    1648.3518062279045,
-                    8.685572343149808,
-                    9.725854445864455,
-                    29.339158711088047,
-                    10.520070497075766,
-                    75376.89474921682,
-                    21929.425000000003,
-                    -5000.253571428573,
-                    46204.41103550294,
-                    24426.749956393345,
-                ],
-            },
-        ],
-    ),
-    (
-        "amplitude_20_small",
-        [
-            Pins {
-                discrete: 0xccb7451f2b8d7969,
-                sums: [
-                    945.82,
-                    250.8093333333333,
-                    1349.993709696842,
-                    602.7176543081052,
-                    350.25895378028326,
-                    602.4951087820172,
-                    607.7528770848418,
-                    1.2812343076919612,
-                    1.9539770985030582,
-                    6.619718760461863,
-                    6.261876483558478,
-                    19238.25,
-                    1993.7500000000002,
-                    -3030.25,
-                    2525.514222222222,
-                    990.0583333333332,
-                ],
-            },
-            Pins {
-                discrete: 0x9dc368e606107c4e,
-                sums: [
-                    945.0,
-                    248.0,
-                    2010.0255222006035,
-                    632.0381587438192,
-                    362.5977244754698,
-                    699.0358408303572,
-                    695.0584371771499,
-                    1.6060729654324488,
-                    1.747380995706449,
-                    11.9307120097536,
-                    6.463094183262877,
-                    19238.25,
-                    1993.7500000000002,
-                    -3030.25,
-                    2525.514222222222,
-                    990.0583333333332,
-                ],
-            },
-        ],
-    ),
-];
-
 /// The output of every case, default and legacy mode, after checking that
 /// one thread gives the same as all threads (bit for bit).
 fn run_cases() -> Vec<(&'static str, [FocalMechanisms; 2])> {
@@ -702,6 +496,11 @@ fn run_cases() -> Vec<(&'static str, [FocalMechanisms; 2])> {
 fn outputs_match_golden_results() {
     let results = run_cases();
     if std::env::var_os("ASEIS_GOLDEN_PRINT").is_some() {
+        for (name, outs) in &results {
+            let path = fixture_path(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, fixture_text(outs)).unwrap();
+        }
         println!("const GOLDEN: &[(&str, [u64; 2])] = &[");
         for (name, [d, l]) in &results {
             println!(
@@ -711,30 +510,16 @@ fn outputs_match_golden_results() {
             );
         }
         println!("];");
-        println!("const PINS: &[(&str, [Pins; 2])] = &[");
-        for (name, outs) in &results {
-            println!("    (\"{name}\", [");
-            for out in outs {
-                println!(
-                    "        Pins {{ discrete: {:#018x}, sums: {:?} }},",
-                    discrete_digest(out),
-                    sums(out)
-                );
-            }
-            println!("    ]),");
-        }
-        println!("];");
     }
     assert_eq!(results.len(), GOLDEN.len());
-    assert_eq!(results.len(), PINS.len());
     let exact = exact_golden();
-    for (((name, outs), (golden_name, golden)), (pin_name, pins)) in
-        results.iter().zip(GOLDEN).zip(PINS)
-    {
-        assert_eq!((name, name), (golden_name, pin_name));
-        for (k, (out, pins)) in outs.iter().zip(pins).enumerate() {
-            let bad = check_pins(out, pins);
-            assert!(bad.is_empty(), "{name} legacy={}: {bad:#?}", k == 1);
+    for ((name, outs), (golden_name, golden)) in results.iter().zip(GOLDEN) {
+        assert_eq!(name, golden_name);
+        let fixture = read_fixture(name);
+        assert_eq!(fixture.len(), 2 * 29, "{name}: columns of the fixture");
+        for (mode, out) in MODES.iter().zip(outs) {
+            let bad = check_pins(out, mode, &fixture);
+            assert!(bad.is_empty(), "{name} {mode}: {}", first_few(&bad));
         }
         let digests = outs.each_ref().map(digest);
         if digests == *golden {
@@ -752,13 +537,13 @@ fn outputs_match_golden_results() {
 #[test]
 fn pins_catch_a_change_of_one_millionth() {
     // A change of 1e-6 in any one value of any float column, and of any
-    // integer or quality value, fails the pins.
+    // integer or quality value, fails the pins, naming it.
     let results = run_cases();
     // The amplitude case has finite values in every column.
     let (name, [out, _]) = &results[3];
     assert_eq!(*name, "amplitude_5");
-    let pins = &PINS[3].1[0];
-    assert!(check_pins(out, pins).is_empty());
+    let fixture = read_fixture(name);
+    assert!(check_pins(out, "default", &fixture).is_empty());
     for column in 0..FLOAT_NAMES.len() {
         let mut changed = out.clone();
         let mut cols = float_columns_mut(&mut changed);
@@ -766,24 +551,48 @@ fn pins_catch_a_change_of_one_millionth() {
         let k = c.iter().rposition(|x| x.is_finite());
         let k = k.unwrap_or_else(|| panic!("{}: no finite value", FLOAT_NAMES[column]));
         c[k] += 1e-6;
-        let bad = check_pins(&changed, pins);
+        let bad = check_pins(&changed, "default", &fixture);
         assert_eq!(bad.len(), 1, "{}: {bad:?}", FLOAT_NAMES[column]);
+        assert!(bad[0].starts_with(&format!("{}[{k}]: ", FLOAT_NAMES[column])));
     }
+    // A value that becomes NaN, and one that stops being NaN.
+    let mut changed = out.clone();
+    let k = changed
+        .sp_misfit
+        .iter()
+        .position(|x| x.is_finite())
+        .unwrap();
+    changed.sp_misfit[k] = f64::NAN;
+    assert_eq!(check_pins(&changed, "default", &fixture).len(), 1);
+    // NaN matches only NaN (no golden output has one; the fixtures write
+    // and read it as `NaN`).
+    let nan = f64::NAN;
+    assert!(float_matches(nan, nan));
+    assert!(!float_matches(0.0, nan) && !float_matches(nan, 0.0));
+    let text = format!("{nan:?}");
+    assert!(text == "NaN" && text.parse::<f64>().unwrap().is_nan());
     let mut changed = out.clone();
     changed.n_acceptable[0] += 1;
-    assert_eq!(check_pins(&changed, pins).len(), 1);
+    assert_eq!(check_pins(&changed, "default", &fixture).len(), 1);
     let mut changed = out.clone();
     changed.solution_quality[0] ^= 1;
-    assert_eq!(check_pins(&changed, pins).len(), 1);
+    assert_eq!(check_pins(&changed, "default", &fixture).len(), 1);
+    let mut changed = out.clone();
+    changed.used_takeoff.pop();
+    let bad = check_pins(&changed, "default", &fixture);
+    assert!(
+        bad.len() == 1 && bad[0].starts_with("used_takeoff: "),
+        "{bad:?}"
+    );
 }
 
 #[test]
 fn pins_catch_reordered_rows() {
     // Values moved between rows, with every column's values unchanged as a
-    // set, fail the pins in every case and mode.
+    // set, fail the pins in every case and mode, at each moved value.
     for (name, outs) in run_cases() {
-        let pins = &PINS.iter().find(|(n, _)| *n == name).unwrap().1;
-        for (out, pins) in outs.iter().zip(pins) {
+        let fixture = read_fixture(name);
+        for (mode, out) in MODES.iter().zip(&outs) {
             // Each event's acceptable mechanisms in reverse order.
             let mut changed = out.clone();
             for col in [
@@ -799,10 +608,21 @@ fn pins_catch_reordered_rows() {
                     start = end;
                 }
             }
-            if changed != *out {
-                let bad = check_pins(&changed, pins);
-                assert_eq!(bad.len(), 3, "{name}: {bad:?}");
-            }
+            let moved = [
+                (&changed.acceptable_strike, &out.acceptable_strike),
+                (&changed.acceptable_dip, &out.acceptable_dip),
+                (&changed.acceptable_rake, &out.acceptable_rake),
+            ]
+            .iter()
+            .map(|(a, b)| {
+                a.iter()
+                    .zip(b.iter())
+                    .filter(|&(&x, &y)| !float_matches(x, y))
+                    .count()
+            })
+            .sum::<usize>();
+            let bad = check_pins(&changed, mode, &fixture);
+            assert_eq!(bad.len(), moved, "{name} {mode}: {bad:?}");
             // The strikes of the first solutions of two events swapped.
             let firsts: Vec<usize> = (0..out.solution_event.len())
                 .filter(|&k| k == 0 || out.solution_event[k] != out.solution_event[k - 1])
@@ -811,11 +631,48 @@ fn pins_catch_reordered_rows() {
                 let mut changed = out.clone();
                 changed.strike.swap(a, b);
                 assert_ne!(changed.strike, out.strike, "{name}");
-                let bad = check_pins(&changed, pins);
-                assert_eq!(bad.len(), 1, "{name}: {bad:?}");
+                let bad = check_pins(&changed, mode, &fixture);
+                assert_eq!(bad.len(), 2, "{name} {mode}: {bad:?}");
             }
         }
     }
+}
+
+#[test]
+fn pins_catch_swaps_that_cancel_in_weighted_sums() {
+    // Two swaps whose changes cancel in a position-weighted sum (found by
+    // review): acceptable_strike rows 0 and 126, and 1 and 92, of
+    // polarity_5 in the default mode.
+    let results = run_cases();
+    let (name, [out, _]) = &results[0];
+    assert_eq!(*name, "polarity_5");
+    let s = &out.acceptable_strike;
+    assert_eq!(
+        [s[0], s[126], s[1], s[92]],
+        [355.0, 294.99999999999994, 6.9230769230768665, 90.0]
+    );
+    let weighted = |c: &[f64]| -> f64 {
+        let n = c.len() as f64;
+        c.iter()
+            .enumerate()
+            .map(|(k, x)| (1.0 + k as f64 / n) * x)
+            .sum()
+    };
+    let mut changed = out.clone();
+    changed.acceptable_strike.swap(0, 126);
+    changed.acceptable_strike.swap(1, 92);
+    assert_eq!(weighted(&changed.acceptable_strike), weighted(s));
+    let bad = check_pins(&changed, "default", &read_fixture(name));
+    let rows: Vec<&str> = bad.iter().map(|m| m.split(':').next().unwrap()).collect();
+    assert_eq!(
+        rows,
+        [
+            "acceptable_strike[0]",
+            "acceptable_strike[1]",
+            "acceptable_strike[92]",
+            "acceptable_strike[126]"
+        ]
+    );
 }
 
 /// [`float_columns`], mutable.
