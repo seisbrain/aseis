@@ -223,7 +223,8 @@ def assert_strings_moved(func, *args, **kwargs):
     for name, col in columns.items():
         if isinstance(col, pa.Array):
             assert col.type == pa.large_string(), f"{name}: {col.type}"
-            wrapped = pd.array(col, dtype="str")._pa_array.chunk(0)
+            # ArrowStringArray's private _pa_array; the stubs know only ExtensionArray
+            wrapped = pd.array(col, dtype="str")._pa_array.chunk(0)  # ty: ignore[missing-attribute]
             same = [b.address for b in wrapped.buffers()[1:]]
             assert same == [b.address for b in col.buffers()[1:]], name
             texts += 1
