@@ -1,5 +1,7 @@
 //! Fixed-column field reading with Fortran semantics.
 
+use aseis_core::time;
+
 use crate::error::{HypoError, format_error};
 
 /// Blank handling of a Fortran numeric read.
@@ -165,41 +167,17 @@ pub(crate) fn parse_real(field: &str, d: i32, blanks: Blanks) -> Option<f64> {
     Some(if neg { -value } else { value })
 }
 
-/// Days from 1970-01-01 to a proleptic Gregorian date.
-pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// Proleptic Gregorian date of a day count from 1970-01-01.
-pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
 /// `yyyymmddhhmm` of a whole minute given in epoch seconds, or `None` if
 /// it is not a whole minute of the years 0-9999.
 pub(crate) fn minute_text(minute: f64) -> Option<String> {
-    let lo = days_from_civil(0, 1, 1) as f64 * 86_400.0;
-    let hi = days_from_civil(10_000, 1, 1) as f64 * 86_400.0;
+    let lo = time::days_from_civil(0, 1, 1) as f64 * 86_400.0;
+    let hi = time::days_from_civil(10_000, 1, 1) as f64 * 86_400.0;
     if !(lo..hi).contains(&minute) || minute % 60.0 != 0.0 {
         return None;
     }
     let m = (minute / 60.0) as i64;
     let (days, rest) = (m.div_euclid(1440), m.rem_euclid(1440));
-    let (y, mo, d) = civil_from_days(days);
+    let (y, mo, d) = time::civil_from_days(days);
     Some(format!(
         "{y:04}{mo:02}{d:02}{:02}{:02}",
         rest / 60,
@@ -209,7 +187,7 @@ pub(crate) fn minute_text(minute: f64) -> Option<String> {
 
 /// Seconds since 1970 of a date and time to the minute.
 pub(crate) fn epoch_minute(y: i64, mo: i64, d: i64, h: i64, mi: i64) -> f64 {
-    ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) as f64 * 60.0
+    time::epoch_seconds(y, mo, d, h, mi, 0.0)
 }
 
 #[cfg(test)]
@@ -266,17 +244,9 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2010, 1, 3), 14_612);
-        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
-        assert_eq!(days_from_civil(1969, 12, 31), -1);
-        assert_eq!(days_from_civil(1600, 2, 29), -135_081);
         assert_eq!(epoch_minute(1970, 1, 1, 1, 1), 3660.0);
-        for days in [-135_081, -1, 0, 11_017, 14_612, 2_932_896] {
-            let (y, m, d) = civil_from_days(days);
-            assert_eq!(days_from_civil(y, m, d), days);
-        }
-        assert_eq!(civil_from_days(11_017), (2000, 3, 1));
+        assert_eq!(epoch_minute(2010, 1, 3, 24, 0), 14_613.0 * 86_400.0);
+        assert_eq!(minute_text(14_612.0 * 86_400.0).unwrap(), "201001030000");
         assert_eq!(minute_text(3660.0).unwrap(), "197001010101");
         assert_eq!(minute_text(-60.0).unwrap(), "196912312359");
         assert_eq!(minute_text(30.0), None);

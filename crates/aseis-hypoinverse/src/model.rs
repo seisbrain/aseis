@@ -294,8 +294,13 @@ impl TravelTimeTable {
                 "CRT model points must be finite, increasing in depth",
             ));
         }
-        if !redv.is_finite() {
-            return Err(bad_model("CRT reducing slowness must be finite"));
+        // A slowness of 1 / MIN_VELOCITY at most keeps travel times finite:
+        // a reducing slowness of -5e173 s/km located events at infinite rms.
+        if !redv.is_finite() || redv.abs() > 1.0 / MIN_VELOCITY {
+            return Err(bad_model(format!(
+                "CRT reducing slowness must be finite and at most {} s/km in size",
+                1.0 / MIN_VELOCITY
+            )));
         }
         let n = grid.counts()?;
         if kdhr.len() != n.nz() || kt.dim() != (n.nz(), n.nd()) {
@@ -581,6 +586,10 @@ mod tests {
         assert!(bad(&[], &[], grid(), &[0; 3], 0.2));
         assert!(bad(&[0.0], &[-1.0], grid(), &[0; 3], 0.2));
         assert!(bad(&[0.0], &[5.0], grid(), &[0; 3], f64::NAN));
+        // Found by the `locate` fuzz target: -5e173 s/km gave infinite rms.
+        assert!(bad(&[0.0], &[5.0], grid(), &[0; 3], -4.946608029462091e173));
+        assert!(bad(&[0.0], &[5.0], grid(), &[0; 3], 1000.001));
+        assert!(!bad(&[0.0], &[5.0], grid(), &[0; 3], -1000.0));
         assert!(bad(&[0.0], &[5.0], grid(), &[0; 2], 0.2));
         // KDHR values that do not fit the original's integers.
         assert!(bad(&[0.0], &[5.0], grid(), &[0, 0, 1 << 40], 0.2));

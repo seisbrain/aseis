@@ -16,6 +16,7 @@ from aseis.hypoinverse._catalog import (
     PickSkippedWarning,
     layered_model,
     weight_code,
+    weight_codes,
 )
 from aseis.hypoinverse.core import (
     DEFAULTS,
@@ -59,6 +60,7 @@ __all__ = [
     "read_delays",
     "read_stations",
     "weight_code",
+    "weight_codes",
     "write_archive",
     "write_crh",
     "write_crt",

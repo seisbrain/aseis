@@ -2,6 +2,8 @@
 //! statistics of `hylst.for`, `hydatum.for` and `QUALITY` of `hysum.for`)
 //! and the parallel driver.
 
+use aseis_core::geo;
+
 use crate::config::{Config, DistanceWeighting};
 use crate::error::{HypoError, invalid};
 use crate::input::{FixMode, PHASE_WINDOW_MINUTES, Phase, Picks, Stations, Trial, Trials};
@@ -905,7 +907,7 @@ impl Event<'_, '_> {
             invalid_pick: -1,
             origin_time: self.tref + s.t1,
             latitude: s.lat,
-            longitude: normalize_longitude(s.lon),
+            longitude: geo::normalize_longitude(s.lon),
             depth,
             model_depth: s.z,
             depth_datum: datum,
@@ -995,17 +997,6 @@ fn fix_flags(cfg: &Config, trial: &Trial) -> (bool, bool, bool) {
     let allfix = trial.fix == FixMode::All && trial.origin_time.is_finite();
     let hypofix = has_epicenter && (trial.fix == FixMode::Hypocenter || allfix);
     (depfix, hypofix, allfix)
-}
-
-/// Bring a longitude into (-180, 180].
-fn normalize_longitude(lon: f64) -> f64 {
-    let mut l = lon % 360.0;
-    if l > 180.0 {
-        l -= 360.0;
-    } else if l <= -180.0 {
-        l += 360.0;
-    }
-    l
 }
 
 /// HYPO71 quality: the rounded mean of a solution quality (RMS and errors)
@@ -1124,13 +1115,6 @@ mod tests {
         ) {
             prop_assert_eq!(largest_gap(az.clone()).to_bits(), pairwise_gap(&az).to_bits());
         }
-    }
-
-    #[test]
-    fn longitudes() {
-        assert_eq!(normalize_longitude(190.0), -170.0);
-        assert_eq!(normalize_longitude(-190.0), 170.0);
-        assert_eq!(normalize_longitude(-122.0), -122.0);
     }
 
     #[test]

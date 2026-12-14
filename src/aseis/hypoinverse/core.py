@@ -5,13 +5,20 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import numpy as np
-from obspy import Catalog, UTCDateTime
 
 from aseis._aseis import hypoinverse as _hyp
+from aseis.core import tables as T
+from aseis.core.checks import as_1d
+from aseis.core.params import Defaults
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import VelocityModel
 from aseis.hypoinverse import _catalog
-from aseis.hypoinverse._catalog import STATUS, PickSkippedWarning, layered_model
+from aseis.hypoinverse._catalog import (
+    STATUS,
+    PickSkippedWarning,
+    layered_model,
+    weight_codes,
+)
 
 #: A P or S velocity model: ``CrustModel.layered`` (CRH),
 #: ``CrustModel.table`` (CRT), ``CrustModel.linear_gradient`` (CRL) or
@@ -21,26 +28,26 @@ from aseis.hypoinverse._catalog import STATUS, PickSkippedWarning, layered_model
 CrustModel = _hyp.CrustModel
 
 
-def _python_names(settings: dict) -> dict:
+def _python_names(settings) -> dict:
     out = dict(settings)
     depths = out.pop("trial_depths")
     out["trial_depth"] = depths[0] if len(depths) == 1 else depths
+    if "weight_thresholds" in out:
+        out["weight_thresholds"] = tuple(out["weight_thresholds"])
     return out
 
 
-#: Default values of the location settings of :func:`locate_arrays` and
-#: :func:`locate` (those of the aseis reference wrapper's command file),
-#: plus the catalog settings of :func:`locate`. Weightings are
-#: ``(start_iteration, cutoff, factor1, factor2)``.
-DEFAULTS = {
-    **_python_names(_hyp.defaults()),
-    "use_catalog_trial": True,
-    "weight_thresholds": (0.05, 0.1, 0.2, 0.4),
-}
+#: Default values of the parameters left ``None``, from the Rust binding
+#: (read-only; ``dict(DEFAULTS)`` is a mutable copy): the location settings
+#: of :func:`locate_arrays` and :func:`locate` (those of the aseis
+#: reference wrapper's command file), ``vp_vs`` and ``s_offset``, and the
+#: catalog settings of :func:`locate`. Weightings are ``(start_iteration,
+#: cutoff, factor1, factor2)``.
+DEFAULTS = Defaults(_python_names(_hyp.DEFAULTS))
 
 #: The location settings as Hypoinverse 1.41 sets them without commands
 #: (``hypoinverse_defaults=True`` of :func:`locate_arrays`).
-HYPOINVERSE_DEFAULTS = _python_names(_hyp.defaults(hypoinverse=True))
+HYPOINVERSE_DEFAULTS = Defaults(_python_names(_hyp.defaults(hypoinverse=True)))
 
 #: The location settings: the keywords both :func:`locate_arrays` and
 #: :func:`locate` take, with the binding's names.
@@ -97,15 +104,6 @@ def _binding(settings: dict) -> dict:
             [float(depth)] if np.ndim(depth) == 0 else np.asarray(depth, float).tolist()
         )
     return out
-
-
-def _array(x, dtype, name):
-    if x is None:
-        return None
-    a = np.asarray(x, dtype=dtype)
-    if a.ndim != 1:
-        raise ValueError(f"{name} must be one-dimensional")
-    return a
 
 
 def locate_arrays(
@@ -184,7 +182,7 @@ def locate_arrays(
     level for gradient models.
 
     S travel times come from ``s_model``, or from the P model times
-    ``vp_vs`` (default 1.73) plus ``s_offset`` (s, default 0). Arrays of
+    ``vp_vs`` plus ``s_offset`` (s; see :data:`DEFAULTS`). Arrays of
     the right dtype (float64, int64) are used without copying, and the
     models are shared, not copied.
 
@@ -243,25 +241,25 @@ def locate_arrays(
         "_debug_input_addresses": _debug_input_addresses,
     }
     out = _hyp.locate(
-        _array(station_latitude, f, "station_latitude"),
-        _array(station_longitude, f, "station_longitude"),
-        _array(station_elevation, f, "station_elevation"),
-        _array(event_offsets, i, "event_offsets"),
-        _array(pick_station, i, "pick_station"),
-        _array(pick_phase, i, "pick_phase"),
-        _array(pick_time, f, "pick_time"),
-        _array(pick_weight_code, i, "pick_weight_code"),
+        as_1d(station_latitude, f, "station_latitude"),
+        as_1d(station_longitude, f, "station_longitude"),
+        as_1d(station_elevation, f, "station_elevation"),
+        as_1d(event_offsets, i, "event_offsets"),
+        as_1d(pick_station, i, "pick_station"),
+        as_1d(pick_phase, i, "pick_phase"),
+        as_1d(pick_time, f, "pick_time"),
+        as_1d(pick_weight_code, i, "pick_weight_code"),
         p_model=p_model,
         s_model=s_model,
-        station_p_delay=_array(station_p_delay, f, "station_p_delay"),
-        station_s_delay=_array(station_s_delay, f, "station_s_delay"),
-        station_weight=_array(station_weight, f, "station_weight"),
-        station_site=_array(station_site, i, "station_site"),
-        trial_latitude=_array(trial_latitude, f, "trial_latitude"),
-        trial_longitude=_array(trial_longitude, f, "trial_longitude"),
-        trial_model_depth=_array(trial_model_depth, f, "trial_model_depth"),
-        trial_origin_time=_array(trial_origin_time, f, "trial_origin_time"),
-        trial_fix=_array(trial_fix, i, "trial_fix"),
+        station_p_delay=as_1d(station_p_delay, f, "station_p_delay"),
+        station_s_delay=as_1d(station_s_delay, f, "station_s_delay"),
+        station_weight=as_1d(station_weight, f, "station_weight"),
+        station_site=as_1d(station_site, i, "station_site"),
+        trial_latitude=as_1d(trial_latitude, f, "trial_latitude"),
+        trial_longitude=as_1d(trial_longitude, f, "trial_longitude"),
+        trial_model_depth=as_1d(trial_model_depth, f, "trial_model_depth"),
+        trial_origin_time=as_1d(trial_origin_time, f, "trial_origin_time"),
+        trial_fix=as_1d(trial_fix, i, "trial_fix"),
         **{k: v for k, v in options.items() if v is not None},
         **settings,
     )
@@ -295,7 +293,7 @@ def _models(velocity_model, s_velocity_model, vp_vs, s_offset, has_s: bool):
 
 
 def locate(
-    catalog: Catalog,
+    catalog,
     stations: StationsLike,
     velocity_model: VelocityModel | CrustModel,
     *,
@@ -329,8 +327,10 @@ def locate(
     code_weights: Sequence[float] | None = None,
     min_datum_elevation: float | None = None,
     legacy_hypoinverse141: bool | None = None,
+    output: str | None = None,
+    inplace: bool = False,
     **replaced,
-) -> Catalog:
+):
     """
     Locate the events of a catalog with the Hypoinverse rewrite.
 
@@ -340,31 +340,38 @@ def locate(
     Parameters
     ----------
     catalog
-        Events with P and S picks. Picks on channels without coordinates or
-        without a time, and second P or S picks of a channel, are left out
-        with a warning.
+        An ObsPy or obsplus pydantic ``Catalog`` (or ``Event``) or event
+        tables (:class:`aseis.core.tables.EventTables`, or a mapping of
+        table names to DataFrames) with P and S picks (by phase hint, else
+        by the phase of the reference origin's arrival that uses the
+        pick). Picks on channels without coordinates or without a time,
+        and second P or S picks of a channel, are left out with a warning.
     stations
-        Inventory or DataFrame with the coordinates of the picked channels.
+        Inventory or DataFrame with the coordinates of the picked channels
+        (by channel, else the station's first channel).
     velocity_model
         A layered :class:`aseis.core.velocity.VelocityModel`, whose top is
         the station datum (stations are placed on the model surface) and
         whose S velocities give S travel times; or a :data:`CrustModel`
         (CRH, CRT, CRL or CRV, or the ``(name, model)`` of ``read_crh``)
-        for P, with S from ``s_velocity_model`` or ``vp_vs`` (default 1.73)
-        and ``s_offset`` (s, default 0).
+        for P, with S from ``s_velocity_model`` or ``vp_vs`` and
+        ``s_offset`` (s; defaults in :data:`DEFAULTS`).
     use_catalog_trial
-        Start from each event's reference origin (default True): its
-        epicenter (a latitude or longitude of exactly 0 counts as not
-        given, as in Hypoinverse's files), its depth below sea level
-        converted to a model depth with the depth datum at that epicenter
-        (depths at or above the model top count as not given), and its
-        time (else the earliest pick). Otherwise each event starts below
-        the station of the earliest weighted P, 2 s before it, at
+        Start from each event's reference origin (preferred, else last;
+        default True): its epicenter (a latitude or longitude of exactly 0
+        counts as not given, as in Hypoinverse's files), its depth below
+        sea level converted to a model depth with the depth datum at that
+        epicenter (depths at or above the model top count as not given),
+        and its time (else the earliest pick). Otherwise each event starts
+        below the station of the earliest weighted P, 2 s before it, at
         ``trial_depth``.
     weight_thresholds
         Pick uncertainties (s) at or below which weight codes 0, 1, 2 and 3
-        are assigned (default (0.05, 0.1, 0.2, 0.4)); larger uncertainties
-        get code 4 (unused). Picks without uncertainty get full weight.
+        are assigned (default (0.05, 0.1, 0.2, 0.4)); larger uncertainties,
+        infinite ones too, get code 4 (unused). Picks without uncertainty
+        (missing or NaN) get full weight; where only a lower or upper
+        uncertainty is given, their mean is used (a missing one counting
+        as 0).
     trial_depth
         Trial depth or depths in km below the model top (default 5), used
         for events without a catalog depth (see ``use_catalog_trial``).
@@ -374,11 +381,22 @@ def locate(
     min_stations, reading_error, ..., legacy_hypoinverse141
         The location settings of :func:`locate_arrays`; ``None`` takes the
         value of :data:`DEFAULTS`.
+    output
+        ``"pydantic"``, ``"obspy"`` or ``"tables"``; ``None`` (default)
+        returns the kind of ``catalog`` (:func:`aseis.core.tables.check_output`).
+    inplace
+        Add the origins to the events of ``catalog`` (of the output's kind)
+        and return it. Otherwise (default) ``catalog`` is not changed; an
+        object output of the input's kind shares every unchanged object
+        with ``catalog`` (events that were not located, and the picks and
+        other origins of the others), so a full copy is avoided.
+
+    Parameters and models are checked before the catalog is read.
 
     Returns
     -------
-    A copy of the catalog in which every located event has a new preferred
-    origin (depth in m below sea level) with arrivals linked to the picks
+    The catalog in which every located event has a new preferred origin
+    (depth in m below sea level) with arrivals linked to the picks
     (residual, weight, distance, azimuth and takeoff angle), quality,
     uncertainties and comments with the model depth, depth datum,
     principal errors, remark and quality letter. Picks more than 6 minutes
@@ -386,46 +404,49 @@ def locate(
     :class:`PickSkippedWarning`). Events that cannot be located, located
     with fewer than ``min_stations`` weighted readings, or whose iterations
     stopped far from the stations (``d2far``) are unchanged, listed in one
-    :class:`LocationFailedWarning`.
+    :class:`LocationFailedWarning`. All warnings subclass
+    :class:`HypoinverseWarning` and, where one exists, the shared kind of
+    :mod:`aseis.core.warnings`. Events that the event tables leave out
+    (e.g. one repeating a pick's resource id) are unchanged too, with the
+    shared ``EventSkippedWarning`` (:mod:`aseis.core.tables`).
     """
     for key in replaced:
         if key in _REPLACED:
             raise TypeError(f"locate() does not take {key!r}: {_REPLACED[key]}")
         raise TypeError(f"locate() got an unexpected keyword argument {key!r}")
+    output = T.check_output(output, source=catalog, inplace=inplace)
     settings = _given(locals())
-    use_catalog_trial = (
-        DEFAULTS["use_catalog_trial"]
-        if use_catalog_trial is None
-        else use_catalog_trial
-    )
-    weight_thresholds = (
-        DEFAULTS["weight_thresholds"]
-        if weight_thresholds is None
-        else weight_thresholds
-    )
+    use_catalog_trial = DEFAULTS.value("use_catalog_trial", use_catalog_trial)
+    thresholds = DEFAULTS.value("weight_thresholds", weight_thresholds)
+    weight_codes(np.zeros(0), thresholds)  # checks the thresholds
+    p_model, s_kw = _models(velocity_model, s_velocity_model, vp_vs, s_offset, False)
+    # Bad settings and models fail before the catalog is read.
+    _check(p_model, s_kw, _binding(settings))
     inputs = _catalog.collect(
         catalog,
         stations,
-        weight_thresholds=weight_thresholds,
+        weight_thresholds=thresholds,
         use_catalog_trial=use_catalog_trial,
     )
-    has_s = any(p.phase == "S" for ev in inputs.events for p in ev.picks)
-    p_model, s_kw = _models(velocity_model, s_velocity_model, vp_vs, s_offset, has_s)
-    # Fail on bad settings before the work and the copy of the catalog.
-    _check(p_model, s_kw, _binding(settings))
+    if (inputs.picks["phase"] == "S").any():
+        s_kw = _models(velocity_model, s_velocity_model, vp_vs, s_offset, True)[1]
     if use_catalog_trial:
         _catalog.trial_model_depths(inputs, p_model, **_binding(settings))
     out = locate_arrays(
         **inputs.arrays(),
         **inputs.trials(),
         p_model=p_model,
-        station_site=inputs.site,
+        station_site=inputs.station_site,
         **s_kw,
         **settings,
     )
-    catalog = catalog.copy()
-    _attach(catalog, inputs, out)
-    return catalog
+    return T.output_results(
+        catalog,
+        inputs.tables,
+        _results(inputs, out),
+        output=output,
+        inplace=inplace,
+    )
 
 
 def _check(p_model, s_kw: dict, settings: dict) -> None:
@@ -446,62 +467,59 @@ def _check(p_model, s_kw: dict, settings: dict) -> None:
     )
 
 
-def _attach(catalog: Catalog, inputs: _catalog.Inputs, out: dict) -> None:
-    solutions, failed, skipped = {}, {}, []
-    start = 0
-    for e, ev in enumerate(inputs.events):
-        rows = range(start, start + len(ev.picks))
-        start = rows.stop
-        skipped.extend(
-            ev.picks[k - rows.start].pick_id for k in rows if out["pick_skipped"][k]
-        )
-        status = int(out["status"][e])
-        if status != 0:
-            failed[ev.index] = STATUS[status]
-            continue
-        if out["stopped_far"][e]:
-            failed[ev.index] = "stopped far from the stations (d2far)"
-            continue
-        arrivals = [
-            _catalog.Arrival(
-                p.pick_id,
-                p.phase,
-                residual=float(out["pick_residual"][k]),
-                weight=float(out["pick_weight"][k]),
-                distance=float(out["pick_distance"][k]),
-                azimuth=float(out["pick_azimuth"][k]),
-                takeoff=float(out["pick_takeoff"][k]),
-            )
-            for p, k in zip(ev.picks, rows, strict=True)
-            if not out["pick_skipped"][k]
-        ]
-        solutions[ev.index] = _catalog.Solution(
-            time=UTCDateTime(float(out["origin_time"][e])),
-            latitude=float(out["latitude"][e]),
-            longitude=float(out["longitude"][e]),
-            depth=float(out["depth"][e]),
-            model_depth=float(out["model_depth"][e]),
-            datum=float(out["depth_datum"][e]),
-            rms=float(out["rms"][e]),
-            erh=float(out["erh"][e]),
-            erz=float(out["erz"][e]),
-            gap=float(out["gap"][e]),
-            min_distance=float(out["min_distance"][e]),
-            principal_errors=list(
-                zip(
-                    out["error_axis_azimuth"][e].tolist(),
-                    out["error_axis_dip"][e].tolist(),
-                    out["error_axis_length"][e].tolist(),
-                    strict=True,
-                )
-            ),
-            remark=str(out["remark"][e]),
-            quality=str(out["quality"][e]),
-            arrivals=arrivals,
-        )
+def _results(inputs: _catalog.Inputs, out: dict) -> dict:
+    """
+    The origin and arrival rows of the located events, with one warning
+    about the picks skipped by the time window and one about the events
+    not located.
+    """
+    status = out["status"]
+    failed = {int(e): STATUS[int(status[e])] for e in np.flatnonzero(status != 0)}
+    far = np.flatnonzero((status == 0) & out["stopped_far"])
+    failed.update({int(e): "stopped far from the stations (d2far)" for e in far})
+    located = np.flatnonzero((status == 0) & ~out["stopped_far"])
+    picks = inputs.picks
+    skipped = out["pick_skipped"]
     _catalog.warn(
         PickSkippedWarning,
-        "pick(s) more than 6 minutes from their event's reference minute left out",
-        skipped,
+        "more than 6 minutes from their event's reference minute left out",
+        picks.loc[skipped, "pick_id"].tolist(),
+        "pick(s)",
     )
-    _catalog.attach(catalog, solutions, failed)
+    _catalog.warn_failed(inputs, failed)
+    event = picks["event"].to_numpy(dtype=np.int64)
+    is_located = np.zeros(len(inputs.events), dtype=bool)
+    is_located[located] = True
+    rows = is_located[event] & ~skipped
+    solutions = {
+        "event": located,
+        "time": out["origin_time"][located],
+        "latitude": out["latitude"][located],
+        "longitude": out["longitude"][located],
+        "depth": out["depth"][located],
+        "model_depth": out["model_depth"][located],
+        "datum": out["depth_datum"][located],
+        "rms": out["rms"][located],
+        "erh": out["erh"][located],
+        "erz": out["erz"][located],
+        "gap": out["gap"][located],
+        "min_distance": out["min_distance"][located],
+        "error_azimuth": out["error_axis_azimuth"][located],
+        "error_dip": out["error_axis_dip"][located],
+        "error_length": out["error_axis_length"][located],
+        "remark": out["remark"][located],
+        "quality": out["quality"][located],
+    }
+    readings = {
+        "event": event[rows],
+        "pick_id": picks["pick_id"].to_numpy(dtype=object)[rows],
+        "network": picks["network"].to_numpy(dtype=object)[rows],
+        "station": picks["station"].to_numpy(dtype=object)[rows],
+        "phase": picks["phase"].to_numpy(dtype=object)[rows],
+        "residual": out["pick_residual"][rows],
+        "weight": out["pick_weight"][rows],
+        "distance": out["pick_distance"][rows],
+        "azimuth": out["pick_azimuth"][rows],
+        "takeoff": out["pick_takeoff"][rows],
+    }
+    return _catalog.results(inputs, solutions, readings)

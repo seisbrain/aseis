@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use aseis_core::limits;
 use ndarray::ArrayView1;
 
 use crate::config::MAX_DEPTH;
@@ -134,12 +135,7 @@ impl<'a> Stations<'a> {
     }
 
     pub(crate) fn validate(&self) -> Result<(), HypoError> {
-        let n = self.len();
-        if n > MAX_STATIONS {
-            return Err(invalid(format!(
-                "{n} stations, more than the limit of {MAX_STATIONS}"
-            )));
-        }
+        let n = limits::check_size("the number of stations", self.len(), MAX_STATIONS)?;
         let same = |name: &str, len: usize| {
             if len == n {
                 Ok(())
@@ -260,18 +256,7 @@ impl Picks<'_> {
     /// Check the array lengths and the event offsets. The values of the
     /// picks are checked per event ([`Picks::first_invalid`]).
     pub(crate) fn validate(&self) -> Result<(), HypoError> {
-        let n = self.len();
-        if n > MAX_PICKS {
-            return Err(invalid(format!(
-                "{n} picks, more than the limit of {MAX_PICKS}"
-            )));
-        }
-        let events = self.event_offsets.len().saturating_sub(1);
-        if events > MAX_EVENTS {
-            return Err(invalid(format!(
-                "{events} events, more than the limit of {MAX_EVENTS}"
-            )));
-        }
+        let n = limits::check_size("the number of picks", self.len(), MAX_PICKS)?;
         for (name, len) in [
             ("phase", self.phase.len()),
             ("time", self.time.len()),
@@ -283,15 +268,7 @@ impl Picks<'_> {
                 )));
             }
         }
-        let off = self.event_offsets;
-        if off.is_empty() || off[0] != 0 || off[off.len() - 1] != n as i64 {
-            return Err(invalid(
-                "picks.event_offsets must start at 0 and end at the number of picks",
-            ));
-        }
-        if off.windows(2).into_iter().any(|w| w[1] < w[0]) {
-            return Err(invalid("picks.event_offsets must not decrease"));
-        }
+        limits::check_offsets(self.event_offsets.iter().copied(), n, MAX_EVENTS)?;
         Ok(())
     }
 

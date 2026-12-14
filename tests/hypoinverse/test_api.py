@@ -465,16 +465,21 @@ def test_keywords(dataset):
     with pytest.raises(ValueError, match="distance_weighting"):
         locate(cat, dataset.inventory, dataset.model, distance_weighting=(1, 2))
     # Every setting of DEFAULTS is a keyword; passing the defaults changes
-    # nothing.
-    settings = {k: v for k, v in DEFAULTS.items()}
-    a = locate(cat, dataset.inventory, dataset.model, **settings)
-    b = locate(cat, dataset.inventory, dataset.model)
-    oa, ob = a[0].preferred_origin(), b[0].preferred_origin()
-    assert (oa.latitude, oa.longitude, oa.depth) == (
-        ob.latitude,
-        ob.longitude,
-        ob.depth,
-    )
+    # nothing (vp_vs and s_offset apply to CrustModel models).
+    settings = dict(DEFAULTS)
+    p_model = layered_model(dataset.model, "P")
+    for model, keep in ((dataset.model, False), (p_model, True)):
+        given = {
+            k: v for k, v in settings.items() if keep or k not in ("vp_vs", "s_offset")
+        }
+        a = locate(cat, dataset.inventory, model, **given)
+        b = locate(cat, dataset.inventory, model)
+        oa, ob = a[0].preferred_origin(), b[0].preferred_origin()
+        assert (oa.latitude, oa.longitude, oa.depth) == (
+            ob.latitude,
+            ob.longitude,
+            ob.depth,
+        )
 
 
 def test_crust_models(dataset):
@@ -503,23 +508,3 @@ def test_crust_models(dataset):
     assert horizontal_km(origin, dataset.truth.iloc[0]) < 0.01
     with pytest.raises(ValueError, match="velocit"):
         locate(cat, dataset.inventory, slow)
-
-
-@pytest.mark.parametrize("change", ["reverse", "unmatched"])
-def test_collect_requires_picks_in_event_order(dataset, monkeypatch, change):
-    # `collect` slices each event's picks out of `pick_table` by position,
-    # which needs rows in event order and every pick matched to an event.
-    from aseis.hypoinverse import _catalog
-
-    original = _catalog.pick_table
-
-    def changed(catalog):
-        table = original(catalog)
-        if change == "reverse":
-            return table.iloc[::-1].reset_index(drop=True)
-        table.loc[0, "event_index"] = -1
-        return table
-
-    monkeypatch.setattr(_catalog, "pick_table", changed)
-    with pytest.raises(AssertionError, match="event order"):
-        locate(dataset.catalog[:2], dataset.inventory, dataset.model)

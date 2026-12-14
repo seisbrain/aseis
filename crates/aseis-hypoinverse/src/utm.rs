@@ -1,5 +1,7 @@
 //! Epicentral distances on a transverse Mercator grid (`utmcal.for`).
 
+use aseis_core::geo;
+
 /// Clarke 1866 equatorial radius in m.
 const A: f64 = 6_378_206.4;
 /// Clarke 1866 eccentricity squared.
@@ -70,7 +72,7 @@ impl StationTerms {
     fn offset(&self, bigmo: f64, olon: f64, lon: f64) -> (f64, f64, f64) {
         // Longitude difference in [-180, 180) so that networks spanning the
         // antimeridian work.
-        let dlon = (lon - olon + 180.0).rem_euclid(360.0) - 180.0;
+        let dlon = geo::wrap_dlon(lon - olon);
         let biga = dlon * RAD * self.clat;
         let a2 = biga * biga;
         let a3 = a2 * biga;

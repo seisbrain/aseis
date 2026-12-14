@@ -98,7 +98,7 @@ Each entry gives the original location, the reason and the test that demonstrate
 ### Bad data fails one event (`hyphs.for`, `hysta.for`)
 
 - Original: readings of unknown stations are skipped with a message and malformed lines stop or skip parts of the run.
-- Reason: conventions of this repository. Parameter errors (configuration, model, array shapes, offsets) are `HypoError`s. A pick with an unknown station, an unknown phase or weight code, or a non-finite time, and an unusable per-event trial (fix code outside 0-3, latitude beyond 90 degrees, longitude beyond 360 degrees, infinite values, depth above the model top), make only that event `Status::InvalidData`, with `invalid_pick` set to the global index of the first bad pick (or -1 for a bad trial). NaN trial values mean "not given". Trial depths deeper than `MAX_DEPTH` (1000 km) are a parameter error in `Config::trial_depths` and fail the event as per-event trials. Model velocities (layer velocities, the top velocity of gradient models) must be at least `MIN_VELOCITY` (0.001 km/s, the smallest floor that keeps travel times finite; the original reads any velocity, at least 0.01 km/s from a CRH file) and `vp_vs` at most `MAX_VP_VS` (100): velocities of 1e-308 km/s located events at infinite rms. Station elevations are limited to `MAX_ELEVATION` (20 000 m) and station delays and the S offset of a P model to `MAX_DELAY` (3600 s) in size (parameter errors): an elevation or delay of 1e308 located events at infinite rms. The Python API builds the S model only when an event has S picks, so a model whose S velocities are unusable still locates P-only catalogs.
+- Reason: conventions of this repository. Parameter errors (configuration, model, array shapes, offsets) are `HypoError`s. A pick with an unknown station, an unknown phase or weight code, or a non-finite time, and an unusable per-event trial (fix code outside 0-3, latitude beyond 90 degrees, longitude beyond 360 degrees, infinite values, depth above the model top), make only that event `Status::InvalidData`, with `invalid_pick` set to the global index of the first bad pick (or -1 for a bad trial). NaN trial values mean "not given". Trial depths deeper than `MAX_DEPTH` (1000 km) are a parameter error in `Config::trial_depths` and fail the event as per-event trials. Model velocities (layer velocities, the top velocity of gradient models) must be at least `MIN_VELOCITY` (0.001 km/s, the smallest floor that keeps travel times finite; the original reads any velocity, at least 0.01 km/s from a CRH file) and `vp_vs` at most `MAX_VP_VS` (100): velocities of 1e-308 km/s located events at infinite rms. A CRT table's reducing slowness must be at most 1 / `MIN_VELOCITY` (1000 s/km) in size: the `locate` fuzz target found one of -5e173 s/km that located an event at infinite rms (`model::tests::table_validation`). Station elevations are limited to `MAX_ELEVATION` (20 000 m) and station delays and the S offset of a P model to `MAX_DELAY` (3600 s) in size (parameter errors): an elevation or delay of 1e308 located events at infinite rms. The Python API builds the S model only when an event has S picks, so a model whose S velocities are unusable still locates P-only catalogs.
 - Tests: `tests/locate.rs::invalid_data_fails_one_event`, `invalid_inputs_are_errors` `config::tests::*` (bounds found by the `locate` fuzz target), `model::tests::model_validation`, `trial_depths_above_the_model_are_errors`, the property `arbitrary_picks_do_not_panic`, and the Python fuzz test `tests/hypoinverse/test_bindings.py::test_fuzz_locate` (which found the overflow from a trial origin time of 1e153 s).
 
 ### Picks outside the event's time window are skipped and reported (`hyphs.for`)
@@ -152,7 +152,7 @@ Each entry gives the original location, the reason and the test that demonstrate
 ### No fixed array limits
 
 - Original: fixed limits on stations, readings per event, layers, table nodes (`ND<=42`, `NZ<=28`, INTEGER*2 table times) and others (`common.inc`).
-- Reason: AGENTS.md. All storage is `Vec`; inputs are validated and errors returned as `HypoError`. Allocations sized by input are checked against documented limits before allocating, also for broadcast (zero-stride) inputs that take no memory: at most `MAX_STATIONS` (1 000 000) stations, `MAX_PICKS` (10 000 000) picks and `MAX_EVENTS` (1 000 000) events per call, `MAX_TABLE_POINTS` (100 000) CRH layers, CRT velocity points, distances and depths, `MAX_TABLE_ELEMENTS` (10 000 000) CRT times (distances times depths, checked before the table is allocated); table times must fit `i32`; `LET` letter counts must lie within the archive field widths. The Python bindings apply the pick limit to element-wise functions (rays, distances) and the limits to the writers' columns.
+- Reason: AGENTS.md. All storage is `Vec`; inputs are validated and errors returned as `HypoError`. Allocations sized by input are checked against documented limits before allocating, also for broadcast (zero-stride) inputs that take no memory: at most `MAX_STATIONS` (1 000 000) stations, `MAX_PICKS` (10 000 000) picks and `MAX_EVENTS` (1 000 000) events per call, `MAX_TABLE_POINTS` (100 000) CRH layers, CRT velocity points, distances and depths, `MAX_TABLE_ELEMENTS` (10 000 000) CRT times (distances times depths, checked before the table is allocated); table times must fit `i32`; `LET` letter counts must lie within the archive field widths. The Python bindings apply `common.MAX_ROWS` (2^25) to the element-wise functions (rays, distances) only when an input is broadcast (see "Migration onto the shared core"), and the limits to the writers' columns.
 - Tests: `input::tests::*_validation`, `model::tests::*`, `formats::files::tests::crt_table`, `formats::dataset::tests::matching_trials_and_skips` (letters), `tests/locate.rs::invalid_inputs_are_errors` (broadcast views beyond each limit), `tests/hypoinverse/test_bindings.py::test_misaligned_and_odd_strides_are_rejected`.
 
 ### Times relative to the earliest pick
@@ -171,8 +171,8 @@ Each entry gives the original location, the reason and the test that demonstrate
 
 - Original: `hysta.for` accepts any degrees and minutes; station coordinates off the globe surface later as nonsense distances.
 - Reason: a station line with a latitude beyond 90 degrees or a longitude beyond 360 degrees is a format error with its line number (found by the `dataset` fuzz target).
-- The writers are this rewrite's own (the original has none for these inputs). A value too wide for its field at the format's decimals is written with fewer decimals when that loses nothing (Fortran reads an explicit decimal point), e.g. 260.00 in F5.2 as `260.0`; otherwise it is an error. `write_crh` and `write_crt` check that the rounded model is still valid (a layer top of 0.001 would be written as 0.00, the top of the first layer; a CRT grid spacing of 4e-5 as 0.0000). Negative station elevations are written as their magnitude with `-` in column 86, which the reader honours.
-- Tests: `formats::files::tests::writers_round_trip` (cases found by the `crust_models` fuzz target), `tests/hypoinverse/test_bindings.py::test_fuzz_writers`.
+- The writers are this rewrite's own (the original has none for these inputs). A value too wide for its field at the format's decimals is written with fewer decimals when that loses nothing (Fortran reads an explicit decimal point), e.g. 260.00 in F5.2 as `260.0`; otherwise it is an error. `write_crh` and `write_crt` check that the rounded model is still valid (a layer top of 0.001 would be written as 0.00, the top of the first layer; a CRT grid spacing of 4e-5 as 0.0000). Negative station elevations are written as their magnitude with `-` in column 86, which the reader honours. A code (station, network, component, channel, location, remark) that ends in whitespace is an error: the readers drop trailing blanks, so it would not read back (found 2026-12-14 by the unseeded `test_fuzz_writers`: a station `" "` came back as `""`).
+- Tests: `formats::files::tests::writers_round_trip` (cases found by the `crust_models` fuzz target), `formats::files::tests::codes_read_back`, `tests/hypoinverse/test_bindings.py::test_fuzz_writers`.
 
 ## Kept as in the original
 
@@ -251,6 +251,117 @@ None is a defect of the port: `DueSouth` follows from a deliberate difference (t
 - `WeightThreshold`: a reading on the 0.1 weight threshold (`table_crt_large` 7550, default mode). Station S006 has a 0.51 s residual on the residual-weighting taper; Rust's weight is 0.1014, the original's 0.09 (its residual is 0.006 s larger, from the truncation of calculated times). Only readings weighted at least 0.1 count toward the gap, so the gaps are 55 and 74 degrees with everything else equal. Predicate: everything but the gap is within the tight tolerances, a reading is weighted at least 0.1 by one program only, and the gap of Rust's azimuths of the readings the original weights at least 0.1 is the original's.
 - `DueSouth`: the original's zero azimuth for a station due south (`catalog_trial_layered_large` 1993, both modes; see "Azimuth of a station due north or south"). Predicate: as `WeightThreshold`, with the azimuths of readings the original places due south (its azimuth 0, Rust's station within the epicenter tolerance of due south) set to 0 and allowed to differ.
 
-### Golden digests
+### Golden results
 
-`tests/golden.rs` pins every output column of `locate` bit for bit (an FNV-1a digest of the bits) on seven synthetic data sets of 100 events: CRH with an S model; CRH with a P/S ratio, the testone weighting and station delays, with free depths, header trials and fixed depths; CRT; CRL; CRV; each in the default and the legacy mode, with one thread and with all threads. The digests were generated from the crate before the kernel optimizations (commit 0893d745), which therefore changed no result. A change meant to alter results updates the digests (`ASEIS_GOLDEN_PRINT=1`, see the test's documentation) and says why they moved.
+`tests/golden.rs` runs seven synthetic data sets of 100 events: CRH with an S model; CRH with a P/S ratio, the testone weighting and station delays, with free depths, header trials and fixed depths; CRT; CRL; CRV. Each runs in the default and the legacy mode (14 case-modes), and each run checks three things:
+
+- **One thread equals all threads**, bit for bit (FNV-1a digests of every column). Always asserted.
+- **Tolerance pins**, always asserted, element by element against the fixtures in `tests/data/golden/` (one text file per case, both modes, floats as shortest round-trip decimals):
+  - every value of the integer columns (status, invalid pick, datum stations, weighted and valid counts, iterations, free parameters), the remark and quality letters and the stopped-far and skipped-pick flags, exactly;
+  - every value of the 17 event float columns (origin time, hypocenter, depths, datum, statistics, trial depth, and the error axes, covariance and singular values row by row), within `1e-7 + 1e-13 * |value|`, NaN matching NaN. Origin times are pinned relative to each event's first pick time (an exact difference of under a minute), so a change of 1e-6 s is not lost in an epoch of 1.6e9 s;
+  - the 8 pick float columns (about 3,000 rows a case) at a fixed sample of 256 rows (`aseis_core::rng`, seed `0x601de2`), value by value with the same tolerance, and over all rows as 4 sums each with fixed pseudo-random weights uniform in [1, 2) (also `aseis_core::rng`), within the same tolerance of the sum;
+  - where every float value is NaN, all rows (a digest).
+
+  Pinning every value would take about 7 MB of fixtures (400,632 float values); the fixtures as above take 1.6 MB. The test asserts that every tolerance is below 1e-6: the largest pinned value or sum is 9.1e5 (a `pick_azimuth` sum), so the largest tolerance is 1.9e-7.
+- **Exact digests** of every column, bit for bit. Asserted only when `ASEIS_GOLDEN_EXACT` is on (set, not empty and not `0`) on linux x86-64. Otherwise a mismatch prints `note: <case>: exact digest differs` (to stderr, also without `--nocapture`) and the test passes on the pins. Set on another platform, it prints `note: exact check skipped on this platform`.
+
+The digests were generated from the crate before the kernel optimizations (commit 0893d745) and have not changed since, also through the migration onto the shared core. A change meant to keep the results bit for bit is proven to do so only by a run with `ASEIS_GOLDEN_EXACT=1` on linux x86-64. A change meant to alter results rewrites the fixtures and prints new digests (`ASEIS_GOLDEN_PRINT=1`, see the test's documentation), and says why they moved.
+
+Exact digests depend on the math library: `sin`, `cos`, `tan`, `asin`, `atan`, `atan2`, `cosh` and `ln` (geometry, rays and the gradient models) may differ in the last bit between libms and between code paths of one libm, and the iterations carry those bits into every later value. Measured 2026-12-14 on x86-64 (glibc, release build, all 14 case-modes):
+
+| math library | exact digests changed | integer, letter, flag and NaN pins | largest change of a pinned value | largest change of a pinned sum |
+|---|---|---|---|---|
+| glibc, default (FMA) path | 0 of 14 | unchanged | 0 | 0 |
+| glibc without FMA (`GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA`) | 10 of 14 | unchanged | 1.8e-11 (a gap) | 1.2e-10 (`pick_distance`) |
+| OpenLibm (`LD_PRELOAD` of Julia 1.12's `libopenlibm.so`) | 14 of 14 | unchanged | 1.7e-9 (a covariance entry of 49 in `crh_header_trial`, 3.4e-11 relative) | 2.2e-9 (`pick_takeoff`) |
+| OpenLibm and glibc without FMA | 14 of 14 | unchanged | 1.7e-9 | 2.2e-9 |
+
+No iteration count, remark, quality letter or weighted count changed. The iterations amplify last-bit differences (up to 3.4e-11 relative in the covariance of a poorly constrained event) but did not flip a discrete decision in these cases. Another platform could flip one (a convergence test, a singular value at `EIGTOL`). The integer pins then fail, and the case must be investigated, not the tolerance widened. The tolerance is at least 45 times the largest measured change.
+
+Sums alone can be fooled, position-weighted ones included: two swaps can cancel exactly. A weight of `1 + k / n` at row `k` is fooled by swapping values `a` and `b` at rows `i` and `i + d`, and `b` and `a` at rows `k` and `k + d`. Values are therefore pinned one by one where they fit, and the sums that cover the rest of the pick rows use pseudo-random weights. Each of these changes fails the pins, in every case and mode:
+
+- `pins_catch_a_change_of_one_millionth`:
+  - adds 1e-6 to one finite value of each float column, and for the pick columns to one sampled and one other row, which only the sums see;
+  - changes one iteration count, one quality letter and one skipped-pick flag;
+  - turns one residual NaN.
+- `pins_catch_reordered_rows`:
+  - reverses the event rows, and the pick rows;
+  - swaps two unequal values of each column, and for the pick columns both two sampled and two other rows;
+  - makes double swaps that leave the position-weighted sum unchanged (the test checks that they do). Rows `i, i + d` and `k, k + d` with values `a, b` and `b, a` at least 1e-4 apart are found in the columns with repeated values: 82 in the 14 case-modes, in covariance, datum, gap, error-axis dip and seven pick columns. The pick rows are outside the sample, so only the random-weight sums catch them.
+
+Changes to the engine were caught as well. These were tried by hand on `locate.rs` and reverted, and run without `ASEIS_GOLDEN_EXACT`:
+
+- Starting every trial 1e-6 km deeper (`ev.locate(&trial, z0 + 1e-6)`) failed the trial depth, depth, model depth, ERZ and error axis pins.
+- Adding 1e-6 to the latitude of event 50 failed `latitude[50]`.
+- Reversing the event order of the results before `Locations::collect` failed the integer pins (counts, iterations) and the float pins.
+- Swapping the latitudes of events 0 and 1 failed `latitude[0]`.
+- Swapping the first two pick rows of events 0 and 1 failed the pick pins.
+- Reversing each event's pick rows failed the pick pins.
+
+A CI job may set `ASEIS_GOLDEN_EXACT=1` on a linux x86-64 runner once its digests match; every other platform relies on the pins.
+
+## Migration onto the shared core (2026-12-14)
+
+Hypoinverse now uses the shared layer:
+
+- **Rust crate.** `aseis_core::time` (`days_from_civil`, `civil_from_days`, `epoch_seconds`) for archive minutes in `formats/fortran.rs`; `aseis_core::geo` (`wrap_dlon` in `utm.rs`, `normalize_longitude` in `locate.rs`); `aseis_core::limits` (`check_size`, `check_offsets`) for the station, pick and event counts and the event offsets in `input.rs` (`HypoError::Limit`). The golden digests did not change: the crate's results are bit for bit those of before.
+- **Bindings.** `common.rs`: `view`, `view_opt`, `value_error`, `same_len`, `limit`, `Addresses`, `Columns`, `MAX_ROWS` and `detach` (every rayon call). `DEFAULTS` is now a module attribute of the binding, with every default of the Python API.
+- **Python.** `aseis.core.tables` (`to_tables`, `new_rows`, `output_results`, `check_output`), `select` (`preferred_origins`, `phase_picks`, `join_stations`), `params.Defaults`, `checks.as_1d`, `times` and `warnings`. The catalog is read once into event tables, and the picks, stations and trials are columns; the origins and arrivals go back through `output_results`. The reference wrapper reads the catalog and writes its results through the same code.
+
+The pick-weight rule of `aseis.core.relative` (`time_weight` when finite, else 1) does not apply: Hypoinverse weights picks by weight codes from their uncertainties, as before.
+
+A before/after run compared the catalog API on 20 adversarial catalogs, and the reference wrapper on 18 of them. The pre-migration package came from the parent commit and ran against the same extension. The catalogs covered:
+
+- duplicate picks, repeated pick resource ids, and picks shared between events;
+- missing stations (DataFrame and Inventory);
+- several origins, dangling preferred origins, no origin, and origins without a depth or time, or with a zero epicenter;
+- a preferred origin of another event;
+- NaN and infinite uncertainties (default and custom thresholds);
+- events and picks without resource ids, and repeated events;
+- S picks without P, picks without times and phase hints;
+- legacy mode with several trial depths, a CRH model, fixed depths, no catalog trials, and 40 noisy events.
+
+The comparison canonicalized every new origin (time in ns, latitude, longitude, depth, uncertainties, quality counts, comments and arrivals) and the warnings. Sixteen of the 20 catalogs through the API, and 14 of the 18 through the reference wrapper, were identical, bit for bit. In both, the four that differed are changes listed below: the preferred origin of another event, picks without ids, events without ids and repeated pick ids. The input catalog was unchanged in every run.
+
+Behaviour that changed:
+
+- **Inputs and outputs.** `locate` and the reference wrapper take ObsPy or obsplus pydantic catalogs or events, or event tables. They return `output=None` (the input's kind), `"pydantic"`, `"obspy"` or `"tables"`, and `inplace=True` adds the origins to the input.
+  - Before, both took only ObsPy catalogs and returned a deep copy. Now an object output shares every unchanged object (unlocated events, picks, older origins) with the input.
+  - The output, `inplace`, the settings, the weight thresholds and the models are checked before the catalog is read.
+  - obsplus pydantic catalogs hold times to the microsecond, so their locations differ from those of the same ObsPy catalog by up to 0.5 microseconds of pick time.
+  - Tests: `tests/hypoinverse/test_catalog.py::test_output_kinds_agree`, `test_tables_with_picks_in_any_order`, `test_inplace`, `test_checks_come_before_the_catalog_is_read` (a catalog whose `.events` and `__iter__` fail).
+- **Preferred origins** are looked up within the event (`select.preferred_origins`), else the event's last origin.
+  - Before, ObsPy resolved a preferred origin id of another event's origin to that origin. Its time then skipped the event's picks, and the event was not located.
+  - Test: `test_preferred_origin_of_another_event_is_not_used`.
+- **Picks without resource ids** get a content id from `to_tables`, and their arrivals link to them.
+  - Before, all such picks shared the key `"None"` when stations were counted, so the used and associated station counts missed one station (15 instead of 16 in the comparison). The locations were the same.
+  - Test: `test_picks_without_ids_are_linked`.
+- **Events without resource ids** get a content id (`smi:local/aseis/event/<digest>`).
+  - Located events carry it in the output, and warnings name it. Events that are not located are returned as they were, without an id.
+  - Test: `test_events_without_ids_get_one`.
+- **Repeated events** (an event and its copy) are located alike. Warnings name the copy `x#2`; before, it was `x`.
+  - Test: `test_repeated_events_are_located_alike`.
+- **Repeated pick resource ids.** `to_tables` leaves out an event that repeats a pick resource id (a pick appended as a copy), with core's `aseis.core.warnings.EventSkippedWarning`. The event is returned unchanged.
+  - Before, the event was dropped the same way (the old pick table already came from the tables), and a `LocationFailedWarning` also listed it as "not enough usable readings". Now only the core warning is given.
+  - Core is to dedupe such picks rather than drop the event.
+  - Test: `test_repeated_pick_id_leaves_the_event_out`.
+- **NaN station latitudes** mean "no coordinates": the channel's picks are left out with a `MissingStationWarning`, as for a channel missing from the inventory. Before, a NaN latitude was a `ValueError`.
+  - Infinite coordinates, and a NaN longitude or elevation of a station with a latitude, are still `ValueError`s.
+  - Test: `test_nan_station_latitude_is_missing_and_inf_is_an_error`.
+- **Uncertainties** keep their rule. NaN or missing means full weight (code 0); an infinite uncertainty gets code 4 (unused); with only one of lower and upper uncertainty, their mean is used, a missing one counting as 0. `weight_codes` (exported) is the vectorized form; the first threshold at or above the uncertainty wins.
+  - Test: `test_nan_and_infinite_uncertainties`.
+- **Warnings.** All of them subclass `HypoinverseWarning`, which now subclasses `aseis.core.warnings.AseisWarning`.
+  - `LocationFailedWarning`, `MissingStationWarning` and `DuplicatePickWarning` also subclass the shared kinds of the same name, so filters on the shared kinds catch them. The messages are unchanged.
+  - `PickSkippedWarning` has no shared kind; it is not an `EventSkippedWarning`, since the event is still located.
+  - Core's `EventSkippedWarning` from `to_tables` is not a `HypoinverseWarning`.
+  - Tests: `test_warning_kinds`, `test_shared_filters_catch_hypoinverse_warnings`.
+- **Defaults.** `DEFAULTS` and `HYPOINVERSE_DEFAULTS` are core's read-only `aseis.core.params.Defaults` mappings, not `dict`s: use `dict(DEFAULTS)` for a mutable copy.
+  - `DEFAULTS` now also holds `vp_vs` (1.73) and `s_offset` (0), and `weight_thresholds` is a tuple.
+  - The reference wrapper's `trial_depth`, `fix_depth`, `use_catalog_trial`, `min_stations`, `reading_error` and `weight_thresholds` default to `None`, which takes `DEFAULTS`.
+  - Tests: `test_defaults_are_read_only`, `test_reference_takes_the_ports_defaults`, `tests/hypoinverse/test_api.py::test_keywords`.
+- **Bindings.**
+  - The rayon work (`locate`, `CrustModel.ray`, `distance_azimuth`, `trial_datums`) runs on aseis's pool via `common::detach`. That pool shrinks instead of panicking when threads cannot start.
+  - The element-wise functions (`CrustModel.ray`, `distance_azimuth`) refuse more than `common.MAX_ROWS` (2^25) rows only when an input is broadcast (zero stride). Arrays in memory allow any number, since the output is no larger than them. Before, `MAX_PICKS` (10^7) applied to every input.
+  - Some error messages changed: length mismatches (`depth has 3 elements but distance has 2`), offsets, size limits, and inputs that are not one-dimensional.
+  - Tests: `tests/hypoinverse/test_bindings.py::test_misaligned_and_odd_strides_are_rejected`, `test_real_arrays_are_not_limited`, `test_rays`, `test_writer_validation`, `test_thread_count_does_not_change_results` (which now also checks that the pool had 1 and 4 threads).
+- **Internals removed.** `_catalog`'s `StationLookup`, `pick_table`, `Arrival`, `Solution`, `make_origin`, `attach` and its own `warn` helper are gone, in favour of the tables path; `_catalog.collect` now returns columns.

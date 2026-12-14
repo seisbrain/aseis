@@ -1,8 +1,11 @@
 //! Bindings of the Hypoinverse rewrite (``aseis._aseis.hypoinverse``).
 //!
-//! Inputs are borrowed numpy arrays (any strides); outputs are Rust vectors
-//! and arrays moved into numpy. Tabular results are dicts of columns; text
-//! columns are lists of ``str``. Invalid input raises ``ValueError``.
+//! Inputs are borrowed numpy arrays (any strides, but aligned and with
+//! strides that are whole items); outputs are Rust vectors and arrays moved
+//! into numpy (``common::Columns``). Tabular results are dicts of columns;
+//! text columns of the file readers are lists of ``str``. Parameters
+//! default to ``None``, which means the Rust default (see ``DEFAULTS``).
+//! Invalid input raises ``ValueError``.
 
 use std::sync::Arc;
 
@@ -11,59 +14,33 @@ use aseis_hypoinverse::formats::{
     DelayRecord, Letters, StationRecord, TrialSource,
 };
 use aseis_hypoinverse::{
-    Config, CrustModel, DistanceWeighting, GradientOverHalfspace, HypoError, LayeredModel,
-    LinearGradient, Locations, MAX_EVENTS, MAX_PICKS, MAX_STATIONS, MAX_TRIAL_DEPTHS, Picks,
-    ResidualWeighting, SModel, Stations, TableGrid, TravelTimeTable, Trials, VelocityModel,
+    Config, CrustModel, DistanceWeighting, GradientOverHalfspace, LayeredModel, LinearGradient,
+    Locations, MAX_EVENTS, MAX_PICKS, MAX_STATIONS, MAX_TRIAL_DEPTHS, Picks, ResidualWeighting,
+    SModel, Stations, TableGrid, TravelTimeTable, Trials, VelocityModel,
 };
-use numpy::ndarray::{Array2, ArrayView, ArrayView1, Dimension};
-use numpy::{
-    Element, IntoPyArray, PyArray1, PyReadonlyArray, PyReadonlyArray1, PyReadonlyArray2,
-    PyUntypedArrayMethods,
-};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use numpy::ndarray::{Array2, ArrayView1};
+use numpy::{Element, IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rayon::prelude::*;
 
-fn value_error(e: HypoError) -> PyErr {
-    PyValueError::new_err(e.to_string())
-}
+use crate::common::{
+    Addresses, Columns, MAX_ROWS, detach, limit, same_len, value_error, view, view_opt,
+};
 
-fn bad(msg: impl Into<String>) -> PyErr {
-    PyValueError::new_err(msg.into())
-}
-
-/// The view of a numpy array, or `ValueError` if its data is unaligned or
-/// its strides are not whole items (e.g. a field of a structured array),
-/// which `as_array` would misread.
-fn view<'a, T: Element, D: Dimension>(
-    a: &'a PyReadonlyArray<'_, T, D>,
-    name: &str,
-) -> PyResult<ArrayView<'a, T, D>> {
-    let size = std::mem::size_of::<T>() as isize;
-    if !a.is_aligned() || a.strides().iter().any(|s| s % size != 0) {
-        return Err(bad(format!(
-            "{name} is unaligned or its strides are not whole items; pass \
-             np.ascontiguousarray({name})"
-        )));
-    }
-    Ok(a.as_array())
-}
-
-/// Optional [`view`].
-fn view_opt<'a, T: Element>(
-    a: &'a Option<PyReadonlyArray1<'_, T>>,
-    name: &str,
-) -> PyResult<Option<ArrayView1<'a, T>>> {
-    a.as_ref().map(|a| view(a, name)).transpose()
-}
-
-/// Rows of an element-wise function, at most `MAX_PICKS` (outputs are
-/// allocated per row, and broadcast inputs take no memory).
-fn rows(name: &str, lens: &[usize]) -> PyResult<usize> {
-    let n = same_lengths(name, lens)?;
-    if n > MAX_PICKS {
-        return Err(bad(format!("{n} rows, more than the limit of {MAX_PICKS}")));
+/// Rows of an element-wise function: the common length of `arrays`, at
+/// most `MAX_ROWS` when one of them is broadcast (a zero stride, so that it
+/// takes no memory however long it claims to be). Real arrays already
+/// bound the per-row outputs, so they are not limited.
+fn rows(arrays: &[(&str, ArrayView1<'_, f64>)]) -> PyResult<usize> {
+    let lens: Vec<(&str, usize)> = arrays.iter().map(|(name, a)| (*name, a.len())).collect();
+    let n = same_len(&lens, usize::MAX)?;
+    if arrays
+        .iter()
+        .any(|(_, a)| a.len() > 1 && a.strides()[0] == 0)
+    {
+        limit("the number of rows of broadcast inputs", n, MAX_ROWS)?;
     }
     Ok(n)
 }
@@ -259,13 +236,10 @@ impl PyCrustModel {
         let x = view(&distance, "distance")?;
         let z = view(&depth, "depth")?;
         let e = view(&elevation, "elevation")?;
-        rows(
-            "distance, depth and elevation",
-            &[x.len(), z.len(), e.len()],
-        )?;
+        let n = rows(&[("distance", x), ("depth", z), ("elevation", e)])?;
         let model = &self.0;
-        let rays: Vec<_> = py.detach(|| {
-            (0..x.len())
+        let rays: Vec<_> = detach(py, || {
+            (0..n)
                 .into_par_iter()
                 .map(|i| {
                     if legacy_hypoinverse141 {
@@ -275,20 +249,22 @@ impl PyCrustModel {
                     }
                 })
                 .collect()
-        });
+        })?;
         let column = |f: fn(&aseis_hypoinverse::Ray) -> f64| -> Vec<f64> {
             rays.iter()
                 .map(|r| r.as_ref().map_or(f64::NAN, f))
                 .collect()
         };
-        let out = PyDict::new(py);
-        out.set_item("time", column(|r| r.time).into_pyarray(py))?;
-        out.set_item("dtdr", column(|r| r.dtdr).into_pyarray(py))?;
-        out.set_item("dtdz", column(|r| r.dtdz).into_pyarray(py))?;
-        out.set_item("takeoff", column(|r| r.takeoff).into_pyarray(py))?;
-        let valid: Vec<bool> = rays.iter().map(Option::is_some).collect();
-        out.set_item("valid", valid.into_pyarray(py))?;
-        Ok(out)
+        let out = Columns::new(py);
+        out.put("time", column(|r| r.time))?
+            .put("dtdr", column(|r| r.dtdr))?
+            .put("dtdz", column(|r| r.dtdz))?
+            .put("takeoff", column(|r| r.takeoff))?
+            .put(
+                "valid",
+                rays.iter().map(Option::is_some).collect::<Vec<_>>(),
+            )?;
+        Ok(out.into_dict())
     }
 
     fn __repr__(&self) -> String {
@@ -361,7 +337,7 @@ weighting!(ResidualWeighting);
 fn setting<'py, T: FromPyObjectOwned<'py>>(v: &Bound<'py, PyAny>, key: &str) -> PyResult<T> {
     v.extract::<T>().map_err(|e| {
         let e: PyErr = e.into();
-        bad(format!("{key}: {e}"))
+        value_error(format!("{key}: {e}"))
     })
 }
 
@@ -386,7 +362,7 @@ fn config(settings: Option<&Bound<'_, PyDict>>, hypoinverse: bool) -> PyResult<C
                 match key.as_str() {
                     // Bound the length before extracting a sequence.
                     "trial_depths" if v.len().is_ok_and(|n| n > MAX_TRIAL_DEPTHS) => {
-                        return Err(bad(format!(
+                        return Err(value_error(format!(
                             "trial_depths: more than {MAX_TRIAL_DEPTHS} depths"
                         )));
                     }
@@ -430,53 +406,74 @@ fn defaults(py: Python<'_>, hypoinverse: bool) -> PyResult<Bound<'_, PyDict>> {
 /// P/S velocity ratio when neither `s_model` nor `vp_vs` is given.
 const DEFAULT_VP_VS: f64 = 1.73;
 
+/// Pick uncertainties (s) at or below which the catalog API assigns weight
+/// codes 0, 1, 2 and 3 (larger ones get code 4, unused).
+const WEIGHT_THRESHOLDS: [f64; 4] = [0.05, 0.1, 0.2, 0.4];
+
+/// ``DEFAULTS``: the settings of :func:`defaults`, the S model defaults
+/// ``vp_vs`` and ``s_offset``, and the catalog API's ``use_catalog_trial``
+/// and ``weight_thresholds``.
+fn all_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let out = defaults(py, false)?;
+    out.set_item("vp_vs", DEFAULT_VP_VS)?;
+    out.set_item("s_offset", 0.0)?;
+    out.set_item("use_catalog_trial", true)?;
+    out.set_item("weight_thresholds", WEIGHT_THRESHOLDS.to_vec())?;
+    Ok(out)
+}
+
 fn location_columns<'py>(py: Python<'py>, r: Locations) -> PyResult<Bound<'py, PyDict>> {
-    let out = PyDict::new(py);
+    let out = Columns::new(py);
     macro_rules! put {
-        ($($name:ident),*) => {
-            $(out.set_item(stringify!($name), r.$name.into_pyarray(py))?;)*
+        ([$($v:ident),*], [$($a:ident),*]) => {
+            $(out.put(stringify!($v), r.$v)?;)*
+            $(out.put_array(stringify!($a), r.$a)?;)*
         };
     }
     put!(
-        status,
-        invalid_pick,
-        origin_time,
-        latitude,
-        longitude,
-        depth,
-        model_depth,
-        depth_datum,
-        datum_stations,
-        rms,
-        erh,
-        erz,
-        error_axis_length,
-        error_axis_azimuth,
-        error_axis_dip,
-        covariance,
-        singular_values,
-        n_weighted,
-        n_s_weighted,
-        n_valid,
-        gap,
-        min_distance,
-        iterations,
-        n_free,
-        remark,
-        quality,
-        stopped_far,
-        trial_depth,
-        pick_skipped,
-        pick_residual,
-        pick_weight,
-        pick_distance,
-        pick_azimuth,
-        pick_takeoff,
-        pick_travel_time,
-        pick_delay,
-        pick_importance
+        [
+            status,
+            invalid_pick,
+            origin_time,
+            latitude,
+            longitude,
+            depth,
+            model_depth,
+            depth_datum,
+            datum_stations,
+            rms,
+            erh,
+            erz,
+            n_weighted,
+            n_s_weighted,
+            n_valid,
+            gap,
+            min_distance,
+            iterations,
+            n_free,
+            remark,
+            quality,
+            stopped_far,
+            trial_depth,
+            pick_skipped,
+            pick_residual,
+            pick_weight,
+            pick_distance,
+            pick_azimuth,
+            pick_takeoff,
+            pick_travel_time,
+            pick_delay,
+            pick_importance
+        ],
+        [
+            error_axis_length,
+            error_axis_azimuth,
+            error_axis_dip,
+            covariance,
+            singular_values
+        ]
     );
-    Ok(out)
+    Ok(out.into_dict())
 }
 
 /// The P and S models: S from ``s_model`` or from ``vp_vs`` and
@@ -497,7 +494,7 @@ fn crust_model(
                 offset: offset.unwrap_or(0.0),
             },
         }),
-        _ => Err(bad("give either s_model or vp_vs and s_offset")),
+        _ => Err(value_error("give either s_model or vp_vs and s_offset")),
     }
 }
 
@@ -553,28 +550,33 @@ fn locate<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let cfg = config(settings, hypoinverse_defaults)?;
     let model = crust_model(p_model, s_model, vp_vs, s_offset)?;
+    let mut a = Addresses::new(_debug_input_addresses);
     let stations = Stations {
-        latitude: view(&station_latitude, "station_latitude")?,
-        longitude: view(&station_longitude, "station_longitude")?,
-        elevation: view(&station_elevation, "station_elevation")?,
-        p_delay: view_opt(&station_p_delay, "station_p_delay")?,
-        s_delay: view_opt(&station_s_delay, "station_s_delay")?,
-        weight: view_opt(&station_weight, "station_weight")?,
-        site: view_opt(&station_site, "station_site")?,
+        latitude: a.view(&station_latitude, "station_latitude")?,
+        longitude: a.view(&station_longitude, "station_longitude")?,
+        elevation: a.view(&station_elevation, "station_elevation")?,
+        p_delay: a.view_opt(&station_p_delay, "station_p_delay")?,
+        s_delay: a.view_opt(&station_s_delay, "station_s_delay")?,
+        weight: a.view_opt(&station_weight, "station_weight")?,
+        site: a.view_opt(&station_site, "station_site")?,
     };
     let picks = Picks {
-        event_offsets: view(&event_offsets, "event_offsets")?,
-        station: view(&pick_station, "pick_station")?,
-        phase: view(&pick_phase, "pick_phase")?,
-        time: view(&pick_time, "pick_time")?,
-        weight_code: view(&pick_weight_code, "pick_weight_code")?,
+        event_offsets: a.view(&event_offsets, "event_offsets")?,
+        station: a.view(&pick_station, "pick_station")?,
+        phase: a.view(&pick_phase, "pick_phase")?,
+        time: a.view(&pick_time, "pick_time")?,
+        weight_code: a.view(&pick_weight_code, "pick_weight_code")?,
     };
+    a.record("p_model", Arc::as_ptr(&model.p));
+    if let SModel::Model(s) = &model.s {
+        a.record("s_model", Arc::as_ptr(s));
+    }
     let trials = match (
-        view_opt(&trial_latitude, "trial_latitude")?,
-        view_opt(&trial_longitude, "trial_longitude")?,
-        view_opt(&trial_model_depth, "trial_model_depth")?,
-        view_opt(&trial_origin_time, "trial_origin_time")?,
-        view_opt(&trial_fix, "trial_fix")?,
+        a.view_opt(&trial_latitude, "trial_latitude")?,
+        a.view_opt(&trial_longitude, "trial_longitude")?,
+        a.view_opt(&trial_model_depth, "trial_model_depth")?,
+        a.view_opt(&trial_origin_time, "trial_origin_time")?,
+        a.view_opt(&trial_fix, "trial_fix")?,
     ) {
         (Some(latitude), Some(longitude), Some(depth), Some(origin_time), Some(fix)) => {
             Some(Trials {
@@ -587,80 +589,18 @@ fn locate<'py>(
         }
         (None, None, None, None, None) => None,
         _ => {
-            return Err(bad(
+            return Err(value_error(
                 "give all of trial_latitude, trial_longitude, trial_model_depth, \
                  trial_origin_time and trial_fix, or none",
             ));
         }
     };
-    let addresses = if _debug_input_addresses {
-        let d = PyDict::new(py);
-        for (name, ptr) in [
-            ("station_latitude", stations.latitude.as_ptr() as usize),
-            ("station_longitude", stations.longitude.as_ptr() as usize),
-            ("station_elevation", stations.elevation.as_ptr() as usize),
-            ("event_offsets", picks.event_offsets.as_ptr() as usize),
-            ("pick_station", picks.station.as_ptr() as usize),
-            ("pick_phase", picks.phase.as_ptr() as usize),
-            ("pick_time", picks.time.as_ptr() as usize),
-            ("pick_weight_code", picks.weight_code.as_ptr() as usize),
-            ("p_model", Arc::as_ptr(&model.p) as usize),
-        ] {
-            d.set_item(name, ptr)?;
-        }
-        let s_ptr = match &model.s {
-            SModel::Model(s) => Some(Arc::as_ptr(s) as usize),
-            SModel::Ratio { .. } => None,
-        };
-        let opt = [
-            ("s_model", s_ptr),
-            (
-                "station_p_delay",
-                stations.p_delay.map(|a| a.as_ptr() as usize),
-            ),
-            (
-                "station_s_delay",
-                stations.s_delay.map(|a| a.as_ptr() as usize),
-            ),
-            (
-                "station_weight",
-                stations.weight.map(|a| a.as_ptr() as usize),
-            ),
-            ("station_site", stations.site.map(|a| a.as_ptr() as usize)),
-            (
-                "trial_latitude",
-                trials.map(|t| t.latitude.as_ptr() as usize),
-            ),
-            (
-                "trial_longitude",
-                trials.map(|t| t.longitude.as_ptr() as usize),
-            ),
-            (
-                "trial_model_depth",
-                trials.map(|t| t.depth.as_ptr() as usize),
-            ),
-            (
-                "trial_origin_time",
-                trials.map(|t| t.origin_time.as_ptr() as usize),
-            ),
-            ("trial_fix", trials.map(|t| t.fix.as_ptr() as usize)),
-        ];
-        for (name, ptr) in opt {
-            if let Some(ptr) = ptr {
-                d.set_item(name, ptr)?;
-            }
-        }
-        Some(d)
-    } else {
-        None
-    };
-    let result = py
-        .detach(|| aseis_hypoinverse::locate(&cfg, &model, &stations, &picks, trials.as_ref()))
-        .map_err(value_error)?;
+    let result = detach(py, || {
+        aseis_hypoinverse::locate(&cfg, &model, &stations, &picks, trials.as_ref())
+    })?
+    .map_err(value_error)?;
     let out = location_columns(py, result)?;
-    if let Some(d) = addresses {
-        out.set_item("_input_addresses", d)?;
-    }
+    a.attach(&out)?;
     Ok(out)
 }
 
@@ -729,9 +669,10 @@ fn trial_datums<'py>(
         origin_time: view(&trial_origin_time, "trial_origin_time")?,
         fix: ArrayView1::from(&fix),
     };
-    let datums = py
-        .detach(|| aseis_hypoinverse::trial_datums(&cfg, &model, &stations, &picks, &trials))
-        .map_err(value_error)?;
+    let datums = detach(py, || {
+        aseis_hypoinverse::trial_datums(&cfg, &model, &stations, &picks, &trials)
+    })?
+    .map_err(value_error)?;
     Ok(datums.into_pyarray(py))
 }
 
@@ -740,14 +681,6 @@ fn strings<'py>(
     items: impl IntoIterator<Item = String>,
 ) -> PyResult<Bound<'py, PyList>> {
     PyList::new(py, items)
-}
-
-fn same_lengths(name: &str, lens: &[usize]) -> PyResult<usize> {
-    let n = lens.first().copied().unwrap_or(0);
-    if lens.iter().any(|&l| l != n) {
-        return Err(bad(format!("{name} columns must have the same length")));
-    }
-    Ok(n)
 }
 
 /// Read a station file (format #2). Returns a dict of columns.
@@ -802,14 +735,13 @@ fn write_stations(
     let (lat, lon) = (view(&latitude, "latitude")?, view(&longitude, "longitude")?);
     let elev = view(&elevation, "elevation")?;
     let weight = view_opt(&weight, "weight")?;
-    let mut lens = vec![lat.len(), lon.len(), elev.len()];
-    lens.extend(weight.map(|w| w.len()));
-    let n = same_lengths("station", &lens)?;
-    if n > MAX_STATIONS {
-        return Err(bad(format!(
-            "{n} stations, more than the limit of {MAX_STATIONS}"
-        )));
-    }
+    let mut lens = vec![
+        ("latitude", lat.len()),
+        ("longitude", lon.len()),
+        ("elevation", elev.len()),
+    ];
+    lens.extend(weight.map(|w| ("weight", w.len())));
+    let n = same_len(&lens, MAX_STATIONS)?;
     let station = text_column(station, "station", n)?;
     let network = text_column(network, "network", n)?;
     let channel = text_column(channel, "channel", n)?;
@@ -861,12 +793,7 @@ fn write_delays(
     delay: PyReadonlyArray1<'_, f64>,
 ) -> PyResult<String> {
     let delay = view(&delay, "delay")?;
-    let n = delay.len();
-    if n > MAX_STATIONS {
-        return Err(bad(format!(
-            "{n} delays, more than the limit of {MAX_STATIONS}"
-        )));
-    }
+    let n = limit("the number of delays", delay.len(), MAX_STATIONS)?;
     let station = text_column(station, "station", n)?;
     let network = text_column(network, "network", n)?;
     let recs: Vec<DelayRecord> = (0..n)
@@ -891,7 +818,7 @@ fn read_crh(text: &str) -> PyResult<(String, PyCrustModel)> {
 fn write_crh(name: &str, model: &Bound<'_, PyCrustModel>) -> PyResult<String> {
     match &*model.get().0 {
         VelocityModel::Layered(m) => formats::write_crh(name, m).map_err(value_error),
-        _ => Err(bad("write_crh needs a layered model")),
+        _ => Err(value_error("write_crh needs a layered model")),
     }
 }
 
@@ -907,7 +834,7 @@ fn read_crt(text: &str) -> PyResult<PyCrustModel> {
 fn write_crt(model: &Bound<'_, PyCrustModel>) -> PyResult<String> {
     match &*model.get().0 {
         VelocityModel::Table(t) => formats::write_crt(t).map_err(value_error),
-        _ => Err(bad("write_crt needs a table model")),
+        _ => Err(value_error("write_crt needs a table model")),
     }
 }
 
@@ -1104,15 +1031,15 @@ fn read_archive<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>
 }
 
 /// Typed access to the columns of an archive dict.
-struct Columns<'a, 'py> {
+struct ArchiveColumns<'a, 'py> {
     d: &'a Bound<'py, PyDict>,
 }
 
-impl<'py> Columns<'_, 'py> {
+impl<'py> ArchiveColumns<'_, 'py> {
     fn item(&self, key: &str) -> PyResult<Bound<'py, PyAny>> {
         self.d
             .get_item(key)?
-            .ok_or_else(|| bad(format!("missing archive column {key:?}")))
+            .ok_or_else(|| value_error(format!("missing archive column {key:?}")))
     }
 
     /// A numeric column of length `n`, checked before it is copied.
@@ -1120,10 +1047,12 @@ impl<'py> Columns<'_, 'py> {
         let a: PyReadonlyArray1<'py, T> = self
             .item(key)?
             .extract()
-            .map_err(|e| bad(format!("archive column {key:?}: {e}")))?;
+            .map_err(|e| value_error(format!("archive column {key:?}: {e}")))?;
         let a = view(&a, key)?;
         if a.len() != n {
-            return Err(bad(format!("archive column {key:?} must have length {n}")));
+            return Err(value_error(format!(
+                "archive column {key:?} must have length {n}"
+            )));
         }
         Ok(a.to_vec())
     }
@@ -1142,14 +1071,12 @@ impl<'py> Columns<'_, 'py> {
 
     /// The length of a text column (at most `limit`), the row count of
     /// its table.
-    fn count(&self, key: &str, limit: usize) -> PyResult<usize> {
-        let n = self.item(key)?.len()?;
-        if n > limit {
-            return Err(bad(format!(
-                "archive column {key:?}: more than {limit} rows"
-            )));
-        }
-        Ok(n)
+    fn count(&self, key: &str, max: usize) -> PyResult<usize> {
+        limit(
+            &format!("the length of archive column {key:?}"),
+            self.item(key)?.len()?,
+            max,
+        )
     }
 
     fn str(&self, key: &str, n: usize) -> PyResult<Vec<String>> {
@@ -1164,7 +1091,7 @@ impl<'py> Columns<'_, 'py> {
                 match (it.next(), it.next()) {
                     (None, _) => Ok(blank),
                     (Some(c), None) => Ok(c),
-                    _ => Err(bad(format!(
+                    _ => Err(value_error(format!(
                         "archive column {key:?}: one character per value"
                     ))),
                 }
@@ -1176,10 +1103,10 @@ impl<'py> Columns<'_, 'py> {
         let a: PyReadonlyArray2<'py, f64> = self
             .item(key)?
             .extract()
-            .map_err(|e| bad(format!("archive column {key:?}: {e}")))?;
+            .map_err(|e| value_error(format!("archive column {key:?}: {e}")))?;
         let a = view(&a, key)?;
         if a.dim() != (n, 3) {
-            return Err(bad(format!(
+            return Err(value_error(format!(
                 "archive column {key:?} must have shape ({n}, 3)"
             )));
         }
@@ -1189,12 +1116,14 @@ impl<'py> Columns<'_, 'py> {
 
 /// A sequence of `n` strings, its length checked before it is copied.
 fn text_column(obj: &Bound<'_, PyAny>, name: &str, n: usize) -> PyResult<Vec<String>> {
-    let len = obj.len().map_err(|e| bad(format!("{name}: {e}")))?;
+    let len = obj.len().map_err(|e| value_error(format!("{name}: {e}")))?;
     if len != n {
-        return Err(bad(format!("{name} must have length {n}, got {len}")));
+        return Err(value_error(format!(
+            "{name} must have length {n}, got {len}"
+        )));
     }
     obj.extract()
-        .map_err(|e: PyErr| bad(format!("{name} must be strings: {e}")))
+        .map_err(|e: PyErr| value_error(format!("{name} must be strings: {e}")))
 }
 
 /// Write a Y2000 archive (phase) file from columns as returned by
@@ -1207,7 +1136,7 @@ fn text_column(obj: &Bound<'_, PyAny>, name: &str, n: usize) -> PyResult<Vec<Str
 /// the other columns must be present but are not written.
 #[pyfunction]
 fn write_archive(columns: &Bound<'_, PyDict>) -> PyResult<String> {
-    let c = Columns { d: columns };
+    let c = ArchiveColumns { d: columns };
     let ne = c.count("header_crust_model", MAX_EVENTS)?;
     let n = c.f64("header_minute", ne)?;
     let (az, dip, size) = (
@@ -1335,7 +1264,7 @@ fn write_archive(columns: &Bound<'_, PyDict>) -> PyResult<String> {
     for i in 0..np {
         let e = event[i];
         if e < last || e >= ne as i64 {
-            return Err(bad(
+            return Err(value_error(
                 "phase_event must be non-decreasing event indices below the number of events",
             ));
         }
@@ -1379,7 +1308,7 @@ fn read_dataset<'py>(
         "terminator" => TrialSource::Terminator,
         "header" => TrialSource::Header,
         other => {
-            return Err(bad(format!(
+            return Err(value_error(format!(
                 "trials must be \"none\", \"terminator\" or \"header\", got {other:?}"
             )));
         }
@@ -1439,8 +1368,13 @@ fn distance_azimuth<'py>(
     let (a, b) = (view(&latitude, "latitude")?, view(&longitude, "longitude")?);
     let c = view(&station_latitude, "station_latitude")?;
     let d = view(&station_longitude, "station_longitude")?;
-    let n = rows("distance_azimuth", &[a.len(), b.len(), c.len(), d.len()])?;
-    let (dist, az): (Vec<f64>, Vec<f64>) = py.detach(|| {
+    let n = rows(&[
+        ("latitude", a),
+        ("longitude", b),
+        ("station_latitude", c),
+        ("station_longitude", d),
+    ])?;
+    let (dist, az): (Vec<f64>, Vec<f64>) = detach(py, || {
         (0..n)
             .into_par_iter()
             .map(|i| {
@@ -1448,7 +1382,7 @@ fn distance_azimuth<'py>(
                 (dist, az.rem_euclid(360.0))
             })
             .unzip()
-    });
+    })?;
     Ok((dist.into_pyarray(py), az.into_pyarray(py)))
 }
 
@@ -1469,5 +1403,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(write_archive, m)?)?;
     m.add_function(wrap_pyfunction!(read_dataset, m)?)?;
     m.add_function(wrap_pyfunction!(distance_azimuth, m)?)?;
+    m.add("DEFAULTS", all_defaults(m.py())?)?;
     Ok(())
 }

@@ -43,12 +43,19 @@ pub(crate) fn fit(text: String, width: usize, what: &str) -> Result<String, Hypo
     Ok(format!("{text:>width$}"))
 }
 
-/// A code left-aligned in `width` columns, or an error if it is longer.
+/// A code left-aligned in `width` columns, or an error if it is longer or
+/// ends in whitespace (which the readers drop, so it would not read back).
 pub(crate) fn code(text: &str, width: usize, what: &str) -> Result<String, HypoError> {
     if text.chars().count() > width {
         return Err(format_error(
             0,
             format!("{what} {text:?} has more than {width} characters"),
+        ));
+    }
+    if text.trim_end() != text {
+        return Err(format_error(
+            0,
+            format!("{what} {text:?} ends in whitespace, which does not read back"),
         ));
     }
     Ok(format!("{text:<width$}"))
@@ -417,6 +424,20 @@ pub fn write_crt(table: &TravelTimeTable) -> Result<String, HypoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codes_read_back() {
+        // Found by the unseeded Python fuzz test `test_fuzz_writers`: a
+        // station " " was written and read back as "".
+        assert_eq!(code("AB", 5, "station").unwrap(), "AB   ");
+        assert_eq!(code(" A", 5, "station").unwrap(), " A   ");
+        assert_eq!(code("", 2, "network").unwrap(), "  ");
+        for bad in [" ", "A ", "A\t"] {
+            let err = code(bad, 5, "station").unwrap_err().to_string();
+            assert!(err.contains("ends in whitespace"), "{err}");
+        }
+        assert!(code("ABCDEF", 5, "station").is_err());
+    }
 
     #[test]
     fn station_format_2() {

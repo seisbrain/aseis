@@ -123,7 +123,7 @@ def test_misaligned_and_odd_strides_are_rejected():
         model.ray(unaligned, unaligned, unaligned)
     # Broadcast inputs are views without memory; their counts are bounded.
     huge = np.broadcast_to(np.float64(1.0), (10**8,))
-    with pytest.raises(ValueError, match="limit"):
+    with pytest.raises(ValueError, match="broadcast inputs is 100000000, more than"):
         model.ray(huge, huge, huge)
     with pytest.raises(ValueError, match="limit"):
         _hyp.distance_azimuth(huge, huge, huge, huge)
@@ -132,6 +132,19 @@ def test_misaligned_and_odd_strides_are_rejected():
         _hyp.locate(**dict(data, event_offsets=offsets), p_model=model)
     with pytest.raises(ValueError, match="limit"):
         _hyp.write_delays(["A"], ["B"], huge)
+
+
+def test_real_arrays_are_not_limited():
+    # Only broadcast inputs are limited (common.MAX_ROWS): real arrays
+    # already hold memory in proportion to the outputs. 10 000 001 rows
+    # were refused before the migration (the pick limit).
+    n = 10_000_001
+    x = np.full(n, 38.0)
+    dist, az = _hyp.distance_azimuth(x, x, x, x)
+    assert len(dist) == n and not dist.any() and not az.any()
+    # A broadcast input of the same length is within common.MAX_ROWS.
+    one = np.broadcast_to(np.float64(38.0), (n,))
+    assert len(_hyp.distance_azimuth(x, one, x, one)[0]) == n
 
 
 def owns_nothing(out: dict):
@@ -233,7 +246,7 @@ def test_rays():
     legacy = crl.ray(one * 10, one * 3, one * 0, legacy_hypoinverse141=True)
     shifted = crl.ray(one * 10, one * 2, one * 0)
     assert legacy["time"][0] == shifted["time"][0]
-    with pytest.raises(ValueError, match="same length"):
+    with pytest.raises(ValueError, match="depth has 3 elements but distance has 2"):
         m.ray(np.ones(2), np.ones(3), np.ones(2))
     d, az = _hyp.distance_azimuth(
         np.array([38.0]), np.array([-122.0]), np.array([38.1]), np.array([-122.0])
@@ -241,7 +254,7 @@ def test_rays():
     assert d[0] == pytest.approx(11.1, abs=0.05) and az[0] == pytest.approx(
         0.0, abs=1e-6
     )
-    with pytest.raises(ValueError, match="same length"):
+    with pytest.raises(ValueError, match="longitude has 2 elements"):
         _hyp.distance_azimuth(np.ones(1), np.ones(2), np.ones(1), np.ones(1))
 
 
@@ -493,7 +506,7 @@ def test_trial_datums_and_skipped_picks():
 
 def test_writer_validation():
     one = np.ones(1)
-    with pytest.raises(ValueError, match="same length"):
+    with pytest.raises(ValueError, match="elevation has 2 elements"):
         _hyp.write_stations(["A"], ["B"], ["C"], ["D"], one, one, np.ones(2))
     with pytest.raises(ValueError):
         _hyp.write_stations(["TOOLONG"], ["B"], ["C"], ["D"], one, one, one)
@@ -934,6 +947,7 @@ import pickle, sys
 import numpy as np
 sys.path.insert(0, {here!r})
 from hypoinverse_helpers import exact_picks, layered
+from aseis._aseis.common import _testing
 from aseis.hypoinverse import locate_arrays
 rng = np.random.default_rng(3)
 events = [(38.5 + rng.uniform(-0.2, 0.2), -122.5 + rng.uniform(-0.2, 0.2),
@@ -943,7 +957,7 @@ data = exact_picks(model, events)
 data["pick_time"] = data["pick_time"] + rng.normal(0, 0.05, len(data["pick_time"]))
 out = [locate_arrays(**data, p_model=model, legacy_hypoinverse141=legacy)
        for legacy in (False, True)]
-sys.stdout.buffer.write(pickle.dumps(out))
+sys.stdout.buffer.write(pickle.dumps((_testing._pool_threads(), out)))
 """
 
 
@@ -958,7 +972,9 @@ def test_thread_count_does_not_change_results():
             capture_output=True,
             check=True,
         )
-        results.append(pickle.loads(proc.stdout))
+        threads_used, out = pickle.loads(proc.stdout)
+        assert threads_used == int(threads)  # aseis's pool (common.detach)
+        results.append(out)
     for one, four in zip(*results, strict=True):
         assert one.keys() == four.keys()
         for key in one:

@@ -12,6 +12,10 @@ pub enum HypoError {
     /// A velocity model is not usable.
     #[error("invalid velocity model: {0}")]
     InvalidModel(String),
+    /// An input size beyond its documented limit, or event offsets that do
+    /// not split the picks into events (``aseis_core::limits``).
+    #[error("invalid input: {0}")]
+    Limit(#[from] aseis_core::limits::LimitError),
     /// A line of a Hypoinverse file could not be read.
     #[error("line {line}: {message}")]
     Format {
