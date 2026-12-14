@@ -396,8 +396,10 @@ def test_testone_files_round_trip():
         else:
             assert isinstance(stations[key].dtype, pd.StringDtype), key
             assert again[key].tolist() == stations[key].tolist(), key
-    delays = hp.read_delays((TESTONE / "gey4.del").read_text().split("\n", 1)[1])
+    delays = hp.read_delays((TESTONE / "gey4.del").read_text())
     assert len(delays["delay"]) > 300
+    # The file has no header (hydel.for): its first line is CML's delay.
+    assert (delays["station"][0], delays["delay"][0]) == ("CML", 0.11)
     text = _hyp.write_delays(delays["station"], delays["network"], delays["delay"])
     assert np.array_equal(hp.read_delays(text)["delay"], delays["delay"])
     name, crh = _hyp.read_crh((TESTONE / "gey.crh").read_text())
@@ -538,7 +540,7 @@ def test_dataset_locates_testone():
     data = hp.read_dataset(
         (TESTONE / "allseed.sta").read_text(),
         (TESTONE / "testone.phs").read_text(),
-        delays=(TESTONE / "gey4.del").read_text().split("\n", 1)[1],
+        delays=(TESTONE / "gey4.del").read_text(),
     )
     assert len(data["event_offsets"]) == 2
     _, crh = _hyp.read_crh((TESTONE / "gey.crh").read_text())

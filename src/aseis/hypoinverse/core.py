@@ -199,7 +199,7 @@ def locate_arrays(
     - ``reading_error`` (s) and ``rms_error_factor``: the error estimate
       uses ``reading_error**2 + rms_error_factor * rms**2`` [ERR, ERC].
     - ``max_iterations``, ``min_adjustment`` (km) and ``min_rms_change``
-      (s): iteration limit and convergence tests [MIN].
+      (s): iteration limit and convergence tests [CON].
     - ``dxfix``, ``dzmax``, ``dzair``, ``damp``, ``eigtol``, ``rback``,
       ``bacfac``, ``dxmax``, ``d2far``: damping and step limits [DAM].
     - ``distance_weighting``, ``initial_distance_weighting`` and
