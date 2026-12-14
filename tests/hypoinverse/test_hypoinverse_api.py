@@ -246,6 +246,29 @@ def test_locate_arrays_with_trials_and_fixes():
         locate_arrays(**data, p_model=model, trial_latitude=[0.0] * n)
 
 
+def test_max_iterations_is_not_a_cap():
+    """No stop before both weighting starts pass; past the limit, remark '#'."""
+    model = layered()
+    data = exact_picks(model, EVENTS)
+    n = len(EVENTS)
+    for kwargs, iterations in (
+        ({}, 5),  # weighting starts at iteration 4
+        (
+            {
+                "distance_weighting": (1, 50.0, 1.0, 3.0),
+                "residual_weighting": (1, 0.16, 1.5, 3.0),
+            },
+            2,
+        ),
+    ):
+        out = locate_arrays(**data, p_model=model, max_iterations=1, **kwargs)
+        np.testing.assert_array_equal(out["iterations"], [iterations] * n)
+        assert out["remark"].tolist() == ["#"] * n
+    out = locate_arrays(**data, p_model=model)
+    assert (out["iterations"] < 20).all()
+    assert out["remark"].tolist() == [" "] * n
+
+
 def test_s_models_and_delays():
     model = layered()
     data = exact_picks(model, EVENTS[:1], vp_vs=1.8)

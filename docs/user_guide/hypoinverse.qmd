@@ -108,9 +108,11 @@ Trial depths are model depths, measured below the model top for layered and tabl
 
 | Option | Default | Original | Meaning |
 |---|---|---|---|
-| `max_iterations` | 20 | `CON` | Iteration limit. |
+| `max_iterations` | 20 | `CON` | Iterations after which a location stops near its RMS minimum; not a cap. |
 | `min_adjustment` | 0.04 | `CON` | Stop when the hypocentral step is smaller than this (km). |
 | `min_rms_change` | 0.001 | `CON` | Stop when the RMS changes by less than this (s). |
+
+No stopping test applies before both weighting start iterations (4 by default) have passed, so a location can take more than `max_iterations` iterations; a guard stops it 100 iterations after `max_iterations`, and events that iterate past it get remark `#`.
 
 **Damping and step control** (Hypoinverse's `DAM` command):
 
