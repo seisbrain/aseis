@@ -28,7 +28,7 @@ Scripts written for PyOcto run with `import aseis.pyocto as pyocto`: `OctoAssoci
 
 ## Configuration
 
-Options left `None` take the value in `aseis.pyocto.DEFAULTS`. For `output` see [output and inplace](intro.qmd#output-and-inplace).
+Options left `None` take the value in `aseis.pyocto.DEFAULTS`. For `output` see [Output and inplace](basics.qmd#output-and-inplace).
 
 | Option | Default | Meaning |
 |---|---|---|
