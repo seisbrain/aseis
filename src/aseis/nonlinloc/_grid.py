@@ -6,14 +6,15 @@ rectangular coordinates: x east, y north and z down (depth below sea level),
 all in km, with node ``(i, j, k)`` at ``origin + (i, j, k) * spacing``. The
 array has shape ``(nx, ny, nz)`` in C order, the layout of NonLinLoc
 ``.buf`` files, so grids read with ``mmap=True`` are memory-mapped without
-copying (and without holding a file open). Other modules can use a grid
-without importing anything from :mod:`aseis.nonlinloc`: ``data``,
-``origin``, ``spacing``, ``shape`` and ``projection`` (a
+copying (and on Linux and macOS without holding a file open). Other modules
+can use a grid without importing anything from :mod:`aseis.nonlinloc`:
+``data``, ``origin``, ``spacing``, ``shape`` and ``projection`` (a
 :class:`Projection`, whose ``trans`` string names it) are plain attributes.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
 import os
 from dataclasses import dataclass, field
@@ -325,7 +326,10 @@ class Grid:
         Write ``<root>.hdr`` and ``<root>.buf`` (little-endian float32 or
         float64 as the data). Returns the root path. Each file is written
         to a temporary file and renamed over the old one, so a grid read
-        from ``root`` (memory-mapped) can be written back to it. An
+        from ``root`` (memory-mapped) can be written back to it, and grids
+        that still map the old files keep their values (on Windows,
+        replacing a mapped file needs POSIX rename semantics: NTFS,
+        Windows 10 1607 or later). An
         attached angle grid is not written; write it to its own root
         (NonLinLoc uses ``<root>.time`` and ``<root>.angle``).
         """
@@ -336,16 +340,26 @@ class Grid:
         return root
 
 
+_TMP_COUNT = itertools.count()
+
+
 def _replace(path: Path, content) -> None:
-    """Write bytes, or call ``content(file)``, to a temporary file, then rename."""
-    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    """
+    Write bytes, or call ``content(file)``, to a temporary file, then rename
+    it over ``path``. The rename is Rust's: on Windows ``os.replace`` cannot
+    replace a memory-mapped file (e.g. that of the grid being written),
+    whereas Rust falls back to a rename with POSIX semantics that can, and
+    the maps of the old file stay valid, as on Linux and macOS.
+    """
+    # unique per call, so writers in two threads never share a temporary file
+    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}-{next(_TMP_COUNT)}")
     try:
         with open(tmp, "wb") as f:
             if isinstance(content, bytes):
                 f.write(content)
             else:
                 content(f)
-        os.replace(tmp, path)
+        _nll.rename(str(tmp), str(path))
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -372,8 +386,13 @@ def read_grid(path, *, mmap: bool = True, phase: str | None = None) -> Grid:
     name either file or the root).
 
     With ``mmap`` the data is a read-only array memory-mapped from the
-    ``.buf`` file (nothing is read until used; no file stays open, so any
-    number of grids can be mapped); otherwise it is read into memory.
+    ``.buf`` file (nothing is read until used; on Linux and macOS no file
+    stays open, on Windows each map holds a file handle, so any number of
+    grids can be mapped); otherwise it is read into memory. A mapped file
+    can still be replaced by :meth:`Grid.write` or
+    :func:`travel_time_grids`, but not truncated or overwritten in place
+    (Windows refuses; elsewhere the map sees the new bytes, or faults if
+    the file shrinks).
     Travel-time grids get a matching angle grid (``<root>`` with ``.time``
     replaced by ``.angle``) attached when one exists. ``phase`` labels a
     travel-time grid; by default it is taken from file names of the form

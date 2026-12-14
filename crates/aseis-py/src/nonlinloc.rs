@@ -886,8 +886,10 @@ fn mapped<'py, T: MappedValue + Element>(
 
 /// Read-only array of shape ``shape`` memory-mapped from the start of the
 /// file ``path``: little-endian ``FLOAT`` (float32) or ``DOUBLE``
-/// (float64) values. The file is closed once mapped, so maps hold no file
-/// descriptors; the map is released with the last array using it.
+/// (float64) values. The file is closed once mapped, so on Linux and macOS
+/// maps hold no file descriptors (on Windows each holds a file handle, of
+/// which there is no small limit); the map is released with the last
+/// array using it.
 #[pyfunction]
 fn map_grid<'py>(
     py: Python<'py>,
@@ -916,6 +918,16 @@ fn map_grid<'py>(
         FloatType::Float => mapped::<f32>(owner, shape),
         FloatType::Double => mapped::<f64>(owner, shape),
     }
+}
+
+/// Rename the file ``src`` over ``dst`` (Rust's ``std::fs::rename``). On
+/// Windows, where ``os.replace`` cannot replace a file that is open or
+/// memory-mapped, this falls back to a rename with POSIX semantics (NTFS,
+/// Windows 10 1607 or later), which replaces it; maps of the old file stay
+/// valid, as on Linux and macOS.
+#[pyfunction]
+fn rename(py: Python<'_>, src: std::path::PathBuf, dst: std::path::PathBuf) -> PyResult<()> {
+    Ok(py.detach(|| std::fs::rename(&src, &dst))?)
 }
 
 /// Parse a grid header (``.hdr`` text) into a dict: ``shape``, ``origin``,
@@ -1518,6 +1530,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(locate, m)?)?;
     m.add_function(wrap_pyfunction!(parse_grid_header, m)?)?;
     m.add_function(wrap_pyfunction!(map_grid, m)?)?;
+    m.add_function(wrap_pyfunction!(rename, m)?)?;
     m.add_class::<MappedBuffer>()?;
     m.add_function(wrap_pyfunction!(format_grid_header, m)?)?;
     m.add_function(wrap_pyfunction!(parse_scatter, m)?)?;
