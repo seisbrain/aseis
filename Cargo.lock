@@ -199,6 +199,7 @@ dependencies = [
  "aseis-hypodd",
  "aseis-hypoinverse",
  "aseis-nonlinloc",
+ "aseis-waveform",
  "ndarray",
  "numpy",
  "pyo3",

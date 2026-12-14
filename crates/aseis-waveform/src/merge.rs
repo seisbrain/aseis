@@ -180,6 +180,11 @@ pub struct Merged<T> {
     /// The output is the unchanged input trace `source` (no merging; its
     /// start may have been aligned).
     pub unchanged: bool,
+    /// The merge proper (after the clean-up) joined several traces into
+    /// this one; ObsPy lists these first.
+    pub several: bool,
+    /// The id rank of the output (`MergeTrace::group`).
+    pub group: usize,
 }
 
 /// A run of samples.
@@ -784,16 +789,17 @@ pub fn merge<T: Sample>(
     let mut rest = Vec::new();
     for r in per_group {
         let (ropes, several) = r?;
+        let tagged = ropes.into_iter().map(|r| (r, several));
         if several {
-            first.extend(ropes);
+            first.extend(tagged);
         } else {
-            rest.extend(ropes);
+            rest.extend(tagged);
         }
     }
     first.extend(rest);
     Ok(first
         .par_iter()
-        .map(|r| {
+        .map(|(r, several)| {
             let (data, mask) = r.materialize(traces);
             Merged {
                 source: r.source,
@@ -801,6 +807,8 @@ pub fn merge<T: Sample>(
                 data,
                 mask,
                 unchanged: r.unchanged,
+                several: *several,
+                group: traces[r.source].group,
             }
         })
         .collect())
