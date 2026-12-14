@@ -604,6 +604,44 @@ def test_read_archive_known_values():
     )
 
 
+def test_card_field_endpoints():
+    # An S at either end of its P's card field (-99.99 and 999.99 s after
+    # the P's minute) stays on the card, one centisecond beyond it is a
+    # card of its own and out of the window (the reference minute is the
+    # P's, or 6 after it for the early S).
+    base = float(UTCDateTime(2020, 1, 1).timestamp)
+    ends = [999.99, 1000.0, -99.99, -100.0]
+    late = base + 6 * 60 + 1
+    data = exact_picks(layered(), EVENTS[:1])
+    out = _hyp.locate(
+        station_latitude=data["station_latitude"],
+        station_longitude=data["station_longitude"],
+        station_elevation=data["station_elevation"],
+        event_offsets=np.arange(0, 9, 2, dtype=np.int64),
+        pick_station=np.zeros(8, dtype=np.int64),
+        pick_phase=np.tile([0, 1], 4).astype(np.int64),
+        pick_time=np.array([t for s in ends for t in (base + 10, base + s)]),
+        pick_weight_code=np.zeros(8, dtype=np.int64),
+        p_model=layered(),
+        trial_latitude=np.full(4, np.nan),
+        trial_longitude=np.full(4, np.nan),
+        trial_model_depth=np.full(4, np.nan),
+        trial_origin_time=np.array([np.nan, np.nan, late, late]),
+        trial_fix=np.zeros(4, dtype=np.int64),
+    )
+    assert out["pick_skipped"].tolist() == [
+        False,
+        False,
+        False,
+        True,
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert _hyp.CARD_CENTISECONDS == (-9999, 99999)
+
+
 def test_trial_datums_and_skipped_picks():
     model = layered()
     data = exact_picks(model, EVENTS)

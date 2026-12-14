@@ -18,7 +18,7 @@ use aseis_hypoinverse::formats::{
     DelayRecord, Letters, StationRecord, TrialSource,
 };
 use aseis_hypoinverse::{
-    CARD_SECONDS, Config, CrustModel, DistanceWeighting, GradientOverHalfspace, LayeredModel,
+    CARD_CENTISECONDS, Config, CrustModel, DistanceWeighting, GradientOverHalfspace, LayeredModel,
     LinearGradient, Locations, MAX_EVENTS, MAX_PICKS, MAX_STATIONS, MAX_TRIAL_DEPTHS, Picks,
     ResidualWeighting, SModel, Stations, TableGrid, TravelTimeTable, Trials, VelocityModel,
 };
@@ -505,8 +505,9 @@ fn crust_model(
 /// time). S travel times come from ``s_model`` or from ``vp_vs`` and
 /// ``s_offset``. The keyword ``settings`` override :func:`defaults`.
 /// Each event's picks are read as a phase file: an S directly after the P
-/// of its station is on that P's card (when within ``CARD_SECONDS`` of the
-/// P's minute), and the six-minute window keeps or skips whole cards.
+/// of its station is on that P's card (when it fits the card's seconds,
+/// ``CARD_CENTISECONDS`` after the P's minute once rounded to the nearest
+/// centisecond), and the six-minute window keeps or skips whole cards.
 /// Returns a dict of columns: per event, and per pick (``pick_*``, in
 /// input order); ``remark`` and ``quality`` are pyarrow ``large_string``.
 #[pyfunction]
@@ -1417,7 +1418,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_dataset, m)?)?;
     m.add_function(wrap_pyfunction!(distance_azimuth, m)?)?;
     m.add("DEFAULTS", all_defaults(m.py())?)?;
-    // Seconds after the P's minute that an S on its phase card may have.
-    m.add("CARD_SECONDS", CARD_SECONDS)?;
+    // Centiseconds after the P's minute that an S on its phase card may have.
+    m.add("CARD_CENTISECONDS", CARD_CENTISECONDS)?;
     Ok(())
 }

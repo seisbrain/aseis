@@ -7,7 +7,7 @@ use aseis_core::geo;
 use crate::config::{Config, DistanceWeighting};
 use crate::error::{HypoError, invalid};
 use crate::input::{
-    CARD_SECONDS, FixMode, PHASE_WINDOW_MINUTES, Phase, Picks, Stations, Trial, Trials,
+    FixMode, PHASE_WINDOW_MINUTES, Phase, Picks, Stations, Trial, Trials, fits_card,
 };
 use crate::model::{CrustModel, SModel};
 use crate::result::{ErrorAxis, Location, Locations, PickRow, Remark, Status};
@@ -132,8 +132,7 @@ fn window(picks: &Picks, trial: &Trial, e: usize) -> Vec<usize> {
                 && picks.station[i] == picks.station[i - 1]
             {
                 let p = minute(picks.time[i - 1]);
-                let seconds = picks.time[i] - 60.0 * p;
-                if (CARD_SECONDS.0..=CARD_SECONDS.1).contains(&seconds) {
+                if fits_card(picks.time[i] - 60.0 * p) {
                     return p;
                 }
             }

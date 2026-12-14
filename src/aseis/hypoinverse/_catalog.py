@@ -189,8 +189,10 @@ class Inputs:
         """
         Whether each pick starts a phase card, as the engine reads the
         picks (``aseis._aseis.hypoinverse.locate``): an S directly after
-        the P of its channel is on that P's card when it is within
-        ``CARD_SECONDS`` of the P's minute; every other pick starts one.
+        the P of its channel is on that P's card when its time after the
+        P's minute, rounded to the nearest centisecond (half away from
+        zero), is within ``CARD_CENTISECONDS``; every other pick starts
+        one. The same arithmetic as the engine's (``fits_card``).
         """
         pk = self.picks
         t = pk["seconds"].to_numpy(dtype=np.float64)
@@ -201,10 +203,10 @@ class Inputs:
         after_p[1:] = (
             s[1:] & ~s[:-1] & (row[1:] == row[:-1]) & (event[1:] == event[:-1])
         )
-        seconds = np.full(len(pk), np.nan)
-        seconds[1:] = t[1:] - 60.0 * np.floor(t[:-1] / 60.0)
-        lo, hi = _hyp.CARD_SECONDS
-        return ~(after_p & (seconds >= lo) & (seconds <= hi))
+        c = np.full(len(pk), np.nan)
+        c[1:] = 100.0 * (t[1:] - 60.0 * np.floor(t[:-1] / 60.0))
+        lo, hi = _hyp.CARD_CENTISECONDS
+        return ~(after_p & (c > lo - 0.5) & (c < hi + 0.5))
 
     @property
     def station_site(self) -> np.ndarray:

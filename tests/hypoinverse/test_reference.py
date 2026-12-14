@@ -282,20 +282,32 @@ def test_trial_station_is_the_last_of_equal_earliest_p(one_event):
 
 
 @requires_reference("hyp2000")
-@pytest.mark.parametrize("late", [900.0, 1100.0])
+@pytest.mark.parametrize(
+    "late", [900.0, 1100.0, "999.99", "1000.00"], ids=lambda x: f"late{x}"
+)
 @pytest.mark.parametrize("s_first", [True, False], ids=["s_first", "p_first"])
 def test_reference_minute_is_the_p_of_the_first_card(one_event, late, s_first):
     # S000's S on its P's channel, late: the card's minute is the P's, so
     # listing the S first does not anchor the window on it. 900 s late the
     # S stays on the P's card (and in the window); 1100 s late it does not
     # fit the card's seconds and is a card of its own, out of the window.
+    # Text values put the S that many seconds after the P's minute: the
+    # last centisecond of the card's field, and one beyond.
     cat = one_event.catalog.copy()
     picks = cat[0].picks
     (s,) = (
         p for p in picks if p.waveform_id.station_code == "S000" and p.phase_hint == "S"
     )
+    (p0,) = (
+        p for p in picks if p.waveform_id.station_code == "S000" and p.phase_hint == "P"
+    )
     s.waveform_id.channel_code = "HHZ"
-    s.time += late
+    minute = p0.time - p0.time.second - p0.time.microsecond / 1e6
+    if isinstance(late, str):
+        s.time = minute + float(late)
+    else:
+        s.time += late
+    on_card = s.time - minute < 999.995
     rest = [p for p in picks if p is not s]
     cat[0].picks = [s, *rest] if s_first else [*rest, s]
     with warnings.catch_warnings():
@@ -312,8 +324,8 @@ def test_reference_minute_is_the_p_of_the_first_card(one_event, late, s_first):
         for out in (ours, theirs)
     ]
     assert arrivals[0] == arrivals[1]
-    assert (str(s.resource_id) in arrivals[0]) == (late < 1000)
-    assert len(arrivals[0]) == len(picks) - (late > 1000)
+    assert (str(s.resource_id) in arrivals[0]) == on_card
+    assert len(arrivals[0]) == len(picks) - (not on_card)
 
 
 @requires_reference("hyp2000")

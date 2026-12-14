@@ -5,8 +5,8 @@ mod common;
 use aseis_core::rng::Rng;
 use aseis_hypoinverse::{
     Config, CrustModel, GradientOverHalfspace, HypoError, LayeredModel, LinearGradient, Locations,
-    Picks, Remark, SModel, Stations, Status, Trials, VelocityModel, distance_azimuth, locate,
-    trial_datums,
+    Picks, Remark, SModel, Stations, Status, Trials, VelocityModel, distance_azimuth, fits_card,
+    locate, trial_datums,
 };
 use common::synth::{self, LAT0, LON0, offset};
 use ndarray::{ShapeBuilder, aview1};
@@ -494,7 +494,7 @@ fn invalid_data_fails_one_event() {
 fn time_window_judges_phase_cards() {
     // As on a Hypoinverse phase card, an S listed directly after the P of
     // its station has the P's minute, within the card's seconds field
-    // (CARD_SECONDS); other picks are cards of their own.
+    // (fits_card); other picks are cards of their own.
     let model = CrustModel::with_ratio(layered(), 1.73);
     let net = network(12, 40.0);
     let mut p = exact_picks(&model, &net, &[(38.52, -122.47, 7.0, T0); 4]);
@@ -547,6 +547,53 @@ fn time_window_judges_phase_cards() {
     .unwrap();
     assert!(!out.pick_skipped[0] && !out.pick_skipped[1]);
     assert!(!out.pick_skipped[per] && out.pick_skipped[per + 1]);
+}
+
+#[test]
+fn card_field_endpoints() {
+    // The S fits its P's card at both ends of the F5.2 field, -99.99 and
+    // 999.99 s after the P's minute, though epoch differences put them
+    // just beyond (999.9900000095 s), and not one centisecond further.
+    // Off the card the S is judged by its own minute, out of the window:
+    // the reference minute is the P's, or 6 after it for the early ones.
+    let base = 1_577_836_800.0; // 2020-01-01T00:00:00
+    assert!(fits_card(base + 999.99 - base) && fits_card(-99.99));
+    assert!(!fits_card(1000.0) && !fits_card(-100.0));
+    let offsets = [999.99, 1000.0, -99.99, -100.0];
+    let mut p = PickSet {
+        offsets: vec![0],
+        ..PickSet::default()
+    };
+    for s in offsets {
+        p.station.extend([0, 0]);
+        p.phase.extend([0, 1]);
+        p.time.extend([base + 10.0, base + s]);
+        p.code.extend([0, 0]);
+        p.offsets.push(p.station.len() as i64);
+    }
+    assert!(p.time[1] - 60.0 * (p.time[0] / 60.0).floor() > 999.99);
+    let nan = f64::NAN;
+    let late = base + 6.0 * 60.0 + 1.0;
+    let t = TrialSet {
+        lat: vec![nan; 4],
+        lon: vec![nan; 4],
+        z: vec![nan; 4],
+        ot: vec![nan, nan, late, late],
+        fix: vec![0; 4],
+    };
+    let net = network(12, 40.0);
+    let model = CrustModel::with_ratio(layered(), 1.73);
+    let out = locate(
+        &config(),
+        &model,
+        &net.stations(),
+        &p.picks(),
+        Some(&t.trials()),
+    )
+    .unwrap();
+    let s_skipped: Vec<bool> = (0..4).map(|e| out.pick_skipped[2 * e + 1]).collect();
+    assert_eq!(s_skipped, [false, true, false, true]);
+    assert!((0..4).all(|e| !out.pick_skipped[2 * e]));
 }
 
 #[test]
