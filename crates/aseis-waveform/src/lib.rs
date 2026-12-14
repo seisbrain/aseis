@@ -27,7 +27,8 @@
 //! * [`trim::trim_plan`] computes ObsPy's trim on integer nanoseconds
 //!   ([`time`]).
 //! * [`merge::merge`] runs ``Stream.merge`` for one dtype.
-//! * [`for_each`] runs a kernel over traces in parallel.
+//! * [`for_each`] runs a kernel over traces in parallel; [`par`] splits
+//!   the element-wise work of one long trace.
 //!
 //! See `PORTING.md` for the differences from ObsPy.
 
@@ -38,6 +39,7 @@ pub mod error;
 pub mod filter;
 pub mod merge;
 pub mod normalize;
+pub mod par;
 pub mod pyslice;
 pub mod sum;
 pub mod taper;
@@ -49,22 +51,25 @@ pub use error::{Result, WaveformError};
 
 use rayon::prelude::*;
 
-/// Runs `f` on every item in parallel and collects the results in order;
-/// the error of the lowest failing index is returned, tagged with it.
-/// Each item is processed independently, so results do not depend on the
-/// number of threads.
-pub fn for_each<T, R, F>(items: &mut [T], f: F) -> Result<Vec<R>>
+/// Runs `f` on every item, in parallel (in the current rayon pool) or, for
+/// work too small to be worth handing to other threads, one item after
+/// the other on this thread, and collects the results in order; the error
+/// of the lowest failing index is returned, tagged with it. Each item is
+/// processed independently, so results do not depend on the number of
+/// threads or on `parallel`.
+pub fn for_each<T, R, F>(items: &mut [T], parallel: bool, f: F) -> Result<Vec<R>>
 where
     T: Send,
     R: Send,
     F: Fn(usize, &mut T) -> Result<R> + Sync,
 {
-    let results: Vec<Result<R>> = items
-        .par_iter_mut()
-        .enumerate()
-        .map(|(i, t)| f(i, t).map_err(|e| e.at(i)))
-        .collect();
-    results.into_iter().collect()
+    let run = |(i, t): (usize, &mut T)| f(i, t).map_err(|e| e.at(i));
+    if parallel {
+        let results: Vec<Result<R>> = items.par_iter_mut().enumerate().map(run).collect();
+        results.into_iter().collect()
+    } else {
+        items.iter_mut().enumerate().map(run).collect()
+    }
 }
 
 #[cfg(test)]
@@ -74,7 +79,7 @@ mod tests {
     #[test]
     fn for_each_reports_the_first_error() {
         let mut v = vec![1, 2, 3, 4];
-        let r = for_each(&mut v, |i, x| {
+        let r = for_each(&mut v, true, |i, x| {
             *x *= 2;
             if i >= 2 {
                 Err(WaveformError::invalid("bad"))
@@ -89,8 +94,16 @@ mod tests {
                 message: "bad".into()
             })
         );
-        let r = for_each(&mut v, |i, _| Ok(i)).unwrap();
+        let r = for_each(&mut v, true, |i, _| Ok(i)).unwrap();
         assert_eq!(r, vec![0, 1, 2, 3]);
+        let r = for_each(&mut v, false, |i, _| {
+            if i >= 2 {
+                Err(WaveformError::invalid("bad"))
+            } else {
+                Ok(i)
+            }
+        });
+        assert_eq!(r.unwrap_err().to_string(), "trace 2: bad");
         assert_eq!(
             WaveformError::invalid("x").at(1).at(2),
             WaveformError::Trace {

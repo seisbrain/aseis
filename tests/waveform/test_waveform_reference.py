@@ -6,10 +6,11 @@ length and ``stats.processing`` (``assert_same``).
 
 Tolerances (relative to the largest absolute reference sample):
 
-- exact (0): ``detrend`` simple/constant/demean, ``taper`` with the
-  window types whose values are rational or use only ``cos``,
-  ``differentiate``, ``integrate``, ``normalize``, ``trim``, ``slice``
-  and ``merge``.
+- exact (0): ``detrend`` simple/constant/demean, ``differentiate``,
+  ``integrate``, ``normalize``, ``trim``, ``slice`` and ``merge``.
+- 1e-15: ``taper`` with the window types whose values are rational or
+  use only ``cos`` (numpy's SIMD ``cos`` can differ from the C
+  library's by one ulp).
 - 1e-11: Butterworth ``filter``. The design repeats SciPy's operations in
   SciPy's order, but numpy evaluates ``tan`` (the frequency pre-warping)
   with its own SIMD code, which can differ from the C library's by one
@@ -359,6 +360,36 @@ def test_normalize(dtype, norm):
 def test_stream_normalize(global_max, dtype):
     out, ref = run(stream(3, 200, dtype), "normalize", global_max=global_max)
     assert_same(out, ref, 0.0)
+
+
+LONG = 300_000  # above two pieces of a split trace (aseis_waveform::par)
+
+
+@pytest.mark.parametrize("inplace", [False, True])
+@pytest.mark.parametrize(
+    ("name", "args", "kwargs", "rtol"),
+    [
+        ("normalize", (), {}, 0.0),
+        ("taper", (0.5,), {}, 1e-15),
+        ("taper", (0.4,), {"side": "left", "type": "hamming"}, 1e-15),
+        ("detrend", ("demean",), {}, 0.0),
+        ("differentiate", (), {}, 0.0),
+    ],
+)
+def test_long_trace(name, args, kwargs, rtol, inplace):
+    """Traces long enough to be processed in parallel pieces: alone, two
+    in a stream (one task each), masked, and int32 converted in pieces."""
+    tr = trace(LONG, 16)
+    masked = tr.copy()
+    masked.data = np.ma.masked_array(masked.data, mask=np.arange(LONG) % 7 == 0)
+    two = obspy.Stream([tr.copy(), trace(LONG, 18)])
+    for obj in (tr, two, masked, trace(LONG, 17, "int32")):
+        if name in ("detrend", "differentiate") and obj is masked:
+            continue
+        ours, ref = both(obj)
+        out = getattr(ours, name)(*args, inplace=inplace, **kwargs)
+        getattr(ref, name)(*args, **kwargs)
+        assert_same(out, ref, rtol)
 
 
 def test_normalize_masked_and_zero():

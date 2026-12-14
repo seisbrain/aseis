@@ -21,11 +21,11 @@ use aseis_waveform::calculus;
 use aseis_waveform::detrend::{Detrend, detrend};
 use aseis_waveform::filter::{Band, Butterworth, design};
 use aseis_waveform::merge::{Fill, MergeSpec, MergeTrace, Sample, merge};
-use aseis_waveform::normalize::{normalize, trace_max};
-use aseis_waveform::taper::{Side, Taper, half_length, taper};
+use aseis_waveform::normalize::{normalize, normalize_into, peak, trace_max};
+use aseis_waveform::taper::{Side, Taper, half_length, taper, taper_into};
 use aseis_waveform::trim::{Bound as TrimBound, Piece, Segment, TrimSpec, trim_plan};
 use aseis_waveform::window::{Window, WindowParams};
-use aseis_waveform::{Result as WResult, for_each};
+use aseis_waveform::{Result as WResult, for_each, par};
 use numpy::ndarray::{Array2, ArrayView1};
 use numpy::{
     Element, IntoPyArray, PyArray1, PyArrayDescrMethods, PyArrayMethods, PyReadonlyArray1,
@@ -58,14 +58,27 @@ enum SrcView<'a> {
 }
 
 impl SrcView<'_> {
+    /// The samples as float64, converted in parallel pieces for a long
+    /// contiguous array ([`par::split`]).
     fn to_f64(self) -> Vec<f64> {
+        fn convert<T: Copy + Sync>(
+            v: ArrayView1<'_, T>,
+            f: impl Fn(T) -> f64 + Sync + Send,
+        ) -> Vec<f64> {
+            let mut out = Vec::new();
+            match v.to_slice() {
+                Some(s) => par::map_into(s, &mut out, f),
+                None => out.extend(v.iter().map(|&x| f(x))),
+            }
+            out
+        }
         match self {
-            Self::F64(v) => v.to_vec(),
-            Self::F32(v) => v.iter().map(|&x| f64::from(x)).collect(),
+            Self::F64(v) => convert(v, |x| x),
+            Self::F32(v) => convert(v, f64::from),
             // int64 beyond 2^53 rounds, as numpy's astype(float64).
-            Self::I64(v) => v.iter().map(|&x| x as f64).collect(),
-            Self::I32(v) => v.iter().map(|&x| f64::from(x)).collect(),
-            Self::I16(v) => v.iter().map(|&x| f64::from(x)).collect(),
+            Self::I64(v) => convert(v, |x| x as f64),
+            Self::I32(v) => convert(v, f64::from),
+            Self::I16(v) => convert(v, f64::from),
         }
     }
 
@@ -182,6 +195,16 @@ enum Work<'a> {
 }
 
 impl Work<'_> {
+    /// The float64 input of a copy not yet made, and the empty output, for
+    /// kernels that write the processed copy in one pass.
+    fn fresh(&mut self) -> Option<(&[f64], &mut Vec<f64>)> {
+        match self {
+            Self::Copy(SrcView::F64(v), buf) if buf.is_empty() => v.to_slice().map(|s| (s, buf)),
+            _ => None,
+        }
+    }
+
+    /// The data to process in place (copied first for a copy).
     fn data(&mut self) -> &mut [f64] {
         match self {
             Self::InPlace(s) => s,
@@ -195,6 +218,47 @@ impl Work<'_> {
     }
 }
 
+/// Below this many samples in all, a call runs on the calling thread:
+/// handing the work to the thread pool would cost more than it saves.
+/// Above it, the traces are processed in parallel, and so are the pieces
+/// of a long trace in element-wise kernels ([`par`]). Only the scheduling
+/// changes, so the results are the same.
+const PARALLEL_MIN_SAMPLES: usize = 1 << 16;
+
+/// Whether work of `samples` samples in all goes to the pool: when it is
+/// large enough and the pool has more than one thread (a one-thread pool
+/// would only move the work, and the data, to another core).
+fn parallel(py: Python<'_>, samples: usize) -> PyResult<bool> {
+    Ok(samples >= PARALLEL_MIN_SAMPLES && pool_threads(py)? > 1)
+}
+
+/// The number of threads of aseis's pool, asked once per process (a pool
+/// rebuilt after a fork has as many; a different number would change
+/// only the scheduling).
+fn pool_threads(py: Python<'_>) -> PyResult<usize> {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    if let Some(&n) = THREADS.get() {
+        return Ok(n);
+    }
+    let n = detach(py, rayon::current_num_threads)?;
+    Ok(*THREADS.get_or_init(|| n))
+}
+
+/// Runs `f` with the GIL released: in aseis's pool when `parallel`, else
+/// on this thread (where [`par`] does not split and `f` must not use
+/// rayon otherwise).
+fn detach_if<T, F>(py: Python<'_>, parallel: bool, f: F) -> PyResult<T>
+where
+    T: Send,
+    F: FnOnce() -> T + Send,
+{
+    if parallel {
+        detach(py, f)
+    } else {
+        Ok(py.detach(f))
+    }
+}
+
 /// A processed array to hand back.
 enum Out {
     Same,
@@ -202,8 +266,22 @@ enum Out {
     F32(Vec<f32>),
 }
 
-/// Runs `op` on every array in parallel (see the module docs) and returns
-/// the outputs, the per-trace results of `op` and, when `addresses`, the
+/// How [`run`] processes the arrays.
+#[derive(Clone, Copy)]
+struct Opts {
+    /// Process writeable, contiguous float64 arrays in place.
+    inplace: bool,
+    /// Return float32 outputs for float32 inputs.
+    keep_float32: bool,
+    /// Report the data addresses read or written.
+    addresses: bool,
+    /// The kernel splits a long array ([`par`]).
+    splits: bool,
+}
+
+/// Runs `op` on every array in parallel (see the module docs; `op`
+/// processes [`Work::data`] in place or fills [`Work::fresh`]) and returns
+/// the outputs, the per-trace results of `op` and, when `opts.addresses`, the
 /// data address Rust read or wrote for each array. `check(i, len)` runs
 /// for every array first and fails exactly when `op` would, so a failing
 /// call changes no array, even in place.
@@ -211,21 +289,26 @@ enum Out {
 fn run<'py, R, F, K>(
     py: Python<'py>,
     arrays: &[Bound<'py, PyAny>],
-    inplace: bool,
-    keep_float32: bool,
-    addresses: bool,
+    opts: Opts,
     check: K,
     op: F,
 ) -> PyResult<(Bound<'py, PyList>, Vec<R>, Option<Vec<usize>>)>
 where
     R: Send,
-    F: Fn(usize, &mut [f64]) -> WResult<R> + Sync,
+    F: Fn(usize, &mut Work<'_>) -> WResult<R> + Sync,
     K: Fn(usize, usize) -> WResult<()>,
 {
-    let mut inputs = inputs(arrays, inplace)?;
+    let mut inputs = inputs(arrays, opts.inplace)?;
+    let mut samples = 0usize;
     for (i, a) in arrays.iter().enumerate() {
-        check(i, a.len()?).map_err(|e| value_error(e.at(i)))?;
+        let n = a.len()?;
+        check(i, n).map_err(|e| value_error(e.at(i)))?;
+        samples = samples.saturating_add(n);
     }
+    // One array goes to the pool only for a kernel that splits it
+    // ([`par`]); otherwise that would only move it to another core.
+    let in_pool = (arrays.len() > 1 || opts.splits) && parallel(py, samples)?;
+    let many = in_pool && arrays.len() > 1;
     let mut work = Vec::with_capacity(inputs.len());
     for (i, input) in inputs.iter_mut().enumerate() {
         work.push(match input {
@@ -233,7 +316,7 @@ where
             Input::Read(s) => Work::Copy(s.view(&format!("arrays[{i}]"))?, Vec::new()),
         });
     }
-    let seen = addresses.then(|| {
+    let seen = opts.addresses.then(|| {
         work.iter()
             .map(|w| match w {
                 Work::InPlace(s) => s.as_ptr() as usize,
@@ -241,14 +324,14 @@ where
             })
             .collect::<Vec<_>>()
     });
-    let results = detach(py, || {
-        for_each(&mut work, |i, w| {
-            let r = op(i, w.data())?;
+    let results = detach_if(py, in_pool, || {
+        for_each(&mut work, many, |i, w| {
+            let r = op(i, w)?;
             let out = match w {
                 Work::InPlace(_) => Out::Same,
                 Work::Copy(src, buf) => {
                     let buf = std::mem::take(buf);
-                    if keep_float32 && src.is_f32() {
+                    if opts.keep_float32 && src.is_f32() {
                         Out::F32(buf.iter().map(|&x| x as f32).collect())
                     } else {
                         Out::F64(buf)
@@ -385,11 +468,14 @@ fn detrend_arrays<'py>(
     let (list, _, seen) = run(
         py,
         &arrays,
-        inplace,
-        keep_float32,
-        _debug_input_addresses,
+        Opts {
+            inplace,
+            keep_float32,
+            addresses: _debug_input_addresses,
+            splits: false,
+        },
         |_, n| m.check(n),
-        |_, d| detrend(d, &m, legacy_obspy),
+        |_, w| detrend(w.data(), &m, legacy_obspy),
     )?;
     result(py, list, seen)
 }
@@ -457,11 +543,20 @@ fn taper_arrays<'py>(
     let (list, shortened, seen) = run(
         py,
         &arrays,
-        inplace,
-        keep_float32,
-        _debug_input_addresses,
+        Opts {
+            inplace,
+            keep_float32,
+            addresses: _debug_input_addresses,
+            splits: false,
+        },
         |i, n| half_length(n, rates[i], &spec).map(|_| ()),
-        |i, d| taper(d, mviews[i], rates[i], &spec).map(|o| o.shortened),
+        |i, w| {
+            let outcome = match (mviews[i], w.fresh()) {
+                (None, Some((src, out))) => taper_into(src, rates[i], &spec, out),
+                _ => taper(w.data(), mviews[i], rates[i], &spec),
+            };
+            outcome.map(|o| o.shortened)
+        },
     )?;
     let out = result(py, list, seen)?;
     out.set_item("shortened", shortened.into_pyarray(py))?;
@@ -534,12 +629,15 @@ fn filter_arrays<'py>(
     let (list, flags, seen) = run(
         py,
         &arrays,
-        inplace,
-        false,
-        _debug_input_addresses,
+        Opts {
+            inplace,
+            keep_float32: false,
+            addresses: _debug_input_addresses,
+            splits: false,
+        },
         |_, _| Ok(()),
-        |i, d| {
-            aseis_waveform::filter::apply(&designs[i].sos, d, zerophase);
+        |i, w| {
+            aseis_waveform::filter::apply(&designs[i].sos, w.data(), zerophase);
             Ok(designs[i].became_highpass)
         },
     )?;
@@ -631,9 +729,12 @@ fn calculus_arrays<'py>(
     let (list, _, seen) = run(
         py,
         &arrays,
-        inplace,
-        keep_float32,
-        _debug_input_addresses,
+        Opts {
+            inplace,
+            keep_float32,
+            addresses: _debug_input_addresses,
+            splits: false,
+        },
         |_, n| {
             if differentiate {
                 calculus::check_differentiate(n)
@@ -641,7 +742,8 @@ fn calculus_arrays<'py>(
                 Ok(())
             }
         },
-        |i, d| {
+        |i, w| {
+            let d = w.data();
             if differentiate {
                 calculus::differentiate(d, deltas[i])
             } else {
@@ -677,19 +779,36 @@ fn normalize_arrays<'py>(
     let (list, used, seen) = run(
         py,
         &arrays,
-        inplace,
-        keep_float32,
-        _debug_input_addresses,
+        Opts {
+            inplace,
+            keep_float32,
+            addresses: _debug_input_addresses,
+            splits: true,
+        },
         |_, _| Ok(()),
-        |i, d| {
-            let norm = if given {
-                Some(norms[i])
-            } else {
-                trace_max(d, mviews[i]).map(|m| m.0)
+        |i, w| {
+            let mask = mviews[i];
+            if mask.is_none()
+                && let Some((src, out)) = w.fresh()
+            {
+                // Read the input once for the norm and once for the output.
+                let norm = if given { Some(norms[i]) } else { peak(src) };
+                if let Some(n) = norm
+                    && n != 0.0
+                {
+                    normalize_into(src, n, out);
+                    return Ok((n, false));
+                }
+            }
+            let d = w.data();
+            let norm = match (given, mask) {
+                (true, _) => Some(norms[i]),
+                (false, None) => peak(d),
+                (false, Some(_)) => trace_max(d, mask).map(|m| m.0),
             };
             match norm {
                 Some(n) if n != 0.0 => {
-                    normalize(d, mviews[i], n);
+                    normalize(d, mask, n);
                     Ok((n, false))
                 }
                 _ => Ok((norm.unwrap_or(f64::NAN), true)),
@@ -718,11 +837,14 @@ fn max_arrays<'py>(
     let (_, r, _) = run(
         py,
         &arrays,
-        false,
-        false,
-        false,
+        Opts {
+            inplace: false,
+            keep_float32: false,
+            addresses: false,
+            splits: true,
+        },
         |_, _| Ok(()),
-        |i, d| Ok(trace_max(d, mviews[i]).map_or((f64::NAN, -1), |(v, k)| (v, k as i64))),
+        |i, w| Ok(trace_max(w.data(), mviews[i]).map_or((f64::NAN, -1), |(v, k)| (v, k as i64))),
     )?;
     let (v, k): (Vec<f64>, Vec<i64>) = r.into_iter().unzip();
     Ok((v.into_pyarray(py), k.into_pyarray(py)))
@@ -801,15 +923,12 @@ fn trim_plans<'py>(
             masked[i],
         ));
     }
-    let plans = detach(py, || {
-        let r: Vec<WResult<_>> = segs
-            .par_iter()
-            .enumerate()
-            .map(|(i, (s, m))| trim_plan(s, *m, &spec).map_err(|e| e.at(i)))
-            .collect();
-        r.into_iter().collect::<WResult<Vec<_>>>()
-    })?
-    .map_err(value_error)?;
+    // A plan is a few operations per trace: not worth the thread pool.
+    let plans = segs
+        .iter()
+        .enumerate()
+        .map(|(i, (s, m))| trim_plan(s, *m, &spec).map_err(|e| value_error(e.at(i))))
+        .collect::<PyResult<Vec<_>>>()?;
     let (mut start, mut msk, mut offsets) =
         (Vec::with_capacity(n), Vec::with_capacity(n), vec![0i64]);
     let (mut kind, mut a, mut b) = (Vec::new(), Vec::new(), Vec::new());
@@ -865,26 +984,38 @@ enum WordsOut {
     U64(Vec<u64>),
 }
 
-fn assemble_words<T: Copy + Default>(src: &[T], pieces: &[Piece], gap: T) -> Vec<T> {
-    let mut out = Vec::new();
+/// The number of samples the pieces make.
+fn pieces_len(pieces: &[Piece]) -> usize {
+    pieces
+        .iter()
+        .map(|p| match p {
+            Piece::Src(r) => r.len(),
+            Piece::Gap(n) => *n,
+        })
+        .sum()
+}
+
+/// The trimmed data in one pass into an output of the exact length.
+fn assemble_words<T: Copy>(src: &[T], pieces: &[Piece], gap: T) -> Vec<T> {
+    let mut out = Vec::with_capacity(pieces_len(pieces));
     for p in pieces {
         match p {
             Piece::Src(r) => out.extend_from_slice(&src[r.clone()]),
-            Piece::Gap(n) => out.resize(out.len() + n, gap),
+            Piece::Gap(n) => out.extend(std::iter::repeat_n(gap, *n)),
         }
     }
     out
 }
 
 fn assemble_mask(mask: Option<&[bool]>, pieces: &[Piece], gap_masked: bool) -> Vec<bool> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(pieces_len(pieces));
     for p in pieces {
         match p {
             Piece::Src(r) => match mask {
                 Some(m) => out.extend_from_slice(&m[r.clone()]),
-                None => out.resize(out.len() + r.len(), false),
+                None => out.extend(std::iter::repeat_n(false, r.len())),
             },
-            Piece::Gap(n) => out.resize(out.len() + n, gap_masked),
+            Piece::Gap(n) => out.extend(std::iter::repeat_n(gap_masked, *n)),
         }
     }
     out
@@ -1008,21 +1139,25 @@ fn assemble_arrays<'py>(
         views.push(v);
         pieces.push(ps);
     }
-    let outs: Vec<(WordsOut, Option<Vec<bool>>)> = detach(py, || {
-        (0..n)
-            .into_par_iter()
-            .map(|i| {
-                let (ps, g) = (&pieces[i], gaps[i]);
-                let data = match views[i] {
-                    WordsView::U8(s) => WordsOut::U8(assemble_words(s, ps, g as u8)),
-                    WordsView::U16(s) => WordsOut::U16(assemble_words(s, ps, g as u16)),
-                    WordsView::U32(s) => WordsOut::U32(assemble_words(s, ps, g as u32)),
-                    WordsView::U64(s) => WordsOut::U64(assemble_words(s, ps, g)),
-                };
-                let mask = want_mask[i].then(|| assemble_mask(mviews[i], ps, gap_masked));
-                (data, mask)
-            })
-            .collect()
+    let total = pieces.iter().map(|p| pieces_len(p)).sum();
+    let in_pool = n > 1 && parallel(py, total)?;
+    let outs: Vec<(WordsOut, Option<Vec<bool>>)> = detach_if(py, in_pool, || {
+        let one = |i: usize| {
+            let (ps, g) = (&pieces[i], gaps[i]);
+            let data = match views[i] {
+                WordsView::U8(s) => WordsOut::U8(assemble_words(s, ps, g as u8)),
+                WordsView::U16(s) => WordsOut::U16(assemble_words(s, ps, g as u16)),
+                WordsView::U32(s) => WordsOut::U32(assemble_words(s, ps, g as u32)),
+                WordsView::U64(s) => WordsOut::U64(assemble_words(s, ps, g)),
+            };
+            let mask = want_mask[i].then(|| assemble_mask(mviews[i], ps, gap_masked));
+            (data, mask)
+        };
+        if in_pool {
+            (0..n).into_par_iter().map(one).collect()
+        } else {
+            (0..n).map(one).collect()
+        }
     })?;
     let (data, mask) = (PyList::empty(py), PyList::empty(py));
     for (d, m) in outs {

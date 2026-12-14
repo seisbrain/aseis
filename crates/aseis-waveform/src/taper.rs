@@ -1,6 +1,9 @@
 //! ``Trace.taper``.
 
+use rayon::prelude::*;
+
 use crate::error::{Result, WaveformError};
+use crate::par::{CHUNK, pieces_mut, split};
 use crate::window::Window;
 
 /// Which ends of the trace to taper.
@@ -45,29 +48,33 @@ fn py_int(x: f64, what: &str) -> Result<i64> {
     Ok(x.trunc() as i64)
 }
 
-/// The taper multipliers of a trace of `npts` samples at `sampling_rate`,
-/// or ``None`` when the trace is empty.
-pub fn taper_window(
-    npts: usize,
-    sampling_rate: f64,
-    t: &Taper,
-) -> Result<(Vec<f64>, TaperOutcome)> {
+/// The window of a trace of `npts` samples at `sampling_rate` whose
+/// halves taper it, and the taper half-length.
+fn window(npts: usize, sampling_rate: f64, t: &Taper) -> Result<(Vec<f64>, usize, TaperOutcome)> {
     let (wlen, outcome) = half_length(npts, sampling_rate, t)?;
     let m = if 2 * wlen == npts {
         2 * wlen
     } else {
         2 * wlen + 1
     };
-    let sides = t.window.values(m, t.sym);
-    let mut w = vec![1.0; npts];
-    let right = &sides[sides.len() - wlen..];
-    if t.side != Side::Right {
-        w[..wlen].copy_from_slice(&sides[..wlen]);
-    }
-    if t.side != Side::Left {
-        w[npts - wlen..].copy_from_slice(right);
-    }
-    Ok((w, outcome))
+    Ok((t.window.values(m, t.sym), wlen, outcome))
+}
+
+/// The multipliers of the first and of the last samples (empty for an end
+/// that is not tapered); every other sample is multiplied by one, which
+/// leaves it as it is.
+fn ends<'a>(sides: &'a [f64], wlen: usize, t: &Taper) -> (&'a [f64], &'a [f64]) {
+    let left = if t.side == Side::Right {
+        &[][..]
+    } else {
+        &sides[..wlen]
+    };
+    let right = if t.side == Side::Left {
+        &[][..]
+    } else {
+        &sides[sides.len() - wlen..]
+    };
+    (left, right)
 }
 
 /// The taper half-length in samples (checks the lengths without building
@@ -103,16 +110,57 @@ pub fn taper(
     if data.is_empty() {
         return Ok(TaperOutcome::default());
     }
-    let (w, outcome) = taper_window(data.len(), sampling_rate, t)?;
-    match mask {
-        Some(mask) => {
-            for ((x, w), &m) in data.iter_mut().zip(&w).zip(mask) {
-                if !m {
-                    *x *= w;
+    let n = data.len();
+    let (sides, wlen, outcome) = window(n, sampling_rate, t)?;
+    let (left, right) = ends(&sides, wlen, t);
+    let mut apply = |at: usize, w: &[f64]| {
+        pieces_mut(&mut data[at..at + w.len()], |off, part| {
+            let w = &w[off..];
+            match mask {
+                Some(mask) => {
+                    for ((x, w), &m) in part.iter_mut().zip(w).zip(&mask[at + off..]) {
+                        if !m {
+                            *x *= w;
+                        }
+                    }
                 }
+                None => part.iter_mut().zip(w).for_each(|(x, w)| *x *= w),
             }
-        }
-        None => data.iter_mut().zip(&w).for_each(|(x, w)| *x *= w),
+        });
+    };
+    apply(0, left);
+    apply(n - right.len(), right);
+    Ok(outcome)
+}
+
+/// [`taper`] of unmasked `src` into `out` (its contents replaced) in one
+/// pass: the output of a copy, without copying first.
+pub fn taper_into(
+    src: &[f64],
+    sampling_rate: f64,
+    t: &Taper,
+    out: &mut Vec<f64>,
+) -> Result<TaperOutcome> {
+    let n = src.len();
+    if n == 0 {
+        return Ok(TaperOutcome::default());
+    }
+    let (sides, wlen, outcome) = window(n, sampling_rate, t)?;
+    let (left, right) = ends(&sides, wlen, t);
+    let (lo, hi) = (left.len(), n - right.len());
+    if split(n) {
+        let l = src[..lo].par_iter().zip(left).map(|(x, w)| x * w);
+        let r = src[hi..].par_iter().zip(right).map(|(x, w)| x * w);
+        l.chain(src[lo..hi].par_iter().copied())
+            .chain(r)
+            .with_min_len(CHUNK)
+            .collect_into_vec(out);
+    } else {
+        out.clear();
+        out.reserve_exact(n);
+        out.extend(src[..lo].iter().zip(left).map(|(x, w)| x * w));
+        out.extend_from_slice(&src[lo..hi]);
+        out.extend(src[hi..].iter().zip(right).map(|(x, w)| x * w));
     }
     Ok(outcome)
 }
@@ -162,5 +210,46 @@ mod tests {
         assert!(taper(&mut d, None, 1.0, &spec(Some(f64::NAN), None, Side::Both)).is_err());
         let mut empty: Vec<f64> = vec![];
         taper(&mut empty, None, 1.0, &spec(Some(0.1), None, Side::Both)).unwrap();
+        let mut out = vec![];
+        taper_into(&empty, 1.0, &spec(Some(0.1), None, Side::Both), &mut out).unwrap();
+        assert!(out.is_empty());
+        assert!(taper_into(&[1.0], 1.0, &spec(Some(-1.0), None, Side::Both), &mut out).is_err());
+    }
+
+    #[test]
+    fn split_matches_serial() {
+        let n = 2 * crate::par::CHUNK + 3;
+        let src: Vec<f64> = (0..n).map(|i| (i as f64).cos()).collect();
+        let mask: Vec<bool> = (0..n).map(|i| i % 4 == 1).collect();
+        let t = spec(Some(0.5), None, Side::Both);
+        let run = || {
+            let mut a = src.clone();
+            taper(&mut a, Some(&mask), 1.0, &t).unwrap();
+            let mut b = vec![];
+            taper_into(&src, 1.0, &t, &mut b).unwrap();
+            (a, b)
+        };
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap();
+        let serial = run();
+        assert_eq!(pool.install(run), serial);
+    }
+
+    #[test]
+    fn into_matches_in_place() {
+        let src: Vec<f64> = (0..37).map(|i| f64::from(i).sin() * 3.0).collect();
+        for side in [Side::Both, Side::Left, Side::Right] {
+            for n in [1, 2, 9, 10, 37] {
+                let t = spec(Some(0.3), None, side);
+                let mut inplace = src[..n].to_vec();
+                let a = taper(&mut inplace, None, 1.0, &t).unwrap();
+                let mut out = vec![];
+                let b = taper_into(&src[..n], 1.0, &t, &mut out).unwrap();
+                assert_eq!(a, b);
+                assert_eq!(inplace, out);
+            }
+        }
     }
 }
