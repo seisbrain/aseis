@@ -43,19 +43,14 @@ pub(crate) fn fit(text: String, width: usize, what: &str) -> Result<String, Hypo
     Ok(format!("{text:>width$}"))
 }
 
-/// A code left-aligned in `width` columns, or an error if it is longer or
-/// ends in whitespace (which the readers drop, so it would not read back).
+/// A code left-aligned in `width` columns, or an error if it is longer.
+/// Fixed-column fields are blank-padded, so trailing blanks are padding:
+/// they are written as given and read back trimmed.
 pub(crate) fn code(text: &str, width: usize, what: &str) -> Result<String, HypoError> {
     if text.chars().count() > width {
         return Err(format_error(
             0,
             format!("{what} {text:?} has more than {width} characters"),
-        ));
-    }
-    if text.trim_end() != text {
-        return Err(format_error(
-            0,
-            format!("{what} {text:?} ends in whitespace, which does not read back"),
         ));
     }
     Ok(format!("{text:<width$}"))
@@ -426,16 +421,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codes_read_back() {
-        // Found by the unseeded Python fuzz test `test_fuzz_writers`: a
-        // station " " was written and read back as "".
+    fn padded_codes_are_padding() {
+        // Trailing blanks are the fields' own padding: written as given and
+        // read back trimmed (a blank component or SEED location, the
+        // 3-column remark "IP ", a padded model name).
         assert_eq!(code("AB", 5, "station").unwrap(), "AB   ");
-        assert_eq!(code(" A", 5, "station").unwrap(), " A   ");
-        assert_eq!(code("", 2, "network").unwrap(), "  ");
-        for bad in [" ", "A ", "A\t"] {
-            let err = code(bad, 5, "station").unwrap_err().to_string();
-            assert!(err.contains("ends in whitespace"), "{err}");
-        }
+        assert_eq!(code("  ", 2, "location").unwrap(), "  ");
+        assert_eq!(code("IP ", 3, "remark").unwrap(), "IP ");
         assert!(code("ABCDEF", 5, "station").is_err());
     }
 

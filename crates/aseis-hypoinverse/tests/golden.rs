@@ -5,12 +5,10 @@
 //! Each case is checked three ways (PORTING.md, "Golden results"):
 //!
 //! - one thread gives the same as all threads, bit for bit (always);
-//! - tolerance pins, from the fixtures in `tests/data/golden/` (always):
-//!   every integer, letter and flag value exactly; every value of the event
-//!   columns and of a fixed sample of [`SAMPLE`] pick rows element by
-//!   element within [`tolerance`] (NaN matching NaN); [`N_SUMS`] sums of
-//!   each pick column with fixed pseudo-random weights, for the rows not
-//!   sampled; and where every float value is NaN (a digest);
+//! - tolerance pins, from the gzip-compressed fixtures in
+//!   `tests/data/golden/` (always): every value of every column, element
+//!   by element. Integer, letter and flag values match exactly, NaN matches
+//!   NaN, and float values match within [`tolerance`];
 //! - exact digests [`GOLDEN`] of every column, bit for bit, only when
 //!   ``ASEIS_GOLDEN_EXACT`` is on (set, not empty, not ``0``) on linux
 //!   x86-64; otherwise a mismatch prints a note. Other math libraries (or
@@ -27,24 +25,26 @@
 //! ASEIS_GOLDEN_PRINT=1 cargo test -p aseis-hypoinverse --test golden -- --nocapture
 //! ```
 //!
-//! which rewrites the fixtures and prints [`GOLDEN`] (replace it with the
-//! printed table), stating in the change why the results moved. The
-//! digests were generated from the crate before the kernel optimizations
-//! (commit 0893d745) and have not changed since.
+//! (on by the same rule as ``ASEIS_GOLDEN_EXACT``), which rewrites the
+//! fixtures and prints [`GOLDEN`] (replace it with the printed table),
+//! stating in the change why the results moved. The digests were generated
+//! from the crate before the kernel optimizations (commit 0893d745) and
+//! have not changed since.
 
 mod common;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
-use aseis_core::rng::Rng;
 use aseis_hypoinverse::formats::TrialSource;
 use aseis_hypoinverse::{
     Config, CrustModel, GradientOverHalfspace, LinearGradient, Locations, VelocityModel,
 };
 use common::synth::{self, SynthTrial};
+use flate2::Compression;
+use flate2::read::GzDecoder;
 
 /// FNV-1a, a fixed hash with no dependency.
 struct Fnv(u64);
@@ -143,8 +143,8 @@ fn exact_columns(out: &Locations) -> Vec<(&'static str, Vec<i64>)> {
     ]
 }
 
-/// Names of [`float_columns`], in order: [`EVENT_COLUMNS`] event columns,
-/// then the pick columns.
+/// Names of [`float_columns`], in order: 17 event columns, then the 8
+/// pick columns.
 const FLOAT_NAMES: [&str; 25] = [
     "origin_time",
     "latitude",
@@ -173,13 +173,10 @@ const FLOAT_NAMES: [&str; 25] = [
     "pick_importance",
 ];
 
-/// Number of event columns at the start of [`FLOAT_NAMES`].
-const EVENT_COLUMNS: usize = 17;
-
 /// The float columns of `out`, named by [`FLOAT_NAMES`]; matrices are
 /// flattened row by row. Origin times are taken relative to `reference`
-/// (each event's first pick time, which is within a minute of it, so the
-/// difference is exact and small enough to pin to 1e-6 s).
+/// (each event's first pick time, within a minute of it): the difference
+/// is exact, and pinned within [`ORIGIN_TIME_TOLERANCE`].
 fn float_columns(out: &Locations, reference: &[f64]) -> [Vec<f64>; 25] {
     let col = |c: &[f64]| c.to_vec();
     [
@@ -215,131 +212,63 @@ fn float_columns(out: &Locations, reference: &[f64]) -> [Vec<f64>; 25] {
     ]
 }
 
-/// Pick rows pinned value by value in each case.
-const SAMPLE: usize = 256;
-
-/// Number of weighted sums pinned per pick column.
-const N_SUMS: usize = 4;
-
-/// Seed of the sampled rows and of the weights.
-const SEED: u64 = 0x0060_1de2;
-
-/// The [`SAMPLE`] pick rows of `n` pinned value by value (all rows if
-/// there are no more), distinct and in increasing order.
-fn sample_rows(n: usize) -> Vec<usize> {
-    if n <= SAMPLE {
-        return (0..n).collect();
-    }
-    let mut rng = Rng::for_stream(SEED, 0);
-    let mut taken = vec![false; n];
-    let mut rows = Vec::with_capacity(SAMPLE);
-    while rows.len() < SAMPLE {
-        let k = rng.below(n);
-        if !taken[k] {
-            taken[k] = true;
-            rows.push(k);
-        }
-    }
-    rows.sort_unstable();
-    rows
-}
-
-/// [`N_SUMS`] sums of `column` (pick column `c`), each with its own fixed
-/// weights, uniform in [1, 2), NaN values left out. Weights of at least 1
-/// make a sum change by at least as much as any one value; random weights
-/// make values moved between rows change it, whatever the moves (unlike
-/// weights that follow a pattern, which a double swap can cancel).
-fn weighted_sums(column: &[f64], c: usize) -> [f64; N_SUMS] {
-    std::array::from_fn(|s| {
-        let mut rng = Rng::for_stream(SEED, 1 + (N_SUMS * c + s) as u64);
-        column
-            .iter()
-            .map(|x| (1.0 + rng.uniform(), x))
-            .filter(|(_, x)| !x.is_nan())
-            .map(|(w, x)| w * x)
-            .sum()
-    })
-}
-
-/// Absolute tolerance of a pinned value or sum `want`: 1e-7 plus 1e-13 of
-/// its size. Other math libraries moved values by at most 1.7e-9 and sums
-/// by at most 2.2e-9 (PORTING.md, "Golden results"). A change of 1e-6
-/// exceeds it: [`outputs_match_golden_results`] checks that every
+/// Absolute tolerance of a pinned value `want` (all float columns but the
+/// origin time): 1e-7 plus 1e-13 of its size. Other math libraries moved
+/// values by at most 1.7e-9 (PORTING.md, "Golden results"). A change of
+/// 1e-6 exceeds it: [`outputs_match_golden_results`] checks that every
 /// tolerance is below 1e-6.
 fn tolerance(want: f64) -> f64 {
     1e-7 + 1e-13 * want.abs()
 }
 
-/// Digest of where the float columns of `out` are NaN, every row.
-fn nan_digest(columns: &[Vec<f64>]) -> u64 {
-    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    for c in columns {
-        h.bytes(&(c.len() as u64).to_le_bytes());
-        let nan: Vec<u8> = c.iter().map(|x| u8::from(x.is_nan())).collect();
-        h.bytes(&nan);
+/// Absolute tolerance of a pinned origin time (s, relative to the event's
+/// first pick). The origin time is computed near the epoch, 1.6e9 s, where
+/// one ulp is 2.4e-7 s, and the difference from the first pick is a whole
+/// number of those ulps: a libm difference of 1e-9 s in the time that
+/// rounds the other way moves it by one ulp. Two ulps (4.8e-7 s) and a
+/// margin; a change of 1e-6 s still fails it.
+const ORIGIN_TIME_TOLERANCE: f64 = 5e-7;
+
+/// Tolerance of value `want` of float column `c`.
+fn column_tolerance(c: usize, want: f64) -> f64 {
+    if c == 0 {
+        ORIGIN_TIME_TOLERANCE
+    } else {
+        tolerance(want)
     }
-    h.0
 }
 
-/// The tolerance pins of one case and mode (a fixture's section).
-#[derive(Debug, Clone, PartialEq)]
+/// The tolerance pins of one case and mode (a fixture's section): every
+/// value of every column.
+#[derive(Debug, Clone, PartialEq, Default)]
 struct Pins {
-    nan: u64,
     exact: Vec<(String, Vec<i64>)>,
-    rows: Vec<usize>,
-    /// Every value of each event column, the sampled rows of each pick
-    /// column.
     values: Vec<(String, Vec<f64>)>,
-    sums: Vec<(String, [f64; N_SUMS])>,
 }
 
 impl Pins {
     fn of(out: &Locations, reference: &[f64]) -> Self {
-        let columns = float_columns(out, reference);
-        let rows = sample_rows(out.pick_residual.len());
-        let values = columns
-            .iter()
+        let values = float_columns(out, reference)
+            .into_iter()
             .enumerate()
-            .map(|(c, col)| {
-                let v = if c < EVENT_COLUMNS {
-                    col.clone()
-                } else {
-                    rows.iter().map(|&k| col[k]).collect()
-                };
-                (FLOAT_NAMES[c].to_string(), v)
-            })
-            .collect();
-        let sums = columns
-            .iter()
-            .enumerate()
-            .skip(EVENT_COLUMNS)
-            .map(|(c, col)| (FLOAT_NAMES[c].to_string(), weighted_sums(col, c)))
+            .map(|(c, v)| (FLOAT_NAMES[c].to_string(), v))
             .collect();
         Self {
-            nan: nan_digest(&columns),
             exact: exact_columns(out)
                 .into_iter()
                 .map(|(n, v)| (n.to_string(), v))
                 .collect(),
-            rows,
             values,
-            sums,
         }
     }
 
     /// The mismatches of `self` (computed) against `want` (the fixture), as
-    /// messages (none: they match).
+    /// messages (none: they match). Lists the first mismatch of each
+    /// column.
     fn mismatches(&self, want: &Pins) -> Vec<String> {
         let mut bad = Vec::new();
-        if self.nan != want.nan {
-            bad.push(format!(
-                "NaN positions: {:#018x} != {:#018x}",
-                self.nan, want.nan
-            ));
-        }
-        if self.rows != want.rows {
-            bad.push("sampled pick rows differ".into());
-        }
+        assert_eq!(self.exact.len(), want.exact.len(), "fixture columns");
+        assert_eq!(self.values.len(), want.values.len(), "fixture columns");
         for ((name, got), (wname, w)) in self.exact.iter().zip(&want.exact) {
             assert_eq!(name, wname);
             if got.len() != w.len() {
@@ -348,21 +277,15 @@ impl Pins {
                 bad.push(format!("{name}[{k}]: {} != {}", got[k], w[k]));
             }
         }
-        let close = |g: f64, w: f64| (g.is_nan() && w.is_nan()) || (g - w).abs() <= tolerance(w);
-        for ((name, got), (wname, w)) in self.values.iter().zip(&want.values) {
+        for (c, ((name, got), (wname, w))) in self.values.iter().zip(&want.values).enumerate() {
             assert_eq!(name, wname);
+            let close = |g: f64, w: f64| {
+                (g.is_nan() && w.is_nan()) || (g - w).abs() <= column_tolerance(c, w)
+            };
             if got.len() != w.len() {
                 bad.push(format!("{name}: {} values != {}", got.len(), w.len()));
             } else if let Some(k) = (0..got.len()).find(|&k| !close(got[k], w[k])) {
                 bad.push(format!("{name}[{k}]: {:?} != {:?}", got[k], w[k]));
-            }
-        }
-        for ((name, got), (_, w)) in self.sums.iter().zip(&want.sums) {
-            if let Some(s) = (0..N_SUMS).find(|&s| !close(got[s], w[s])) {
-                bad.push(format!(
-                    "weighted sum {s} of {name}: {:?} != {:?}",
-                    got[s], w[s]
-                ));
             }
         }
         bad
@@ -371,38 +294,14 @@ impl Pins {
     /// The fixture text of this section (floats as shortest round-trip
     /// decimals).
     fn write(&self, mode: &str, text: &mut String) {
-        let join = |v: &mut dyn Iterator<Item = String>| v.collect::<Vec<_>>().join(" ");
         writeln!(text, "mode {mode}").unwrap();
-        writeln!(text, "nan {:#018x}", self.nan).unwrap();
         for (name, v) in &self.exact {
-            writeln!(
-                text,
-                "exact {name} {}",
-                join(&mut v.iter().map(i64::to_string))
-            )
-            .unwrap();
+            let v: Vec<String> = v.iter().map(i64::to_string).collect();
+            writeln!(text, "exact {name} {}", v.join(" ")).unwrap();
         }
-        writeln!(
-            text,
-            "rows {}",
-            join(&mut self.rows.iter().map(usize::to_string))
-        )
-        .unwrap();
         for (name, v) in &self.values {
-            writeln!(
-                text,
-                "value {name} {}",
-                join(&mut v.iter().map(|x| format!("{x:?}")))
-            )
-            .unwrap();
-        }
-        for (name, v) in &self.sums {
-            writeln!(
-                text,
-                "sum {name} {}",
-                join(&mut v.iter().map(|x| format!("{x:?}")))
-            )
-            .unwrap();
+            let v: Vec<String> = v.iter().map(|x| format!("{x:?}")).collect();
+            writeln!(text, "value {name} {}", v.join(" ")).unwrap();
         }
     }
 
@@ -410,75 +309,72 @@ impl Pins {
     fn read(text: &str) -> HashMap<String, Pins> {
         let mut out = HashMap::new();
         let mut mode = String::new();
-        let mut pins = None::<Pins>;
-        let floats =
-            |w: std::str::SplitWhitespace| -> Vec<f64> { w.map(|x| x.parse().unwrap()).collect() };
         for line in text
             .lines()
             .filter(|l| !l.starts_with('#') && !l.is_empty())
         {
             let mut w = line.split_whitespace();
-            match w.next().unwrap() {
-                "mode" => {
-                    if let Some(p) = pins.take() {
-                        out.insert(mode.clone(), p);
-                    }
-                    mode = w.next().unwrap().to_string();
-                    pins = Some(Pins {
-                        nan: 0,
-                        exact: Vec::new(),
-                        rows: Vec::new(),
-                        values: Vec::new(),
-                        sums: Vec::new(),
-                    });
-                }
-                key => {
-                    let p = pins.as_mut().unwrap();
-                    match key {
-                        "nan" => {
-                            let h = w.next().unwrap().trim_start_matches("0x");
-                            p.nan = u64::from_str_radix(h, 16).unwrap();
-                        }
-                        "exact" => {
-                            let name = w.next().unwrap().to_string();
-                            p.exact
-                                .push((name, w.map(|x| x.parse().unwrap()).collect()));
-                        }
-                        "rows" => p.rows = w.map(|x| x.parse().unwrap()).collect(),
-                        "value" => {
-                            let name = w.next().unwrap().to_string();
-                            p.values.push((name, floats(w)));
-                        }
-                        "sum" => {
-                            let name = w.next().unwrap().to_string();
-                            p.sums.push((name, floats(w).try_into().unwrap()));
-                        }
-                        _ => panic!("unknown fixture line: {line}"),
-                    }
-                }
+            let key = w.next().unwrap();
+            if key == "mode" {
+                mode = w.next().unwrap().to_string();
+                out.insert(mode.clone(), Pins::default());
+                continue;
             }
-        }
-        if let Some(p) = pins {
-            out.insert(mode, p);
+            let p = out.get_mut(&mode).expect("a line before the first mode");
+            let name = w.next().unwrap().to_string();
+            match key {
+                "exact" => p
+                    .exact
+                    .push((name, w.map(|x| x.parse().unwrap()).collect())),
+                "value" => p
+                    .values
+                    .push((name, w.map(|x| x.parse().unwrap()).collect())),
+                _ => panic!("unknown fixture line: {line}"),
+            }
         }
         out
     }
 }
 
-/// The fixture of case `name`.
+/// The gzip-compressed fixture of case `name`.
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/golden")
-        .join(format!("{name}.txt"))
+        .join(format!("{name}.txt.gz"))
+}
+
+/// Write `text` to `path`, gzip-compressed (no name or time in the header,
+/// so the same text gives the same bytes).
+fn write_fixture(path: &PathBuf, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = std::fs::File::create(path).unwrap();
+    let mut gz = flate2::GzBuilder::new()
+        .mtime(0)
+        .write(file, Compression::best());
+    gz.write_all(text.as_bytes()).unwrap();
+    gz.finish().unwrap();
+}
+
+/// The text of the fixture at `path`.
+fn read_fixture(path: &PathBuf) -> String {
+    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut text = String::new();
+    GzDecoder::new(file).read_to_string(&mut text).unwrap();
+    text
 }
 
 const MODES: [&str; 2] = ["default", "legacy"];
 
-/// Whether exact digests are asserted: ``ASEIS_GOLDEN_EXACT`` is set (not
-/// empty, not "0") on linux x86-64, the platform they were made on. Set
+/// Whether environment variable `name` is on: set, not empty and not "0".
+fn flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Whether exact digests are asserted: ``ASEIS_GOLDEN_EXACT`` is on
+/// ([`flag`]) on linux x86-64, the platform they were made on. Set
 /// elsewhere, it is ignored with a note.
 fn exact_golden() -> bool {
-    let on = std::env::var("ASEIS_GOLDEN_EXACT").is_ok_and(|v| !v.is_empty() && v != "0");
+    let on = flag("ASEIS_GOLDEN_EXACT");
     let platform = cfg!(all(target_os = "linux", target_arch = "x86_64"));
     if on && !platform {
         note("exact check skipped on this platform");
@@ -626,10 +522,10 @@ impl Run {
 
 /// The output of every case, default and legacy mode, after checking that
 /// one thread gives the same as all threads (bit for bit), with the pins of
-/// its fixture. With ``ASEIS_GOLDEN_PRINT`` set the fixtures are written
-/// first.
+/// its fixture. With ``ASEIS_GOLDEN_PRINT`` on ([`flag`]) the fixtures are
+/// written first.
 fn run_cases() -> Vec<(&'static str, [Run; 2])> {
-    let print = std::env::var_os("ASEIS_GOLDEN_PRINT").is_some();
+    let print = flag("ASEIS_GOLDEN_PRINT");
     let one = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
@@ -665,32 +561,20 @@ fn run_cases() -> Vec<(&'static str, [Run; 2])> {
                 for (out, mode) in outs.iter().zip(MODES) {
                     Pins::of(out, &reference).write(mode, &mut text);
                 }
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, text).unwrap();
+                write_fixture(&path, &text);
             }
-            let text = std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let mut fixture = Pins::read(&text);
+            let mut fixture = Pins::read(&read_fixture(&path));
             let runs = outs.map(|out| Run {
                 out,
                 reference: reference.clone(),
-                pins: Pins {
-                    nan: 0,
-                    exact: Vec::new(),
-                    rows: Vec::new(),
-                    values: Vec::new(),
-                    sums: Vec::new(),
-                },
+                pins: Pins::default(),
             });
-            let runs: [Run; 2] = {
-                let mut runs = runs;
-                for (r, mode) in runs.iter_mut().zip(MODES) {
-                    r.pins = fixture
-                        .remove(mode)
-                        .unwrap_or_else(|| panic!("{}: no {mode} section", path.display()));
-                }
-                runs
-            };
+            let mut runs = runs;
+            for (r, mode) in runs.iter_mut().zip(MODES) {
+                r.pins = fixture
+                    .remove(mode)
+                    .unwrap_or_else(|| panic!("{}: no {mode} section", path.display()));
+            }
             (case.name, runs)
         })
         .collect()
@@ -699,7 +583,7 @@ fn run_cases() -> Vec<(&'static str, [Run; 2])> {
 #[test]
 fn outputs_match_golden_results() {
     let results = run_cases();
-    if std::env::var_os("ASEIS_GOLDEN_PRINT").is_some() {
+    if flag("ASEIS_GOLDEN_PRINT") {
         println!("const GOLDEN: &[(&str, [u64; 2])] = &[");
         for (name, [d, l]) in &results {
             println!(
@@ -717,10 +601,11 @@ fn outputs_match_golden_results() {
         for (r, mode) in runs.iter().zip(MODES) {
             let bad = r.check(&r.out);
             assert!(bad.is_empty(), "{name} {mode}: {bad:#?}");
-            let values = r.pins.values.iter().flat_map(|(_, v)| v);
-            let sums = r.pins.sums.iter().flat_map(|(_, v)| v);
-            for x in values.chain(sums) {
-                assert!(tolerance(*x) < 1e-6, "{name}: a pin of {x} is too loose");
+            for (c, (_, v)) in r.pins.values.iter().enumerate() {
+                for x in v.iter().filter(|x| !x.is_nan()) {
+                    let tol = column_tolerance(c, *x);
+                    assert!(tol < 1e-6, "{name}: the pin of {x} is too loose");
+                }
             }
         }
         let digests = runs.each_ref().map(|r| digest(&r.out));
@@ -752,28 +637,17 @@ fn caught(r: &Run, out: &Locations, what: &str) {
 
 #[test]
 fn pins_catch_a_change_of_one_millionth() {
-    // A change of 1e-6 in one finite value of each float column (for the
-    // pick columns, one sampled and one other row), and of an integer, a
-    // letter or a flag, fails the pins in every case and mode.
+    // A change of 1e-6 in the first and in the last finite value of each
+    // float column, and of an integer, a letter or a flag, fails the pins
+    // in every case and mode.
     let results = run_cases();
     for (name, r) in all_runs(&results) {
         assert!(r.check(&r.out).is_empty());
         let columns = float_columns(&r.out, &r.reference);
-        let sampled = sample_rows(r.out.pick_residual.len());
         for (c, column) in columns.iter().enumerate() {
-            let finite = |k: &usize| column[*k].is_finite();
-            let mut rows: Vec<usize> = (0..column.len()).rev().filter(finite).take(1).collect();
-            if c >= EVENT_COLUMNS {
-                rows = (0..column.len())
-                    .rev()
-                    .filter(finite)
-                    .filter(|k| sampled.binary_search(k).is_err())
-                    .take(1)
-                    .chain(sampled.iter().copied().filter(finite).take(1))
-                    .collect();
-                assert_eq!(rows.len(), 2, "{name}: {}", FLOAT_NAMES[c]);
-            }
-            for k in rows {
+            let first = column.iter().position(|x| x.is_finite());
+            let last = column.iter().rposition(|x| x.is_finite());
+            for k in first.into_iter().chain(last) {
                 let mut out = r.out.clone();
                 *float_mut(&mut out, c, k) += 1e-6;
                 caught(r, &out, &format!("{name}: 1e-6 in {}[{k}]", FLOAT_NAMES[c]));
@@ -797,6 +671,64 @@ fn pins_catch_a_change_of_one_millionth() {
             .unwrap();
         out.pick_residual[k] = f64::NAN;
         caught(r, &out, &format!("{name}: a residual turned NaN"));
+    }
+}
+
+#[test]
+fn pins_catch_changes_that_fool_sums() {
+    // Changes found by review (2026-12-14) to pass the earlier pins (256
+    // sampled pick rows and 4 random-weight sums of the others): two delays
+    // of crh_sal moved by +1e-6 and -1e-6 (rows outside the sample), and
+    // five distances moved along a null vector of the sums. Every value is
+    // pinned now, so both fail.
+    let results = run_cases();
+    let r = &results[0].1[0];
+    assert_eq!(results[0].0, "crh_sal");
+    let delay = FLOAT_NAMES.iter().position(|n| *n == "pick_delay").unwrap();
+    let mut out = r.out.clone();
+    *float_mut(&mut out, delay, 5) += 1e-6;
+    *float_mut(&mut out, delay, 1231) -= 1e-6;
+    caught(
+        r,
+        &out,
+        "crh_sal: pick_delay[5] + 1e-6, pick_delay[1231] - 1e-6",
+    );
+    let distance = FLOAT_NAMES
+        .iter()
+        .position(|n| *n == "pick_distance")
+        .unwrap();
+    let mut out = r.out.clone();
+    for (k, dx) in [3, 610, 1198, 1797, 2397]
+        .into_iter()
+        .zip([-0.127, -0.178, 0.139, 0.5, -0.201])
+    {
+        *float_mut(&mut out, distance, k) += dx;
+    }
+    caught(
+        r,
+        &out,
+        "crh_sal: five distances along a null vector of the sums",
+    );
+    // In every case, mode and float column: +1e-6 and -1e-6 at two rows.
+    for (name, r) in all_runs(&results) {
+        let columns = float_columns(&r.out, &r.reference);
+        for (c, column) in columns.iter().enumerate() {
+            let finite: Vec<usize> = (0..column.len())
+                .filter(|&k| column[k].is_finite())
+                .collect();
+            if finite.len() < 2 {
+                continue;
+            }
+            let (i, j) = (finite[finite.len() / 3], finite[2 * finite.len() / 3]);
+            let mut out = r.out.clone();
+            *float_mut(&mut out, c, i) += 1e-6;
+            *float_mut(&mut out, c, j) -= 1e-6;
+            caught(
+                r,
+                &out,
+                &format!("{name}: {}[{i}] +1e-6, [{j}] -1e-6", FLOAT_NAMES[c]),
+            );
+        }
     }
 }
 
@@ -841,8 +773,8 @@ fn swapped(out: &Locations, c: usize, i: usize, j: usize) -> Locations {
     out
 }
 
-/// Sum of `column` with weights `1 + k / n` (NaN values left out): the
-/// position-weighted pin that a double swap can fool.
+/// Sum of `column` with weights `1 + k / n` (NaN values left out): a
+/// position-weighted sum, which a double swap can fool.
 fn linear_sum(column: &[f64]) -> f64 {
     let n = column.len() as f64;
     column
@@ -855,27 +787,27 @@ fn linear_sum(column: &[f64]) -> f64 {
 
 /// Rows `(i, j, k, l)` of `column` whose two swaps (i with j, k with l)
 /// leave [`linear_sum`] unchanged: `j - i == l - k`, values `a` at `i` and
-/// `l` and `b` at `j` and `k` (at least 1e-4 apart, a real change), so
-/// the swaps move the sum by
-/// `(b - a) / n * (j - i)` and back. None if the column has no such rows.
-/// `avoid` rows (the sampled ones) are not used, if possible.
-fn cancelling_double_swap(column: &[f64], avoid: &[usize]) -> Option<(usize, usize, usize, usize)> {
-    let free = |k: usize| avoid.binary_search(&k).is_err();
+/// `l` and `b` at `j` and `k` (at least 1e-4 apart, a real change), so the
+/// swaps move the sum by `(b - a) / n * (j - i)` and back. None if the
+/// column has no such rows.
+fn cancelling_double_swap(column: &[f64]) -> Option<(usize, usize, usize, usize)> {
     let n = column.len();
     for d in 1..n.min(64) {
         // Pairs (k, k + d) by their values.
         let mut pairs: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
         for k in 0..n - d {
             let (a, b) = (column[k], column[k + d]);
-            if a.is_finite() && b.is_finite() && (a - b).abs() >= 1e-4 && free(k) && free(k + d) {
+            if a.is_finite() && b.is_finite() && (a - b).abs() >= 1e-4 {
                 pairs.entry((a.to_bits(), b.to_bits())).or_default().push(k);
             }
         }
-        for (&(a, b), starts) in &pairs {
+        let mut keys: Vec<_> = pairs.keys().copied().collect();
+        keys.sort_unstable();
+        for (a, b) in keys {
             let Some(other) = pairs.get(&(b, a)) else {
                 continue;
             };
-            for &i in starts {
+            for &i in &pairs[&(a, b)] {
                 if let Some(&k) = other.iter().find(|&&k| k.abs_diff(i) > d) {
                     return Some((i, i + d, k, k + d));
                 }
@@ -889,8 +821,8 @@ fn cancelling_double_swap(column: &[f64], avoid: &[usize]) -> Option<(usize, usi
 fn pins_catch_reordered_rows() {
     // Values moved between rows fail the pins in every case and mode: the
     // event rows reversed, the pick rows reversed, two values of each
-    // column swapped (for the pick columns, two sampled and two other
-    // rows), and double swaps that leave a position-weighted sum unchanged.
+    // column swapped, and double swaps that leave a position-weighted sum
+    // unchanged.
     let results = run_cases();
     let mut double_swaps = 0;
     for (name, r) in all_runs(&results) {
@@ -907,37 +839,16 @@ fn pins_catch_reordered_rows() {
             &format!("{name}: reversed picks"),
         );
         let columns = float_columns(&r.out, &r.reference);
-        let sampled = sample_rows(r.out.pick_residual.len());
         for (c, column) in columns.iter().enumerate() {
-            let rows: Vec<usize> = if c < EVENT_COLUMNS {
-                (0..column.len()).collect()
-            } else {
-                (0..column.len())
-                    .filter(|k| sampled.binary_search(k).is_err())
-                    .collect()
-            };
-            let mut sets = vec![rows];
-            if c >= EVENT_COLUMNS {
-                sets.push(sampled.clone());
-            }
-            for rows in sets {
-                let finite: Vec<usize> = rows
-                    .into_iter()
-                    .filter(|&k| column[k].is_finite())
-                    .collect();
-                let Some(&i) = finite.first() else { continue };
-                let Some(&j) = finite.iter().rev().find(|&&j| column[j] != column[i]) else {
-                    continue;
-                };
+            let finite: Vec<usize> = (0..column.len())
+                .filter(|&k| column[k].is_finite())
+                .collect();
+            let Some(&i) = finite.first() else { continue };
+            if let Some(&j) = finite.iter().rev().find(|&&j| column[j] != column[i]) {
                 let what = format!("{name}: {}[{i}] and [{j}] swapped", FLOAT_NAMES[c]);
                 caught(r, &swapped(&r.out, c, i, j), &what);
             }
-            let avoid = if c < EVENT_COLUMNS {
-                &[][..]
-            } else {
-                &sampled[..]
-            };
-            if let Some((i, j, k, l)) = cancelling_double_swap(column, avoid) {
+            if let Some((i, j, k, l)) = cancelling_double_swap(column) {
                 let out = swapped(&swapped(&r.out, c, i, j), c, k, l);
                 let moved = float_columns(&out, &r.reference);
                 let (before, after) = (linear_sum(column), linear_sum(&moved[c]));
@@ -951,8 +862,7 @@ fn pins_catch_reordered_rows() {
             }
         }
     }
-    // Columns with repeated values (delays, trial depths, rounded values)
-    // have such swaps.
+    // Columns with repeated values (delays, rounded values) have such swaps.
     assert!(double_swaps >= 14, "only {double_swaps} double swaps found");
 }
 

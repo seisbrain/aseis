@@ -268,7 +268,15 @@ impl Picks<'_> {
                 )));
             }
         }
-        limits::check_offsets(self.event_offsets.iter().copied(), n, MAX_EVENTS)?;
+        limits::check_offsets(self.event_offsets.iter().copied(), n, MAX_EVENTS).map_err(|e| {
+            match e {
+                limits::LimitError::Offsets(m) => invalid(format!(
+                    "picks.event_offsets {}",
+                    m.replace("the number of rows", "the number of picks")
+                )),
+                other => other.into(),
+            }
+        })?;
         Ok(())
     }
 
@@ -477,13 +485,24 @@ mod tests {
         assert_eq!(q.first_invalid(0..2, 2), Some(1));
         let mut q = p;
         q.event_offsets = aview1(&[0, 1]);
-        assert!(q.validate().is_err());
+        let msg = |q: Picks| q.validate().unwrap_err().to_string();
+        // The messages name the argument and the rows (picks).
+        assert_eq!(
+            msg(q),
+            "invalid input: picks.event_offsets must end at the number of picks 2, not 1"
+        );
         let mut q = p;
         q.event_offsets = aview1(&[0, 2, 1, 2]);
-        assert!(q.validate().is_err());
+        assert_eq!(
+            msg(q),
+            "invalid input: picks.event_offsets must not decrease (offsets[2] = 1 < 2)"
+        );
         let mut q = p;
         q.event_offsets = aview1(&[]);
-        assert!(q.validate().is_err());
+        assert_eq!(
+            msg(q),
+            "invalid input: picks.event_offsets must have at least one element"
+        );
         let mut q = p;
         q.time = aview1(&[1.0]);
         assert!(q.validate().is_err());

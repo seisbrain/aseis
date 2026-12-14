@@ -147,6 +147,38 @@ def test_real_arrays_are_not_limited():
     assert len(_hyp.distance_azimuth(x, one, x, one)[0]) == n
 
 
+#: ``common.MAX_ROWS`` of the binding (2^25); not exported to Python yet.
+MAX_ROWS = 2**25
+
+
+@pytest.mark.skipif(
+    os.environ.get("ASEIS_SLOW_TESTS", "") in ("", "0"),
+    reason="needs 0.8 GB; set ASEIS_SLOW_TESTS=1",
+)
+def test_real_arrays_beyond_max_rows_are_accepted():
+    # The limit applies to broadcast inputs only: a real array of
+    # MAX_ROWS + 1 rows is accepted (one array for all four inputs).
+    n = MAX_ROWS + 1
+    x = np.full(n, 38.0)
+    dist, az = _hyp.distance_azimuth(x, x, x, x)
+    assert len(dist) == len(az) == n
+    del dist, az
+    one = np.broadcast_to(np.float64(38.0), (n,))
+    with pytest.raises(ValueError, match="broadcast inputs is 33554433, more than"):
+        _hyp.distance_azimuth(x, one, x, one)
+
+
+def test_offset_errors_name_the_argument():
+    model = layered()
+    data = exact_picks(model, EVENTS[:1])
+    n = len(data["pick_time"])
+    with pytest.raises(
+        ValueError,
+        match=f"picks.event_offsets must end at the number of picks {n}, not {n + 1}",
+    ):
+        _hyp.locate(**dict(data, event_offsets=np.array([0, n + 1])), p_model=model)
+
+
 def owns_nothing(out: dict):
     for key, arr in out.items():
         if isinstance(arr, np.ndarray):
@@ -340,6 +372,43 @@ def test_testone_files_round_trip():
         _hyp.write_crh("X", table)
     with pytest.raises(ValueError, match="table"):
         _hyp.write_crt(crh)
+
+
+def test_writers_take_padded_codes():
+    # Trailing blanks of a code are the field's padding: a blank component
+    # and SEED location, the 3-column remark "IP " and a padded model name
+    # are written and read back trimmed (2026-12-14 review: a rule against
+    # trailing whitespace refused them all).
+    one = np.ones(1)
+    text = _hyp.write_stations(
+        ["S1 "],
+        ["XX"],
+        ["HHZ"],
+        ["  "],
+        one * 38,
+        one * -122,
+        one * 10,
+        component=[" "],
+    )
+    back = hp.read_stations(text)
+    assert (back["station"][0], back["location"][0], back["component"][0]) == (
+        "S1",
+        "",
+        "",
+    )
+    assert (
+        _hyp.read_delays(_hyp.write_delays(["S1 "], ["XX"], one))["station"][0] == "S1"
+    )
+    _, crh = _hyp.read_crh((TESTONE / "gey.crh").read_text())
+    assert _hyp.read_crh(_hyp.write_crh("GEY model ", crh))[0] == "GEY model"
+    arc = hp.read_archive((TESTONE / "testone.arc").read_text())
+    k = int(np.flatnonzero(arc["has_p"])[0])
+    remark = arc["p_remark"].astype(object)
+    remark[k] = remark[k][:2] + " "
+    padded = dict(arc, p_remark=remark.astype(str))
+    assert padded["p_remark"][k].endswith(" ")
+    again = hp.read_archive(_hyp.write_archive(padded))
+    assert again["p_remark"][k] == padded["p_remark"][k].rstrip()
 
 
 def test_archive_round_trip():
@@ -877,7 +946,9 @@ def test_fuzz_writers(seeded):
         assert len(back["station"]) == 1
         assert back["latitude"][0] == pytest.approx(values[0], abs=1e-4)
         assert abs(back["elevation"][0] - values[2]) <= 0.5
-        assert back["station"][0] == codes[0]
+        # Fixed-column fields are blank-padded: trailing blanks read back
+        # trimmed (the unseeded run found " ").
+        assert back["station"][0] == codes[0].rstrip()
         text = _hyp.write_delays([codes[0]], [codes[1]], one(values[3]))
         assert _hyp.read_delays(text)["delay"][0] == pytest.approx(values[3], abs=0.006)
         changed = dict(

@@ -171,8 +171,8 @@ Each entry gives the original location, the reason and the test that demonstrate
 
 - Original: `hysta.for` accepts any degrees and minutes; station coordinates off the globe surface later as nonsense distances.
 - Reason: a station line with a latitude beyond 90 degrees or a longitude beyond 360 degrees is a format error with its line number (found by the `dataset` fuzz target).
-- The writers are this rewrite's own (the original has none for these inputs). A value too wide for its field at the format's decimals is written with fewer decimals when that loses nothing (Fortran reads an explicit decimal point), e.g. 260.00 in F5.2 as `260.0`; otherwise it is an error. `write_crh` and `write_crt` check that the rounded model is still valid (a layer top of 0.001 would be written as 0.00, the top of the first layer; a CRT grid spacing of 4e-5 as 0.0000). Negative station elevations are written as their magnitude with `-` in column 86, which the reader honours. A code (station, network, component, channel, location, remark) that ends in whitespace is an error: the readers drop trailing blanks, so it would not read back (found 2026-12-14 by the unseeded `test_fuzz_writers`: a station `" "` came back as `""`).
-- Tests: `formats::files::tests::writers_round_trip` (cases found by the `crust_models` fuzz target), `formats::files::tests::codes_read_back`, `tests/hypoinverse/test_bindings.py::test_fuzz_writers`.
+- The writers are this rewrite's own (the original has none for these inputs). A value too wide for its field at the format's decimals is written with fewer decimals when that loses nothing (Fortran reads an explicit decimal point), e.g. 260.00 in F5.2 as `260.0`; otherwise it is an error. `write_crh` and `write_crt` check that the rounded model is still valid (a layer top of 0.001 would be written as 0.00, the top of the first layer; a CRT grid spacing of 4e-5 as 0.0000). Negative station elevations are written as their magnitude with `-` in column 86, which the reader honours. Codes (station, network, component, channel, location, remark, model name) are blank-padded to their fields, so trailing blanks are padding: `"IP "`, a blank component `" "` or SEED location `"  "` and a model name `"GEY model "` are written as given and read back trimmed.
+- Tests: `formats::files::tests::writers_round_trip` (cases found by the `crust_models` fuzz target), `formats::files::tests::padded_codes_are_padding`, `tests/hypoinverse/test_bindings.py::test_writers_take_padded_codes`, `test_fuzz_writers` (which compares the trimmed code).
 
 ## Kept as in the original
 
@@ -256,40 +256,43 @@ None is a defect of the port: `DueSouth` follows from a deliberate difference (t
 `tests/golden.rs` runs seven synthetic data sets of 100 events: CRH with an S model; CRH with a P/S ratio, the testone weighting and station delays, with free depths, header trials and fixed depths; CRT; CRL; CRV. Each runs in the default and the legacy mode (14 case-modes), and each run checks three things:
 
 - **One thread equals all threads**, bit for bit (FNV-1a digests of every column). Always asserted.
-- **Tolerance pins**, always asserted, element by element against the fixtures in `tests/data/golden/` (one text file per case, both modes, floats as shortest round-trip decimals):
-  - every value of the integer columns (status, invalid pick, datum stations, weighted and valid counts, iterations, free parameters), the remark and quality letters and the stopped-far and skipped-pick flags, exactly;
-  - every value of the 17 event float columns (origin time, hypocenter, depths, datum, statistics, trial depth, and the error axes, covariance and singular values row by row), within `1e-7 + 1e-13 * |value|`, NaN matching NaN. Origin times are pinned relative to each event's first pick time (an exact difference of under a minute), so a change of 1e-6 s is not lost in an epoch of 1.6e9 s;
-  - the 8 pick float columns (about 3,000 rows a case) at a fixed sample of 256 rows (`aseis_core::rng`, seed `0x601de2`), value by value with the same tolerance, and over all rows as 4 sums each with fixed pseudo-random weights uniform in [1, 2) (also `aseis_core::rng`), within the same tolerance of the sum;
-  - where every float value is NaN, all rows (a digest).
+- **Tolerance pins**, always asserted, of every value of every column, element by element, against the fixtures `tests/data/golden/<case>.txt.gz` (one gzip-compressed text file per case, both modes, floats as shortest round-trip decimals):
+  - the integer columns (status, invalid pick, datum stations, weighted and valid counts, iterations, free parameters), the remark and quality letters and the stopped-far and skipped-pick flags, exactly;
+  - the 17 event float columns (origin time, hypocenter, depths, datum, statistics, trial depth, and the error axes, covariance and singular values row by row) and the 8 pick float columns (about 3,000 rows a case), 400,632 values in all, NaN matching NaN, within `1e-7 + 1e-13 * |value|`. The test asserts that every tolerance is below 1e-6.
+  - Origin times are pinned relative to each event's first pick time (an exact difference of under a minute) within 5e-7 s. The origin time itself is computed near the epoch, 1.6e9 s, where one ulp is 2.4e-7 s: a libm difference that rounds the time the other way moves it by one ulp, which the tolerance covers with a margin. A change of 1e-6 s fails it.
 
-  Pinning every value would take about 7 MB of fixtures (400,632 float values); the fixtures as above take 1.6 MB. The test asserts that every tolerance is below 1e-6: the largest pinned value or sum is 9.1e5 (a `pick_azimuth` sum), so the largest tolerance is 1.9e-7.
+  The fixtures hold 6.5 MB of text, 2.36 MB compressed (`flate2`, a dev-dependency). `ASEIS_GOLDEN_PRINT` follows the same rule as `ASEIS_GOLDEN_EXACT` (set, not empty and not `0`): `ASEIS_GOLDEN_PRINT=0` or an empty value leaves the fixtures alone.
 - **Exact digests** of every column, bit for bit. Asserted only when `ASEIS_GOLDEN_EXACT` is on (set, not empty and not `0`) on linux x86-64. Otherwise a mismatch prints `note: <case>: exact digest differs` (to stderr, also without `--nocapture`) and the test passes on the pins. Set on another platform, it prints `note: exact check skipped on this platform`.
 
 The digests were generated from the crate before the kernel optimizations (commit 0893d745) and have not changed since, also through the migration onto the shared core. A change meant to keep the results bit for bit is proven to do so only by a run with `ASEIS_GOLDEN_EXACT=1` on linux x86-64. A change meant to alter results rewrites the fixtures and prints new digests (`ASEIS_GOLDEN_PRINT=1`, see the test's documentation), and says why they moved.
 
-Exact digests depend on the math library: `sin`, `cos`, `tan`, `asin`, `atan`, `atan2`, `cosh` and `ln` (geometry, rays and the gradient models) may differ in the last bit between libms and between code paths of one libm, and the iterations carry those bits into every later value. Measured 2026-12-14 on x86-64 (glibc, release build, all 14 case-modes):
+Exact digests depend on the math library: `sin`, `cos`, `tan`, `asin`, `atan`, `atan2`, `cosh` and `ln` (geometry, rays and the gradient models) may differ in the last bit between libms and between code paths of one libm, and the iterations carry those bits into every later value. Measured 2026-12-14 on x86-64 over every pinned value (glibc, release build, all 14 case-modes):
 
-| math library | exact digests changed | integer, letter, flag and NaN pins | largest change of a pinned value | largest change of a pinned sum |
+| math library | exact digests changed | integer, letter, flag and NaN pins | largest change of a float value | largest change of an origin time |
 |---|---|---|---|---|
 | glibc, default (FMA) path | 0 of 14 | unchanged | 0 | 0 |
-| glibc without FMA (`GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA`) | 10 of 14 | unchanged | 1.8e-11 (a gap) | 1.2e-10 (`pick_distance`) |
-| OpenLibm (`LD_PRELOAD` of Julia 1.12's `libopenlibm.so`) | 14 of 14 | unchanged | 1.7e-9 (a covariance entry of 49 in `crh_header_trial`, 3.4e-11 relative) | 2.2e-9 (`pick_takeoff`) |
-| OpenLibm and glibc without FMA | 14 of 14 | unchanged | 1.7e-9 | 2.2e-9 |
+| glibc without FMA (`GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA`) | 10 of 14 | unchanged | 1.8e-11 (a gap) | 0 |
+| OpenLibm (`LD_PRELOAD` of Julia 1.12's `libopenlibm.so`) | 14 of 14 | unchanged | 1.7e-9 (a covariance entry of 49 in `crh_header_trial`, 3.4e-11 relative) | 0 |
+| OpenLibm and glibc without FMA | 14 of 14 | unchanged | 1.7e-9 | 0 |
 
-No iteration count, remark, quality letter or weighted count changed. The iterations amplify last-bit differences (up to 3.4e-11 relative in the covariance of a poorly constrained event) but did not flip a discrete decision in these cases. Another platform could flip one (a convergence test, a singular value at `EIGTOL`). The integer pins then fail, and the case must be investigated, not the tolerance widened. The tolerance is at least 45 times the largest measured change.
+No iteration count, remark, quality letter or weighted count changed. The iterations amplify last-bit differences (up to 3.4e-11 relative in the covariance of a poorly constrained event) but did not flip a discrete decision in these cases. Another platform could flip one (a convergence test, a singular value at `EIGTOL`). The integer pins then fail, and the case must be investigated, not the tolerance widened. The tolerance is at least 60 times the largest measured change.
 
-Sums alone can be fooled, position-weighted ones included: two swaps can cancel exactly. A weight of `1 + k / n` at row `k` is fooled by swapping values `a` and `b` at rows `i` and `i + d`, and `b` and `a` at rows `k` and `k + d`. Values are therefore pinned one by one where they fit, and the sums that cover the rest of the pick rows use pseudo-random weights. Each of these changes fails the pins, in every case and mode:
+Each of these changes fails the pins, in every case and mode:
 
 - `pins_catch_a_change_of_one_millionth`:
-  - adds 1e-6 to one finite value of each float column, and for the pick columns to one sampled and one other row, which only the sums see;
+  - adds 1e-6 to the first and the last finite value of each float column;
   - changes one iteration count, one quality letter and one skipped-pick flag;
   - turns one residual NaN.
+- `pins_catch_changes_that_fool_sums`: changes that passed the earlier pins (256 sampled pick rows and 4 random-weight sums of the rest, replaced 2026-12-14 by pins of every value):
+  - `pick_delay` of `crh_sal` rows 5 and 1231 moved by +1e-6 and -1e-6 (both outside the sample);
+  - `pick_distance` of `crh_sal` rows 3, 610, 1198, 1797 and 2397 moved by -0.127, -0.178, +0.139, +0.500 and -0.201, a null vector of the 4 sums;
+  - in every case-mode and float column, +1e-6 and -1e-6 at two rows.
 - `pins_catch_reordered_rows`:
   - reverses the event rows, and the pick rows;
-  - swaps two unequal values of each column, and for the pick columns both two sampled and two other rows;
-  - makes double swaps that leave the position-weighted sum unchanged (the test checks that they do). Rows `i, i + d` and `k, k + d` with values `a, b` and `b, a` at least 1e-4 apart are found in the columns with repeated values: 82 in the 14 case-modes, in covariance, datum, gap, error-axis dip and seven pick columns. The pick rows are outside the sample, so only the random-weight sums catch them.
+  - swaps two unequal values of each column;
+  - makes double swaps that leave a position-weighted sum unchanged (the test checks that they do): rows `i, i + d` and `k, k + d` with values `a, b` and `b, a` at least 1e-4 apart, 82 in the 14 case-modes.
 
-Changes to the engine were caught as well. These were tried by hand on `locate.rs` and reverted, and run without `ASEIS_GOLDEN_EXACT`:
+Changes to the engine were caught as well. These were tried by hand on `locate.rs` with the sampled pins and reverted, and run without `ASEIS_GOLDEN_EXACT`; each changed a value by at least 1e-6, which the pins of every value also catch:
 
 - Starting every trial 1e-6 km deeper (`ev.locate(&trial, z0 + 1e-6)`) failed the trial depth, depth, model depth, ERZ and error axis pins.
 - Adding 1e-6 to the latitude of event 50 failed `latitude[50]`.
@@ -297,6 +300,8 @@ Changes to the engine were caught as well. These were tried by hand on `locate.r
 - Swapping the latitudes of events 0 and 1 failed `latitude[0]`.
 - Swapping the first two pick rows of events 0 and 1 failed the pick pins.
 - Reversing each event's pick rows failed the pick pins.
+
+Adding 1.0 to every `pick_distance` in `result.rs` failed `pick_distance[0]` with `ASEIS_GOLDEN_PRINT=0` and with `ASEIS_GOLDEN_PRINT=` (empty), and left the fixtures unchanged.
 
 A CI job may set `ASEIS_GOLDEN_EXACT=1` on a linux x86-64 runner once its digests match; every other platform relies on the pins.
 
@@ -310,18 +315,15 @@ Hypoinverse now uses the shared layer:
 
 The pick-weight rule of `aseis.core.relative` (`time_weight` when finite, else 1) does not apply: Hypoinverse weights picks by weight codes from their uncertainties, as before.
 
-A before/after run compared the catalog API on 20 adversarial catalogs, and the reference wrapper on 18 of them. The pre-migration package came from the parent commit and ran against the same extension. The catalogs covered:
+A before/after run compared the catalog API and the reference wrapper on adversarial catalogs. The pre-migration package was the `src/aseis` tree of the merge's parent (8956b5b^1, with its own `_catalog.pick_table`), run against the same extension. Two sets of catalogs:
 
-- duplicate picks, repeated pick resource ids, and picks shared between events;
-- missing stations (DataFrame and Inventory);
-- several origins, dangling preferred origins, no origin, and origins without a depth or time, or with a zero epicenter;
-- a preferred origin of another event;
-- NaN and infinite uncertainties (default and custom thresholds);
-- events and picks without resource ids, and repeated events;
-- S picks without P, picks without times and phase hints;
-- legacy mode with several trial depths, a CRH model, fixed depths, no catalog trials, and 40 noisy events.
+- 20 catalogs (18 through the reference wrapper): duplicate picks, repeated pick resource ids, and picks shared between events; missing stations (DataFrame and Inventory); several origins, dangling preferred origins, no origin, and origins without a depth or time, or with a zero epicenter; a preferred origin of another event; NaN and infinite uncertainties (default and custom thresholds); events and picks without resource ids, and repeated events; S picks without P, picks without times and phase hints; legacy mode with several trial depths, a CRH model, fixed depths, no catalog trials, and 40 noisy events.
+- 29 catalogs (all also through the reference wrapper): no events, no picks, every event failing; stations across the antimeridian, at longitudes beyond 180 or with 360 added, NaN or infinite coordinates and elevations, station-level DataFrames, a repeated inventory epoch; times before 1970 and at a leap second; picks with no location code or network, lowercase phase hints, other phases, a far pick; uncertainties with only an upper or a NaN lower or upper; the same event object listed twice; 200 events.
 
-The comparison canonicalized every new origin (time in ns, latitude, longitude, depth, uncertainties, quality counts, comments and arrivals) and the warnings. Sixteen of the 20 catalogs through the API, and 14 of the 18 through the reference wrapper, were identical, bit for bit. In both, the four that differed are changes listed below: the preferred origin of another event, picks without ids, events without ids and repeated pick ids. The input catalog was unchanged in every run.
+The comparison canonicalized every new origin (time in ns, latitude, longitude, depth, uncertainties, quality counts, comments and arrivals), the errors and the warnings. Identical, bit for bit: 15 of the 20 and 26 of the 29 through the API, and 13 of the 18 and 26 of the 29 through the reference wrapper. The input catalog was unchanged in every run. The differences, the same through both paths:
+
+- intended, listed below: the preferred origin of another event, picks without ids, events without ids, a NaN station latitude, and the same event object listed twice;
+- regressions pending the core fix, listed below: repeated pick ids, and the uncertainty rule (the NaN and infinite uncertainty catalog, and the catalog with only an upper or a NaN lower or upper uncertainty).
 
 Behaviour that changed:
 
@@ -340,16 +342,19 @@ Behaviour that changed:
   - Located events carry it in the output, and warnings name it. Events that are not located are returned as they were, without an id.
   - Test: `test_events_without_ids_get_one`.
 - **Repeated events** (an event and its copy) are located alike. Warnings name the copy `x#2`; before, it was `x`.
+  - The same event object listed twice gives two output events with one new origin each. Before, the output's deep copy kept them one object, which got both new origins.
   - Test: `test_repeated_events_are_located_alike`.
-- **Repeated pick resource ids.** `to_tables` leaves out an event that repeats a pick resource id (a pick appended as a copy), with core's `aseis.core.warnings.EventSkippedWarning`. The event is returned unchanged.
-  - Before, the event was dropped the same way (the old pick table already came from the tables), and a `LocationFailedWarning` also listed it as "not enough usable readings". Now only the core warning is given.
-  - Core is to dedupe such picks rather than drop the event.
-  - Test: `test_repeated_pick_id_leaves_the_event_out`.
+- **Repeated pick resource ids (regression, pending the core fix).** `to_tables` leaves out an event that repeats a pick resource id (a pick appended as a copy), with core's `aseis.core.warnings.EventSkippedWarning`. The event is returned unchanged.
+  - Before, the event was located: the copy was left out with a `DuplicatePickWarning` (the first P or S pick of a channel is used).
+  - Core is to keep the first of repeated ids and warn, which restores the old result.
+  - Test: `test_repeated_pick_id_leaves_the_event_out` (to be changed with the core fix).
 - **NaN station latitudes** mean "no coordinates": the channel's picks are left out with a `MissingStationWarning`, as for a channel missing from the inventory. Before, a NaN latitude was a `ValueError`.
   - Infinite coordinates, and a NaN longitude or elevation of a station with a latitude, are still `ValueError`s.
   - Test: `test_nan_station_latitude_is_missing_and_inf_is_an_error`.
-- **Uncertainties** keep their rule. NaN or missing means full weight (code 0); an infinite uncertainty gets code 4 (unused); with only one of lower and upper uncertainty, their mean is used, a missing one counting as 0. `weight_codes` (exported) is the vectorized form; the first threshold at or above the uncertainty wins.
-  - Test: `test_nan_and_infinite_uncertainties`.
+- **Uncertainties (regression, pending the core fix).** The pick uncertainties now come from `select.phase_picks`, whose rule differs from the old one in two catalogs of the comparison. The old rule, the original's, is: `time_errors.uncertainty` when given; else, when a lower uncertainty is given, the mean of lower and upper (a missing upper counting as 0); else none. NaN or none means full weight (code 0) and an infinite uncertainty gets code 4 (unused). Now an upper uncertainty alone is used (a catalog with upper uncertainties only located with 24 instead of 32 weighted phases), and NaN and infinite lower and upper uncertainties are weighted differently.
+  - Core is to expose the raw `uncertainty` column, from which Hypoinverse applies the old rule again.
+  - `weight_codes` (exported) is the vectorized form of the thresholds; the first threshold at or above the uncertainty wins.
+  - Test: `test_nan_and_infinite_uncertainties` (to be extended with the core fix to the cases of the comparison).
 - **Warnings.** All of them subclass `HypoinverseWarning`, which now subclasses `aseis.core.warnings.AseisWarning`.
   - `LocationFailedWarning`, `MissingStationWarning` and `DuplicatePickWarning` also subclass the shared kinds of the same name, so filters on the shared kinds catch them. The messages are unchanged.
   - `PickSkippedWarning` has no shared kind; it is not an `EventSkippedWarning`, since the event is still located.
@@ -362,6 +367,7 @@ Behaviour that changed:
 - **Bindings.**
   - The rayon work (`locate`, `CrustModel.ray`, `distance_azimuth`, `trial_datums`) runs on aseis's pool via `common::detach`. That pool shrinks instead of panicking when threads cannot start.
   - The element-wise functions (`CrustModel.ray`, `distance_azimuth`) refuse more than `common.MAX_ROWS` (2^25) rows only when an input is broadcast (zero stride). Arrays in memory allow any number, since the output is no larger than them. Before, `MAX_PICKS` (10^7) applied to every input.
-  - Some error messages changed: length mismatches (`depth has 3 elements but distance has 2`), offsets, size limits, and inputs that are not one-dimensional.
-  - Tests: `tests/hypoinverse/test_bindings.py::test_misaligned_and_odd_strides_are_rejected`, `test_real_arrays_are_not_limited`, `test_rays`, `test_writer_validation`, `test_thread_count_does_not_change_results` (which now also checks that the pool had 1 and 4 threads).
+  - Some error messages changed: length mismatches (`depth has 3 elements but distance has 2`), size limits, and inputs that are not one-dimensional. Offset errors still name the argument and the rows: `picks.event_offsets must end at the number of picks 2, not 1`.
+  - Tests: `tests/hypoinverse/test_bindings.py::test_misaligned_and_odd_strides_are_rejected`, `test_real_arrays_are_not_limited`, `test_real_arrays_beyond_max_rows_are_accepted` (2^25 + 1 rows, with `ASEIS_SLOW_TESTS`), `test_offset_errors_name_the_argument`, `input::tests::pick_validation`, `test_rays`, `test_writer_validation`, `test_thread_count_does_not_change_results`.
+- **Reference station file.** The reference wrapper writes the station file from the `stations` it is given (`aseis.core.stations.StationLookup`, for each picked channel), not from the port's station table, so the differential tests check the port's station handling. Halving the elevations of `_catalog._channels` fails 4 of the 12 cases of `tests/hypoinverse/test_reference.py::test_matches_reference`.
 - **Internals removed.** `_catalog`'s `StationLookup`, `pick_table`, `Arrival`, `Solution`, `make_origin`, `attach` and its own `warn` helper are gone, in favour of the tables path; `_catalog.collect` now returns columns.

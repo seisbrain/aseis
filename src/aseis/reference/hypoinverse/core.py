@@ -11,7 +11,7 @@ from obspy import UTCDateTime
 
 from aseis.core import tables as T
 from aseis.core.programs import ProgramError, run_program
-from aseis.core.stations import StationsLike
+from aseis.core.stations import StationLookup, StationsLike
 from aseis.core.times import to_datetime64, to_utcdatetimes
 from aseis.core.velocity import VelocityModel
 from aseis.core.workdir import working_directory
@@ -36,6 +36,7 @@ def _given(x: float) -> float | None:
 def write_inputs(
     workdir,
     inputs: _catalog.Inputs,
+    stations: StationsLike,
     velocity_model: VelocityModel,
     *,
     trials_on_terminator: bool,
@@ -49,22 +50,23 @@ def write_inputs(
     or with ``trials_on_terminator`` (``H71`` terminator format 1) to its
     terminator. Returns a mapping from (event number, network, station,
     location, channel, phase) to the row of the pick in ``inputs.picks``.
+
+    The station file has a line for each picked channel, with coordinates
+    looked up in ``stations`` here, not taken from the port's station table,
+    so that the oracle checks the port's station handling.
     """
     write_crh(os.path.join(workdir, "aseis_p.crh"), velocity_model, "P")
     write_crh(os.path.join(workdir, "aseis_s.crh"), velocity_model, "S")
 
-    station_lines = [
-        station_line(
-            r.station,
-            r.network,
-            r.channel,
-            r.location,
-            r.latitude,
-            r.longitude,
-            r.elevation,
+    lookup = StationLookup(stations)
+    station_lines = []
+    for net, sta, loc, cha in inputs.stations[list(_catalog.NSLC)].itertuples(
+        index=False
+    ):
+        c = lookup.get(net, sta, loc, cha)
+        station_lines.append(
+            station_line(sta, net, cha, loc, c.latitude, c.longitude, c.elevation)
         )
-        for r in inputs.stations.itertuples(index=False)
-    ]
     phase_text = []
     pick_rows = {}
     picks = inputs.picks
@@ -284,6 +286,7 @@ def locate(
         pick_rows = write_inputs(
             wd,
             inputs,
+            stations,
             velocity_model,
             trials_on_terminator=trials_on_terminator,
             fix_depth=fix_depth,
