@@ -406,6 +406,107 @@ fn rejects_bad_inputs() {
     assert!(r.is_err());
 }
 
+/// FNV-1a over every value of the results (floats by their bits).
+fn digest(outs: &[Association]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |v: u64| {
+        for b in v.to_le_bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for o in outs {
+        eat(o.time.len() as u64);
+        for f in [&o.time, &o.x, &o.y, &o.z, &o.assignment_residual] {
+            f.iter().for_each(|v| eat(v.to_bits()));
+        }
+        for u in [&o.n_picks, &o.assignment_event, &o.assignment_pick] {
+            u.iter().for_each(|&v| eat(v as u64));
+        }
+    }
+    h
+}
+
+/// The output of this version, pinned bit for bit: a dense network with
+/// close events, false picks (so that the distance criterion removes
+/// picks and events contest picks), stations without picks, and models
+/// with cutoffs. Speed work must not change any of it. (The exponential
+/// loss calls `exp`, whose last bit may differ between platforms' libm,
+/// so it is pinned on Linux x86_64 only.)
+#[test]
+fn the_output_is_pinned() {
+    let mut st = grid(8, 12.0);
+    let s = synthetic(&st[..48], 16, 12.0, 0.15, 500, 8);
+    // 16 stations without picks
+    st.iter_mut().skip(48).for_each(|s| s.y += 3.0);
+    let base = {
+        let mut c = config(&st);
+        c.time_slicing = 120.0;
+        c.min_pick_fraction = 0.6;
+        c
+    };
+    let hom = homogeneous();
+    let cut = VelocityModel::Homogeneous(Homogeneous {
+        location_cutoff_distance: 75.0,
+        association_cutoff_distance: 70.0,
+        ..Homogeneous::new(VP, VS, 1.0)
+    });
+    let tab = VelocityModel::Table(TableModel::new(table(110.0), 1.0));
+    let tab_cut = VelocityModel::Table(TableModel {
+        location_cutoff_distance: 70.0,
+        ..TableModel::new(table(110.0), 1.0)
+    });
+    let per_station = VelocityModel::StationTables(StationTables {
+        tables: vec![table(110.0); st.len()],
+        n_padding: 0,
+        tolerance: 1.0,
+        association_cutoff_distance: 1e9,
+    });
+    type Case<'a> = (&'a VelocityModel, &'a VelocityModel, Box<dyn Fn(&mut Config)>);
+    let cases: Vec<Case> = vec![
+        (&hom, &hom, Box::new(|_| {})),
+        (&hom, &hom, Box::new(|c| c.legacy_pyocto = true)),
+        (&hom, &cut, Box::new(|_| {})),
+        (&cut, &cut, Box::new(|c| c.legacy_pyocto = true)),
+        (&tab, &tab, Box::new(|_| {})),
+        (&tab, &tab, Box::new(|c| c.legacy_pyocto = true)),
+        (&tab, &tab_cut, Box::new(|_| {})),
+        (&per_station, &per_station, Box::new(|_| {})),
+        (&hom, &hom, Box::new(|c| c.min_pick_fraction = 0.25)),
+        (&hom, &hom, Box::new(|c| c.refinement_iterations = 6)),
+        (&hom, &hom, Box::new(|c| c.queue_memory_protection_dfs_size = 3)),
+        (&hom, &hom, Box::new(|c| {
+            c.location_split_depth = 5;
+            c.location_split_return = 2;
+        })),
+    ];
+    let outs: Vec<Association> = cases
+        .iter()
+        .map(|(a, l, change)| {
+            let mut c = base.clone();
+            change(&mut c);
+            associate(&st, s.picks(), &c, a, l).unwrap()
+        })
+        .collect();
+    let found: Vec<usize> = outs.iter().map(|o| o.time.len()).collect();
+    assert!(found.iter().all(|&n| n >= 10), "{found:?}");
+    assert_eq!(digest(&outs), PINNED, "{found:?}");
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let exponential: Vec<Association> = [false, true]
+            .iter()
+            .map(|&legacy| {
+                let mut c = base.clone();
+                c.exponential_edt = true;
+                c.legacy_pyocto = legacy;
+                associate(&st, s.picks(), &c, &hom, &cut).unwrap()
+            })
+            .collect();
+        assert_eq!(digest(&exponential), PINNED_EXPONENTIAL);
+    }
+}
+
+const PINNED: u64 = 10588291193006733772;
+const PINNED_EXPONENTIAL: u64 = 7407595200027382185;
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
