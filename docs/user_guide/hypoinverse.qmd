@@ -23,7 +23,7 @@ print(f"depth {o.depth / 1000:.2f} km (true {t.depth_km:.2f} km)")
 print(f"RMS residual {o.quality.standard_error:.4f} s")
 ```
 
-- `velocity_model` is an `aseis.VelocityModel`, whose first layer top is the station datum, or a Hypoinverse `CrustModel` for P. With a `CrustModel`, S travel times come from `s_velocity_model`, or from `vp_vs`{.gd-no-link} and `s_offset`.
+- `velocity_model` is an `aseis.VelocityModel`, whose first layer top is the station datum, or a Hypoinverse `CrustModel` for P: CRH (homogeneous layers), CRT (travel-time table), CRL (linear gradient half space) or CRV (gradient layer over a half space). With a `CrustModel`, S travel times come from `s_velocity_model`, or from `vp_vs`{.gd-no-link} and `s_offset`.
 - Picks: first-arrival P and S only ([which phases](basics.qmd#catalogs-in-catalogs-out)). Their uncertainties become Hypoinverse weight codes 0-4 through `weight_thresholds`.
 - Full signature: [`aseis.hypoinverse.locate`](../reference/hypoinverse.locate.qmd).
 
