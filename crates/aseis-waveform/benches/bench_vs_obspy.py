@@ -33,7 +33,11 @@ def make_stream(n_traces: int, npts: int) -> obspy.Stream:
         [
             obspy.Trace(
                 np.cumsum(rng.standard_normal(npts)),
-                header={"station": f"S{i:03d}", "sampling_rate": 100.0, "starttime": t0},
+                header={
+                    "station": f"S{i:03d}",
+                    "sampling_rate": 100.0,
+                    "starttime": t0,
+                },
             )
             for i in range(n_traces)
         ]
@@ -140,7 +144,10 @@ def main() -> None:
     ref = time_obspy(args.repeat)
     print(f"ObsPy {obspy.__version__}, numpy {np.__version__}, {os.cpu_count()} CPUs")
     print()
-    print("| shape | method | ObsPy (s) | aseis 1 thread (s) | aseis all threads (s) | speed-up 1 / all |")
+    print(
+        "| shape | method | ObsPy (s) | aseis 1 thread (s) "
+        "| aseis all threads (s) | speed-up 1 / all |"
+    )
     print("|---|---|---:|---:|---:|---:|")
     for key, t_ref in ref.items():
         shape, name = key.split("|")
