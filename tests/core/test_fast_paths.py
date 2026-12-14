@@ -256,12 +256,18 @@ class TestReadPicks:
             }
         )
         cat = T.from_tables(t, "obspy")
-        start = time.process_time()
-        T.to_tables(cat)
-        full = time.process_time() - start
-        start = time.process_time()
-        T.to_tables(cat, read_picks=False)
-        assert time.process_time() - start < full / 5
+
+        def best(**kwargs):
+            # Best of 5 CPU times, so one disturbed run late in a long
+            # session cannot decide the comparison.
+            times = []
+            for _ in range(5):
+                start = time.process_time()
+                T.to_tables(cat, **kwargs)
+                times.append(time.process_time() - start)
+            return min(times)
+
+        assert best(read_picks=False) < best() / 5
 
 
 class TestDtEvents:
