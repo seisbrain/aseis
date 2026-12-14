@@ -57,9 +57,25 @@ def control_inputs(path=None, *, text: str | None = None) -> dict:
     ``station`` and ``station_xyz`` (``GTSRCE``, km), ``projection``
     (``TRANS``), ``qual2err``, ``phase_ids`` and ``locate``: keyword
     arguments of :func:`aseis.nonlinloc.locate_arrays` from the ``LOC*``
-    statements (None if ``LOCGRID`` or ``LOCSEARCH`` is missing).
+    statements and ``TRANS``, ``search_grid`` (``LOCGRID``) included, or
+    None if ``LOCGRID`` or ``LOCSEARCH`` is missing::
+
+        inputs = control_inputs("nlloc.in")
+        obs = parse_obs("picks.obs", qual2err=inputs["qual2err"],
+                        phase_ids=inputs["phase_ids"])
+        locate_arrays(obs["station"], obs["phase"], obs["time"],
+                      obs["error"], obs["offsets"], grids,
+                      weight=obs["weight"], **inputs["locate"])
     """
-    return _nll.control_inputs(_text(path, text))
+    out = _nll.control_inputs(_text(path, text))
+    loc = out["locate"]
+    if loc is not None:
+        loc["search_grid"] = (
+            loc.pop("search_shape"),
+            loc.pop("search_origin"),
+            loc.pop("search_spacing"),
+        )
+    return out
 
 
 def parse_obs(

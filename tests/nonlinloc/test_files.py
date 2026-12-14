@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from nll_helpers import PROJECTION, pick_arrays, small_grids
 
 from aseis import nonlinloc as nll
 
@@ -165,6 +166,34 @@ def test_control():
                 "LOCSEARCH OCT 10 10 5 0.01 20000 1000 1 1",
             )
         )
+
+
+def test_control_inputs_pass_to_locate_arrays():
+    """The documented round trip: ``control_inputs(...)["locate"]`` goes
+    straight into ``locate_arrays`` (``LOCGRID`` as ``search_grid``,
+    ``TRANS`` as the projection)."""
+    trans = PROJECTION.trans
+    text = (
+        "CONTROL 1 54321\n"
+        f"TRANS {trans}\n"
+        "LOCSEARCH OCT 6 6 3 0.05 2000 200 0 1\n"
+        "LOCGRID 21 21 13 -10.0 -10.0 -1.0 1.0 1.0 1.0 PROB_DENSITY SAVE\n"
+        "LOCMETH EDT_OT_WT 9999.0 4 -1 -1 -1 -1 -1.0 1\n"
+        "LOCGAU 0.1 0.0\n"
+        "LOCPHASEID P P Pg\n"
+    )
+    inputs = nll.control_inputs(text=text)
+    kw = inputs["locate"]
+    assert kw["search_grid"] == ([21, 21, 13], [-10.0, -10.0, -1.0], [1.0] * 3)
+    assert not {"search_shape", "search_origin", "search_spacing"} & set(kw)
+    grids = small_grids()
+    truth = (2.0, -1.5, 6.0)
+    res = nll.locate_arrays(**pick_arrays(grids, [truth], [500.0]), grids=grids, **kw)
+    assert list(res["status"]) == [0] and len(res["dropped_pick"]) == 0
+    np.testing.assert_allclose(res["hypocenter"][0], truth, atol=0.2)
+    lat, lon = PROJECTION.to_latlon(*res["hypocenter"][0, :2])
+    assert res["latitude"][0] == pytest.approx(lat[0], abs=1e-9)
+    assert res["longitude"][0] == pytest.approx(lon[0], abs=1e-9)
 
 
 def test_scatter(tmp_path):

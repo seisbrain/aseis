@@ -413,6 +413,106 @@ def test_default_grids_cover_the_default_search(synthetic, margin):
     msg = {type(w.message): str(w.message) for w in record}
     assert set(msg) == {nll.PickSkippedWarning, nll.LocationFailedWarning}
     assert "grid_too_small" in msg[nll.PickSkippedWarning]
+    assert "not_located, grid_too_small" in msg[nll.LocationFailedWarning]
+
+
+@pytest.mark.parametrize("mode", ["2D", "3D"])
+def test_grids_of_some_stations_are_those_of_all(synthetic, mode):
+    """``labels`` only selects which grids are computed: they are sized
+    (and the default projection centred) from all stations, so they equal
+    those of a call without ``labels`` and cover the default search of
+    ``locate``, which drops no pick."""
+    ds = synthetic
+    kw = dict(mode=mode, grid_spacing=1.0, phases=["P", "S"])
+    every = nll.travel_time_grids(ds.inventory, ds.model, **kw)
+    labels = sorted({g.source.label for g in every})[:3]
+    some = nll.travel_time_grids(ds.inventory, ds.model, labels=labels, **kw)
+    same = [g for g in every if g.source.label in labels]
+    assert len(some) == len(same) == 6
+    for a, b in zip(some, same, strict=True):
+        assert (a.source, a.phase, a.projection) == (b.source, b.phase, b.projection)
+        assert (a.shape, a.origin) == (b.shape, b.origin)
+        np.testing.assert_array_equal(a.data, b.data)
+    # events picked only at those stations
+    cat = ds.catalog.copy()
+    for event in cat:
+        event.picks = [
+            p
+            for p in event.picks
+            if nll.station_label(
+                p.waveform_id.network_code,
+                p.waveform_id.station_code,
+                p.waveform_id.location_code,
+            )
+            in labels
+        ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", nll.LocationFailedWarning)
+        warnings.simplefilter("error", nll.PickSkippedWarning)
+        _, res = nll.locate(cat, ds.inventory, grids=some, return_arrays=True)
+    assert len(res["dropped_pick"]) == 0
+    assert np.sum(res["used_phase_count"]) == sum(len(e.picks) for e in cat) > 0
+
+
+def test_location_without_projection_has_no_latitude():
+    """Without a projection (None or NONE) the location is rectangular
+    only: latitude and longitude are NaN, not NLLoc's y and x."""
+    grids = small_grids()
+    arrays = pick_arrays(grids, [(2.0, -1.5, 6.0)], [500.0])
+    kw = dict(num_scatter=100, octree=(6, 6, 3, 0.05, 2000, True))
+    with_proj = nll.locate_arrays(
+        **arrays, grids=grids, search_grid=SEARCH, projection=PROJECTION, **kw
+    )
+    assert np.isfinite(with_proj["latitude"]).all()
+    assert np.isfinite(with_proj["expectation_latlon"]).all()
+    for projection in (None, "NONE"):
+        res = nll.locate_arrays(
+            **arrays, grids=grids, search_grid=SEARCH, projection=projection, **kw
+        )
+        np.testing.assert_array_equal(res["hypocenter"], with_proj["hypocenter"])
+        assert np.isnan(res["latitude"]).all() and np.isnan(res["longitude"]).all()
+        assert np.isnan(res["expectation_latlon"]).all()
+        assert np.isfinite(res["expectation"]).all()
+
+
+def test_scatter_count_and_prob_max():
+    """As in NLLoc, each cell's share of ``num_scatter`` is rounded at
+    random: the oct-tree draws at most ``num_scatter`` samples, the grid
+    search about as many. The oct-tree's ``prob_max`` is the largest value
+    of its normalized pdf (that of the grid search is normalized too, see
+    ``test_grid_search_pdf_and_arrays``); ``legacy_nonlinloc`` gives
+    NLLoc's unnormalized value."""
+    grids = small_grids()
+    hypos = [(2.0, -1.5, 6.0), (-3.0, 2.0, 4.0), (1.0, 1.0, 8.0)]
+    arrays = pick_arrays(grids, hypos, [500.0, 900.0, 1300.0])
+    kw = dict(grids=grids, search_grid=SEARCH, keep_scatter=True, keep_pdf=True)
+    oct_ = nll.locate_arrays(**arrays, num_scatter=1000, **kw)
+    grid = nll.locate_arrays(**arrays, num_scatter=1000, search="grid", **kw)
+    for res in (oct_, grid):
+        counts = np.bincount(res["scatter_event"], minlength=3)
+        assert np.all(np.abs(counts - 1000) < 60), counts
+    assert np.all(np.bincount(oct_["scatter_event"]) <= 1000)
+    for e in range(3):
+        ln = oct_["pdf"][oct_["pdf_event"] == e, 6]
+        assert oct_["prob_max"][e] == pytest.approx(np.exp(ln.max()), rel=1e-9)
+    legacy = nll.locate_arrays(**arrays, legacy_nonlinloc=True, **kw)
+    np.testing.assert_array_equal(legacy["hypocenter"], oct_["hypocenter"])
+    assert np.all(legacy["prob_max"] > 1e6 * oct_["prob_max"])
+
+
+def test_search_grid_above_the_travel_time_grids():
+    """A search grid reaching above the travel-time grids drops every pick
+    as ``grid_too_small``, and the event is not located for that reason."""
+    grids = small_grids()
+    arrays = pick_arrays(grids, [(2.0, -1.5, 6.0)], [500.0])
+    top = min(g.origin[2] for g in grids)
+    high = (SEARCH[0], [*SEARCH[1][:2], top - 2.0], SEARCH[2])
+    res = nll.locate_arrays(**arrays, grids=grids, search_grid=high)
+    assert nll.REASONS[int(res["reason"][0])] == "grid_too_small"
+    assert {nll.DROP_REASONS[int(r)] for r in res["dropped_reason"]} == {
+        "grid_too_small"
+    }
+    assert len(res["dropped_pick"]) == len(arrays["station"])
 
 
 def test_phase_codes_select_grids(synthetic):
@@ -547,8 +647,10 @@ def test_travel_time_grids_options():
     assert t[0] == pytest.approx(5.0 / 5.0, rel=0.02)
     with pytest.raises(ValueError, match="mode"):
         nll.travel_time_grids(sta, MODEL, mode="1D")
+    with pytest.raises(ValueError, match=r"not among the stations: \['nope'\]"):
+        nll.travel_time_grids(sta, MODEL, labels=["XX_S00_--", "nope"])
     with pytest.raises(ValueError, match="no stations"):
-        nll.travel_time_grids(sta, MODEL, labels=["nope"])
+        nll.travel_time_grids(sta, MODEL, labels=[])
     with pytest.raises(ValueError, match="no phases"):
         nll.travel_time_grids(sta, MODEL, phases=[])
     # a station below the grid fails alone
