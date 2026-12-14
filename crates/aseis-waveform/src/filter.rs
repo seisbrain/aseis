@@ -132,6 +132,11 @@ fn highpass_wn(f: f64, fe: f64) -> Result<(BType, Vec<f64>)> {
 
 /// SciPy's ``iirfilter(n, wn, btype=..., ftype="butter", output="sos")``.
 fn iirfilter(n: usize, wn: &[f64], btype: BType) -> Result<Sos> {
+    if wn.iter().any(|w| !w.is_finite()) {
+        return Err(WaveformError::invalid(
+            "filter corners relative to Nyquist are not finite (sampling rate too small?)",
+        ));
+    }
     if wn.iter().any(|&w| w <= 0.0) {
         return Err(WaveformError::invalid(
             "filter critical frequencies must be greater than 0",
@@ -360,6 +365,13 @@ fn zpk2sos(mut z: Vec<C>, mut p: Vec<C>, k: f64) -> Result<Sos> {
     if len % 2 == 1 {
         z.push(C::real(0.0));
         p.push(C::real(0.0));
+    }
+    if z.iter()
+        .chain(&p)
+        .any(|x| !(x.re.is_finite() && x.im.is_finite()))
+        || !k.is_finite()
+    {
+        return Err(WaveformError::invalid("filter design is not finite"));
     }
     let mut z = cplxreal(&z)?;
     let mut p = cplxreal(&p)?;
@@ -846,5 +858,13 @@ mod tests {
     fn low_corner_above_nyquist() {
         let e = design(&bw(Band::Bandpass(60.0, 40.0), 2), 100.0).unwrap_err();
         assert!(e.to_string().contains("above Nyquist"));
+    }
+
+    #[test]
+    fn subnormal_sampling_rates_are_rejected() {
+        // Found by fuzzing: 0.5 * 5e-324 is 0, so freq / fe is NaN.
+        let e = design(&bw(Band::Lowpass(0.0), 8), 5e-324).unwrap_err();
+        assert!(e.to_string().contains("not finite"));
+        assert!(zpk2sos(vec![C::real(f64::NAN)], vec![C::real(0.5)], 1.0).is_err());
     }
 }
