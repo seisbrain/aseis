@@ -1,0 +1,535 @@
+//! 1D travel-time tables (`VelocityModel1D` and its `create_model`):
+//! first-arrival times by epicentral distance and depth, with the source
+//! (the station) at the top-left node, read and written in the original's
+//! binary file format and built with aseis's 2D eikonal solvers.
+
+use std::io::{Read, Write};
+use std::path::Path;
+
+pub use aseis_nonlinloc::Solver;
+use ndarray::Array2;
+
+use crate::error::{PyOctoError, Result};
+use crate::model::Phase;
+use crate::volume::Volume;
+
+/// Most nodes of a table (each node takes 16 bytes, P and S).
+pub const MAX_TABLE_NODES: usize = 1 << 27;
+
+/// Bytes of the file header: `nx` and `nz` (4-byte integers) and `delta`
+/// (8-byte float), native byte order (little-endian on every supported
+/// platform).
+const HEADER: usize = 16;
+
+/// A table of P and S travel times on `nx` x `nz` nodes spaced `delta`
+/// km: node `(i, k)` is at epicentral distance `i * delta` and depth
+/// `k * delta` below the station.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TravelTimeTable {
+    nx: usize,
+    nz: usize,
+    delta: f64,
+    p: Vec<f64>,
+    s: Vec<f64>,
+    /// Per distance column, the depth indices of local minima and maxima
+    /// along depth (`precalculate_extrema`), for P and S.
+    minima: [Vec<Vec<u32>>; 2],
+    maxima: [Vec<Vec<u32>>; 2],
+}
+
+fn phase_index(phase: Phase) -> usize {
+    match phase {
+        Phase::P => 0,
+        Phase::S => 1,
+    }
+}
+
+impl TravelTimeTable {
+    /// A table from its times (C order, distance first: the time of node
+    /// `(i, k)` is `p[i * nz + k]`). The shape must have at least 2 nodes
+    /// per axis and at most [`MAX_TABLE_NODES`] nodes, `delta` must be
+    /// positive and finite and the times finite.
+    pub fn from_times(nx: usize, nz: usize, delta: f64, p: Vec<f64>, s: Vec<f64>) -> Result<Self> {
+        check_shape(nx, nz, delta)?;
+        let n = nx * nz;
+        if p.len() != n || s.len() != n {
+            return Err(PyOctoError::Table(format!(
+                "a table of {nx} x {nz} nodes needs {n} P and S times, not {} and {}",
+                p.len(),
+                s.len()
+            )));
+        }
+        if !p.iter().chain(&s).all(|t| t.is_finite()) {
+            return Err(PyOctoError::Table("travel times must be finite".into()));
+        }
+        let mut table = Self {
+            nx,
+            nz,
+            delta,
+            p,
+            s,
+            minima: [Vec::new(), Vec::new()],
+            maxima: [Vec::new(), Vec::new()],
+        };
+        table.precalculate_extrema();
+        Ok(table)
+    }
+
+    /// The analytic table of a homogeneous half-space: the straight-ray
+    /// times `hypot(x, z) / v`.
+    pub fn homogeneous(vp: f64, vs: f64, delta: f64, nx: usize, nz: usize) -> Result<Self> {
+        check_shape(nx, nz, delta)?;
+        for (name, v) in [("vp", vp), ("vs", vs)] {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(PyOctoError::Table(format!(
+                    "{name} must be positive and finite, not {v}"
+                )));
+            }
+        }
+        let times = |v: f64| -> Vec<f64> {
+            (0..nx)
+                .flat_map(|i| (0..nz).map(move |k| (i as f64 * delta).hypot(k as f64 * delta) / v))
+                .collect()
+        };
+        Self::from_times(nx, nz, delta, times(vp), times(vs))
+    }
+
+    /// First-arrival times from a station at the top-left node through a
+    /// laterally homogeneous model with `vp[k]` and `vs[k]` (km/s) the
+    /// velocities of the cells between depth nodes `k` and `k + 1`
+    /// (`nz - 1` values each), by the 2D eikonal `solver` (P and S in
+    /// parallel). Times are computed in double precision and stored by the
+    /// solvers in single precision.
+    pub fn from_velocities(
+        vp: &[f64],
+        vs: &[f64],
+        delta: f64,
+        nx: usize,
+        nz: usize,
+        solver: Solver,
+    ) -> Result<Self> {
+        check_shape(nx, nz, delta)?;
+        if vp.len() != nz - 1 || vs.len() != nz - 1 {
+            return Err(PyOctoError::Table(format!(
+                "{nz} depth nodes need {} cell velocities, not {} (P) and {} (S)",
+                nz - 1,
+                vp.len(),
+                vs.len()
+            )));
+        }
+        if !vp.iter().chain(vs).all(|v| v.is_finite() && *v > 0.0) {
+            return Err(PyOctoError::Table(
+                "velocities must be positive and finite".into(),
+            ));
+        }
+        let solve = |v: &[f64]| -> Result<Vec<f64>> {
+            let hs = Array2::from_shape_fn((nx, nz), |(_, k)| delta / v[k.min(nz - 2)]);
+            let t = match solver {
+                Solver::PodvinLecomte => {
+                    aseis_nonlinloc::plfd::podvin_lecomte_2d(hs.view(), [0.0, 0.0])?
+                }
+                Solver::FastMarching => {
+                    aseis_nonlinloc::fmm::fast_marching_2d(hs.view(), [0.0, 0.0], true)?
+                }
+            };
+            Ok(t.iter().map(|&t| f64::from(t)).collect())
+        };
+        let (p, s) = rayon::join(|| solve(vp), || solve(vs));
+        Self::from_times(nx, nz, delta, p?, s?)
+    }
+
+    /// Nodes along distance.
+    pub fn nx(&self) -> usize {
+        self.nx
+    }
+
+    /// Nodes along depth.
+    pub fn nz(&self) -> usize {
+        self.nz
+    }
+
+    /// Node spacing (km).
+    pub fn delta(&self) -> f64 {
+        self.delta
+    }
+
+    /// The P times (C order, distance first).
+    pub fn p_times(&self) -> &[f64] {
+        &self.p
+    }
+
+    /// The S times (C order, distance first).
+    pub fn s_times(&self) -> &[f64] {
+        &self.s
+    }
+
+    /// The times of `phase`.
+    #[inline]
+    fn times(&self, phase: Phase) -> &[f64] {
+        match phase {
+            Phase::P => &self.p,
+            Phase::S => &self.s,
+        }
+    }
+
+    #[inline]
+    fn at(&self, times: &[f64], i: usize, k: usize) -> f64 {
+        times[i * self.nz + k]
+    }
+
+    /// Bilinear interpolation at epicentral distance `x` and depth `z`
+    /// (km); NaN outside the table, whose last row and column are not
+    /// reached (`VelocityModel1D::travel_time(x, z, phase)`).
+    #[inline]
+    pub fn interpolate(&self, x: f64, z: f64, phase: Phase) -> f64 {
+        let fx = (x / self.delta).floor();
+        let fz = (z / self.delta).floor();
+        if !(fx >= 0.0 && fx < (self.nx - 1) as f64 && fz >= 0.0 && fz < (self.nz - 1) as f64) {
+            return f64::NAN;
+        }
+        let (ix, iz) = (fx as usize, fz as usize);
+        let ax = x / self.delta - fx;
+        let az = z / self.delta - fz;
+        let t = self.times(phase);
+        self.at(t, ix, iz) * (1.0 - ax) * (1.0 - az)
+            + self.at(t, ix + 1, iz) * ax * (1.0 - az)
+            + self.at(t, ix, iz + 1) * (1.0 - ax) * az
+            + self.at(t, ix + 1, iz + 1) * ax * az
+    }
+
+    /// Bounds of the travel times from box `v` to a station between
+    /// epicentral distances `min_dist` and `max_dist` (km), exact up to
+    /// grid nodes: the earliest time of the nearer column and the latest
+    /// of the farther one over the box's depths. None if the box lies
+    /// beyond the table (`VelocityModel1D::contains`).
+    pub(crate) fn extreme_times(
+        &self,
+        v: &Volume,
+        min_dist: f64,
+        max_dist: f64,
+        phase: Phase,
+    ) -> Option<(f64, f64)> {
+        let nx = self.nx as f64;
+        let nz = self.nz as f64;
+        let fx_min = (min_dist / self.delta).floor();
+        if fx_min >= nx {
+            return None;
+        }
+        let fx_max = (max_dist / self.delta).ceil().min(nx - 1.0);
+        let (z_min, z_max) = (v.z_min(), v.z_max());
+        let fz_min = (z_min / self.delta).floor().max(0.0);
+        if fz_min >= nz {
+            return None;
+        }
+        let fz_max = (z_max / self.delta).ceil().max(0.0).min(nz - 1.0);
+        let (ix_min, ix_max) = (fx_min as usize, fx_max as usize);
+        let (iz_min, iz_max) = (fz_min as usize, fz_max as usize);
+        let p = phase_index(phase);
+        let t = self.times(phase);
+        let mut min_tt = self.at(t, ix_min, iz_min);
+        let last = self.at(t, ix_min, iz_max);
+        if last < min_tt {
+            min_tt = last;
+        }
+        for &k in &self.minima[p][ix_min] {
+            let depth = f64::from(k) * self.delta;
+            if z_min <= depth && depth <= z_max {
+                let c = self.at(t, ix_min, k as usize);
+                if c < min_tt {
+                    min_tt = c;
+                }
+            }
+        }
+        let mut max_tt = self.at(t, ix_max, iz_min);
+        let last = self.at(t, ix_max, iz_max);
+        if max_tt < last {
+            max_tt = last;
+        }
+        for &k in &self.maxima[p][ix_max] {
+            let depth = f64::from(k) * self.delta;
+            if z_min <= depth && depth <= z_max {
+                let c = self.at(t, ix_max, k as usize);
+                if max_tt < c {
+                    max_tt = c;
+                }
+            }
+        }
+        Some((min_tt, max_tt))
+    }
+
+    /// Local minima and maxima along depth of each distance column, not
+    /// strict (`precalculate_extrema`).
+    fn precalculate_extrema(&mut self) {
+        for p in 0..2 {
+            let t = if p == 0 { &self.p } else { &self.s };
+            let mut minima = vec![Vec::new(); self.nx];
+            let mut maxima = vec![Vec::new(); self.nx];
+            for i in 0..self.nx {
+                let col = &t[i * self.nz..(i + 1) * self.nz];
+                for k in 1..self.nz - 1 {
+                    let (a, c, b) = (col[k - 1], col[k], col[k + 1]);
+                    if a <= c && b <= c {
+                        maxima[i].push(k as u32);
+                    }
+                    if a >= c && b >= c {
+                        minima[i].push(k as u32);
+                    }
+                }
+            }
+            self.minima[p] = minima;
+            self.maxima[p] = maxima;
+        }
+    }
+
+    /// Read a table file (`VelocityModel1D::VelocityModel1D`): `nx` and
+    /// `nz` (4-byte integers), `delta` (8-byte float), then the P and the
+    /// S times (8-byte floats, C order, distance first), little-endian.
+    /// Bytes after the S times are ignored, as the original does.
+    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let name = path.display();
+        let mut f = std::fs::File::open(path).map_err(|e| {
+            PyOctoError::Table(format!("cannot open travel-time table {name}: {e}"))
+        })?;
+        let mut header = [0u8; HEADER];
+        f.read_exact(&mut header).map_err(|_| {
+            PyOctoError::Table(format!("travel-time table {name} has no complete header"))
+        })?;
+        let nx = i32::from_le_bytes(header[0..4].try_into().expect("4 bytes"));
+        let nz = i32::from_le_bytes(header[4..8].try_into().expect("4 bytes"));
+        let delta = f64::from_le_bytes(header[8..16].try_into().expect("8 bytes"));
+        if nx <= 0 || nz <= 0 {
+            return Err(PyOctoError::Table(format!(
+                "travel-time table {name}: nx and nz must be positive, not {nx} and {nz}"
+            )));
+        }
+        let (nx, nz) = (nx as usize, nz as usize);
+        check_shape(nx, nz, delta)
+            .map_err(|e| PyOctoError::Table(format!("travel-time table {name}: {e}")))?;
+        let n = nx * nz;
+        let len = f.metadata()?.len();
+        let need = (HEADER + 16 * n) as u64;
+        if len < need {
+            return Err(PyOctoError::Table(format!(
+                "travel-time table {name} is truncated: {len} bytes, {need} needed for \
+                 {nx} x {nz} nodes"
+            )));
+        }
+        let mut read_times = || -> Result<Vec<f64>> {
+            let mut bytes = vec![0u8; 8 * n];
+            f.read_exact(&mut bytes)?;
+            Ok(bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| f64::from_le_bytes(*c))
+                .collect())
+        };
+        let p = read_times()?;
+        let s = read_times()?;
+        Self::from_times(nx, nz, delta, p, s)
+            .map_err(|e| PyOctoError::Table(format!("travel-time table {name}: {e}")))
+    }
+
+    /// Write the table in the format [`TravelTimeTable::read`] reads (the
+    /// file `create_model` writes).
+    pub fn write(&self, path: impl AsRef<Path>) -> Result<()> {
+        let mut out = Vec::with_capacity(HEADER + 16 * self.p.len());
+        // check_shape keeps nx and nz within i32
+        out.extend_from_slice(&(self.nx as i32).to_le_bytes());
+        out.extend_from_slice(&(self.nz as i32).to_le_bytes());
+        out.extend_from_slice(&self.delta.to_le_bytes());
+        for t in self.p.iter().chain(&self.s) {
+            out.extend_from_slice(&t.to_le_bytes());
+        }
+        let mut f = std::fs::File::create(path)?;
+        f.write_all(&out)?;
+        Ok(())
+    }
+}
+
+/// At least 2 nodes per axis (a single row or column cannot be
+/// interpolated), at most [`MAX_TABLE_NODES`] nodes, a positive finite
+/// spacing.
+fn check_shape(nx: usize, nz: usize, delta: f64) -> Result<()> {
+    if nx < 2 || nz < 2 {
+        return Err(PyOctoError::Table(format!(
+            "a table needs at least 2 nodes per axis, not {nx} x {nz}"
+        )));
+    }
+    aseis_core::limits::checked_product("the table nodes", &[nx, nz], MAX_TABLE_NODES)?;
+    if !(delta.is_finite() && delta > 0.0) {
+        return Err(PyOctoError::Table(format!(
+            "delta must be positive and finite, not {delta}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("aseis-pyocto-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    #[test]
+    fn interpolates_bilinearly() {
+        let t = TravelTimeTable::homogeneous(5.0, 3.0, 2.0, 5, 4).unwrap();
+        assert_eq!(t.interpolate(0.0, 0.0, Phase::P), 0.0);
+        assert_eq!(t.interpolate(2.0, 0.0, Phase::P), 0.4);
+        assert!((t.interpolate(1.0, 0.0, Phase::S) - 1.0 / 3.0).abs() < 1e-12);
+        // the last row and column are outside
+        assert!(t.interpolate(8.0, 0.0, Phase::P).is_nan());
+        assert!(t.interpolate(0.0, 6.0, Phase::P).is_nan());
+        assert!(t.interpolate(-0.1, 0.0, Phase::P).is_nan());
+        assert!(t.interpolate(0.0, -0.1, Phase::P).is_nan());
+        assert!(t.interpolate(f64::NAN, 0.0, Phase::P).is_nan());
+        assert!(t.interpolate(7.9, 5.9, Phase::P).is_finite());
+        assert_eq!((t.nx(), t.nz(), t.delta()), (5, 4, 2.0));
+        assert_eq!(t.p_times().len(), 20);
+        assert_eq!(t.s_times()[4], 2.0 / 3.0);
+    }
+
+    #[test]
+    fn finds_extrema_along_depth() {
+        // a column with a minimum at k = 2 and a maximum at k = 4
+        let col = [5.0, 4.0, 3.0, 4.0, 6.0, 5.0];
+        let p: Vec<f64> = col.iter().chain(&col).copied().collect();
+        let t = TravelTimeTable::from_times(2, 6, 1.0, p.clone(), p).unwrap();
+        assert_eq!(t.minima[0][0], vec![2]);
+        assert_eq!(t.maxima[0][1], vec![4]);
+        // a box over depths 1..5 sees both
+        let v = Volume::new(0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0, 0.0);
+        assert_eq!(t.extreme_times(&v, 0.0, 0.5, Phase::P), Some((3.0, 6.0)));
+        // depths 0..1.5: end points only (ceil(1.5) = 2)
+        let v = Volume::new(0.0, 0.0, 0.75, 0.0, 0.0, 0.0, 1.5, 0.0);
+        assert_eq!(t.extreme_times(&v, 0.0, 0.0, Phase::S), Some((3.0, 5.0)));
+        // beyond the table
+        assert_eq!(t.extreme_times(&v, 5.0, 6.0, Phase::P), None);
+        let deep = Volume::new(0.0, 0.0, 30.0, 0.0, 0.0, 0.0, 2.0, 0.0);
+        assert_eq!(t.extreme_times(&deep, 0.0, 1.0, Phase::P), None);
+        // a box reaching below the table is clipped (depths 3..5), and a
+        // farthest distance beyond it takes the last column
+        let v = Volume::new(0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 4.0, 0.0);
+        assert_eq!(t.extreme_times(&v, 0.0, 9.0, Phase::P), Some((4.0, 6.0)));
+    }
+
+    #[test]
+    fn checks_shapes_and_values() {
+        assert!(TravelTimeTable::from_times(1, 3, 1.0, vec![0.0; 3], vec![0.0; 3]).is_err());
+        assert!(TravelTimeTable::from_times(2, 2, 0.0, vec![0.0; 4], vec![0.0; 4]).is_err());
+        assert!(TravelTimeTable::from_times(2, 2, 1.0, vec![0.0; 3], vec![0.0; 4]).is_err());
+        assert!(TravelTimeTable::from_times(2, 2, 1.0, vec![f64::NAN; 4], vec![0.0; 4]).is_err());
+        assert!(TravelTimeTable::from_times(1 << 20, 1 << 20, 1.0, vec![], vec![]).is_err());
+        assert!(TravelTimeTable::homogeneous(0.0, 3.0, 1.0, 3, 3).is_err());
+        assert!(TravelTimeTable::homogeneous(5.0, 3.0, 1.0, 3, 1).is_err());
+        assert!(
+            TravelTimeTable::from_velocities(&[5.0], &[3.0, 3.0], 1.0, 3, 3, Solver::PodvinLecomte)
+                .is_err()
+        );
+        assert!(
+            TravelTimeTable::from_velocities(
+                &[5.0, 0.0],
+                &[3.0, 3.0],
+                1.0,
+                3,
+                3,
+                Solver::PodvinLecomte
+            )
+            .is_err()
+        );
+        assert!(
+            TravelTimeTable::from_velocities(&[5.0], &[3.0], 1.0, 3, 1, Solver::PodvinLecomte)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn eikonal_tables_of_a_half_space_are_close_to_straight_rays() {
+        let (nx, nz, delta) = (81, 41, 0.5);
+        let exact = TravelTimeTable::homogeneous(6.0, 3.5, delta, nx, nz).unwrap();
+        for solver in [Solver::PodvinLecomte, Solver::FastMarching] {
+            let t = TravelTimeTable::from_velocities(
+                &vec![6.0; nz - 1],
+                &vec![3.5; nz - 1],
+                delta,
+                nx,
+                nz,
+                solver,
+            )
+            .unwrap();
+            let worst = t
+                .p_times()
+                .iter()
+                .zip(exact.p_times())
+                .chain(t.s_times().iter().zip(exact.s_times()))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(worst < 1e-3, "{solver:?}: {worst}");
+        }
+    }
+
+    #[test]
+    fn files_round_trip() {
+        let t = TravelTimeTable::homogeneous(5.0, 3.0, 0.5, 7, 5).unwrap();
+        let path = tmp("roundtrip.pyocto");
+        t.write(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), HEADER + 16 * 35);
+        assert_eq!(&bytes[0..4], &7i32.to_le_bytes());
+        assert_eq!(TravelTimeTable::read(&path).unwrap(), t);
+        // trailing bytes are ignored
+        let mut more = bytes.clone();
+        more.extend_from_slice(&[1, 2, 3]);
+        std::fs::write(&path, &more).unwrap();
+        assert_eq!(TravelTimeTable::read(&path).unwrap(), t);
+        // truncated data, header or nothing
+        std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(
+            TravelTimeTable::read(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("truncated")
+        );
+        std::fs::write(&path, &bytes[..10]).unwrap();
+        assert!(
+            TravelTimeTable::read(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("header")
+        );
+        let mut bad = bytes.clone();
+        bad[0..4].copy_from_slice(&(-1i32).to_le_bytes());
+        std::fs::write(&path, &bad).unwrap();
+        assert!(
+            TravelTimeTable::read(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("positive")
+        );
+        let mut bad = bytes.clone();
+        bad[8..16].copy_from_slice(&f64::NAN.to_le_bytes());
+        std::fs::write(&path, &bad).unwrap();
+        assert!(TravelTimeTable::read(&path).is_err());
+        let mut bad = bytes.clone();
+        bad[16..24].copy_from_slice(&f64::INFINITY.to_le_bytes());
+        std::fs::write(&path, &bad).unwrap();
+        assert!(
+            TravelTimeTable::read(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("finite")
+        );
+        assert!(
+            TravelTimeTable::read(tmp("missing.pyocto"))
+                .unwrap_err()
+                .to_string()
+                .contains("cannot open")
+        );
+        assert!(t.write(tmp("no/such/dir/x.pyocto")).is_err());
+    }
+}

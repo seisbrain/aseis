@@ -1,0 +1,738 @@
+//! The octree association (`OctoAssociator.cpp`: `associate`,
+//! `process_tree`, `create_event`, `locate_edt`, `edt_loss`, the pick
+//! filters and `deduplicate_events`).
+//!
+//! The picks are cut into overlapping time slices. In each slice a
+//! space-time octree search keeps the nodes that could hold the source of
+//! enough picks ([`VelocityModel::contains`] of the association model),
+//! visiting the nodes with the most picks first. A node that is small
+//! enough starts the event creation: the event is located by the EDT
+//! (equal differential time) loss over the whole search volume with the
+//! location model, the picks within `pick_match_tolerance` of the
+//! predicted arrivals are matched to it, and the two steps repeat. The
+//! picks of an event are not used again in the slice. Events of all
+//! slices are sorted by time and duplicates are removed.
+//!
+//! Slices are independent: they run in parallel and their events are
+//! concatenated in slice order before the (stable) sort, so the result
+//! does not depend on the number of threads.
+
+use std::collections::{HashMap, VecDeque};
+
+use ndarray::ArrayView1;
+use rayon::prelude::*;
+
+use crate::config::{Config, MAX_SLICES};
+use crate::error::{PyOctoError, Result};
+use crate::heap::StdHeap;
+use crate::model::{Phase, Station, VelocityModel};
+use crate::picks::{Counts, GroupCache, Grouper, Pick, Stations, bin_search};
+use crate::volume::{Volume, min_max_dist};
+
+/// The picks to associate, one row each: time (s, any epoch), station
+/// index (a row of the stations, or -1 to leave the pick out) and phase (0
+/// for P, 1 for S).
+#[derive(Clone, Copy, Debug)]
+pub struct Picks<'a> {
+    /// Arrival times (s).
+    pub time: ArrayView1<'a, f64>,
+    /// Station indices, -1 for none.
+    pub station: ArrayView1<'a, i64>,
+    /// 0 (P) or 1 (S).
+    pub phase: ArrayView1<'a, i64>,
+}
+
+/// The events found, in time order, and the picks associated with them
+/// (`assignment_*`, grouped by event; a pick may belong to more than one
+/// event, at most `max_pick_overlap` shared between two events).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Association {
+    /// Origin times (s).
+    pub time: Vec<f64>,
+    /// Epicentre x (km).
+    pub x: Vec<f64>,
+    /// Epicentre y (km).
+    pub y: Vec<f64>,
+    /// Depth (km).
+    pub z: Vec<f64>,
+    /// Number of picks of each event.
+    pub n_picks: Vec<usize>,
+    /// The event of each assignment.
+    pub assignment_event: Vec<usize>,
+    /// The pick row of each assignment.
+    pub assignment_pick: Vec<usize>,
+    /// Observed minus predicted arrival time of each assignment (s).
+    pub assignment_residual: Vec<f64>,
+}
+
+/// An event of a slice (`Event`): origin, pick rows and residuals.
+#[derive(Clone, Debug)]
+struct Event {
+    time: f64,
+    x: f64,
+    y: f64,
+    z: f64,
+    picks: Vec<u32>,
+    residuals: Vec<f64>,
+}
+
+/// An octree node: a space-time box and the slice picks (indices) that
+/// could come from it.
+struct Node {
+    volume: Volume,
+    picks: Vec<u32>,
+}
+
+/// A station and its distance to a node, for the distance criterion.
+#[derive(Clone, Copy)]
+struct Distance {
+    station: u32,
+    dist: f64,
+    has_pick: bool,
+}
+
+/// Scratch space of the location search.
+#[derive(Default)]
+struct Locator {
+    groups: Vec<Volume>,
+    children: Vec<Volume>,
+    bounds: Vec<usize>,
+    tts: Vec<f64>,
+    arrivals: Vec<f64>,
+}
+
+/// Scratch space of the distance criterion.
+struct Filter {
+    node_stations: Vec<u32>,
+    heap: StdHeap<Distance>,
+    delete: Vec<bool>,
+    deleted: Vec<u32>,
+}
+
+/// One search: the settings, models and stations shared by the slices.
+struct Search<'a> {
+    config: &'a Config,
+    association: &'a VelocityModel,
+    location: &'a VelocityModel,
+    stations: &'a [Station],
+    root: Volume,
+}
+
+/// Associate `picks` recorded at `stations` into events with the
+/// association model `association` (octree search) and the location model
+/// `location` (event locations and pick matching; often the same).
+///
+/// Stations must have finite coordinates and corrections, picks finite
+/// times, station indices from -1 to `stations.len() - 1` and phases 0
+/// or 1; the settings and models are checked too.
+pub fn associate(
+    stations: &[Station],
+    picks: Picks<'_>,
+    config: &Config,
+    association: &VelocityModel,
+    location: &VelocityModel,
+) -> Result<Association> {
+    let config = config.clone().checked()?;
+    let association = association.clone().checked(stations.len())?;
+    let location = location.clone().checked(stations.len())?;
+    let all = checked_picks(stations, picks)?;
+    if all.is_empty() {
+        return Ok(Association::default());
+    }
+    let slices = slices(&all, &config)?;
+    let search = Search {
+        config: &config,
+        association: &association,
+        location: &location,
+        stations,
+        root: config.root_volume(),
+    };
+    let per_slice: Vec<Vec<Event>> = slices
+        .par_iter()
+        .map(|&(p0, p1, volume)| search.slice(&all[p0..=p1], volume))
+        .collect();
+    let mut events: Vec<Event> = per_slice.into_iter().flatten().collect();
+    // (time, x, y, z) as `Event::operator<`; ties keep slice order.
+    // (finite values: partial_cmp is total, and -0 equals 0 as with `<`)
+    let cmp = |a: f64, b: f64| a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal);
+    events.sort_by(|a, b| {
+        cmp(a.time, b.time)
+            .then(cmp(a.x, b.x))
+            .then(cmp(a.y, b.y))
+            .then(cmp(a.z, b.z))
+    });
+    let events = deduplicate(events, &config);
+    Ok(output(events))
+}
+
+/// The picks with a station, in time order (ties in row order), after
+/// checking every row.
+fn checked_picks(stations: &[Station], picks: Picks<'_>) -> Result<Vec<Pick>> {
+    let n = picks.time.len();
+    if picks.station.len() != n || picks.phase.len() != n {
+        return Err(PyOctoError::Input(format!(
+            "pick_time, pick_station and pick_phase must have one length, not {n}, {} and {}",
+            picks.station.len(),
+            picks.phase.len()
+        )));
+    }
+    if n > u32::MAX as usize {
+        return Err(PyOctoError::Input(format!(
+            "at most {} picks, not {n}",
+            u32::MAX
+        )));
+    }
+    for (i, s) in stations.iter().enumerate() {
+        let values = [s.x, s.y, s.z, s.p_residual, s.s_residual];
+        if !values.iter().all(|v| v.is_finite()) {
+            return Err(PyOctoError::Input(format!(
+                "station {i} has a value that is not finite: {values:?}"
+            )));
+        }
+    }
+    let n_stations = stations.len() as i64;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (time, station, phase) = (picks.time[i], picks.station[i], picks.phase[i]);
+        if !time.is_finite() {
+            return Err(PyOctoError::Input(format!(
+                "pick {i} has a time that is not finite: {time}"
+            )));
+        }
+        if !(-1..n_stations).contains(&station) {
+            return Err(PyOctoError::Input(format!(
+                "pick {i} has station {station}, not -1 to {}",
+                n_stations - 1
+            )));
+        }
+        let phase = match phase {
+            0 => Phase::P,
+            1 => Phase::S,
+            _ => {
+                return Err(PyOctoError::Input(format!(
+                    "pick {i} has phase {phase}, not 0 (P) or 1 (S)"
+                )));
+            }
+        };
+        if station >= 0 {
+            out.push(Pick {
+                idx: i as u32,
+                time,
+                station: station as u32,
+                phase,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        a.time
+            .partial_cmp(&b.time)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Ok(out)
+}
+
+/// The time slices (first and last pick, root node) with at least
+/// `n_picks` picks: slices of `time_slicing` that start every
+/// `time_slicing` seconds from the first pick, each extended
+/// `time_before` back, from the first pick to `time_before` after the
+/// last (the loop of `associate`). A slice starts at the last pick at or
+/// before its start, as the original's.
+fn slices(all: &[Pick], c: &Config) -> Result<Vec<(usize, usize, Volume)>> {
+    let n = all.len();
+    let time = |k: usize| all[k].time;
+    let (first, last) = (all[0].time, all[n - 1].time);
+    let span = last + c.time_before - first;
+    let too_many = || {
+        PyOctoError::Config(format!(
+            "the picks span {span} s, more than {MAX_SLICES} time slices of {} s",
+            c.time_slicing
+        ))
+    };
+    if span / c.time_slicing > MAX_SLICES as f64 {
+        return Err(too_many());
+    }
+    let mut out = Vec::new();
+    let mut t = first;
+    let mut steps = 0usize;
+    while t < last + c.time_before {
+        let t0 = t - c.time_before;
+        let t1 = t + c.time_slicing;
+        let p0 = bin_search(t0, n, time);
+        let p1 = bin_search(t1, n, time);
+        if p1 + 1 - p0 >= c.n_picks as usize {
+            let v = Volume::new(
+                (c.xlim.0 + c.xlim.1) / 2.0,
+                (c.ylim.0 + c.ylim.1) / 2.0,
+                (c.zlim.0 + c.zlim.1) / 2.0,
+                (t0 + t1) / 2.0,
+                c.xlim.1 - c.xlim.0,
+                c.ylim.1 - c.ylim.0,
+                c.zlim.1 - c.zlim.0,
+                t1 - t0,
+            );
+            out.push((p0, p1, v));
+        }
+        t += c.time_slicing;
+        steps += 1;
+        // A slice length below the time resolution never advances.
+        if steps > MAX_SLICES {
+            return Err(too_many());
+        }
+    }
+    Ok(out)
+}
+
+impl Search<'_> {
+    /// `picks_sufficient`.
+    fn sufficient(&self, c: Counts) -> bool {
+        let k = self.config;
+        c.picks >= k.n_picks as usize
+            && c.p >= k.n_p_picks as usize
+            && c.s >= k.n_s_picks as usize
+            && c.both >= k.n_p_and_s_picks as usize
+    }
+
+    /// The events of one slice (`process_tree` for one base node).
+    fn slice(&self, all: &[Pick], volume: Volume) -> Vec<Event> {
+        let n_stations = self.stations.len();
+        let mut stations = Stations::new(n_stations);
+        let grouper = Grouper::new(all, n_stations);
+        let every: Vec<u32> = (0..all.len() as u32).collect();
+        let mut active = Vec::new();
+        stations.sorted(&every, all, &mut active);
+        let mut used = vec![false; all.len()];
+        let mut cache =
+            GroupCache::new(self.config.legacy_pyocto, self.config.pick_cache_hash_size);
+        let mut filter = Filter {
+            node_stations: Vec::new(),
+            heap: StdHeap::new(),
+            delete: vec![false; n_stations],
+            deleted: Vec::new(),
+        };
+        let mut locator = Locator::default();
+        let mut events = Vec::new();
+
+        let by_picks = |a: &Node, b: &Node| a.picks.len() < b.picks.len();
+        let mut queue: StdHeap<Node> = StdHeap::new();
+        let mut dfs: VecDeque<Node> = VecDeque::new();
+        let mut next = Some(Node {
+            volume,
+            picks: every,
+        });
+        loop {
+            let mut node = if let Some(n) = next.take() {
+                n
+            } else if let Some(n) = dfs.pop_front() {
+                n
+            } else if let Some(n) = queue.pop(by_picks) {
+                n
+            } else {
+                break;
+            };
+            node.picks.retain(|&i| !used[i as usize]);
+            self.filter_distance(
+                &node.volume,
+                &mut node.picks,
+                &active,
+                all,
+                &mut stations,
+                &mut filter,
+            );
+            let counts = stations.count(&node.picks, all);
+            if !self.sufficient(counts) {
+                continue;
+            }
+            if node.volume.maxw() <= self.config.min_node_size {
+                let created = self.create_event(
+                    &node.picks,
+                    all,
+                    &active,
+                    &grouper,
+                    &mut used,
+                    &mut cache,
+                    &mut stations,
+                    &mut filter,
+                    &mut locator,
+                );
+                if let Some(e) = created {
+                    events.push(e);
+                }
+                continue;
+            }
+            // Node::split2 and push_nodes: the child with more picks is
+            // queued last, so taken first from the depth-first deque.
+            let [a, b] = node.volume.split_space_time();
+            let inside = |v: &Volume| -> Vec<u32> {
+                node.picks
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        let p = &all[i as usize];
+                        self.association.contains(
+                            v,
+                            p.time,
+                            p.phase,
+                            p.station as usize,
+                            self.stations,
+                        )
+                    })
+                    .collect()
+            };
+            let a = Node {
+                picks: inside(&a),
+                volume: a,
+            };
+            let b = Node {
+                picks: inside(&b),
+                volume: b,
+            };
+            let children = if a.picks.len() > b.picks.len() {
+                [b, a]
+            } else {
+                [a, b]
+            };
+            let maxw = node.volume.maxw();
+            for child in children {
+                // queue_choice
+                if maxw > self.config.dfs_node_size
+                    && queue.len() < self.config.queue_memory_protection_dfs_size as usize
+                {
+                    queue.push(child, by_picks);
+                } else {
+                    dfs.push_front(child);
+                }
+            }
+        }
+        events
+    }
+
+    /// The distance criterion (`filter_distance_criterion`): among the
+    /// stations with picks in the slice, ordered by distance from the box
+    /// (nearest point for stations with picks in `picks`, farthest for the
+    /// others), the picks of a station are removed when fewer than
+    /// `min_pick_fraction` of the stations up to it have picks, unless the
+    /// fraction recovers further out. Nothing is removed when the stations
+    /// of `picks` are more than that fraction of all.
+    fn filter_distance(
+        &self,
+        volume: &Volume,
+        picks: &mut Vec<u32>,
+        active: &[u32],
+        all: &[Pick],
+        stations: &mut Stations,
+        f: &mut Filter,
+    ) {
+        let fraction = self.config.min_pick_fraction;
+        if fraction == 0.0 {
+            return;
+        }
+        stations.sorted(picks, all, &mut f.node_stations);
+        if f.node_stations.len() as f64 / active.len() as f64 > fraction {
+            return;
+        }
+        // std::priority_queue ordered by ascending distance.
+        let nearer = |a: &Distance, b: &Distance| a.dist > b.dist;
+        f.heap.clear();
+        for &s in active {
+            let st = &self.stations[s as usize];
+            let (x0, x1) = min_max_dist(volume.x, volume.wx, st.x);
+            let (y0, y1) = min_max_dist(volume.y, volume.wy, st.y);
+            let has_pick = f.node_stations.binary_search(&s).is_ok();
+            let dist = if has_pick {
+                (x0 * x0 + y0 * y0).sqrt()
+            } else {
+                (x1 * x1 + y1 * y1).sqrt()
+            };
+            f.heap.push(
+                Distance {
+                    station: s,
+                    dist,
+                    has_pick,
+                },
+                nearer,
+            );
+        }
+        let (mut with_picks, mut total) = (0.0f64, 0.0f64);
+        while let Some(e) = f.heap.pop(nearer) {
+            total += 1.0;
+            if e.has_pick {
+                with_picks += 1.0;
+                if with_picks / total < fraction && !f.delete[e.station as usize] {
+                    f.delete[e.station as usize] = true;
+                    f.deleted.push(e.station);
+                }
+            }
+            if with_picks / total >= fraction {
+                for &s in &f.deleted {
+                    f.delete[s as usize] = false;
+                }
+                f.deleted.clear();
+            }
+        }
+        if !f.deleted.is_empty() {
+            picks.retain(|&i| !f.delete[all[i as usize].station as usize]);
+            for &s in &f.deleted {
+                f.delete[s as usize] = false;
+            }
+            f.deleted.clear();
+        }
+    }
+
+    /// `create_event`: locate the node's picks, then match and relocate
+    /// `refinement_iterations` times; the event if enough picks remain.
+    #[allow(clippy::too_many_arguments)]
+    fn create_event(
+        &self,
+        node_picks: &[u32],
+        all: &[Pick],
+        active: &[u32],
+        grouper: &Grouper,
+        used: &mut [bool],
+        cache: &mut GroupCache,
+        stations: &mut Stations,
+        filter: &mut Filter,
+        locator: &mut Locator,
+    ) -> Option<Event> {
+        let c = self.config;
+        let mut rows: Vec<u32> = node_picks.iter().map(|&i| all[i as usize].idx).collect();
+        rows.sort_unstable();
+        if cache.skip(rows) {
+            return None;
+        }
+        let mut volume = self.locate(node_picks, all, locator);
+        // Deviation 3: no picks are matched to an origin time of NaN.
+        if !c.legacy_pyocto && volume.t.is_nan() {
+            return None;
+        }
+        let mut picks = Vec::new();
+        for _ in 0..c.refinement_iterations {
+            picks.clear();
+            for &s in active {
+                for phase in [Phase::P, Phase::S] {
+                    let tt = self
+                        .location
+                        .travel_time(&volume, phase, s as usize, self.stations);
+                    if tt.is_nan() {
+                        continue;
+                    }
+                    let found =
+                        grouper.pick_at_time(s, phase, volume.t + tt, c.pick_match_tolerance, all);
+                    if let Some(p) = found
+                        && !used[p as usize]
+                    {
+                        picks.push(p);
+                    }
+                }
+            }
+            self.filter_distance(&volume, &mut picks, active, all, stations, filter);
+            if !self.sufficient(stations.count(&picks, all)) {
+                return None;
+            }
+            volume = self.locate(&picks, all, locator);
+            if volume.t.is_nan() {
+                return None;
+            }
+        }
+        let residuals = picks
+            .iter()
+            .map(|&i| {
+                let p = &all[i as usize];
+                let tt =
+                    self.location
+                        .travel_time(&volume, p.phase, p.station as usize, self.stations);
+                p.time - (volume.t + tt)
+            })
+            .collect();
+        for &p in &picks {
+            used[p as usize] = true;
+        }
+        Some(Event {
+            time: volume.t,
+            x: volume.x,
+            y: volume.y,
+            z: volume.z,
+            picks: picks.iter().map(|&i| all[i as usize].idx).collect(),
+            residuals,
+        })
+    }
+
+    /// The box of the search volume with the least EDT loss of `picks`,
+    /// with its origin time (`locate_edt`): each step splits the box into
+    /// groups `location_split_depth - location_split_return` levels down,
+    /// scores each group by the best of its boxes another
+    /// `location_split_return` levels down and continues in the best
+    /// group, until the box is smaller than `min_node_size_location`.
+    fn locate(&self, picks: &[u32], all: &[Pick], l: &mut Locator) -> Volume {
+        let c = self.config;
+        let mut volume = self.root;
+        loop {
+            if volume.maxw_wo_time() < c.min_node_size_location {
+                self.edt_loss(&mut volume, picks, all, &mut l.tts, &mut l.arrivals);
+                return volume;
+            }
+            l.groups.clear();
+            l.children.clear();
+            l.bounds.clear();
+            volume.grouped_multisplit(
+                c.location_split_depth,
+                c.location_split_return,
+                c.min_node_size_location,
+                &mut l.groups,
+                &mut l.children,
+                &mut l.bounds,
+            );
+            let (mut best, mut best_loss) = (0, f64::INFINITY);
+            let mut start = 0;
+            for (g, &end) in l.bounds.iter().enumerate() {
+                for k in start..end {
+                    let mut child = l.children[k];
+                    let loss = self.edt_loss(&mut child, picks, all, &mut l.tts, &mut l.arrivals);
+                    if loss < best_loss {
+                        best = g;
+                        best_loss = loss;
+                    }
+                }
+                start = end;
+            }
+            volume = l.groups[best];
+        }
+    }
+
+    /// The EDT loss of `picks` for a source at the centre of `volume`
+    /// (`edt_loss`): the mean over pick pairs of the squared difference
+    /// between the predicted and the observed arrival-time differences
+    /// (or, with `exponential_edt`, minus the mean of the Gaussian of that
+    /// difference). Picks without a travel time are left out; sets the
+    /// origin time (mean observed minus predicted arrival). Infinite
+    /// without picks, NaN with one.
+    fn edt_loss(
+        &self,
+        volume: &mut Volume,
+        picks: &[u32],
+        all: &[Pick],
+        tts: &mut Vec<f64>,
+        arrivals: &mut Vec<f64>,
+    ) -> f64 {
+        let c = self.config;
+        tts.clear();
+        arrivals.clear();
+        let mut origin_time = 0.0;
+        for &i in picks {
+            let p = &all[i as usize];
+            let tt = self
+                .location
+                .travel_time(volume, p.phase, p.station as usize, self.stations);
+            if tt.is_nan() {
+                continue;
+            }
+            tts.push(tt);
+            arrivals.push(p.time);
+            origin_time += p.time - tt;
+        }
+        let n = arrivals.len();
+        volume.t = origin_time / n as f64;
+        if n == 0 {
+            return f64::INFINITY;
+        }
+        let pairs = ((n * (n - 1)) / 2) as f64;
+        if c.exponential_edt {
+            let double_sigma_squared = 2.0 * c.edt_pick_std * c.edt_pick_std;
+            let mut sum = 0.0;
+            for i in 0..n {
+                for j in 0..i {
+                    let d = (tts[i] - tts[j]) - (arrivals[i] - arrivals[j]);
+                    sum += (-(d * d) / double_sigma_squared).exp();
+                }
+            }
+            return -sum / pairs;
+        }
+        if c.legacy_pyocto {
+            let mut sum = 0.0;
+            for i in 0..n {
+                for j in 0..i {
+                    let d = (tts[i] - tts[j]) - (arrivals[i] - arrivals[j]);
+                    sum += d * d;
+                }
+            }
+            return sum / pairs;
+        }
+        // Deviation 2: sum over pairs (d_i - d_j)^2 = n * sum (d_i - mean)^2
+        // with d_i = tt_i - (t_i - t_0); t_i - t_0 is exact for the times
+        // of one slice (Sterbenz), so d_i keeps full precision.
+        let t0 = arrivals[0];
+        let mut mean = 0.0;
+        for (tt, t) in tts.iter_mut().zip(arrivals.iter()) {
+            *tt -= t - t0;
+            mean += *tt;
+        }
+        mean /= n as f64;
+        let ss: f64 = tts.iter().map(|d| (d - mean) * (d - mean)).sum();
+        (n as f64 * ss) / pairs
+    }
+}
+
+/// `deduplicate_events`: of two events sharing more than
+/// `max_pick_overlap` picks, the one with fewer picks (the later on ties)
+/// is removed; then of events within `min_interevent_time` of the
+/// previous kept one, only the one with more picks is kept.
+fn deduplicate(events: Vec<Event>, c: &Config) -> Vec<Event> {
+    // (pick, event) for every assignment, grouped by pick
+    let mut owners: Vec<(u32, u32)> = events
+        .iter()
+        .enumerate()
+        .flat_map(|(e, ev)| ev.picks.iter().map(move |&p| (p, e as u32)))
+        .collect();
+    owners.sort_unstable();
+    let mut shared: HashMap<(u32, u32), u32> = HashMap::new();
+    for group in owners.chunk_by(|a, b| a.0 == b.0) {
+        for i in 0..group.len() {
+            for j in 0..i {
+                *shared.entry((group[i].1, group[j].1)).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut delete = vec![false; events.len()];
+    for (&(e1, e2), &count) in &shared {
+        if count <= c.max_pick_overlap {
+            continue;
+        }
+        let (a, b) = (&events[e1 as usize], &events[e2 as usize]);
+        if a.picks.len() > b.picks.len() || (a.picks.len() == b.picks.len() && a.time < b.time) {
+            delete[e2 as usize] = true;
+        } else {
+            delete[e1 as usize] = true;
+        }
+    }
+    let mut out: Vec<Event> = Vec::new();
+    for (e, ev) in events.into_iter().enumerate() {
+        if delete[e] {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if ev.time - last.time <= c.min_interevent_time => {
+                if ev.picks.len() > last.picks.len() {
+                    *last = ev;
+                }
+            }
+            _ => out.push(ev),
+        }
+    }
+    out
+}
+
+fn output(events: Vec<Event>) -> Association {
+    let mut out = Association::default();
+    for (e, ev) in events.into_iter().enumerate() {
+        out.time.push(ev.time);
+        out.x.push(ev.x);
+        out.y.push(ev.y);
+        out.z.push(ev.z);
+        out.n_picks.push(ev.picks.len());
+        out.assignment_event
+            .extend(std::iter::repeat_n(e, ev.picks.len()));
+        out.assignment_pick
+            .extend(ev.picks.iter().map(|&p| p as usize));
+        out.assignment_residual.extend(ev.residuals);
+    }
+    out
+}
