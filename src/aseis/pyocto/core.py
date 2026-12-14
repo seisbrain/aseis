@@ -585,7 +585,7 @@ def associate(
         time_before=time_before,
         **settings,
     )
-    tables = _tables(out, picks, ns, reference, projection, kind, joined)
+    tables = _tables(out, picks, ns, reference, projection, kind, joined, station)
     return T.from_tables(tables, output)
 
 
@@ -621,14 +621,19 @@ def _time_before(model, sx, sy, sz, xlim, ylim, zlim) -> float:
     return float(best)
 
 
-def _tables(out, picks, ns, reference, projection, kind, joined) -> T.EventTables:
-    """The event tables of the associated events."""
+def _tables(
+    out, picks, ns, reference, projection, kind, joined, station
+) -> T.EventTables:
+    """The event tables of the associated events (``station``: the station
+    index of each pick)."""
     n = len(out["time"])
     lat, lon = projection.to_latlon(out["x"], out["y"])
     lon = wrap_longitude(lon)
     rows = out["assignment_pick"]
     ev = out["assignment_event"]
-    n_stations = [len(set(_station_keys(picks.iloc[rows[ev == e]]))) for e in range(n)]
+    # distinct stations per event
+    pairs = pd.DataFrame({"event": ev, "station": station[rows]}).drop_duplicates()
+    n_stations = np.bincount(pairs["event"].to_numpy(), minlength=n)
     origins = T.new_rows(
         "origins",
         "pyocto",

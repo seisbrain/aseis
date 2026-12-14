@@ -495,6 +495,34 @@ class TestOctoAssociator:
             "event",
         ]
 
+    def test_pick_columns_as_pyoctos_merge(self, case):
+        """Pick rows are gathered by pick_idx; with an idx column or a
+        column named as an assignment column, PyOcto's merge (and its
+        suffixes) is used; both give the merge's table."""
+        stations, picks, _ = case
+        picks = picks.iloc[::-1].reset_index(drop=True)
+        _, plain = _assoc().associate(picks, stations)
+
+        def merged(picks):
+            rows = picks.assign(_row=np.arange(len(picks)))
+            out = pd.merge(
+                plain[["event_idx", "pick_idx", "residual"]],
+                rows,
+                left_on="pick_idx",
+                right_on="_row",
+                validate="m:1",
+            )
+            return out.drop(columns="_row")
+
+        pd.testing.assert_frame_equal(plain, merged(picks))
+        for extra in ("idx", "residual"):
+            other = picks.assign(**{extra: np.arange(len(picks)) * 2.0})
+            _, out = _assoc().associate(other, stations)
+            expected = merged(other)
+            if extra == "idx":
+                expected = expected.drop(columns="idx")
+            pd.testing.assert_frame_equal(out, expected)
+
     def test_needs_coordinates(self, case):
         stations, picks, _ = case
         with pytest.raises(ValueError, match="local coordinate"):

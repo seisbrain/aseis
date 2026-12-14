@@ -28,7 +28,7 @@ import pandas as pd
 from aseis.core import warnings as aw
 from aseis.core.geo import wrap_longitude
 from aseis.core.proj import Projection, as_projection
-from aseis.pyocto.core import _settings, resolve_model, run_df
+from aseis.pyocto.core import _settings, merge_picks, resolve_model, run_df
 
 #: Constructor arguments of :class:`OctoAssociator` that set association
 #: settings, with PyOcto 0.2.2's defaults.
@@ -350,7 +350,7 @@ class OctoAssociator:
         assoc = resolve_model(self.velocity_model_association, ids)
         loc = resolve_model(self.velocity_model_location, ids)
         events, assignments = run_df(picks, stations, assoc, loc, self._settings())
-        picks_org = picks.copy(deep=True)
+        picks_org = picks.copy(deep=False)
         picks_org["idx"] = np.arange(len(picks_org))
         if self.second_pass_overwrites is not None:
             settings = self._settings(second_pass=True)
@@ -374,10 +374,18 @@ class OctoAssociator:
                 events = pd.concat([events, events2])
                 events = events.sort_values("time").reset_index(drop=True)
                 assignments = pd.concat([assignments, assignments2], ignore_index=True)
-        assignments = pd.merge(
-            assignments, picks_org, left_on="pick_idx", right_on="idx", validate="m:1"
-        )
-        return events, assignments.drop(columns="idx")
+        if {"idx", *assignments.columns} & set(picks.columns):
+            # PyOcto's merge: its suffixes for shared column names
+            assignments = pd.merge(
+                assignments,
+                picks_org,
+                left_on="pick_idx",
+                right_on="idx",
+                validate="m:1",
+            )
+            return events, assignments.drop(columns="idx")
+        # the same table: pick_idx is the row of picks
+        return events, merge_picks(assignments, picks)
 
     def associate_seisbench(self, picks, stations: pd.DataFrame):
         """Associate a list of SeisBench picks (``trace_id``, ``peak_time``,
