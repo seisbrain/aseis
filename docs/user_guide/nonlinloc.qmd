@@ -86,14 +86,13 @@ plt.show()
 
 ## From NonLinLoc files
 
-NLLoc's own inputs are read with `control_inputs` (the control file), `parse_obs` (NLLOC_OBS picks) and `read_grid` (Grid2Time travel-time grids), and located with `locate_arrays`. Here the files were written from the example data:
+NLLoc's own inputs are read with `control_inputs` (the control file), `obs_inputs` (NLLOC_OBS picks) and `read_grid` (Grid2Time travel-time grids), and both readers' results go straight into `locate_arrays`. Here the files were written from the example data with `travel_time_grids(directory=...)` and `write_obs`:
 
 ```{python}
 #| echo: false
 #| output: false
 # Write a NonLinLoc project from the example data, in a scratch directory:
 # Grid2Time-style grids, NLLOC_OBS picks and an NLLoc control file.
-import math
 import os
 import tempfile
 from pathlib import Path
@@ -102,33 +101,44 @@ home = os.getcwd()
 os.chdir(tempfile.mkdtemp())
 grids = nll.travel_time_grids(ex.inventory, ex.model, directory="time")
 
-obs = []
-for i, event in enumerate(ex.catalog):
-    obs.append(f"PUBLIC_ID {i}")
+station, component, phase, time, error, offsets = [], [], [], [], [], [0]
+for event in ex.catalog:
     for p in event.picks:
-        w, t = p.waveform_id, p.time
-        label = nll.station_label(w.network_code, w.station_code, w.location_code)
-        obs.append(
-            f"{label} ? {w.channel_code} i {p.phase_hint} ? {t.strftime('%Y%m%d %H%M')} "
-            f"{t.second + t.microsecond / 1e6:7.4f} GAU {p.time_errors.uncertainty:.2e} "
-            "-1.00e+00 -1.00e+00 -1.00e+00 1.0"
+        w = p.waveform_id
+        station.append(
+            nll.station_label(w.network_code, w.station_code, w.location_code)
         )
-    obs.append("")
-Path("picks.obs").write_text("\n".join(obs))
+        component.append(w.channel_code)
+        phase.append(p.phase_hint)
+        time.append(p.time.timestamp)
+        error.append(p.time_errors.uncertainty)
+    offsets.append(len(station))
+nll.write_obs(
+    "picks.obs",
+    station,
+    phase,
+    time,
+    error,
+    offsets,
+    component=component,
+    public_id=[str(i) for i in range(len(ex.catalog))],
+)
 
 # The search grid of aseis.nonlinloc.locate with these grids: 1 km nodes
-# over the stations plus 30 km, from the grids' top to their bottom.
+# from the stations' box minus 30 km to within the box plus 30 km, and from
+# the grids' top to within their bottom.
 xs, ys = [g.source.x for g in grids], [g.source.y for g in grids]
-x0, y0 = math.floor(min(xs) - 30), math.floor(min(ys) - 30)
-nx, ny = math.ceil(max(xs) + 30 - x0) + 1, math.ceil(max(ys) + 30 - y0) + 1
+x0, y0 = min(xs) - 30, min(ys) - 30
+nx = int(max(xs) + 30 - x0) + 1
+ny = int(max(ys) + 30 - y0) + 1
 z0 = grids[0].origin[2]
-nz = math.floor(grids[0].origin[2] + (grids[0].shape[2] - 1) * grids[0].spacing[2] - z0) + 1
+nz = int(grids[0].origin[2] + (grids[0].shape[2] - 1) * grids[0].spacing[2] - z0) + 1
 Path("nlloc.in").write_text(f"""\
 CONTROL 1 54321
 TRANS {grids[0].projection.trans}
 LOCFILES ./picks.obs NLLOC_OBS ./time/aseis ./loc/aseis
 LOCSEARCH OCT 10 10 5 0.01 20000 1000 0 1
-LOCGRID {nx} {ny} {nz} {x0:.1f} {y0:.1f} {z0:.1f} 1.0 1.0 1.0 PROB_DENSITY SAVE
+LOCGRID {nx} {ny} {nz} {x0} {y0} {z0} 1.0 1.0 1.0 PROB_DENSITY SAVE
 LOCMETH EDT_OT_WT 9999.0 4 -1 -1 -1 6 -1.0 1
 LOCGAU 0.2 0.0
 LOCGAU2 0.02 0.05 2.0
@@ -143,25 +153,16 @@ LOCANGLES ANGLES_YES 5
 from glob import glob
 
 control = nll.control_inputs("nlloc.in")
-obs = nll.parse_obs(
+picks = nll.obs_inputs(
     "picks.obs",
     qual2err=control["qual2err"],
     phase_ids=control["phase_ids"],
 )
 grids = [nll.read_grid(path) for path in sorted(glob("time/*.time.hdr"))]
-out = nll.locate_arrays(
-    obs["station"],
-    obs["phase"],
-    obs["time"],
-    obs["error"],
-    obs["offsets"],
-    grids,
-    weight=obs["weight"],
-    **control["locate"],
-)
+out = nll.locate_arrays(**picks, grids=grids, **control["locate"])
 print(
     f"{out['latitude'][0]:.3f} {out['longitude'][0]:.3f}",
-    f"{out['hypocenter'][0, 2]:.2f} km"
+    f"{out['hypocenter'][0, 2]:.2f} km",
 )
 ```
 

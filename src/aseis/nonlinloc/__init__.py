@@ -12,11 +12,13 @@ from aseis.nonlinloc._files import (
     control_inputs,
     format_control,
     format_grid_header,
+    obs_inputs,
     parse_control,
     parse_grid_header,
     parse_hyp,
     parse_obs,
     read_scatter,
+    write_obs,
     write_scatter,
 )
 from aseis.nonlinloc._grid import (
@@ -70,6 +72,7 @@ __all__ = [
     "format_grid_header",
     "locate",
     "locate_arrays",
+    "obs_inputs",
     "parse_control",
     "parse_grid_header",
     "parse_hyp",
@@ -81,5 +84,6 @@ __all__ = [
     "stream_id",
     "travel_time_grids",
     "write_grid",
+    "write_obs",
     "write_scatter",
 ]

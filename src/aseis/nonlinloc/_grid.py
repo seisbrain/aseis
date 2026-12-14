@@ -28,8 +28,8 @@ from aseis._aseis import nonlinloc as _nll
 #: Largest number of points of one interpolation or projection call.
 MAX_POINTS = _nll.DEFAULTS["limits"]["max_grid_nodes"]
 
-#: Grid types of NonLinLoc grid files.
 GRID_TYPES = tuple(_nll.GRID_TYPES)
+"""Grid types of NonLinLoc grid files."""
 
 _DTYPES = {"FLOAT": np.dtype("<f4"), "DOUBLE": np.dtype("<f8")}
 
@@ -37,12 +37,14 @@ _DTYPES = {"FLOAT": np.dtype("<f4"), "DOUBLE": np.dtype("<f8")}
 @dataclass(frozen=True)
 class Projection:
     """
-    A NonLinLoc map projection between latitude/longitude (degrees) and
-    rectangular x (east), y (north) in km.
+    A NonLinLoc map projection.
+
+    It maps latitude and longitude (degrees) to rectangular x (east) and y
+    (north) in km, and back.
 
     Parameters
     ----------
-    trans
+    trans : str
         The arguments of a ``TRANS`` control statement, e.g.
         ``"AZIMUTHAL_EQUIDIST WGS-84 35.0 -118.0 0.0"``, ``"SDC 35 -118 0"``,
         ``"SIMPLE 35 -118 0"`` or ``"NONE"``, or a ``TRANSFORM`` line of a
@@ -409,8 +411,7 @@ def _points(*values) -> list[np.ndarray]:
 
 def read_grid(path, *, mmap: bool = True, phase: str | None = None) -> Grid:
     """
-    Read a NonLinLoc grid (``<root>.hdr`` and ``<root>.buf``; ``path`` may
-    name either file or the root).
+    Read a NonLinLoc grid from ``<root>.hdr`` and ``<root>.buf``.
 
     With ``mmap`` the data is a read-only array memory-mapped from the
     ``.buf`` file (nothing is read until used; on Linux and macOS no file
@@ -424,6 +425,20 @@ def read_grid(path, *, mmap: bool = True, phase: str | None = None) -> Grid:
     replaced by ``.angle``) attached when one exists. ``phase`` labels a
     travel-time grid; by default it is taken from file names of the form
     ``<model>.<phase>.<station>.time``.
+
+    Parameters
+    ----------
+    path : str or Path
+        The ``.hdr`` or ``.buf`` file, or their root.
+    mmap : bool, default True
+        Memory-map the values instead of reading them into memory.
+    phase : str, optional
+        Phase of a travel-time grid; by default from the file name.
+
+    Returns
+    -------
+    Grid
+        The grid, with its angle grid attached if one exists.
     """
     root = _root(path)
     hdr = root.with_name(root.name + ".hdr")
@@ -462,5 +477,19 @@ def read_grid(path, *, mmap: bool = True, phase: str | None = None) -> Grid:
 
 
 def write_grid(path, grid: Grid) -> Path:
-    """Write ``grid`` to ``<root>.hdr`` / ``<root>.buf`` (see :meth:`Grid.write`)."""
+    """
+    Write a grid to ``<root>.hdr`` and ``<root>.buf`` (see :meth:`Grid.write`).
+
+    Parameters
+    ----------
+    path : str or Path
+        Root of the files (a ``.hdr`` or ``.buf`` suffix is removed).
+    grid : Grid
+        The grid to write.
+
+    Returns
+    -------
+    Path
+        The root.
+    """
     return grid.write(path)
