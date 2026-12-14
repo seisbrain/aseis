@@ -88,24 +88,31 @@ def test_output_kinds_agree(dataset):
     np.testing.assert_array_equal(located(one), want[:1])
 
 
-def test_tables_with_picks_in_any_order(dataset):
-    # collect orders the picks by event, channel and phase, so any order
-    # gives the same results, bit for bit (the engine's sums run in pick
-    # order: before, a shuffle moved a depth by 2e-11 m).
+def test_tables_with_events_interleaved(dataset):
+    # Each event's picks go to the engine in the order the event lists them
+    # (as Hypoinverse reads a phase file; within an event the order matters,
+    # see tests/hypoinverse/test_reference.py). Tables may interleave the
+    # picks of several events: any interleaving that keeps each event's own
+    # order gives the same results, bit for bit.
     tables = T.to_tables(dataset.catalog)
     want = located(run(tables, dataset))
+    event = tables.picks["event_id"].to_numpy(dtype=object)
     for seed in range(5):
+        labels = event[np.random.default_rng(seed).permutation(len(event))]
+        order = np.empty(len(event), dtype=np.int64)
+        for e in np.unique(event):
+            order[labels == e] = np.flatnonzero(event == e)
+        assert (order != np.arange(len(event))).any()
         shuffled = tables.copy()
-        order = np.random.default_rng(seed).permutation(len(tables.picks))
         shuffled.picks = tables.picks.iloc[order].reset_index(drop=True)
         np.testing.assert_array_equal(located(run(shuffled, dataset)), want)
+
+
+def test_arrivals_keep_the_catalog_order(dataset):
     cat = dataset.catalog.copy()
     for ev in cat:
         ev.picks.reverse()
-    out = run(cat, dataset)
-    np.testing.assert_array_equal(located(out), want)
-    # The arrivals keep the order in which the catalog lists the picks.
-    for ev in out:
+    for ev in run(cat, dataset):
         arrivals = [str(a.pick_id) for a in ev.preferred_origin().arrivals]
         listed = [str(p.resource_id) for p in ev.picks]
         assert arrivals == [i for i in listed if i in set(arrivals)]
@@ -408,7 +415,5 @@ def test_nan_station_latitude_is_missing_and_inf_is_an_error(dataset):
     ):
         bad = stations.copy()
         bad.loc[row, column] = value
-        with pytest.raises(
-            ValueError, match=r"station \d+ has (invalid coordinates|an elevation)"
-        ):
+        with pytest.raises(ValueError, match="station 0 has"):
             locate(cat, bad, dataset.model)

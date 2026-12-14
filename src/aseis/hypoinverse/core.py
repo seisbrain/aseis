@@ -399,6 +399,14 @@ def locate(
 
     Parameters and models are checked before the catalog is read.
 
+    Each event's picks are used in the order the catalog lists them (for
+    event tables, table row order), as Hypoinverse reads a phase file, and
+    the result can depend on it: the six-minute window is anchored on the
+    first pick's minute, of equally early weighted P picks the trial
+    starts below the last, and a site's trial datum takes the first listed
+    of its channels at equal distance. The order of picks across events
+    does not matter.
+
     Returns
     -------
     The catalog in which every located event has a new preferred origin

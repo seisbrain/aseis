@@ -188,3 +188,144 @@ def test_matches_reference(dataset, oracle, case, legacy):
                 origin = out.preferred_origin()
                 assert origin.depth == pytest.approx(depth, abs=10.0)
                 assert "Hypoinverse remark: -" in [c.text for c in origin.comments]
+
+
+# Pick order. Hypoinverse reads each event's phases in file order, and
+# three of its rules depend on that order: the reference minute of the
+# six-minute window (the first pick), the trial station when the earliest
+# weighted P times tie (the last of them), and the channel whose elevation
+# a site's trial datum takes when distances tie (the first). The port
+# passes each event's picks in catalog order, so it follows the same order
+# the way the original does on the same file (codex review, 2026-12-14).
+
+
+@pytest.fixture(scope="module")
+def one_event():
+    return make_synthetic_dataset(n_events=1, seed=5, pick_noise=0.03)
+
+
+def solution(cat):
+    """(latitude, longitude, depth in km, model depth comment) or None."""
+    o = cat[0].preferred_origin()
+    if not o.method_id or not str(o.method_id).endswith("hypoinverse"):
+        return None
+    return o.latitude, o.longitude, o.depth / 1e3, o.comments[0].text
+
+
+def assert_close(ours, theirs, model_depth=True):
+    assert (ours is None) == (theirs is None), (ours, theirs)
+    if ours is None:
+        return
+    dist = gps2dist_azimuth(ours[0], ours[1], theirs[0], theirs[1])[0] / 1e3
+    assert dist <= TOLERANCE["horizontal"], (ours, theirs)
+    if model_depth:  # "Hypoinverse model depth <z> km, ..."
+        assert ours[3].split(",")[0] == theirs[3].split(",")[0], (ours, theirs)
+
+
+def located_both(cat, dataset, stations=None, **kw):
+    stations = dataset.inventory if stations is None else stations
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ours = locate(cat, stations, dataset.model, **kw.get("port", {}), **kw["both"])
+        theirs = reference(
+            cat, stations, dataset.model, **kw.get("ref", {}), **kw["both"]
+        )
+    return solution(ours), solution(theirs)
+
+
+@requires_reference("hyp2000")
+def test_reference_minute_is_the_first_picks(one_event):
+    # S000's picks 900 s late: listed last, the window anchored on the
+    # first pick leaves them out and the event is located; listed first,
+    # they anchor the window and every other pick is left out.
+    results = []
+    for late_first in (False, True):
+        cat = one_event.catalog.copy()
+        picks = cat[0].picks
+        late = [p for p in picks if p.waveform_id.station_code == "S000"]
+        for p in late:
+            p.time += 900
+        rest = [p for p in picks if p not in late]
+        cat[0].picks = late + rest if late_first else rest + late
+        ours, theirs = located_both(cat, one_event, both=dict(use_catalog_trial=False))
+        assert_close(ours, theirs, model_depth=False)
+        results.append(ours)
+    assert results[0] is not None and results[1] is None
+
+
+@requires_reference("hyp2000")
+def test_trial_station_is_the_last_of_equal_earliest_p(one_event):
+    # S013 and S014 have the same, earliest, P time: the trial starts below
+    # the one listed last. Without iterations the location is the trial's.
+    results = []
+    for s014_first in (True, False):
+        cat = one_event.catalog.copy()
+        picks = cat[0].picks
+        p = {x.waveform_id.station_code: x for x in picks if x.phase_hint == "P"}
+        p["S014"].time = p["S013"].time
+        pair = [p["S014"], p["S013"]] if s014_first else [p["S013"], p["S014"]]
+        cat[0].picks = pair + [x for x in picks if x not in pair]
+        ours, theirs = located_both(
+            cat,
+            one_event,
+            both=dict(use_catalog_trial=False),
+            port=dict(max_iterations=0),
+            ref=dict(commands=["CON 0 0.04 0.001"]),
+        )
+        assert_close(ours, theirs, model_depth=False)
+        assert abs(ours[2] - theirs[2]) <= TOLERANCE["depth"]
+        results.append(ours)
+    moved = gps2dist_azimuth(*results[0][:2], *results[1][:2])[0] / 1e3
+    assert moved > 0.3, moved
+
+
+@requires_reference("hyp2000")
+def test_datum_channel_is_the_first_listed_of_a_site(one_event):
+    # Each site's HHZ at 300 m and HHE at 1300 m, at the same distance: the
+    # trial datum (which turns the catalog depth into the fixed model depth)
+    # takes the channel listed first, P on HHZ or S on HHE. (The final
+    # datum differs from the original's, which counts every channel:
+    # PORTING.md, "Depth datum is not rounded and counts sites once".)
+    rows = [
+        dict(
+            network=net.code,
+            station=sta.code,
+            location="",
+            channel=cha.code,
+            latitude=sta.latitude,
+            longitude=sta.longitude,
+            elevation=300.0 if cha.code == "HHZ" else 1300.0,
+        )
+        for net in one_event.inventory
+        for sta in net
+        for cha in sta
+    ]
+    stations = pd.DataFrame(rows)
+    depths = []
+    for s_first in (False, True):
+        cat = one_event.catalog.copy()
+        picks = cat[0].picks
+        if s_first:
+            cat[0].picks = [p for p in picks if p.phase_hint == "S"] + [
+                p for p in picks if p.phase_hint == "P"
+            ]
+        ours, theirs = located_both(cat, one_event, stations, both=dict(fix_depth=True))
+        assert_close(ours, theirs)
+        depths.append(ours[3].split(",")[0])
+    assert depths == [
+        "Hypoinverse model depth 14.62 km",
+        "Hypoinverse model depth 15.62 km",
+    ]
+
+
+@requires_reference("hyp2000")
+def test_reference_arrivals_keep_the_catalog_order(one_event):
+    # hyp2000 writes its phase lines in its own order; the wrapper's
+    # arrivals follow the catalog's picks, as the port's do.
+    cat = one_event.catalog.copy()
+    cat[0].picks.reverse()
+    out = reference(cat, one_event.inventory, one_event.model)
+    arrivals = [str(a.pick_id) for a in out[0].preferred_origin().arrivals]
+    listed = [str(p.resource_id) for p in cat[0].picks]
+    assert len(arrivals) == len(listed)
+    assert arrivals == listed
