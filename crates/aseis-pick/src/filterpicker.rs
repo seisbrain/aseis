@@ -211,20 +211,6 @@ struct Candidate {
     abs_sum: f64,
 }
 
-/// Power of two that brings the largest |value| of `x` into `[1, 2)` when
-/// it is outside `[2^-60, 2^60]`, else 1. FilterPicker's function is
-/// invariant to the scale of the data, and scaling by a power of two is
-/// exact, so data within the range are processed unchanged and data
-/// outside it neither overflow nor underflow.
-fn scale(x: &[f64]) -> f64 {
-    let max = x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    if max == 0.0 || (2f64.powi(-60)..=2f64.powi(60)).contains(&max) {
-        1.0
-    } else {
-        2f64.powi(-max.log2().floor() as i32)
-    }
-}
-
 /// FilterPicker on one trace of sample interval `delta` (s). Returns the
 /// picks in time order and fills `cf` (when given, of the data's length)
 /// with the summary characteristic function, 0 over the first
@@ -270,7 +256,7 @@ pub fn filterpicker(
 /// Run the bands over the data: fills `fns` with the summary function and
 /// returns the trigger candidates after the first `long` samples.
 fn characteristic(x: &[f64], s: &Setup, fns: &mut [f64]) -> Vec<Candidate> {
-    let k = scale(x);
+    let k = crate::util::safe_scale(x);
     let y = |i: usize| x[i] * k;
     let n = x.len();
     let n_avg = s.long.min(n);
@@ -515,8 +501,6 @@ mod tests {
             assert_eq!(a, b, "{k}");
             assert_eq!(ca, cb, "{k}");
         }
-        assert_eq!(scale(&[0.0, 0.0]), 1.0);
-        assert_eq!(scale(&[3.0, -1e100]), 2f64.powi(-332));
     }
 
     #[test]

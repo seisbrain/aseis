@@ -17,9 +17,13 @@
 //!   ``carl_sta_trig``.
 //! * [`z_detect`]: the Z-detector (Swindell & Snell, 1977), as ObsPy's
 //!   ``z_detect``.
+//!
+//! All but [`carl`] do not depend on the scale of the data: data whose
+//! largest |value| is outside `[2^-60, 2^60]` are first scaled by a power
+//! of two (exact), so that their squares neither overflow nor underflow.
 
 use crate::error::{PickError, check_finite};
-use crate::util::window_sums;
+use crate::util::{safely_scaled, window_sums};
 
 fn check(x: &[f64], out: &[f64]) -> Result<(), PickError> {
     if out.len() != x.len() {
@@ -64,6 +68,7 @@ fn ratio(num: f64, den: f64) -> f64 {
 /// (ObsPy raises).
 pub fn classic(x: &[f64], nsta: usize, nlta: usize, out: &mut [f64]) -> Result<(), PickError> {
     check(x, out)?;
+    let x = &*safely_scaled(x);
     short_long(nsta, nlta)?;
     let n = x.len();
     out.fill(0.0);
@@ -96,6 +101,7 @@ pub fn classic(x: &[f64], nsta: usize, nlta: usize, out: &mut [f64]) -> Result<(
 /// `nlta` samples (all, for shorter data) are 0.
 pub fn recursive(x: &[f64], nsta: usize, nlta: usize, out: &mut [f64]) -> Result<(), PickError> {
     check(x, out)?;
+    let x = &*safely_scaled(x);
     window("nsta", nsta)?;
     window("nlta", nlta)?;
     let csta = 1.0 / nsta as f64;
@@ -117,6 +123,7 @@ pub fn recursive(x: &[f64], nsta: usize, nlta: usize, out: &mut [f64]) -> Result
 /// `i - nsta - 1`; the first `nsta + nlta + 50` samples are 0 (as ObsPy).
 pub fn delayed(x: &[f64], nsta: usize, nlta: usize, out: &mut [f64]) -> Result<(), PickError> {
     check(x, out)?;
+    let x = &*safely_scaled(x);
     window("nsta", nsta)?;
     window("nlta", nlta)?;
     let sq = |i: usize, back: usize| match i.checked_sub(back) {
@@ -200,6 +207,7 @@ pub fn carl(
 /// (ObsPy divides by it).
 pub fn z_detect(x: &[f64], nsta: usize, out: &mut [f64]) -> Result<(), PickError> {
     check(x, out)?;
+    let x = &*safely_scaled(x);
     window("nsta", nsta)?;
     let n = x.len();
     if n == 0 {
@@ -383,6 +391,30 @@ mod tests {
                 .all(|&v| v == 0.0)
         );
         assert!(run(|x, o| z_detect(x, 10, o), &[]).is_empty());
+    }
+
+    #[test]
+    fn huge_and_tiny_data_are_scaled() {
+        let x: Vec<f64> = (0..400)
+            .map(|i| ((i * 7919) % 211) as f64 - 105.0)
+            .collect();
+        type F = fn(&[f64], &mut [f64]) -> Result<(), PickError>;
+        let fs: [F; 4] = [
+            |x, o| classic(x, 5, 50, o),
+            |x, o| recursive(x, 5, 50, o),
+            |x, o| delayed(x, 5, 50, o),
+            |x, o| z_detect(x, 5, o),
+        ];
+        for f in fs {
+            let mut want = vec![0.0; x.len()];
+            f(&x, &mut want).unwrap();
+            for k in [-1000, -900, 900, 1000] {
+                let y: Vec<f64> = x.iter().map(|v| v * 2f64.powi(k)).collect();
+                let mut got = vec![0.0; x.len()];
+                f(&y, &mut got).unwrap();
+                assert_eq!(got, want, "{k}");
+            }
+        }
     }
 
     #[test]

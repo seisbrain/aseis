@@ -76,6 +76,9 @@ pub fn baer(
     cf: Option<&mut [f64]>,
 ) -> Result<Option<BaerPick>, PickError> {
     check_finite("data", x)?;
+    // The picker does not depend on the scale of the data, but the fourth
+    // powers in its envelope overflow or underflow far from unit scale.
+    let x = &*crate::util::safely_scaled(x);
     let sps = positive("sampling_rate", sampling_rate)?;
     let thr1 = crate::error::finite("trigger_threshold", p.trigger_threshold)?;
     let thr2 = crate::error::finite("update_threshold", p.update_threshold)?;
@@ -252,6 +255,22 @@ mod tests {
         assert!(cf[2000] > 7.0 && cf[0] == 0.0);
         let pk = baer(&event(-1.0), 100.0, &params(), None).unwrap().unwrap();
         assert_eq!(pk.polarity, -1);
+    }
+
+    #[test]
+    fn scale_does_not_change_the_pick() {
+        let x = event(1.0);
+        let mut want = vec![0.0; x.len()];
+        let pick = baer(&x, 100.0, &params(), Some(&mut want)).unwrap();
+        assert!(pick.is_some());
+        for k in [-300, 300] {
+            let y: Vec<f64> = x.iter().map(|v| v * 2f64.powi(k)).collect();
+            let mut got = vec![0.0; x.len()];
+            assert_eq!(baer(&y, 100.0, &params(), Some(&mut got)).unwrap(), pick);
+            // The first values depend on the scale (pk_mbaer.c's initial
+            // deviation is not a fourth power); the rest do not.
+            assert_eq!(got[3..], want[3..]);
+        }
     }
 
     #[test]
