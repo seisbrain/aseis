@@ -1,9 +1,20 @@
+![aseis](https://raw.githubusercontent.com/seisbrain/aseis/main/docs/assets/logo-hero-light.svg)
+
 # Aseis
 
-Classic earthquake seismology programs (Hypoinverse, NonLinLoc, GrowClust, HypoDD and HASH) rewritten in Rust and run from Python on ObsPy catalogs.
+[![PyPI](https://img.shields.io/pypi/v/aseis)](https://pypi.org/project/aseis/)
+[![Python](https://img.shields.io/pypi/pyversions/aseis)](https://pypi.org/project/aseis/)
+[![test](https://github.com/seisbrain/aseis/actions/workflows/test.yaml/badge.svg?branch=main)](https://github.com/seisbrain/aseis/actions/workflows/test.yaml)
+[![docs](https://github.com/seisbrain/aseis/actions/workflows/docs.yaml/badge.svg?branch=main)](https://github.com/seisbrain/aseis/actions/workflows/docs.yaml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](https://github.com/seisbrain/aseis/blob/main/LICENSE)
+[![Documentation](https://img.shields.io/badge/docs-seisbrain.github.io%2Faseis-b4441f)](https://seisbrain.github.io/aseis/)
+
+A complete earthquake seismology environment in Python: association, location, relocation and focal mechanisms on ObsPy catalogs.
+
+**Documentation: https://seisbrain.github.io/aseis/**
 
 > [!WARNING]
-> Aseis is highly experimental. It is an agent-driven port of popular earthquake seismology software to Rust with a Python interface. The ports are tested against the original programs, but expect bugs and breaking changes, and check results against the originals before relying on them.
+> Aseis is highly experimental and agent-driven. It is tested against the original programs, but expect bugs and breaking changes, and check results before relying on them.
 
 `Aseis` is the (A)gentic (S)eismic (E)nvironment (I)ncluding (S)kills.
 
@@ -13,7 +24,7 @@ Classic earthquake seismology programs (Hypoinverse, NonLinLoc, GrowClust, HypoD
 pip install "aseis>=0.1"
 ```
 
-Aseis needs Python 3.14 or newer. Wheels include the compiled code; the original programs are not needed.
+Python 3.14 or newer. The wheels are self-contained: no compiler or original binaries needed.
 
 ## Example
 
@@ -27,20 +38,17 @@ depth = located[0].preferred_origin().depth / 1000
 print(f"depth {depth:.2f} km (true {ex.truth.depth_km[0]:.2f} km)")
 ```
 
-## Programs
+## Steps
 
-| Program | Adds to the catalog | Docs |
+| Step | Program | Docs |
 |---|---|---|
-| Hypoinverse | absolute locations in 1D layered models | [aseis.hypoinverse](https://seisbrain.github.io/aseis/user-guide/hypoinverse.html) |
-| NonLinLoc | probabilistic locations with full uncertainty | [aseis.nonlinloc](https://seisbrain.github.io/aseis/user-guide/nonlinloc.html) |
-| GrowClust | relative relocations by hierarchical clustering | [aseis.growclust](https://seisbrain.github.io/aseis/user-guide/growclust.html) |
-| HypoDD | double-difference relative relocations | [aseis.hypodd](https://seisbrain.github.io/aseis/user-guide/hypodd.html) |
-| HASH | focal mechanisms from P polarities and S/P ratios | [aseis.hash](https://seisbrain.github.io/aseis/user-guide/hash.html) |
-
-## Documentation
-
-https://seisbrain.github.io/aseis/
+| Associate | PyOcto (coming) | |
+| Locate | Hypoinverse: damped least squares in 1D models | [aseis.hypoinverse](https://seisbrain.github.io/aseis/user-guide/hypoinverse.html) |
+| Locate | NonLinLoc: probabilistic, full uncertainty | [aseis.nonlinloc](https://seisbrain.github.io/aseis/user-guide/nonlinloc.html) |
+| Relocate | GrowClust: hierarchical clustering | [aseis.growclust](https://seisbrain.github.io/aseis/user-guide/growclust.html) |
+| Relocate | HypoDD: double difference | [aseis.hypodd](https://seisbrain.github.io/aseis/user-guide/hypodd.html) |
+| Focal mechanisms | HASH: P polarities and S/P ratios | [aseis.hash](https://seisbrain.github.io/aseis/user-guide/hash.html) |
 
 ## License
 
-Aseis is licensed under the GNU General Public License v3.0. See [LICENSE](https://github.com/seisbrain/aseis/blob/main/LICENSE).
+GNU General Public License v3.0; see [LICENSE](https://github.com/seisbrain/aseis/blob/main/LICENSE).
