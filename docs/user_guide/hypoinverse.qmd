@@ -17,7 +17,7 @@ origin.latitude, origin.longitude, origin.depth  # (40.00274, -120.00060, 8384.6
 origin.quality.standard_error                    # RMS residual: 0.00035 s
 ```
 
-`velocity_model` can be an `aseis.VelocityModel`, whose first layer top is the station datum, or a `CrustModel` for P. With a `CrustModel`, S travel times come from `s_velocity_model` or from `vp_vs` and `s_offset`. Pick uncertainties are converted to Hypoinverse weight codes 0-4 by `weight_thresholds`.
+`velocity_model` can be an `aseis.VelocityModel`, whose first layer top is the station datum, or a `CrustModel` for P. With a `CrustModel`, S travel times come from `s_velocity_model` or from `vp_vs` and `s_offset`. Only first-arrival P and S picks are used (`P`, `Pg`, `Pn`, `S`, ...; see `aseis.core.select.FIRST_ARRIVALS`). Their uncertainties are converted to Hypoinverse weight codes 0-4 by `weight_thresholds`.
 
 ## Configuration
 

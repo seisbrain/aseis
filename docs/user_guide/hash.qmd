@@ -13,8 +13,9 @@ from aseis import examples
 ex = examples.load()
 cat = aseis.hash.focal_mechanisms(ex.catalog, ex.inventory, ex.model)
 fm = cat[0].preferred_focal_mechanism()
-print(fm.nodal_planes.nodal_plane_2)  # strike 29.4, dip 44.7, rake 89.1 (the truth is 30, 60, 90)
-print(fm.comments[0].text)            # HASH quality B; probability 0.92; ...
+plane = fm.nodal_planes.nodal_plane_2
+print(round(plane.strike), round(plane.dip), round(plane.rake))  # 29 45 89
+print(fm.comments[0].text)  # HASH quality B; probability 0.92; ...
 ```
 
 With `velocity_models` (here `ex.model`) takeoff angles are traced in the models and stations give the azimuths and distances. Without them, the azimuth and takeoff angle of each pick's arrival are used (for example after `aseis.hypoinverse.locate`), and `stations` is not needed. Only first-arrival P picks (`P`, `p`, `Pg`, `Pn`, `Pb`, `P*`) with a positive or negative polarity are read; picks without an `impulsive` onset get half weight. To add S/P ratios, pass `sp_ratios`, a DataFrame with columns `event_id`, `network`, `station` and `sp_ratio` (linear, corrected for station effects).
@@ -49,7 +50,7 @@ Options left `None` take the value in `aseis.hash.DEFAULTS`. For `output` and `i
 - Each event gets one `FocalMechanism` per solution; the most likely is the preferred one. Nodal plane 1 is the solution and plane 2 its auxiliary plane.
 - The mechanism holds `azimuthal_gap`, `station_polarity_count`, `misfit` (weighted misfit fraction) and `station_distribution_ratio`.
 - A comment holds the quality grade (A to D), probability, fault and auxiliary plane uncertainties (degrees), takeoff gap, number of acceptable mechanisms, and with S/P ratios their number and misfit.
-- Events without a mechanism (grade E: gap too large; F: too few observations or none acceptable) get none.
+- Events without a mechanism (grade E: gap too large; F: too few observations, none acceptable or invalid data) get none and are listed in a `MechanismFailedWarning`.
 - Warnings: `EventSkippedWarning`, `MechanismFailedWarning`, `DepthClampedWarning`, `MissingStationWarning`, `MissingRayWarning` and `RatioSkippedWarning`, all subclasses of `aseis.hash.HashWarning` (see [warnings](intro.qmd#warnings)).
 
 ## Differences from the original
@@ -57,7 +58,7 @@ Options left `None` take the value in `aseis.hash.DEFAULTS`. For `output` and `i
 - Three HASH v1.2 bugs are fixed: misfits computed for the wrong mechanism, gaps truncated to whole degrees, and a truncated rotation in MECH_PROB. Grades are on average better; `legacy_hash_v12=True` restores the original values.
 - Each event has its own random stream from `seed` and its resource id, so results match the original within Monte-Carlo noise, do not depend on the other events, and are identical for any thread count.
 - Fixed array limits are gone; `grid_spacing` may go down to 1 degree.
-- Invalid data fail only their own event, and skipped observations and clamped depths are reported with warnings.
+- Invalid data fail only their own event, and trial depths clamped to the takeoff tables are reported (`DepthClampedWarning`).
 - Takeoff angles are measured from the downward vertical (QuakeML), and depths are km below sea level.
 
 The full list is in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-hash/PORTING.md).

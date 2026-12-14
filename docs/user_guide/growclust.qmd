@@ -25,8 +25,8 @@ The differential-time table has columns `event_id_1`, `event_id_2`, `network`, `
 | Option | Default | Original | Meaning |
 |---|---|---|---|
 | `velocity_model` | `None` | `fin_vzmdl` | Layered model for the 1D travel-time tables; give this or `grids`. |
-| `grids` | `None` | NonLinLoc grid files | Mapping of `("NET.STA", "P" or "S")` to travel-time grids; selects GrowClust3D. |
-| `projection` | `None` | Proj settings of GrowClust3D | `Projection` of GrowClust3D's frame; selects GrowClust3D (with grids it defaults to theirs). |
+| `grids` | `None` | `ttabsrc = nllgrid`, `fdir_ttab` (GrowClust3D) | Mapping of `("NET.STA", "P" or "S")` to travel-time grids; selects GrowClust3D. |
+| `projection` | `None` | `proj`, `lat0`, `lon0`, `rotANG` (GrowClust3D) | `Projection` of GrowClust3D's frame; selects GrowClust3D (with grids it defaults to theirs). |
 | `min_cc` | 0.6 | `rmin` | Smallest correlation of a "good" observation (used for pair similarity and residuals). |
 | `max_station_distance_km` | 80.0 | `delmax` | Largest station distance (km) of a good observation. |
 | `min_cc_keep` | 0.0 | `rmincut` | Smallest correlation of an observation to keep it at all. |
@@ -53,7 +53,7 @@ The differential-time table has columns `event_id_1`, `event_id_2`, `network`, `
 | `nbeststa` | 24 | `nbeststa` | GrowClust3D: number of best correlations averaged into a pair's similarity. |
 | `torgdifmax` | 10.0 | `torgdifmax` | GrowClust3D: largest origin-time correction (s) of a merge. |
 | `shallow` | `"flat"` | `shallowmode` | GrowClust3D: travel times above the grid top: `"flat"`, `"reflect"`, `"linear"` or `"throw"`. |
-| `return_results` | `False` | | Also return the engine's result dictionary (clusters, merges, bootstrap samples). |
+| `return_results` | `False` | none | Also return the engine's result dictionary (clusters, merges, bootstrap samples). |
 
 The original names (`rmin`, `nboot`, `iseed`, `irelonorm`, ...) are not accepted as keywords: they raise a `TypeError` that names the replacement. The GrowClust3D-only options without a projection or grids raise a `ValueError`.
 
