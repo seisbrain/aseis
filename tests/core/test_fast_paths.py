@@ -1,0 +1,358 @@
+"""
+Tests of the vectorized paths for large inputs: phase kinds, differential
+time tables, event tables without picks, and exact time conversions. Each
+checks the fast path against the general rule it replaces.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import time
+import warnings
+from fractions import Fraction
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from obspy import UTCDateTime
+from obspy.core import event as ev
+
+from aseis.core import relative, select, times
+from aseis.core import tables as T
+from aseis.core import warnings as aw
+
+
+def _phase_rule(hints) -> np.ndarray:
+    """The per-value rule: P or S by the first letter after spaces, else ""."""
+    out = []
+    for h in hints:
+        first = ("" if h is None or h is pd.NA else str(h)).strip()[:1].upper()
+        out.append(first if first in ("P", "S") else "")
+    return np.array(out, dtype=object)
+
+
+_hints = st.lists(
+    st.one_of(
+        st.none(),
+        st.sampled_from(["P", "S", "p", "s", "Pg", "Sn", "pP", " s", "  P", "", "L"]),
+        st.text(max_size=4),
+    ),
+    max_size=30,
+)
+
+
+class TestPhaseKinds:
+    @settings(max_examples=200, deadline=None)
+    @given(_hints, st.integers(0, 3))
+    def test_every_path_follows_the_rule(self, hints, cut):
+        want = _phase_rule(hints)
+        assert list(select.phase_kind(hints)) == list(want)  # (objects)
+        for dtype in ("str", "string"):  # (Arrow storage, NaN or NA missing)
+            series = pd.Series(hints, dtype=dtype)
+            assert list(select.phase_kind(series)) == list(want)
+            # A slice (an Arrow offset) and two chunks.
+            assert list(select.phase_kind(series.iloc[cut:])) == list(want[cut:])
+            both = pd.concat([series, series], ignore_index=True)
+            assert list(select.phase_kind(both)) == list(want) * 2
+
+    def test_arrow_path_reads_bytes(self):
+        hints = pd.Series(["P", "s", " pg", None, "", "x", "Ś"], dtype="str")
+        arrow = select._arrow_strings(hints)
+        codes, kinds = select._arrow_phase_codes(arrow)
+        assert list(kinds[codes]) == ["P", "S", "P", "", "", "", ""]
+        assert select._arrow_strings(pd.Series(["P"], dtype=object)) is None
+        python = pd.Series(["P"], dtype=pd.StringDtype("python"))
+        assert select._arrow_strings(python) is None
+        empty = pd.Series(["", None], dtype="str")
+        codes, kinds = select.phase_kind_codes(empty)
+        assert list(kinds[codes]) == ["", ""]
+        chunked = pd.Series(
+            pd.arrays.ArrowStringArray(
+                pa.chunked_array([pa.array(["P"], pa.large_string())] * 2)
+            )
+        )
+        assert list(select.phase_kind(chunked)) == ["P", "P"]
+
+
+def _dt_frame(n, phases=("P", "S", "Pg", "s")):
+    rng = np.random.default_rng(0)
+    ids = np.array([f"e{i}" for i in range(50)], dtype=object)
+    return pd.DataFrame(
+        {
+            "event_id_1": pd.array(ids[rng.integers(0, 50, n)], dtype="str"),
+            "event_id_2": pd.array(ids[rng.integers(0, 50, n)], dtype="str"),
+            "network": "XX",
+            "station": "S1",
+            "phase": pd.array(
+                np.array(phases, dtype=object)[rng.integers(0, len(phases), n)],
+                dtype="str",
+            ),
+            "dt": rng.normal(size=n),
+            "weight": 1.0,
+            "cc": 0.5,
+        }
+    )
+
+
+class TestCheckDifferentialTimes:
+    def test_matches_the_rule_without_copying(self):
+        dt_in = _dt_frame(1000)
+        before = dt_in.copy()
+        out = relative.check_differential_times(dt_in)
+        assert list(out["phase"]) == list(_phase_rule(dt_in["phase"]))
+        assert out["phase"].dtype == "str"
+        # Unchanged columns are the input's (pandas copies them on write).
+        assert np.shares_memory(out["dt"].to_numpy(), dt_in["dt"].to_numpy())
+        out.loc[0, "dt"] = 99.0
+        pd.testing.assert_frame_equal(dt_in, before)
+
+    def test_speed(self):
+        """
+        CPU-second bound at 1M rows, about 4 times the measured 0.02 s (the
+        per-row rule with a full copy took about 0.2 s): catches a return
+        to per-row string work, not noise.
+        """
+        dt_in = _dt_frame(1_000_000)
+        start = time.process_time()
+        relative.check_differential_times(dt_in)
+        assert time.process_time() - start < 0.1
+
+
+def _catalog(read_far=False):
+    """Two events with picks, arrivals and amplitudes; the second's
+    reference origin far out of range when ``read_far``."""
+    events = []
+    for i in range(2):
+        pick = ev.Pick(
+            time=UTCDateTime(2024, 1, 1) + i,
+            waveform_id=ev.WaveformStreamID("XX", f"S{i}"),
+            phase_hint="P",
+        )
+        origin = ev.Origin(
+            time=UTCDateTime(1500 if read_far and i else 2024, 1, 1),
+            latitude=1.0,
+            longitude=2.0,
+            arrivals=[ev.Arrival(pick_id=pick.resource_id, phase="P")],
+        )
+        events.append(
+            ev.Event(
+                resource_id=ev.ResourceIdentifier(f"smi:fp/{i}"),
+                picks=[pick],
+                origins=[origin],
+                amplitudes=[ev.Amplitude(generic_amplitude=1.0)],
+                magnitudes=[ev.Magnitude(mag=1.0 + i)],
+            )
+        )
+    return ev.Catalog(events=events)
+
+
+class TestReadPicks:
+    @pytest.mark.parametrize("kind", ["obspy", "pydantic"])
+    def test_same_tables_without_picks(self, kind):
+        cat = T.convert(_catalog(), kind)
+        full = T.to_tables(cat)
+        part = T.to_tables(cat, read_picks=False)
+        for name in T.TABLES:
+            if name in T.PICK_TABLES:
+                assert len(getattr(part, name)) == 0
+                assert list(getattr(part, name).columns) == list(
+                    getattr(full, name).columns
+                )
+            else:
+                pd.testing.assert_frame_equal(getattr(part, name), getattr(full, name))
+        # Outputs work with the partial tables.
+        res = {
+            "origins": T.new_rows(
+                "origins", "fp", event_id=part.events["event_id"], time=[0.0, 1.0]
+            )
+        }
+        out = T.output_results(cat, part, res)
+        assert [len(e.picks) for e in out.events] == [1, 1]  # the source's
+        assert [len(e.origins) for e in out.events] == [2, 2]
+        assert len(T.output_results(cat, part, res, output="tables").origins) == 4
+        assert all(not e.picks for e in T.from_tables(part, kind).events)
+
+    def test_checks_still_apply(self):
+        cat = _catalog(read_far=True)
+        cat.events[0].magnitudes.append(cat.events[0].magnitudes[0].copy())
+        with (
+            pytest.warns(aw.EventSkippedWarning, match="smi:fp/1"),
+            pytest.warns(aw.DuplicateWarning, match="magnitudes"),
+        ):
+            t = T.to_tables(cat, read_picks=False)
+        assert t.events["event_id"].tolist() == ["smi:fp/0"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", aw.EventSkippedWarning)
+            with pytest.warns(aw.TimeOutOfRangeWarning):
+                t = T.to_tables(cat, read_picks=False, need_origin=False)
+        assert len(t.events) == 2
+
+    def test_frames_skip_the_pick_tables(self):
+        # The pick tables of frames are not read (nor checked) either.
+        origins = pd.DataFrame({"event_id": ["a"], "time": [0.0]})
+        bad = pd.DataFrame({"event_id": [""], "time": [0.0]})  # (an error)
+        frames = {"origins": origins, "picks": bad, "arrivals": bad}
+        with pytest.raises(ValueError):
+            T.to_tables(frames)
+        t = T.to_tables(frames, read_picks=False)
+        assert t.events["event_id"].tolist() == ["a"] and len(t.picks) == 0
+
+    def test_speed(self):
+        """Without picks, reading 200 events x 100 picks costs about what
+        reading the events and origins alone costs."""
+        t = T.to_tables(
+            {
+                "origins": pd.DataFrame(
+                    {"event_id": [f"e{i}" for i in range(200)], "time": 0.0}
+                ),
+                "picks": pd.DataFrame(
+                    {
+                        "event_id": np.repeat([f"e{i}" for i in range(200)], 100),
+                        "time": 1.0,
+                    }
+                ),
+            }
+        )
+        cat = T.from_tables(t, "obspy")
+        start = time.process_time()
+        T.to_tables(cat)
+        full = time.process_time() - start
+        start = time.process_time()
+        T.to_tables(cat, read_picks=False)
+        assert time.process_time() - start < full / 5
+
+
+class TestDtEvents:
+    def test_positions_and_unknown_ids(self):
+        dt_in = pd.DataFrame(
+            {"event_id_1": ["b", "a", "x", "b"], "event_id_2": ["a", "y", "a", "x"]}
+        )
+        found = relative.dt_events(dt_in, ["a", "b", "c"])
+        assert found.event_1.tolist() == [1, 0, -1, 1]
+        assert found.event_2.tolist() == [0, -1, 0, -1]
+        assert found.known.tolist() == [True, False, False, False]
+        assert found.unknown == ["x", "y"]
+        assert found.event_1.dtype == np.int64
+        empty = relative.dt_events(dt_in.iloc[:0], ["a"])
+        assert len(empty.event_1) == 0 and empty.unknown == []
+        with pytest.raises(ValueError, match="unique"):
+            relative.dt_events(dt_in, ["a", "a"])
+
+    def test_matches_a_lookup(self):
+        dt_in = _dt_frame(5000)
+        ids = [f"e{i}" for i in range(0, 60, 2)]
+        found = relative.dt_events(dt_in, ids)
+        where = {e: i for i, e in enumerate(ids)}
+        assert found.event_1.tolist() == [where.get(e, -1) for e in dt_in["event_id_1"]]
+        assert found.event_2.tolist() == [where.get(e, -1) for e in dt_in["event_id_2"]]
+
+
+class TestDtTable:
+    @staticmethod
+    def _picks():
+        return pd.DataFrame(
+            {
+                "event_id": ["a", "b", "c", "a"],
+                "network": "XX",
+                "station": ["S1", "S1", "S1", "S2"],
+                "phase": ["P", "P", "P", "S"],
+                "time_weight": [0.5, np.nan, 2.0, 1.0],
+            }
+        )
+
+    def test_rows(self):
+        picks = self._picks()
+        travel = np.array([1.0, 1.5, 3.0, 4.0])
+        out = relative.dt_table(picks, travel, [0, 0], [1, 2])
+        assert list(out.columns) == relative.DT_ALL_COLUMNS
+        assert out["event_id_1"].tolist() == ["a", "a"]
+        assert out["event_id_2"].tolist() == ["b", "c"]
+        assert out["dt"].tolist() == [-0.5, -2.0]
+        assert out["weight"].tolist() == [0.75, 1.25]  # (NaN weighs 1.0)
+        assert out["cc"].isna().all()
+        given = relative.dt_table(picks, travel, [0], [1], weight=[0.3])
+        assert given["weight"].tolist() == [0.3]
+        assert len(relative.dt_table(picks, travel, [], [])) == 0
+
+    @pytest.mark.parametrize(
+        ("args", "match"),
+        [
+            (([0], [1, 2]), "same length"),
+            (([0], [9]), "positions"),
+            (([0.0], [1.0]), "positions"),
+            (([0], [3]), "same station"),
+        ],
+    )
+    def test_errors(self, args, match):
+        with pytest.raises(ValueError, match=match):
+            relative.dt_table(self._picks(), np.zeros(4), *args)
+
+    def test_other_errors(self):
+        with pytest.raises(ValueError, match="one value per pick"):
+            relative.dt_table(self._picks(), np.zeros(3), [0], [1])
+        with pytest.raises(ValueError, match="one value per pair"):
+            relative.dt_table(self._picks(), np.zeros(4), [0], [1], weight=[1, 2])
+
+
+def test_pick_weights():
+    weights = select.pick_weights([0.5, np.nan, np.inf, None, 0.0])
+    assert weights.tolist() == [0.5, 1.0, 1.0, 1.0, 0.0]
+
+
+def _exact(ns) -> list[float]:
+    return [float(Fraction(int(n), 10**9)) for n in ns]
+
+
+class TestExactSeconds:
+    def test_epoch_seconds_is_the_nearest_float(self):
+        # ns / 1e9 rounds ns first and lands one step off for about a
+        # quarter of present-day times.
+        rng = np.random.default_rng(0)
+        for lo, hi in ((1_600_000_000, 1_800_000_000), (-2_000_000_000, -1), (1, 999)):
+            ns = rng.integers(lo * 10**9, hi * 10**9, 3000, dtype=np.int64)
+            got = times.epoch_seconds(ns.view("datetime64[ns]"))
+            assert got.tolist() == _exact(ns)
+        assert np.isnan(times.epoch_seconds(np.datetime64("NaT", "ns")))
+
+    def test_seconds_since_beyond_104_days(self):
+        rng = np.random.default_rng(1)
+        ns = rng.integers(2**53, 2**62, 2000, dtype=np.int64)
+        got = times.seconds_since(ns.view("datetime64[ns]"), np.datetime64(0, "ns"))
+        assert got.tolist() == _exact(ns)
+
+    def test_epoch_split(self):
+        ns = np.array(
+            [1_714_521_600_123_456_789, -1, 0, -1_500_000_000, np.iinfo(np.int64).min]
+        )
+        whole, fraction = times.epoch_split(ns.view("datetime64[ns]"))
+        assert whole.dtype == np.int64 and fraction.dtype == np.float64
+        assert whole[:4].tolist() == [1_714_521_600, -1, 0, -2]
+        back = whole[:4] * 10**9 + np.round(fraction[:4] * 1e9).astype(np.int64)
+        assert back.tolist() == ns[:4].tolist()
+        assert ((fraction[:4] >= 0) & (fraction[:4] < 1)).all()
+        assert whole[4] == np.iinfo(np.int64).min and np.isnan(fraction[4])
+
+
+class TestNaiveDatetimes:
+    @settings(max_examples=100, deadline=None)
+    @given(
+        st.lists(
+            st.one_of(st.none(), st.datetimes(min_value=dt.datetime(1, 1, 1))),
+            min_size=1,
+            max_size=20,
+        )
+    )
+    def test_at_once_as_one_by_one(self, values):
+        ns, bad = times.checked_ns(values)
+        one = [times.checked_ns([v]) for v in values]
+        assert ns.tolist() == [n[0] for n, _ in one]
+        assert bad.tolist() == [b[0] for _, b in one]
+        ints = [times._scalar_ns(v) for v in values]
+        for n, b, i in zip(ns, bad, ints, strict=True):
+            if i is None or b:
+                assert n == np.iinfo(np.int64).min
+            else:
+                assert n == i

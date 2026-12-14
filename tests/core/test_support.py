@@ -54,6 +54,24 @@ class TestEvents:
         assert row["uncertainty"] == pytest.approx(0.2) and row["time_weight"] == 0.5
         assert row["location"] == "" and row["channel"] == ""
 
+    def test_pick_table_need_origin(self):
+        pick = ev.Pick(
+            waveform_id=ev.WaveformStreamID("XX", "A"),
+            time=UTCDateTime(0),
+            phase_hint="P",
+        )
+        event = ev.Event(
+            picks=[pick], origins=[ev.Origin(time=UTCDateTime(1500, 1, 1))]
+        )
+        # The default: an unreadable reference origin leaves the event out.
+        with pytest.warns(aw.EventSkippedWarning):
+            assert len(events.pick_table(event)) == 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", aw.EventSkippedWarning)
+            with pytest.warns(aw.TimeOutOfRangeWarning):
+                table = events.pick_table(event, need_origin=False)
+        assert table["pick_id"].tolist() == [pick.resource_id.id]
+
     def test_reference_origin(self):
         assert events.reference_origin(ev.Event()) is None
         a, b = ev.Origin(), ev.Origin()
