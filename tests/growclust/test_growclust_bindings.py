@@ -13,10 +13,9 @@ import numpy as np
 import pytest
 from aseis._aseis import growclust as _gc
 from aseis._aseis.common import _data_address
-from growclust_helpers import cluster_arrays, small_tables
+from growclust_helpers import Draws, cluster_arrays, seeded_cases, small_tables
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from hypothesis.extra.numpy import arrays
 
 from aseis.growclust import TravelTimeTables, relocate_arrays
 from aseis.testing import DEFAULT_MODEL, assert_runs_on_aseis_pool
@@ -335,9 +334,9 @@ def test_empty_inputs(tables):
     assert np.isnan(out["events"]["rms"][0])
 
 
-any_float = st.floats(allow_nan=True, allow_infinity=True, width=64)
-
+#: The aspect a fuzz case breaks (None: none).
 PERTURBATIONS = [
+    None,
     None,
     None,
     None,
@@ -350,72 +349,76 @@ PERTURBATIONS = [
     "phase",
     "latitude",
     "empty",
+    "param",
 ]
 
 
-@st.composite
-def relocation_inputs(draw):
+def build_relocation(d: Draws):
     """Valid inputs (events near 35 N 117 W, stations within 30 km, small
-    differential times), then at most one aspect broken."""
-    nq = draw(st.integers(1, 6))
-    ns = draw(st.integers(1, 4))
-    nd = draw(st.integers(0, 40))
-
-    def f(n, lo, hi):
-        return draw(arrays(np.float64, n, elements=st.floats(lo, hi)))
-
-    def i(n, lo, hi):
-        return draw(arrays(np.int64, n, elements=st.integers(lo, hi)))
-
+    differential times) and parameters, then at most one aspect broken
+    (an input, or one parameter set to any float or an invalid code).
+    Returns ``(kw, params)``."""
+    nq = d.integer(1, 6)
+    ns = d.integer(1, 4)
+    nd = d.integer(0, 40)
     kw = dict(
-        time=f(nq, 0.0, 1e9),
-        latitude=35.0 + f(nq, -0.02, 0.02),
-        longitude=-117.0 + f(nq, -0.02, 0.02),
-        depth=f(nq, 0.0, 20.0),
-        station_latitude=35.0 + f(ns, -0.2, 0.2),
-        station_longitude=-117.0 + f(ns, -0.2, 0.2),
-        station_elevation=f(ns, 0.0, 2000.0),
-        event1=i(nd, 0, nq - 1),
-        event2=i(nd, 0, nq - 1),
-        station=i(nd, 0, ns - 1),
-        phase=i(nd, 1, 2),
-        dt=f(nd, -1.0, 1.0),
-        rxcor=f(nd, 0.0, 1.0),
+        time=d.reals(nq, 0.0, 1e9),
+        latitude=35.0 + d.reals(nq, -0.02, 0.02),
+        longitude=-117.0 + d.reals(nq, -0.02, 0.02),
+        depth=d.reals(nq, 0.0, 20.0),
+        station_latitude=35.0 + d.reals(ns, -0.2, 0.2),
+        station_longitude=-117.0 + d.reals(ns, -0.2, 0.2),
+        station_elevation=d.reals(ns, 0.0, 2000.0),
+        event1=d.integers(nd, 0, nq - 1),
+        event2=d.integers(nd, 0, nq - 1),
+        station=d.integers(nd, 0, ns - 1),
+        phase=d.integers(nd, 1, 2),
+        dt=d.reals(nd, -1.0, 1.0),
+        rxcor=d.reals(nd, 0.0, 1.0),
     )
-    what = draw(st.sampled_from(PERTURBATIONS))
-    key = draw(st.sampled_from(sorted(kw)))
+    what = d.choice(PERTURBATIONS)
+    key = d.choice(sorted(kw))
     if what in ("nan", "inf") and kw[key].dtype == np.float64 and len(kw[key]):
         kw[key] = kw[key].copy()
-        kw[key][draw(st.integers(0, len(kw[key]) - 1))] = (
-            np.nan if what == "nan" else -np.inf
-        )
+        kw[key][d.integer(0, len(kw[key]) - 1)] = np.nan if what == "nan" else -np.inf
     elif what == "length":
         a = kw[key]
         kw[key] = a[:-1] if len(a) else np.zeros(1, a.dtype)
     elif what == "event index" and nd:
-        kw["event1"] = kw["event1"] + draw(st.sampled_from([-nq - 1, nq, 2**62]))
+        kw["event1"] = kw["event1"] + d.choice([-nq - 1, nq, 2**62])
     elif what == "station index" and nd:
-        kw["station"] = kw["station"] + draw(st.sampled_from([-ns - 1, ns]))
+        kw["station"] = kw["station"] + d.choice([-ns - 1, ns])
     elif what == "phase" and nd:
-        kw["phase"] = kw["phase"] * draw(st.sampled_from([0, 3, -1]))
+        kw["phase"] = kw["phase"] * d.choice([0, 3, -1])
     elif what == "latitude":
-        kw["latitude"] = kw["latitude"] + draw(st.sampled_from([60.0, -200.0]))
+        kw["latitude"] = kw["latitude"] + d.choice([60.0, -200.0])
     elif what == "empty":
         kw = {k: v[:0] for k, v in kw.items()}
-    return kw
+    params = d.options(
+        {
+            "nboot": lambda d: d.integer(0, 4),
+            "rmin": lambda d: d.real(-1, 2),
+            "boxwid": lambda d: d.real(0.1, 5.0),
+            "datum": lambda d: d.choice([None, "stations", d.real(-1, 1)]),
+            "norm": lambda d: d.integer(1, 3),
+            "tdifmax": lambda d: d.real(1.0, 30.0),
+        }
+    )
+    if what == "param":
+        name = d.choice(["boxwid", "tdifmax", "norm", "nboot", "datum"])
+        params[name] = {
+            "norm": lambda: d.choice([0, 4]),
+            "nboot": lambda: d.choice([-1, 10**9]),
+            "datum": lambda: d.choice(["sea", d.any_real()]),
+        }.get(name, d.any_real)()
+    return kw, params
 
 
-RELOCATE_PARAMS = st.fixed_dictionaries(
-    {},
-    optional={
-        "nboot": st.integers(0, 4),
-        "rmin": st.floats(-1, 2),
-        "boxwid": st.one_of(st.floats(0.1, 5.0), any_float),
-        "datum": st.one_of(st.none(), st.just("stations"), st.floats(-1, 1)),
-        "norm": st.integers(0, 4),
-        "tdifmax": st.one_of(st.floats(0.5, 30.0), any_float),
-    },
-)
+@st.composite
+def relocation_cases(draw):
+    return build_relocation(Draws(draw=draw))
+
+
 FUZZ = settings(deadline=None, suppress_health_check=[HealthCheck.too_slow])
 
 
@@ -434,40 +437,62 @@ def relocate_outcome(kw, params) -> str:
 
 
 @settings(FUZZ, max_examples=200)
-@given(relocation_inputs(), RELOCATE_PARAMS)
-def test_fuzz_relocate(kw, params):
+@given(relocation_cases())
+def test_fuzz_relocate(case):
     """Unseeded: a ValueError or a result, never a crash."""
-    relocate_outcome(kw, params)
+    relocate_outcome(*case)
+
+
+#: The aspect a tables case breaks (None: none).
+TABLE_PERTURBATIONS = [None, None, None, None, "model", "values", "param"]
+
+
+def build_tables(d: Draws):
+    """A valid layered model (depths from 0, Vs below Vp or 0 for
+    Vp/vpvs_factor) and table parameters, then at most one aspect broken
+    (arbitrary model arrays, one model value, or one parameter set to any
+    float). Returns ``(model, params)``."""
+    n = d.integer(1, 6)
+    depth = np.cumsum(np.r_[0.0, d.reals(n - 1, 0.5, 10.0)])
+    vp = d.reals(n, 3.0, 8.0)
+    vs = (
+        vp
+        / d.choice([1.6, 1.732, 2.0])
+        * np.array([d.choice([0.0, 1.0]) for _ in range(n)], dtype=np.float64)
+    )
+    model = (depth, vp, vs)
+    params = d.options(
+        {
+            "tt_ddep": lambda d: d.real(0.5, 5.0),
+            "tt_ddel": lambda d: d.real(1.0, 10.0),
+            "tt_dep1": lambda d: d.real(10, 100),
+            "tt_del1": lambda d: d.real(20, 200),
+            "rayparam_min": lambda d: d.real(0.0, 0.2),
+            "vpvs_factor": lambda d: d.real(1.5, 2.0),
+            "vzmodel_type": lambda d: d.choice([1, 3]),
+        }
+    )
+    what = d.choice(TABLE_PERTURBATIONS)
+    if what == "model":
+        model = tuple(d.any_reals(d.integer(0, 6)) for _ in range(3))
+    elif what == "values":
+        k = d.integer(0, 2)
+        values = model[k].copy()
+        values[d.integer(0, n - 1)] = d.any_real()
+        model = (*model[:k], values, *model[k + 1 :])
+    elif what == "param":
+        name = d.choice(
+            ["tt_ddep", "tt_ddel", "tt_dep1", "tt_del1", "rayparam_min", "vpvs_factor"]
+        )
+        params[name] = d.any_real()
+        if d.boolean():
+            params["vzmodel_type"] = d.choice([0, 2, 4])
+    return model, params
 
 
 @st.composite
-def model_arrays(draw):
-    """A valid layered model (increasing depths, positive speeds), or one
-    with arbitrary values."""
-    n = draw(st.integers(0, 6))
-    if draw(st.booleans()):
-        depth = np.cumsum(draw(arrays(np.float64, n, elements=st.floats(0.0, 10.0))))
-        vp = draw(arrays(np.float64, n, elements=st.floats(2.0, 8.0)))
-        vs = draw(arrays(np.float64, n, elements=st.sampled_from([0.0, 1.0, 3.0])))
-        return depth, vp, vs
-    return tuple(
-        draw(arrays(np.float64, st.integers(0, 6), elements=any_float))
-        for _ in range(3)
-    )
-
-
-TABLE_PARAMS = st.fixed_dictionaries(
-    {},
-    optional={
-        "tt_ddep": st.one_of(st.floats(0.5, 5.0), any_float),
-        "tt_ddel": st.one_of(st.floats(1.0, 10.0), any_float),
-        "tt_dep1": st.floats(-10, 100),
-        "tt_del1": st.floats(-10, 200),
-        "rayparam_min": st.one_of(st.floats(0.0, 0.2), any_float),
-        "vpvs_factor": st.one_of(st.floats(1.5, 2.0), any_float),
-        "vzmodel_type": st.integers(0, 3),
-    },
-)
+def table_cases(draw):
+    return build_tables(Draws(draw=draw))
 
 
 def tables_outcome(model, params) -> str:
@@ -482,38 +507,28 @@ def tables_outcome(model, params) -> str:
 
 
 @settings(FUZZ, max_examples=60)
-@given(model_arrays(), TABLE_PARAMS)
-def test_fuzz_tables(model, params):
+@given(table_cases())
+def test_fuzz_tables(case):
     """Unseeded: a ValueError or tables, never a crash."""
-    tables_outcome(model, params)
+    tables_outcome(*case)
 
 
 def test_fuzzing_reaches_the_success_path():
-    """With fixed example sequences (derandomized, no example database, so
-    independent of test order and earlier runs), enough examples succeed
-    that the fuzzing exercises more than input checks. Measured with
-    hypothesis 6.173: 116 of 200 relocations (58 %) and 46 of 120 tables
-    (38 %); checked against 40 % and 25 %."""
+    """Cases drawn from a seeded numpy generator through the same builders
+    as the hypothesis properties, so the counts do not depend on
+    hypothesis's example sequence (which changes with the install and the
+    modules imported before): enough succeed that the fuzzing exercises
+    more than input checks. Measured: 100 of 200 relocations (50 %) and
+    125 of 200 tables (62 %), the others being the perturbed cases;
+    checked against 40 % (80) and 45 % (90)."""
     outcomes = Counter()
-
-    @settings(FUZZ, max_examples=200, derandomize=True, database=None)
-    @given(relocation_inputs(), RELOCATE_PARAMS)
-    def relocations(kw, params):
-        outcomes["relocate " + relocate_outcome(kw, params)] += 1
-
-    @settings(FUZZ, max_examples=120, derandomize=True, database=None)
-    @given(model_arrays(), TABLE_PARAMS)
-    def tables(model, params):
-        outcomes["tables " + tables_outcome(model, params)] += 1
-
-    relocations()
-    tables()
+    for case in seeded_cases(build_relocation, 200):
+        outcomes["relocate " + relocate_outcome(*case)] += 1
+    for case in seeded_cases(build_tables, 200):
+        outcomes["tables " + tables_outcome(*case)] += 1
     print(dict(outcomes))
-    n_relocate = outcomes["relocate ok"] + outcomes["relocate error"]
-    n_tables = outcomes["tables ok"] + outcomes["tables error"]
-    assert n_relocate >= 150 and n_tables >= 90, dict(outcomes)
-    assert outcomes["relocate ok"] >= 0.4 * n_relocate, dict(outcomes)
-    assert outcomes["tables ok"] >= 0.25 * n_tables, dict(outcomes)
+    assert outcomes["relocate ok"] >= 80, dict(outcomes)
+    assert outcomes["tables ok"] >= 90, dict(outcomes)
 
 
 SCRIPT = """
