@@ -688,7 +688,11 @@ def events_of(obj) -> list:
     return [obj] if single else list(obj.events)
 
 
-def to_tables(obj, *, need_origin: bool = True) -> EventTables:
+#: The tables that ``to_tables(..., read_picks=False)`` leaves empty.
+PICK_TABLES = ("picks", "arrivals", "amplitudes")
+
+
+def to_tables(obj, *, need_origin: bool = True, read_picks: bool = True) -> EventTables:
     """
     Event tables of ``obj``: :class:`EventTables` (returned as is), a mapping
     of table names to DataFrames (normalized; e.g. ``{"events":
@@ -710,8 +714,17 @@ def to_tables(obj, *, need_origin: bool = True) -> EventTables:
     never reads it (e.g. one that locates from the picks alone) passes
     False: that origin is left out like any other (with a
     ``TimeOutOfRangeWarning``), the event is kept, and its preferred origin
-    id is cleared if it named that origin. An :class:`EventTables` input is
-    returned as is either way.
+    id is cleared if it named that origin.
+
+    ``read_picks=False`` is for programs that read no picks (e.g. ones
+    that take their data from differential time tables): the tables of
+    :data:`PICK_TABLES` are left empty, unread (and so unchecked), which
+    saves most of the time on catalogs with picks. Everything else is read
+    and checked as usual, and the partial tables work with
+    :func:`output_results` (the source's picks stay in an object output)
+    and :func:`from_tables` (events without picks).
+
+    An :class:`EventTables` input is returned as is whatever the options.
     """
     kind = object_kind(obj)
     if kind == "tables":
@@ -720,14 +733,19 @@ def to_tables(obj, *, need_origin: bool = True) -> EventTables:
         unknown = sorted(set(obj) - set(TABLES))
         if unknown:
             raise TypeError(f"unknown tables {unknown}; known: {list(TABLES)}")
-        return EventTables._trusted(_normalize(dict(obj), need_origin))
-    return _read(obj, need_origin=need_origin)
+        frames = dict(obj)
+        if not read_picks:
+            frames = {n: df for n, df in frames.items() if n not in PICK_TABLES}
+        return EventTables._trusted(_normalize(frames, need_origin))
+    return _read(obj, need_origin=need_origin, read_picks=read_picks)
 
 
-def _read(obj, brief: bool = False, need_origin: bool = True) -> EventTables:
+def _read(
+    obj, brief: bool = False, need_origin: bool = True, read_picks: bool = True
+) -> EventTables:
     """:func:`to_tables` of objects (``brief``: see ``_objects.read_events``)."""
     with _objects.paused_gc():  # many lists over a large heap of objects
-        columns = _objects.read_events(events_of(obj), brief)
+        columns = _objects.read_events(events_of(obj), brief, read_picks)
         bad = {n: cols.pop(_objects.OUT_OF_RANGE, {}) for n, cols in columns.items()}
         arrival_origins = columns["arrivals"].pop(_objects.ORIGIN_ROW)
         frames = {n: _frame(cols, n) for n, cols in columns.items()}
@@ -1441,6 +1459,7 @@ def stream_ids(events) -> np.ndarray:
 __all__ = [
     "ESSENTIAL_TIMES",
     "OUTPUTS",
+    "PICK_TABLES",
     "EventTables",
     "attach",
     "check_output",
