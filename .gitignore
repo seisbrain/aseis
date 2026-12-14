@@ -116,3 +116,10 @@ src/aseis/*.so
 
 # virtual environments
 .venv/
+
+# Great Docs build output
+/docs/_quarto/
+/docs/_site/
+/docs/.cache/
+/.great-docs-build/
+/.great-docs/

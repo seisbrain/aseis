@@ -41,7 +41,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://pypi.org/project/aseis/"
+Homepage = "https://seisbrain.github.io/aseis/"
+Documentation = "https://seisbrain.github.io/aseis/"
+Repository = "https://github.com/seisbrain/aseis"
 
 [tool.maturin]
 manifest-path = "crates/aseis-py/Cargo.toml"
