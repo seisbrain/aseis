@@ -172,12 +172,10 @@ def _collect(tables: T.EventTables, stations: StationsLike, uncertainty: float):
     joined = join_stations(picks[NSLC], stations, how="left")
     found = joined["latitude"].notna().to_numpy()
     # the shared rule (aseis.core.select.derived_uncertainty): NaN (not
-    # given) and 0 take the default; infinite or negative values, and
-    # sides that give no value (inf and -inf), are errors of the pick
+    # given) and 0 take the default; an infinite or negative value (which an
+    # invalid bound always gives) is an error of the pick
     unc = picks["derived_uncertainty"].to_numpy(dtype=np.float64)
-    raw = picks[["uncertainty", "lower_uncertainty", "upper_uncertainty"]]
-    given = ~np.isnan(raw.to_numpy(dtype=np.float64)).all(axis=1)
-    bad = given & ~(np.isfinite(unc) & (unc >= 0))
+    bad = ~np.isnan(unc) & ~(np.isfinite(unc) & (unc >= 0))
     _warn(
         PickSkippedWarning,
         "pick(s) without a time left out",
@@ -402,7 +400,9 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
     projection = _projection(grids, as_projection(projection))
     _check_parameters(search_grid, params)
 
-    tables = T.to_tables(catalog)
+    # NonLinLoc reads picks (and the phases of the reference origin's
+    # arrivals), so an unreadable origin leaves out only that origin
+    tables = T.to_tables(catalog, need_origin=False)
     ev = tables.events
     picks = _collect(tables, stations, uncertainty)
     order = np.unique(picks["event"].to_numpy(dtype=np.int64))

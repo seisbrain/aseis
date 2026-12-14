@@ -505,7 +505,7 @@ def test_both_apply_the_same_uncertainty_rule(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         reference_locate(cat, ds.inventory, ds.model, workdir=tmp_path)
-        port = _collect(T.to_tables(cat), ds.inventory, 0.05)
+        port = _collect(T.to_tables(cat, need_origin=False), ds.inventory, 0.05)
     obs = nll.parse_obs(tmp_path / "aseis.obs")
     event = np.repeat(np.arange(len(obs["offsets"]) - 1), np.diff(obs["offsets"]))
     reference = {

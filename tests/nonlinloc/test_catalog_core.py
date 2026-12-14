@@ -103,7 +103,7 @@ def test_uncertainty_rule(synthetic, two):
         QuantityError(uncertainty=-0.1),
         QuantityError(lower_uncertainty=math.inf),
         QuantityError(upper_uncertainty=-math.inf),
-        # sides that give no value, or an infinite mean
+        # bounds of opposite infinities (-inf), or an infinite mean
         QuantityError(lower_uncertainty=math.inf, upper_uncertainty=-math.inf),
         QuantityError(lower_uncertainty=math.inf, upper_uncertainty=0.1),
     ],
@@ -408,14 +408,14 @@ def test_event_index_is_the_catalog_position(synthetic):
     out, res = quiet_locate(gap, ds, return_arrays=True)
     assert res["event_index"].tolist() == [0, 2]
     new_origin_times(out, res)
-    # an event the tables may leave out (core round 4: its reference origin
-    # is out of range) before two others: the rows still name positions
+    # an event whose reference origin is out of range: only that origin is
+    # left out of the tables, and the event is located
     bad = cat[1].copy()
     old = Origin(time=UTCDateTime(1500, 1, 1), latitude=0.0, longitude=0.0)
     bad.origins.append(old)
     bad.preferred_origin_id = old.resource_id
     out, res = quiet_locate(Catalog([bad, cat[1], cat[2]]), ds, return_arrays=True)
-    assert res["event_index"].tolist()[-2:] == [1, 2]
+    assert res["event_index"].tolist() == [0, 1, 2]
     new_origin_times(out, res)
 
 
@@ -461,11 +461,6 @@ def test_repeated_ids_of_unused_objects_keep_the_event(synthetic, two):
     new_origin_times(out, res)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="core round 4b: to_tables(need_origin=False) keeps an event whose "
-    "unused reference origin is out of range",
-)
 def test_an_unreadable_unused_origin_keeps_the_event(synthetic, two):
     """NonLinLoc reads only picks (and arrival phases), so an event whose
     preferred origin cannot be read is still located."""
@@ -481,11 +476,6 @@ def test_an_unreadable_unused_origin_keeps_the_event(synthetic, two):
     assert res["event_index"].tolist() == [0, 1]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="core round 4b: an invalid uncertainty bound gives an invalid "
-    "derived uncertainty",
-)
 @pytest.mark.parametrize(
     "errors",
     [
