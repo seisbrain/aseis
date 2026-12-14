@@ -597,3 +597,29 @@ def test_copy_and_pickle_roundtrip():
     assert type(copy.deepcopy(tr)) is Trace
     back = pickle.loads(pickle.dumps(Stream([tr])))
     assert type(back) is Stream and type(back[0]) is Trace
+
+
+def test_aseis_pick_takes_an_aseis_stream():
+    import pandas as pd
+
+    import aseis.pick
+
+    rng = np.random.default_rng(9)
+    data = rng.standard_normal(4000)
+    data[2000:2400] *= 30.0
+    tr = obspy.Trace(
+        data, header={"sampling_rate": 100.0, "starttime": T0, "channel": "HHZ"}
+    )
+    ours = from_obspy(obspy.Stream([tr])).detrend("demean").filter("highpass", freq=1.0)
+    ref = obspy.Stream([tr.copy()]).detrend("demean").filter("highpass", freq=1.0)
+    df = aseis.pick.trigger(ours, "recursive")
+    assert len(df) >= 1
+    first = (df["time"].min() - pd.Timestamp(T0.datetime)).total_seconds()
+    assert 20.0 <= first <= 20.5
+    pd.testing.assert_frame_equal(
+        df.drop(columns=["resource_id", "creation_time"], errors="ignore"),
+        aseis.pick.trigger(ref, "recursive").drop(
+            columns=["resource_id", "creation_time"], errors="ignore"
+        ),
+        rtol=1e-9,
+    )
