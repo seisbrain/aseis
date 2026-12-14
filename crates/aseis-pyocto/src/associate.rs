@@ -25,7 +25,7 @@ use rayon::prelude::*;
 use crate::config::{Config, MAX_SLICES};
 use crate::error::{PyOctoError, Result};
 use crate::heap::StdHeap;
-use crate::model::{Phase, PickSet, Station, VelocityModel};
+use crate::model::{Parts, Phase, PickSet, Station, VelocityModel};
 use crate::picks::{Counts, GroupCache, Grouper, Pick, Stations, bin_search};
 use crate::volume::{Volume, min_max_dist};
 
@@ -97,8 +97,17 @@ struct Locator {
     groups: Vec<Volume>,
     children: Vec<Volume>,
     bounds: Vec<usize>,
+    /// The picks located: their stations and phases, and times.
     set: PickSet,
     times: Vec<f64>,
+    losses: Vec<f64>,
+    scratch: BoxScratch,
+}
+
+/// Scratch of the loss of one box.
+#[derive(Default)]
+struct BoxScratch {
+    parts: Parts,
     tts: Vec<f64>,
     arrivals: Vec<f64>,
 }
@@ -881,50 +890,46 @@ impl Search<'_> {
         l.times.extend(picks.iter().map(|&i| all[i as usize].time));
         let mut volume = self.root;
         let mut step = self.steps.as_ref();
-        let per_box = 2 * self.stations.len();
         loop {
             if volume.maxw_wo_time() < c.min_node_size_location {
-                self.edt_loss(&mut volume, l);
+                self.edt_loss(&mut volume, &l.set, &l.times, &mut l.scratch, None);
                 return volume;
             }
-            if let Some(cached) = step {
-                let (mut best, mut best_loss) = (0, f64::INFINITY);
-                let mut start = 0;
-                for (g, &end) in cached.bounds.iter().enumerate() {
-                    for k in start..end {
-                        let mut child = cached.children[k];
-                        l.set
-                            .gather(&cached.times[k * per_box..(k + 1) * per_box], &mut l.tts);
-                        let loss = self.edt_of_times(&mut child, l);
-                        if loss < best_loss {
-                            best = g;
-                            best_loss = loss;
-                        }
-                    }
-                    start = end;
-                }
-                volume = cached.groups[best];
-                step = cached.next.get(best);
-                continue;
-            }
-            l.groups.clear();
-            l.children.clear();
-            l.bounds.clear();
-            volume.grouped_multisplit(
-                c.location_split_depth,
-                c.location_split_return,
-                c.min_node_size_location,
-                &mut l.groups,
-                &mut l.children,
-                &mut l.bounds,
+            let (groups, children, bounds, times) = if let Some(cached) = step {
+                (
+                    &cached.groups,
+                    &cached.children,
+                    &cached.bounds,
+                    Some(cached.times.as_slice()),
+                )
+            } else {
+                l.groups.clear();
+                l.children.clear();
+                l.bounds.clear();
+                volume.grouped_multisplit(
+                    c.location_split_depth,
+                    c.location_split_return,
+                    c.min_node_size_location,
+                    &mut l.groups,
+                    &mut l.children,
+                    &mut l.bounds,
+                );
+                (&l.groups, &l.children, &l.bounds, None)
+            };
+            self.box_losses(
+                children,
+                times,
+                &l.set,
+                &l.times,
+                &mut l.scratch,
+                &mut l.losses,
             );
+            // the first group with the least loss of a box, as the
+            // original's search with `<`
             let (mut best, mut best_loss) = (0, f64::INFINITY);
             let mut start = 0;
-            for g in 0..l.bounds.len() {
-                let end = l.bounds[g];
-                for k in start..end {
-                    let mut child = l.children[k];
-                    let loss = self.edt_loss(&mut child, l);
+            for (g, &end) in bounds.iter().enumerate() {
+                for &loss in &l.losses[start..end] {
                     if loss < best_loss {
                         best = g;
                         best_loss = loss;
@@ -932,78 +937,110 @@ impl Search<'_> {
                 }
                 start = end;
             }
-            volume = l.groups[best];
+            volume = groups[best];
+            step = step.and_then(|s| s.next.get(best));
         }
     }
 
-    /// The EDT loss of the picks of `l` (set by [`Search::locate`]) for a
+    /// The loss of each box of `children` into `out` (with travel times
+    /// from `times`, by box, when given). (Computing them in parallel when
+    /// threads are idle for lack of slices was measured slower: a loss
+    /// takes well under a microsecond.)
+    fn box_losses(
+        &self,
+        children: &[Volume],
+        times: Option<&[f64]>,
+        set: &PickSet,
+        pick_times: &[f64],
+        scratch: &mut BoxScratch,
+        out: &mut Vec<f64>,
+    ) {
+        let per_box = 2 * self.stations.len();
+        let loss = |k: usize, s: &mut BoxScratch| {
+            let mut child = children[k];
+            let row = times.map(|t| &t[k * per_box..(k + 1) * per_box]);
+            self.edt_loss(&mut child, set, pick_times, s, row)
+        };
+        out.clear();
+        out.extend((0..children.len()).map(|k| loss(k, scratch)));
+    }
+
+    /// The EDT loss of the picks `set` (arrival times `times`) for a
     /// source at the centre of `volume` (`edt_loss`): the mean over pick
     /// pairs of the squared difference between the predicted and the
     /// observed arrival-time differences (or, with `exponential_edt`,
     /// minus the mean of the Gaussian of that difference). Picks without a
     /// travel time are left out; sets the origin time (mean observed minus
-    /// predicted arrival). Infinite without picks, NaN with one.
-    fn edt_loss(&self, volume: &mut Volume, l: &mut Locator) -> f64 {
-        self.location
-            .travel_times(volume, &mut l.set, self.stations, &mut l.tts);
-        self.edt_of_times(volume, l)
-    }
-
-    /// [`Search::edt_loss`] with the travel times in `l.tts`.
-    fn edt_of_times(&self, volume: &mut Volume, l: &mut Locator) -> f64 {
+    /// predicted arrival). Infinite without picks, NaN with one. With
+    /// `row`, the travel times are taken from it (by station and phase).
+    fn edt_loss(
+        &self,
+        volume: &mut Volume,
+        set: &PickSet,
+        times: &[f64],
+        s: &mut BoxScratch,
+        row: Option<&[f64]>,
+    ) -> f64 {
         let c = self.config;
-        debug_assert_eq!(l.tts.len(), l.times.len());
+        match row {
+            Some(row) => set.gather(row, &mut s.tts),
+            None => {
+                self.location
+                    .travel_times(volume, set, &mut s.parts, self.stations, &mut s.tts)
+            }
+        }
+        debug_assert_eq!(s.tts.len(), times.len());
         if !c.exponential_edt && !c.legacy_pyocto {
             // centred_edt in the same pass as the origin time: the same
             // operations in the same order
             let (mut n, mut origin_time, mut sum) = (0, 0.0, 0.0);
             let mut t0 = 0.0;
-            for k in 0..l.tts.len() {
-                let tt = l.tts[k];
+            for k in 0..s.tts.len() {
+                let tt = s.tts[k];
                 if tt.is_nan() {
                     continue;
                 }
-                let time = l.times[k];
+                let time = times[k];
                 if n == 0 {
                     t0 = time;
                 }
                 let d = tt - (time - t0);
-                l.tts[n] = d;
+                s.tts[n] = d;
                 n += 1;
                 origin_time += time - tt;
                 sum += d;
             }
-            l.tts.truncate(n);
+            s.tts.truncate(n);
             volume.t = origin_time / n as f64;
             if n == 0 {
                 return f64::INFINITY;
             }
-            return centred_loss(&l.tts, sum);
+            return centred_loss(&s.tts, sum);
         }
         // drop the picks without a travel time
-        l.arrivals.clear();
+        s.arrivals.clear();
         let mut n = 0;
         let mut origin_time = 0.0;
-        for k in 0..l.tts.len() {
-            let tt = l.tts[k];
+        for k in 0..s.tts.len() {
+            let tt = s.tts[k];
             if tt.is_nan() {
                 continue;
             }
-            let time = l.times[k];
-            l.tts[n] = tt;
+            let time = times[k];
+            s.tts[n] = tt;
             n += 1;
-            l.arrivals.push(time);
+            s.arrivals.push(time);
             origin_time += time - tt;
         }
-        l.tts.truncate(n);
+        s.tts.truncate(n);
         volume.t = origin_time / n as f64;
         if n == 0 {
             return f64::INFINITY;
         }
         if c.exponential_edt {
-            exponential_edt(&l.tts, &l.arrivals, c.edt_pick_std)
+            exponential_edt(&s.tts, &s.arrivals, c.edt_pick_std)
         } else {
-            pairwise_edt(&l.tts, &l.arrivals)
+            pairwise_edt(&s.tts, &s.arrivals)
         }
     }
 }

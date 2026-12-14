@@ -126,9 +126,11 @@ pub(crate) struct PickSet {
     /// Per pick: slot, phase, the elevation correction (table models)
     /// and the station correction.
     picks: Vec<(u32, Phase, f64, f64)>,
-    /// Per slot, scratch of one box: the distance or the table cell.
-    parts: Vec<(f64, Option<(usize, f64)>)>,
 }
+
+/// Scratch of [`VelocityModel::travel_times`] for one box: per station
+/// slot, the distance or the table cell.
+pub(crate) type Parts = Vec<(f64, Option<(usize, f64)>)>;
 
 impl PickSet {
     /// The set of the picks of `phases` at `pick_stations` (indices into
@@ -524,24 +526,25 @@ impl VelocityModel {
     pub(crate) fn travel_times(
         &self,
         v: &Volume,
-        set: &mut PickSet,
+        set: &PickSet,
+        parts: &mut Parts,
         stations: &[Station],
         out: &mut Vec<f64>,
     ) {
         out.clear();
         match self {
             Self::Homogeneous(m) => {
-                set.parts.clear();
+                parts.clear();
                 for &s in &set.stations {
                     let st = &stations[s as usize];
                     let dx = v.x - st.x;
                     let dy = v.y - st.y;
                     let dz = v.z - st.z;
                     let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                    set.parts.push((dist, None));
+                    parts.push((dist, None));
                 }
                 for &(slot, phase, _, residual) in &set.picks {
-                    let dist = set.parts[slot as usize].0;
+                    let dist = parts[slot as usize].0;
                     out.push(if dist > m.location_cutoff_distance {
                         f64::NAN
                     } else {
@@ -551,7 +554,7 @@ impl VelocityModel {
             }
             Self::Table(m) => {
                 let cz = m.table.cell_z(v.z);
-                set.parts.clear();
+                parts.clear();
                 for &s in &set.stations {
                     let st = &stations[s as usize];
                     let dx = v.x - st.x;
@@ -562,10 +565,10 @@ impl VelocityModel {
                     } else {
                         m.table.cell_x(x)
                     };
-                    set.parts.push((x, cx));
+                    parts.push((x, cx));
                 }
                 for &(slot, phase, elevation, residual) in &set.picks {
-                    out.push(match (set.parts[slot as usize].1, cz) {
+                    out.push(match (parts[slot as usize].1, cz) {
                         (Some(cx), Some(cz)) => {
                             m.table.bilinear(cx, cz, phase) + elevation + residual
                         }
