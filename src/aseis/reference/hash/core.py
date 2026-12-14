@@ -136,22 +136,40 @@ def build_events(
         if origin.depth_errors and origin.depth_errors.uncertainty:
             depth_err = origin.depth_errors.uncertainty / 1000.0
         h_err = 0.0
-        if origin.origin_uncertainty and origin.origin_uncertainty.horizontal_uncertainty:
+        if (
+            origin.origin_uncertainty
+            and origin.origin_uncertainty.horizontal_uncertainty
+        ):
             h_err = origin.origin_uncertainty.horizontal_uncertainty / 1000.0
-        hev = HashEvent(index, origin.latitude, origin.longitude, origin.depth / 1000.0,
-                        h_err, depth_err)
+        hev = HashEvent(
+            index,
+            origin.latitude,
+            origin.longitude,
+            origin.depth / 1000.0,
+            h_err,
+            depth_err,
+        )
         arrivals = {str(a.pick_id): a for a in origin.arrivals if a.pick_id}
         geometry: dict[tuple[str, str], tuple[float, float, float]] = {}
 
-        def ray(network, station, location="", channel="", pick_id=None, _o=origin,
-                _arr=arrivals, _geo=geometry):
+        def ray(
+            network,
+            station,
+            location="",
+            channel="",
+            pick_id=None,
+            _o=origin,
+            _arr=arrivals,
+            _geo=geometry,
+        ):
             """Return (azimuth, takeoff_hash, takeoff_sigma, distance) or None."""
             if use_tables:
                 coords = lookup.get(network, station, location, channel)
                 if coords is None:
                     return None
-                dist_m, az, _ = gps2dist_azimuth(_o.latitude, _o.longitude,
-                                                 coords.latitude, coords.longitude)
+                dist_m, az, _ = gps2dist_azimuth(
+                    _o.latitude, _o.longitude, coords.latitude, coords.longitude
+                )
                 return az, 0.0, 0.0, dist_m / 1000.0
             arr = _arr.get(pick_id) if pick_id else None
             if arr is None:
@@ -175,8 +193,17 @@ def build_events(
                 continue
             az, the, sthe, dist = geo
             hev.observations.append(
-                Observation(az, the, azimuth_uncertainty, sthe, dist, pol,
-                            0 if row.onset == "impulsive" else 1, 0.0, row.pick_id)
+                Observation(
+                    az,
+                    the,
+                    azimuth_uncertainty,
+                    sthe,
+                    dist,
+                    pol,
+                    0 if row.onset == "impulsive" else 1,
+                    0.0,
+                    row.pick_id,
+                )
             )
         for network, station, ratio in sp_by_event.get(str(event.resource_id), []):
             geo = ray(network, station)
@@ -184,8 +211,9 @@ def build_events(
                 continue
             az, the, sthe, dist = geo
             hev.observations.append(
-                Observation(az, the, azimuth_uncertainty, sthe, dist, 0, 0,
-                            math.log10(ratio))
+                Observation(
+                    az, the, azimuth_uncertainty, sthe, dist, 0, 0, math.log10(ratio)
+                )
             )
         events.append(hev)
     return events
@@ -243,11 +271,18 @@ def read_output(path) -> tuple[list[Mechanism], pd.DataFrame, pd.DataFrame]:
             elif parts[0] == "PLANE":
                 planes.append((int(parts[1]) - 1, *map(float, parts[2:5])))
             elif parts[0] == "OBS":
-                obs.append((int(parts[1]) - 1, int(parts[2]) - 1,
-                            float(parts[3]), float(parts[4])))
+                obs.append(
+                    (
+                        int(parts[1]) - 1,
+                        int(parts[2]) - 1,
+                        float(parts[3]),
+                        float(parts[4]),
+                    )
+                )
     planes_df = pd.DataFrame(planes, columns=["event_index", "strike", "dip", "rake"])
-    obs_df = pd.DataFrame(obs, columns=["event_index", "observation", "azimuth",
-                                        "takeoff_hash"])
+    obs_df = pd.DataFrame(
+        obs, columns=["event_index", "observation", "azimuth", "takeoff_hash"]
+    )
     return mechs, planes_df, obs_df
 
 
@@ -385,8 +420,9 @@ def focal_mechanisms(
                 name = f"vz{k + 1}.txt"
                 _velocity_file(os.path.join(wd, name), model)
                 control.append(name)
-        proc = run_program("hash_aseis", cwd=wd, stdin="\n".join(control) + "\n",
-                           timeout=timeout)
+        proc = run_program(
+            "hash_aseis", cwd=wd, stdin="\n".join(control) + "\n", timeout=timeout
+        )
         out = os.path.join(wd, "hash.out")
         if not os.path.exists(out):
             raise ProgramError("hash_aseis", proc.returncode, proc.stdout, proc.stderr)
@@ -440,4 +476,3 @@ def _add_mechanisms(catalog: Catalog, mechs: list[Mechanism]) -> None:
             + ", ".join(f"{i}:{q}" for i, q in failed[:20]),
             stacklevel=3,
         )
-

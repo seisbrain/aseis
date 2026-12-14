@@ -25,9 +25,30 @@ PROGRAM = "hypodd"
 MAX_SVD_EVENTS = 215
 
 RELOC_COLUMNS = [
-    "id", "latitude", "longitude", "depth", "x", "y", "z", "ex", "ey", "ez",
-    "year", "month", "day", "hour", "minute", "second", "magnitude", "n_cc_p",
-    "n_cc_s", "n_ct_p", "n_ct_s", "rms_cc", "rms_ct", "cluster",
+    "id",
+    "latitude",
+    "longitude",
+    "depth",
+    "x",
+    "y",
+    "z",
+    "ex",
+    "ey",
+    "ez",
+    "year",
+    "month",
+    "day",
+    "hour",
+    "minute",
+    "second",
+    "magnitude",
+    "n_cc_p",
+    "n_cc_s",
+    "n_ct_p",
+    "n_ct_s",
+    "rms_cc",
+    "rms_ct",
+    "cluster",
 ]
 
 #: Iteration sets (NITER WTCCP WTCCS WRCC WDCC WTCTP WTCTS WRCT WDCT DAMP)
@@ -58,17 +79,20 @@ def read_reloc(path) -> pd.DataFrame:
 
 def _event_line(origin, magnitude, number) -> str:
     t = origin.time
-    hund = int(round(t.second * 100 + t.microsecond / 1e4))
+    hund = round(t.second * 100 + t.microsecond / 1e4)
+    depth = (origin.depth or 0) / 1000
     return (
         f"{t.year:04d}{t.month:02d}{t.day:02d}  "
         f"{t.hour:02d}{t.minute:02d}{hund:04d}  "
-        f"{origin.latitude:.6f} {origin.longitude:.6f} {(origin.depth or 0) / 1000:.3f} "
+        f"{origin.latitude:.6f} {origin.longitude:.6f} {depth:.3f} "
         f"{magnitude:.2f} 0.0 0.0 0.0 {number}"
     )
 
 
 def _magnitude(event) -> float:
-    mag = event.preferred_magnitude() or (event.magnitudes[0] if event.magnitudes else None)
+    mag = event.preferred_magnitude() or (
+        event.magnitudes[0] if event.magnitudes else None
+    )
     return mag.mag if mag is not None and mag.mag is not None else 0.0
 
 
@@ -89,8 +113,11 @@ def write_inputs(
 ) -> tuple[dict[str, int], bool, bool]:
     """
     Write station.dat, event.dat and, as requested, phase.dat (for ph2dt)
-    and dt.cc. Returns the event numbers by resource id and whether catalog
-    and cross-correlation data were written.
+    and dt.cc. Returns the event numbers by event id (as
+    :func:`aseis.core.relative.event_numbers` gives them: ``x#2`` for a
+    second event with id ``x``, a content id for an event without one) and
+    whether catalog and cross-correlation data were written. Event ``i``
+    (from 0) of the catalog is number ``i + 1``.
     """
     numbers = event_numbers(catalog)
     stas = station_table(stations)
@@ -102,11 +129,10 @@ def write_inputs(
 
     origins = {}
     with open(os.path.join(workdir, "event.dat"), "w") as fh:
-        for event in catalog:
+        for event, number in zip(catalog, numbers.values(), strict=True):
             origin = reference_origin(event)
             if origin is None or origin.latitude is None or origin.time is None:
                 continue
-            number = numbers[str(event.resource_id)]
             origins[number] = origin
             fh.write(_event_line(origin, _magnitude(event), number) + "\n")
 
@@ -115,8 +141,9 @@ def write_inputs(
         picks = pick_table(catalog)
         lookup = StationLookup(stations)
         lines = []
-        for index, event in enumerate(catalog):
-            number = index + 1
+        for index, (event, number) in enumerate(
+            zip(catalog, numbers.values(), strict=True)
+        ):
             if number not in origins:
                 continue
             origin = origins[number]
@@ -133,7 +160,10 @@ def write_inputs(
                 key = (row.network, row.station)
                 if key not in codes or (key, row.phase) in seen:
                     continue
-                if lookup.get(row.network, row.station, row.location, row.channel) is None:
+                if (
+                    lookup.get(row.network, row.station, row.location, row.channel)
+                    is None
+                ):
                     continue
                 seen.add((key, row.phase))
                 weight = pick_weight(row.uncertainty, reference_uncertainty)
@@ -148,7 +178,10 @@ def write_inputs(
     with open(os.path.join(workdir, "dt.cc"), "w") as fh:
         if differential_times is not None:
             dt = check_differential_times(differential_times)
-            known = [(n, s) in codes for n, s in zip(dt["network"], dt["station"], strict=True)]
+            known = [
+                (n, s) in codes
+                for n, s in zip(dt["network"], dt["station"], strict=True)
+            ]
             if not all(known):
                 warnings.warn(
                     f"{len(known) - sum(known)} differential time(s) at stations "
@@ -315,7 +348,12 @@ def relocate(
     catalog = catalog.copy()
     with working_directory(workdir) as wd:
         _, have_ct, have_cc = write_inputs(
-            wd, catalog, stations, differential_times, use_catalog, reference_uncertainty
+            wd,
+            catalog,
+            stations,
+            differential_times,
+            use_catalog,
+            reference_uncertainty,
         )
         if have_ct:
             with open(os.path.join(wd, "ph2dt.inp"), "w") as fh:
@@ -357,8 +395,10 @@ def relocate(
         out = os.path.join(wd, "hypoDD.reloc")
         if not os.path.exists(out):
             raise ProgramError("hypoDD", proc.returncode, proc.stdout, proc.stderr)
-        result = read_reloc(out) if os.path.getsize(out) else pd.DataFrame(
-            columns=RELOC_COLUMNS
+        result = (
+            read_reloc(out)
+            if os.path.getsize(out)
+            else pd.DataFrame(columns=RELOC_COLUMNS)
         )
     _add_origins(catalog, result, solver)
     return catalog
@@ -368,8 +408,9 @@ def _add_origins(catalog: Catalog, result: pd.DataFrame, solver: str) -> None:
     for row in result.itertuples(index=False):
         if not 1 <= row.id <= len(catalog):
             continue
-        time = UTCDateTime(int(row.year), int(row.month), int(row.day), int(row.hour),
-                           int(row.minute)) + float(row.second)
+        time = UTCDateTime(
+            int(row.year), int(row.month), int(row.day), int(row.hour), int(row.minute)
+        ) + float(row.second)
         origin = make_origin(
             PROGRAM,
             time=time,
