@@ -98,15 +98,17 @@ def test_fuzz_never_crashes(x):
 
 POOL_PROBE = """
 import os, sys
-limit, one_cpu = int(sys.argv[1]), sys.argv[2] == "1"
+headroom, one_cpu = int(sys.argv[1]), sys.argv[2] == "1"
 if one_cpu:
     os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
-if limit:
-    import resource
-    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 import numpy as np
 from aseis._aseis import common
 from aseis._aseis.common import _testing
+if headroom:  # the limit is what the process holds now plus the headroom
+    import resource
+    status = open("/proc/self/status").read()
+    size = int(status.split("VmSize:")[1].split()[0]) * 1024
+    resource.setrlimit(resource.RLIMIT_AS, (size + headroom, size + headroom))
 if one_cpu:  # (the halving alone, without the address-space cap)
     n = _testing._build_pool(int(os.environ["RAYON_NUM_THREADS"]))
     from aseis.testing import thread_census
@@ -119,7 +121,7 @@ print(n, normal.shape[0])
 """
 
 
-def _pool_probe(threads, limit, one_cpu=False, **extra):
+def _pool_probe(threads, headroom, one_cpu=False, **extra):
     env = {
         **os.environ,
         "RUST_MIN_STACK": str(2**21),  # rayon's stacks follow it
@@ -129,7 +131,7 @@ def _pool_probe(threads, limit, one_cpu=False, **extra):
         **extra,
     }
     proc = subprocess.run(
-        [sys.executable, "-c", POOL_PROBE, str(limit), "1" if one_cpu else "0"],
+        [sys.executable, "-c", POOL_PROBE, str(headroom), "1" if one_cpu else "0"],
         capture_output=True,
         text=True,
         env=env,
@@ -179,8 +181,11 @@ class TestPool:
     @pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is Linux-specific")
     def test_shrinks_when_threads_cannot_start(self):
         """
-        512 threads need more address space than 1.5 GiB allows (rayon
-        reserves a stack per thread), so the pool halves until it fits.
+        512 threads need more address space than 768 MiB above the
+        process's size allows (rayon reserves a 2 MiB stack per thread), so
+        the pool halves until it fits. The limit is set from the measured
+        size after imports, so it does not depend on which numpy or BLAS the
+        environment loads.
 
         On one CPU (as on a loaded machine) a worker starts only after the
         spawns that follow it, so its first allocations met an address
@@ -188,16 +193,16 @@ class TestPool:
         workers of a failed attempt still held their stacks when the next
         attempt started. The pool waits for each worker to start, and joins
         a failed attempt's workers first: 256 fit, every time, and the
-        process holds the pool's threads only. (The probe uses about 570 MiB
-        before its pool, so 256 stacks of 2 MiB fit and 512 do not; leftover
-        stacks made it shrink to 128 or less.)
+        process holds the pool's threads only. (256 stacks of 2 MiB fit in
+        the headroom and 512 do not; leftover stacks made it shrink to 128
+        or less.)
         """
         for _ in range(3):
-            threads, named = _pool_probe(512, 3 * 2**29, one_cpu=True)
+            threads, named = _pool_probe(512, 768 * 2**20, one_cpu=True)
             assert threads == named == 256
         # aseis's own pool stays within the limit to begin with (see
         # TestAddressSpaceLimit): it does not reach the halving.
-        threads, rows = _pool_probe(512, 3 * 2**29)
+        threads, rows = _pool_probe(512, 768 * 2**20)
         assert 1 <= threads < 256 and rows == 1000
 
 
