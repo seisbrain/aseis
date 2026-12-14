@@ -21,7 +21,8 @@ from obspy import UTCDateTime
 from obspy.core import event as ev
 
 import aseis
-from aseis.core import events, programs, relative, traveltime
+from aseis.core import events, programs, relative, select, traveltime
+from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.velocity import VelocityModel
 
@@ -155,7 +156,7 @@ class TestRelative:
                 "event_id_2": [2],
                 "network": ["XX"],
                 "station": ["A"],
-                "phase": ["pg"],
+                "phase": ["p"],
                 "dt": [0.1],
                 "weight": [1.0],
             }
@@ -169,8 +170,40 @@ class TestRelative:
         assert kept["cc"].tolist() == [0.8] and kept["weight"].tolist() == [1.0]
         with pytest.raises(ValueError, match="missing columns"):
             relative.check_differential_times(dt.drop(columns="dt"))
+        for depth in ("pP", "PKP", "pg"):
+            match = rf"must be P or S first arrivals.*'{depth}'"
+            with pytest.raises(ValueError, match=match):
+                relative.check_differential_times(dt.assign(phase=depth))
         with pytest.raises(ValueError, match="P or S"):
             relative.check_differential_times(dt.assign(phase="L"))
+
+    def test_depth_phases_are_not_first_arrivals(self, synthetic):
+        # A pP pick is left out wherever picks are read for the programs:
+        # phase_picks (HASH, Hypoinverse, NonLinLoc, HypoDD), pick_table and
+        # catalog differential times (GrowClust, HypoDD).
+        cat = synthetic.catalog.copy()
+        pick = cat.events[0].picks[0]
+        assert pick.phase_hint == "P"
+        before = (
+            len(select.phase_picks(T.to_tables(cat))),
+            len(events.pick_table(cat)),
+            relative.catalog_differential_times(cat, max_separation_km=1000.0),
+        )
+        pick.phase_hint = "pP"
+        picks = select.phase_picks(T.to_tables(cat))
+        assert len(picks) == before[0] - 1
+        assert pick.resource_id.id not in set(picks["resource_id"])
+        assert len(events.pick_table(cat)) == before[1] - 1
+        dt = relative.catalog_differential_times(cat, max_separation_km=1000.0)
+        station = pick.waveform_id.station_code
+        lost = (
+            (before[2]["event_id_1"] == cat.events[0].resource_id.id)
+            & (before[2]["station"] == station)
+            & (before[2]["phase"] == "P")
+        )
+        assert (
+            lost.sum() == len(cat.events) - 1 and len(dt) == len(before[2]) - lost.sum()
+        )
 
     def test_catalog_differential_times(self, synthetic):
         cat = synthetic.catalog

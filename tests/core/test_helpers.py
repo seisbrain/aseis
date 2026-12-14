@@ -45,8 +45,8 @@ class TestSelect:
         assert len(empty) == 0
 
     def test_phase_kind_and_polarity(self):
-        kinds = select.phase_kind(["P", "Pg", "pP", "s", "Sn", "", None, "L"])
-        assert kinds.tolist() == ["P", "P", "P", "S", "S", "", "", ""]
+        kinds = select.phase_kind(["P", "Pg", "pP", "s", "Sn", "", None, "L", "PKP"])
+        assert kinds.tolist() == ["P", "P", "", "S", "S", "", "", "", ""]
         codes = select.polarity_codes(["positive", "negative", "undecidable", "", None])
         assert codes.tolist() == [1, -1, 0, 0, 0] and codes.dtype == np.int8
 
