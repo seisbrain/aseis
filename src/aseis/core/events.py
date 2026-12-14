@@ -58,7 +58,7 @@ def _none(values) -> list:
     return [v if v else None for v in values]
 
 
-def pick_table(catalog, phases=("P", "S")) -> pd.DataFrame:
+def pick_table(catalog, phases=("P", "S"), *, need_origin: bool = True) -> pd.DataFrame:
     """
     One row per pick of the given phases (:func:`aseis.core.select.phase_picks`
     on the catalog's tables), with ``time`` as ``UTCDateTime`` and
@@ -70,10 +70,14 @@ def pick_table(catalog, phases=("P", "S")) -> pd.DataFrame:
     Rows come in catalog order: ``event_index`` never decreases, and every
     row has an event (no -1). Within an event, picks keep their order.
     Events that :func:`aseis.core.tables.to_tables` leaves out (with a
-    warning) have no rows.
+    warning) have no rows; ``need_origin`` is passed to it (False keeps an
+    event whose reference origin time cannot be held, for programs that do
+    not read that origin).
     """
     events = tables.events_of(catalog)
-    picks = select.phase_picks(tables._read(catalog, brief=True), phases)
+    picks = select.phase_picks(
+        tables._read(catalog, brief=True, need_origin=need_origin), phases
+    )
     index = pd.Index(_objects.event_keys(events)).get_indexer(picks["event_id"])
     ids = np.array([id_string(e.resource_id) for e in events], dtype=object)
     return pd.DataFrame(
