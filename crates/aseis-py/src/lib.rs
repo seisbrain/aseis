@@ -7,7 +7,8 @@
 //!   arrays are borrowed directly.
 //! * Array outputs are Rust ``Vec``/``Array`` moved into numpy with
 //!   ``into_pyarray``: no copy is made.
-//! * Long computations release the GIL with ``py.detach``.
+//! * Long computations release the GIL and run on aseis's rayon pool with
+//!   ``common::detach`` (not ``py.detach``, which uses rayon's global pool).
 
 use pyo3::prelude::*;
 

@@ -11,6 +11,7 @@ from obspy import Catalog
 
 from aseis._aseis import hypodd as _files
 from aseis.core.programs import ProgramError, run_program
+from aseis.core.relative import event_numbers
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import VelocityModel
 from aseis.core.workdir import working_directory
@@ -130,6 +131,12 @@ def relocate(
         raise ValueError(
             f"the HypoDD build's SVD takes at most {MAX_SVD_EVENTS} events"
         )
+    # Event numbers as aseis.core.relative.event_numbers gives them (catalog
+    # position from 1, keyed as the differential time tables name events).
+    numbers = event_numbers(catalog)
+    inputs.events["id"] = np.array(
+        [numbers[e] for e in inputs.event_ids], dtype=np.int64
+    )
     ids = inputs.events["id"]
     unknown, dropped = [], 0
     with working_directory(workdir) as wd:
@@ -225,16 +232,17 @@ def relocate(
         if not os.path.exists(out):
             raise ProgramError("hypoDD", proc.returncode, proc.stdout, proc.stderr)
         reloc = io.read_reloc(out)
-    add_origins(catalog, _origin_frame(events, inputs, reloc, solver == "svd"))
+    by_number = {v: k for k, v in numbers.items()}
+    add_origins(catalog, _origin_frame(by_number, inputs, reloc, solver == "svd"))
     return catalog
 
 
 def _origin_frame(
-    events: pd.DataFrame, inputs: Inputs, reloc: pd.DataFrame, errors: bool
+    by_number: dict[int, str], inputs: Inputs, reloc: pd.DataFrame, errors: bool
 ) -> pd.DataFrame:
-    """The relocated events of hypoDD.reloc as a :func:`aseis.hypodd.
-    relocate_df` table (errors only from SVD)."""
-    reloc = reloc[(reloc["id"] >= 1) & (reloc["id"] <= len(events))]
+    """The relocated events of hypoDD.reloc (event ids by event number) as
+    a :func:`aseis.hypodd.relocate_df` table (errors only from SVD)."""
+    reloc = reloc[reloc["id"].isin(list(by_number))]
     ex = reloc["x_error"].to_numpy(np.float64) if errors else np.nan
     ey = reloc["y_error"].to_numpy(np.float64) if errors else np.nan
     ez = reloc["z_error"].to_numpy(np.float64) if errors else np.nan
@@ -246,7 +254,9 @@ def _origin_frame(
 
     return pd.DataFrame(
         {
-            "event_id": events["event_id"].astype(str).to_numpy()[reloc["id"] - 1],
+            "event_id": np.array(
+                [by_number[i] for i in reloc["id"]], dtype=object
+            ).astype(str),
             "time": pd.to_datetime(
                 np.round(reloc["time"].to_numpy() * 1e9).astype(np.int64), unit="ns"
             ),
