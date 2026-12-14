@@ -107,9 +107,26 @@ def test_ar_aic_groups_and_skips():
     with pytest.warns(ap.StationSkippedWarning, match=r"1 station\(s\).*XX\.C\.\.HH\?"):
         df = ap.ar_aic(st, s_pick=False)
     assert df["phase_hint"].tolist() == ["P"] and df["station"].tolist() == ["A"]
-    st[1].stats.sampling_rate = 50.0
-    with pytest.raises(ValueError, match="different sampling rates"):
-        ap.ar_aic(st[:3])
+    rates = st[:3].copy()
+    rates[1].stats.sampling_rate = 50.0
+    grid = st[:3].copy()
+    grid[1].stats.starttime += 0.005  # half a sample
+    for bad in (rates, grid):
+        with pytest.warns(ap.StationSkippedWarning, match="sampling rates or sample"):
+            assert ap.ar_aic(bad).empty
+
+
+def test_ar_aic_keeps_every_recording():
+    """Two recordings of one station, an hour apart, are both picked."""
+    first = station_stream(4)
+    second = station_stream(5)
+    for tr in second:
+        tr.stats.starttime += 3600
+    lonely = Stream([trace("HHZ", onset_signal(6), station="A", start=T0 + 7200)])
+    with pytest.warns(ap.StationSkippedWarning, match="at the same time"):
+        df = ap.ar_aic(first + second + lonely)
+    p = np.sort(seconds(df[df["phase_hint"] == "P"]))
+    np.testing.assert_allclose(p, [25.0, 3625.0], atol=0.1)
 
 
 def test_refine_moves_late_picks_to_the_onset(stream):
@@ -216,7 +233,7 @@ def test_array_forms():
         "band",
         "period",
     ]
-    assert np.isclose(fp["index"], 3000, atol=3).any()
+    assert (fp["index"] == 3001).any()  # the first nonzero sample of the wavelet
     assert ap.baer_arrays(x, RATE)["index"].tolist() == [3001]
     z, n, e = station_stream(8)
     ar = ap.ar_aic_arrays(z.data, n.data, e.data, RATE, legacy_obspy=True)

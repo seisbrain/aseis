@@ -14,15 +14,18 @@
 //! sample where it exceeds `S1`; a pick is declared when its integral over
 //! the following [`FilterPickerParams::up_window`] exceeds `S2 · T_up`. The
 //! pick is the last sample, at or before the trigger, where the trigger
-//! band's characteristic function was below its own running mean (clamped
+//! band's characteristic function rose past its own running mean (clamped
 //! to `0.5 ..= S1 / 2`); the uncertainty is the time from pick to trigger,
-//! at least `T_k / 40`; the polarity comes from the first differences of
-//! the trigger band's filtered signal between pick and trigger. After a
-//! pick no new pick is made until the summary function drops below 2.
+//! at least `T_k / 40` (the trigger sample, strength and polarity are not
+//! moved to meet that floor); the polarity comes from the first
+//! differences of the trigger band's filtered signal from the last sample
+//! below the mean to the trigger. After a pick no new pick is made until
+//! the summary function drops below 2.
 //!
 //! [`FilterPickerParams::legacy_filterpicker110`] reproduces filterpicker
-//! 1.1.0 instead (no differencing, no band 0, its integral window and
-//! uncertainty floor, no reset when the function never drops below 2);
+//! 1.1.0 instead (no differencing, no band 0, the pick one sample earlier,
+//! its integral window and uncertainty floor, no reset when the function
+//! never drops below 2);
 //! ``PORTING.md`` lists each difference.
 
 use crate::error::{PickError, check_finite, non_negative, positive};
@@ -385,7 +388,15 @@ fn declare(s: &Setup, fns: &[f64], candidates: &[Candidate]) -> Vec<FilterPick> 
         if blocked_to.is_some_and(|b| t <= b) || !confirmed(s, fns, t) {
             continue;
         }
-        let back = t - c.below;
+        // The pick is the sample at which the trigger band's function rose
+        // past its running level (Lomax et al.); filterpicker 1.1.0 takes
+        // the last sample below it, one earlier.
+        let index = if s.legacy {
+            c.below
+        } else {
+            (c.below + 1).min(t)
+        };
+        let back = t - index;
         let period = s.period(c.band);
         let floor = if s.legacy {
             period / 20.0
@@ -403,7 +414,7 @@ fn declare(s: &Setup, fns: &[f64], candidates: &[Candidate]) -> Vec<FilterPick> 
             0
         };
         picks.push(FilterPick {
-            index: c.below,
+            index,
             trigger: t,
             uncertainty,
             polarity,
@@ -597,6 +608,24 @@ mod tests {
             ..Setup::new(0.01, &p).unwrap()
         };
         assert!(!confirmed(&two, &fns, 5));
+    }
+
+    #[test]
+    fn a_step_is_picked_at_its_first_sample() {
+        // The pick is where the function rises past its level; 1.1.0 picks
+        // the sample before.
+        let mut x = event(3000, 2999, 0.0, 1.0, 5);
+        x[1500..].iter_mut().for_each(|v| *v += 30.0);
+        for (legacy, want) in [(false, 1500), (true, 1499)] {
+            let p = FilterPickerParams {
+                legacy_filterpicker110: legacy,
+                ..Default::default()
+            };
+            let picks = run(&x, &p).0;
+            assert_eq!(picks.len(), 1, "{legacy}");
+            assert_eq!(picks[0].index, want, "{legacy}");
+            assert_eq!(picks[0].polarity, 1, "{legacy}");
+        }
     }
 
     #[test]

@@ -44,7 +44,11 @@ class PickSkippedWarning(PickWarning, aw.PickSkippedWarning):
 
 
 class StationSkippedWarning(PickWarning):
-    """Stations :func:`ar_aic` leaves out: no vertical and two horizontals."""
+    """
+    Stations :func:`ar_aic` leaves out: no vertical and two horizontals at
+    the same time, or components of different sampling rates or sample
+    times.
+    """
 
 
 # ------------------------------------------------------------------ inputs
@@ -494,31 +498,54 @@ def ar_aic_arrays(z, n, e, sampling_rate, **config) -> pd.DataFrame:
 _HORIZONTALS = (("N", "E"), ("1", "2"))
 
 
+def _overlap(a: Trace, b: Trace) -> float:
+    """Seconds of time span the two traces share (negative: none)."""
+    return min(a.stats.endtime, b.stats.endtime) - max(
+        a.stats.starttime, b.stats.starttime
+    )
+
+
 def _stations(traces: list[Trace]):
-    """Three-component groups ``(z, h1, h2)`` by station and band, and the
-    ids of incomplete groups."""
-    groups: dict[tuple, dict[str, Trace]] = {}
+    """
+    Three-component groups ``(z, h1, h2)``: each vertical segment with the
+    horizontal segments of its station and band that overlap it most, and
+    the names of the groups left out, with the reason.
+    """
+    groups: dict[tuple, dict[str, list[Trace]]] = {}
     for tr in traces:
         s = tr.stats
-        groups.setdefault((s.network, s.station, s.location, s.channel[:-1]), {})[
-            s.channel[-1:].upper()
-        ] = tr
+        key = (s.network, s.station, s.location, s.channel[:-1])
+        groups.setdefault(key, {}).setdefault(s.channel[-1:].upper(), []).append(tr)
     complete, skipped = [], []
     for key, comps in groups.items():
+        name = ".".join(key[:3]) + "." + key[3] + "?"
         pair = next((p for p in _HORIZONTALS if p[0] in comps and p[1] in comps), None)
-        if "Z" in comps and pair is not None:
-            complete.append((comps["Z"], comps[pair[0]], comps[pair[1]]))
-        else:
-            skipped.append(".".join(key[:3]) + "." + key[3] + "?")
+        if "Z" not in comps or pair is None:
+            skipped.append(name)
+            continue
+        for z in comps["Z"]:
+            h = [max(comps[c], key=lambda tr: _overlap(z, tr)) for c in pair]
+            if any(_overlap(z, tr) <= 0 for tr in h):
+                skipped.append(name)
+            else:
+                complete.append((z, h[0], h[1]))
     return complete, skipped
 
 
-def _aligned(group: tuple[Trace, Trace, Trace]) -> list[Trace]:
-    """The three traces trimmed to their common time span (copies)."""
+def _aligned(group: tuple[Trace, Trace, Trace]) -> list[Trace] | None:
+    """The three traces trimmed to their common time span (copies), or None
+    when they do not share one sampling rate and sample grid."""
+    if len({tr.stats.sampling_rate for tr in group}) > 1:
+        return None
     st = Stream(list(group)).copy()
     start = max(tr.stats.starttime for tr in st)
     end = min(tr.stats.endtime for tr in st)
     st.trim(start, end, nearest_sample=True)
+    # Equal sample indices must be equal times (1% of a sample).
+    tolerance = 0.01 / group[0].stats.sampling_rate
+    starts = [tr.stats.starttime for tr in st]
+    if max(starts) - min(starts) > tolerance:
+        return None
     npts = min(tr.stats.npts for tr in st)
     for tr in st:
         tr.data = tr.data[:npts]
@@ -532,9 +559,11 @@ def ar_aic(stream, **config) -> pd.DataFrame:
 
     Traces are grouped by network, station, location and channel band (the
     channel code without its last letter); a group needs a vertical (``Z``)
-    and two horizontals (``N`` and ``E``, or ``1`` and ``2``) of one
-    sampling rate, which are trimmed to their common span. Other groups
-    are left out with a :class:`StationSkippedWarning`.
+    and two horizontals (``N`` and ``E``, or ``1`` and ``2``). Each vertical
+    segment (gaps split traces) is paired with the horizontal segments that
+    overlap it most, and the three are trimmed to their common span; they
+    must have one sampling rate and sample grid. Groups without that are
+    left out with a :class:`StationSkippedWarning`.
 
     Parameters
     ----------
@@ -551,20 +580,22 @@ def ar_aic(stream, **config) -> pd.DataFrame:
     A pick table: a P pick on the vertical and an S pick on the horizontal
     with the larger amplitude, where found.
     """
-    groups, skipped = _stations(_stream(stream))
+    found, skipped = _stations(_stream(stream))
     aw.warn_events(
         StationSkippedWarning,
-        "left out: no vertical and two horizontals",
+        "left out: no vertical and two horizontals at the same time",
         skipped,
         noun="station(s)",
     )
-    groups = [_aligned(g) for g in groups]
+    aligned = [(g, _aligned(g)) for g in found]
+    aw.warn_events(
+        StationSkippedWarning,
+        "left out: components of different sampling rates or sample times",
+        [g[0].id for g, a in aligned if a is None],
+        noun="station(s)",
+    )
+    groups = [a for _, a in aligned if a is not None]
     rates = np.array([g[0].stats.sampling_rate for g in groups], dtype=np.float64)
-    for g in groups:
-        if len({tr.stats.sampling_rate for tr in g}) > 1:
-            raise ValueError(
-                f"{g[0].id} and its horizontals have different sampling rates"
-            )
     r = _pick.ar_aic(
         [_data(g[0]) for g in groups],
         [_data(g[1]) for g in groups],

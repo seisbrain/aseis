@@ -145,6 +145,16 @@ def test_baer_matches_obspy_one_sample_earlier(seed):
     )
 
 
+def test_baer_short_strong_pulse_is_not_a_pick():
+    """No bonus samples for strong values (commented out in pk_mbaer.c)."""
+    x = np.random.default_rng(0).normal(size=3000)
+    x[1500:1512] += 100 * np.sin(np.arange(12) * 0.5 + 0.5)
+    x[1550:] = 0
+    x = x.astype(np.float32).astype(np.float64)
+    assert ref.baer(x, RATE)[0] == 1  # ObsPy: no pick
+    assert ap.baer_arrays(x, RATE).empty
+
+
 def test_baer_obspy_returns_one_for_no_pick():
     noise = np.random.default_rng(0).normal(size=3000).astype(np.float32)
     assert ref.baer(noise, RATE, trigger_threshold=1e6)[0] == 1

@@ -8,9 +8,10 @@
 //! `update_threshold` (and always over the first `2 · noise_window`
 //! samples). A trigger starts where it exceeds `trigger_threshold`
 //! (after the first `2 · noise_window` samples) and becomes the pick once
-//! it has lasted at least `min_up` samples (counting bonus samples for
-//! very strong values) without dropping below the threshold for more than
-//! `max_down` samples. Only the first pick of a trace is returned.
+//! it has lasted at least `min_up` samples without dropping below the
+//! threshold for more than `max_down` samples (the bonus samples of the
+//! Fortran original for very strong values are commented out in
+//! ``pk_mbaer.c``, and left out here too). Only the first pick of a trace is returned.
 
 use crate::error::{PickError, check_finite, positive};
 
@@ -183,8 +184,6 @@ pub fn baer(
                 if rdif > 0.0 {
                     ifrst = -1;
                 }
-            } else if edev > 4.0 * thr1 && dtime == 0 {
-                ipkflg += 2;
             }
             dtime = 0;
         } else if ipkflg != 0 {
