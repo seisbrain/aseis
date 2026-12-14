@@ -142,8 +142,7 @@ class Inputs:
     ``longitude`` (degrees), ``depth`` (km below sea level),
     ``origin_time`` (epoch s) and ``model_depth`` (km, see
     :func:`trial_model_depths`). The ``picks`` of event ``i`` are rows
-    ``offsets[i]:offsets[i + 1]``, ordered by channel and phase (so that
-    the results do not depend on the order of the catalog's picks):
+    ``offsets[i]:offsets[i + 1]``, in the order of the event's picks:
     ``event`` (its row of ``events``), ``pick_id``, the channel (:data:`NSLC`),
     ``phase`` (P or S), ``time`` (``datetime64[ns]``), ``seconds`` (epoch
     s), ``onset``, ``polarity``, ``code`` (the weight code), ``listed``
@@ -279,13 +278,12 @@ def collect(
     ev = tables.events
     picks = phase_picks(tables, ("P", "S"), arrivals=False)
     picks["event"] = pd.Index(ev["event_id"]).get_indexer(picks["event_id"])
-    # A canonical order: by event, channel and phase, then as listed (the
-    # first listed P or S pick of a channel is used). The engine's sums run
-    # in pick order, so any order of the same picks (tables list them in
-    # any order) gives the same results, bit for bit.
-    picks = picks.assign(listed=np.arange(len(picks))).sort_values(
-        ["event", *NSLC, "phase", "listed"]
-    )
+    # Each event's picks in catalog order (table row order), as Hypoinverse
+    # reads a phase file: the reference minute, the trial station and the
+    # datum channel depend on it. Tables may interleave the picks of
+    # several events; that order does not matter.
+    picks = picks.assign(listed=np.arange(len(picks)))
+    picks = picks.iloc[np.argsort(picks["event"].to_numpy(), kind="stable")]
     found, station_row, channels = _channels(picks, stations)
     timed = picks["time"].notna().to_numpy()
     usable = picks.assign(station_row=station_row)[found & timed]
@@ -462,15 +460,16 @@ def results(inputs: Inputs, solutions: dict, readings: dict) -> dict[str, pd.Dat
     letter.
     """
     s = solutions
-    # Arrivals in the order the catalog lists the picks (the engine takes
-    # them by channel and phase, see collect).
+    # Arrivals by event, in the order the catalog lists the picks (the
+    # reference wrapper's readings come in hyp2000's output order).
     picks = inputs.picks
     rows = pd.MultiIndex.from_arrays([picks["event"], picks["pick_id"]])
     pos = rows.get_indexer(
         pd.MultiIndex.from_arrays([readings["event"], readings["pick_id"]])
     )
     assert (pos >= 0).all(), "readings of unknown picks"
-    order = np.argsort(picks["listed"].to_numpy(dtype=np.int64)[pos], kind="stable")
+    listed = picks["listed"].to_numpy(dtype=np.int64)[pos]
+    order = np.lexsort((listed, np.asarray(readings["event"], dtype=np.int64)))
     r = {k: np.asarray(v)[order] for k, v in readings.items()}
     event = np.asarray(s["event"], dtype=np.int64)
     n = len(event)
