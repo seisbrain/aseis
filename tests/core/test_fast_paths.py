@@ -26,25 +26,63 @@ from aseis.core import warnings as aw
 
 
 def _phase_rule(hints) -> np.ndarray:
-    """The per-value rule: P or S by the first letter after spaces, else ""."""
+    """The per-value rule, written out: once stripped, the bare letter P or
+    S in either case, or the capital letter and a g, n, b or * suffix in
+    either case, is that kind; everything else is ""."""
     out = []
     for h in hints:
-        first = ("" if h is None or h is pd.NA else str(h)).strip()[:1].upper()
-        out.append(first if first in ("P", "S") else "")
+        text = ("" if h is None or h is pd.NA else str(h)).strip()
+        if len(text) == 1 and text.upper() in ("P", "S"):
+            out.append(text.upper())
+        elif len(text) == 2 and text[0] in "PS" and text[1].lower() in "gnb*":
+            out.append(text[0])
+        else:
+            out.append("")
     return np.array(out, dtype=object)
+
+
+#: Hints and their kinds, for both paths.
+PHASE_TABLE = {
+    **{h: "P" for h in ("P", "p", "Pg", "Pn", "Pb", "P*", "PG", "PN", "PB")},
+    **{h: "S" for h in ("S", "s", "Sg", "Sn", "Sb", "S*", "SG", "SN", "SB")},
+    **{h: "P" for h in (" P", "P ", "\tPn\n", "\u00a0Pg", "Pg\u3000")},
+    **{h: "S" for h in (" s", "  Sn  ")},
+    # Depth phases, lowercase-first.
+    **dict.fromkeys(("pP", "sP", "sS", "pS", "pg", "pn", "sn", "p*", " pP"), ""),
+    # Reflected, multiple, core and other phases; other text.
+    **dict.fromkeys(("PP", "SS", "PcP", "ScS", "PKP", "PKiKP", "PKPdf"), ""),
+    **dict.fromkeys(("Pdiff", "SKS", "Pgg", "Pnn", "P1", "S2", "Px", "Lg"), ""),
+    **dict.fromkeys(("Rg", "L", "", "  ", "x", "Ś", "Pǵ", "PS", "SP", "P-"), ""),
+}
 
 
 _hints = st.lists(
     st.one_of(
         st.none(),
-        st.sampled_from(["P", "S", "p", "s", "Pg", "Sn", "pP", " s", "  P", "", "L"]),
+        st.sampled_from(list(PHASE_TABLE)),
         st.text(max_size=4),
+        st.text(alphabet="PSpsgnbGNB* \t", max_size=4),
     ),
     max_size=30,
 )
 
 
 class TestPhaseKinds:
+    @pytest.mark.parametrize("path", ["objects", "arrow", "python"])
+    @pytest.mark.parametrize(("hint", "kind"), list(PHASE_TABLE.items()))
+    def test_table(self, hint, kind, path):
+        hints = [hint, hint, None]
+        if path != "objects":
+            dtype = "str" if path == "arrow" else pd.StringDtype("python")
+            hints = pd.Series(hints, dtype=dtype)
+            assert (select._arrow_strings(hints) is not None) == (path == "arrow")
+        assert list(select.phase_kind(hints)) == [kind, kind, ""]
+        assert _phase_rule([hint]).tolist() == [kind]
+
+    def test_first_arrivals_table(self):
+        assert select.FIRST_ARRIVALS["Pg"] == "P" and "pP" not in select.FIRST_ARRIVALS
+        assert set(select.FIRST_ARRIVALS.values()) == {"P", "S"}
+
     @settings(max_examples=200, deadline=None)
     @given(_hints, st.integers(0, 3))
     def test_every_path_follows_the_rule(self, hints, cut):
@@ -59,10 +97,12 @@ class TestPhaseKinds:
             assert list(select.phase_kind(both)) == list(want) * 2
 
     def test_arrow_path_reads_bytes(self):
-        hints = pd.Series(["P", "s", " pg", None, "", "x", "Ś"], dtype="str")
+        hints = pd.Series(
+            ["P", "s", " Pg", None, "", "x", "Ś", "pP", "Sn", "PKP"], dtype="str"
+        )
         arrow = select._arrow_strings(hints)
         codes, kinds = select._arrow_phase_codes(arrow)
-        assert list(kinds[codes]) == ["P", "S", "P", "", "", "", ""]
+        assert list(kinds[codes]) == ["P", "S", "P", "", "", "", "", "", "S", ""]
         assert select._arrow_strings(pd.Series(["P"], dtype=object)) is None
         python = pd.Series(["P"], dtype=pd.StringDtype("python"))
         assert select._arrow_strings(python) is None

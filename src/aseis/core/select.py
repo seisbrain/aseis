@@ -1,6 +1,7 @@
 """
 Vectorized selections on event tables (:mod:`aseis.core.tables`): the
-reference origin of each event, P/S phases, polarity codes, pick times
+reference origin of each event, first-arrival P and S phases
+(:data:`FIRST_ARRIVALS`), polarity codes, pick times
 relative to a per-event reference, and picks joined to station coordinates.
 
 A typical pick input for a program::
@@ -46,10 +47,25 @@ def preferred_origins(tables) -> pd.DataFrame:
     return out.set_index("event_id", drop=False)
 
 
+#: The phase hints (stripped of surrounding whitespace) that count as a
+#: first arrival, and their kind: the bare letter in either case (``P``,
+#: ``p``, ``S``, ``s``), and the capital letter with a crustal-path suffix
+#: ``g``, ``n``, ``b`` or ``*`` in either case (``Pg``, ``Pn``, ``Pb``,
+#: ``P*``, ``PG``...). Every other hint is no first arrival: depth phases
+#: (lowercase-first, ``pP``, ``sP``, ``sS``, also ``pg``), reflected,
+#: multiple and core phases (``PP``, ``PcP``, ``ScS``, ``PKP``), and any
+#: other text (``P1``, ``Lg``). All five programs locate or relate events
+#: from local and regional first arrivals, so those picks are left out.
+FIRST_ARRIVALS = {"P": "P", "p": "P", "S": "S", "s": "S"} | {
+    f"{kind}{suffix}": kind for kind in "PS" for suffix in "gnbGNB*"
+}
+
+
 def phase_kind(hints) -> np.ndarray:
     """
-    ``"P"``, ``"S"`` or ``""`` for each phase hint, by its first letter
-    (``Pg``, ``pP``... count as P; anything else, or empty, as "").
+    ``"P"``, ``"S"`` or ``""`` for each phase hint: its kind in
+    :data:`FIRST_ARRIVALS` once stripped of surrounding whitespace, else
+    "" (``pP``, ``PKP``, empty or missing hints...).
     """
     codes, kinds = phase_kind_codes(hints)
     return kinds[codes]
@@ -67,9 +83,8 @@ def phase_kind_codes(hints) -> tuple[np.ndarray, np.ndarray]:
     if arrow is not None:
         return _arrow_phase_codes(arrow)
     codes, uniques = pd.factorize(hints)
-    first = pd.Series(np.asarray(uniques, dtype=object), dtype=object).astype(str)
-    first = first.str.strip().str[:1].str.upper().to_numpy(dtype=object)
-    kinds = np.where(first == "P", "P", np.where(first == "S", "S", "")).astype(object)
+    text = pd.Series(np.asarray(uniques, dtype=object), dtype=object).astype(str)
+    kinds = text.str.strip().map(FIRST_ARRIVALS).fillna("").to_numpy(dtype=object)
     return codes, np.append(kinds, "").astype(object)
 
 
@@ -88,12 +103,37 @@ def _arrow_strings(values):
 _KINDS = np.array(["P", "S", ""], dtype=object)
 
 
+def _byte_tables() -> np.ndarray:
+    """
+    :data:`FIRST_ARRIVALS` as codes into :data:`_KINDS` by a hint's length
+    (0, 1, 2, or 3 for longer), first byte and last byte, flattened
+    (``length << 16 | first << 8 | last``), or 3 where the hint starts or
+    ends with a byte that may be stripped (ASCII whitespace as
+    ``str.strip`` takes it, and every non-ASCII byte, which may belong to
+    a Unicode space): those take the general rule.
+    """
+    codes = np.full((4, 256, 256), 2, np.int8)
+    for hint, kind in FIRST_ARRIVALS.items():
+        b = hint.encode("ascii")
+        codes[len(b), b[0], b[-1]] = "PS".index(kind)
+    strip = np.zeros(256, bool)
+    strip[[ord(c) for c in " \t\n\v\f\r\x1c\x1d\x1e\x1f"]] = True
+    strip[0x80:] = True
+    edge = strip[:, None] | strip[None, :]
+    codes[2:][:, edge] = 3  # (one byte: stripped empty, or not UTF-8)
+    return codes.ravel()
+
+
+_BYTE_CODES = _byte_tables()
+
+
 def _arrow_phase_codes(array) -> tuple[np.ndarray, np.ndarray]:
     """
-    :func:`phase_kind_codes` of a pyarrow string array from the first byte
-    of each string (no Python object per row): P, p, S and s are their
-    kind; only other non-empty strings (leading spaces, other letters)
-    take the general rule.
+    :func:`phase_kind_codes` of a pyarrow string array from the bytes of
+    each string (no Python object per row): its length, first and last
+    byte give its code (:func:`_byte_tables`); only hints that start or
+    end with a byte that may be stripped take the general rule, once per
+    distinct hint.
     """
     n = len(array)
     _, offsets_buf, data_buf = array.buffers()
@@ -102,26 +142,26 @@ def _arrow_phase_codes(array) -> tuple[np.ndarray, np.ndarray]:
         array.offset : array.offset + n + 1
     ]
     data = np.frombuffer(data_buf, dtype=np.uint8) if data_buf is not None else None
-    start = offsets[:-1]
-    full = offsets[1:] > start  # (a null is empty or masked below)
-    if array.null_count:
-        full &= array.is_valid().to_numpy(zero_copy_only=False)
     if data is None or not len(data):
-        first = np.zeros(n, dtype=np.uint8)
-    else:  # (gathered without a mask, then cleared where empty)
-        first = data[np.minimum(start, len(data) - 1)]
-        first &= full.view(np.uint8) * np.uint8(0xFF)
-    upper = first & np.uint8(0xDF)  # (ASCII letters to upper case)
-    is_p, is_s = upper == ord("P"), upper == ord("S")
-    # P 0, S 1, else 2 (the two are exclusive).
-    codes = (2 - 2 * is_p.view(np.int8) - is_s.view(np.int8)).astype(np.int8)
-    other = full & ~(is_p | is_s)
-    if other.any():
-        rows = np.flatnonzero(other)
-        kinds = phase_kind(
-            np.asarray(array.take(pa.array(rows)).to_pylist(), dtype=object)
-        )
-        codes[rows] = np.where(kinds == "P", 0, np.where(kinds == "S", 1, 2))
+        return np.full(n, 2, np.int8), _KINDS
+    # key = min(length, 3) << 16 | first byte << 8 | last byte, in place.
+    key = np.diff(offsets)
+    np.minimum(key, 3, out=key)
+    if array.null_count:  # (a null's bytes, if any, are not its value)
+        key *= array.is_valid().to_numpy(zero_copy_only=False)
+    key = key.astype(np.int32)
+    np.left_shift(key, 16, out=key)
+    # (Gathered without a mask, clipped: the bytes of an empty string are
+    # not used.)
+    key |= np.left_shift(data.take(offsets[:-1], mode="clip"), 8, dtype=np.int32)
+    key |= data.take(offsets[1:] - 1, mode="clip")
+    codes = _BYTE_CODES.take(key)
+    other = np.flatnonzero(codes == 3)
+    if len(other):
+        hints = array.take(pa.array(other)).dictionary_encode()
+        kinds = phase_kind(np.asarray(hints.dictionary.to_pylist(), dtype=object))
+        lookup = np.where(kinds == "P", 0, np.where(kinds == "S", 1, 2))
+        codes[other] = lookup[hints.indices.to_numpy()]
     return codes, _KINDS
 
 
@@ -173,11 +213,13 @@ def derived_uncertainty(uncertainty, lower, upper) -> np.ndarray:
 def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataFrame:
     """
     The picks of the given phases, with a ``phase`` column (P or S, by
-    :func:`phase_kind`). A pick without a phase hint takes the phase of an
-    arrival of its event's reference origin (:func:`preferred_origins`)
-    that uses it, written into its ``phase_hint``; with ``arrivals`` that
-    arrival's ``time_weight`` and ``arrival_id`` are joined too (NaN and
-    "" without one). Picks without a station code are dropped.
+    :func:`phase_kind`: first arrivals only, so ``pP``, ``PKP`` and other
+    hints outside :data:`FIRST_ARRIVALS` are left out). A pick without a
+    phase hint takes the phase of an arrival of its event's reference
+    origin (:func:`preferred_origins`) that uses it, written into its
+    ``phase_hint``; with ``arrivals`` that arrival's ``time_weight`` and
+    ``arrival_id`` are joined too (NaN and "" without one). Picks without
+    a station code are dropped.
 
     The time errors are those of the picks table, as given
     (``uncertainty``, ``lower_uncertainty``, ``upper_uncertainty``, NaN
@@ -287,6 +329,7 @@ def missing_stations(rows: pd.DataFrame, stations: StationsLike) -> list[str]:
 
 
 __all__ = [
+    "FIRST_ARRIVALS",
     "POLARITY_CODES",
     "derived_uncertainty",
     "join_stations",

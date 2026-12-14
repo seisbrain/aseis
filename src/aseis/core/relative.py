@@ -89,7 +89,9 @@ def check_differential_times(
     Validate a differential time table and normalize it to
     :data:`DT_ALL_COLUMNS`: ids as text (:func:`aseis.core._keys.id_strings`,
     so ObsPy and pydantic resource ids give their id), ``phase`` P or S
-    (:func:`aseis.core.select.phase_kind`), ``cc`` NaN when not given.
+    (:func:`aseis.core.select.phase_kind`: a first arrival, ``P``, ``Pg``,
+    ``Pn``...; ``pP``, ``PKP`` and other phases are a ``ValueError``),
+    ``cc`` NaN when not given.
 
     ``kind`` must be "ct" or "cc" where given. Where it is not (no column,
     as in tables made before it, or a missing value, as after concatenating
@@ -121,7 +123,12 @@ def check_differential_times(
     out["event_id_2"] = id_strings(out["event_id_2"])
     codes, kinds = select.phase_kind_codes(out["phase"])
     if (kinds == "")[codes].any():
-        raise ValueError("differential time phases must be P or S")
+        bad = pd.unique(out["phase"][(kinds == "")[codes]])[:5].tolist()
+        raise ValueError(
+            "differential time phases must be P or S first arrivals (P, Pg, Pn, "
+            "Pb, P* or the same for S; see aseis.core.select.FIRST_ARRIVALS), "
+            f"not {bad}"
+        )
     out["phase"] = pd.array(kinds, dtype="str").take(codes)
     out["kind"] = _dt_kinds(given, out["cc"])
     return out
