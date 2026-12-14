@@ -40,6 +40,8 @@ on:
       - Cargo.toml
       - Cargo.lock
       - "crates/**"
+      - "src/**"
+      - "tests/**"
       - pyproject.toml
       - .github/workflows/release.yaml
 

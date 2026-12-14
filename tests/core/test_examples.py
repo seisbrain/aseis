@@ -29,8 +29,12 @@ def test_synthetic_has_everything_the_programs_take():
 
 def test_loads_are_independent():
     first, second = examples.load(), examples.load()
+    vp = second.model.vp[0]
     first.catalog.events.clear()
+    first.model.vp[0] += 1.0
     assert len(second.catalog) == 12
+    assert second.model.vp[0] == vp
+    assert examples.load().model.vp[0] == vp
 
 
 def test_every_program_runs_on_the_synthetic_example():
