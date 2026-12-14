@@ -70,16 +70,23 @@ def derived_uncertainty(uncertainty, lower, upper) -> np.ndarray:
     One time uncertainty per pick from its QuantityError fields (float64
     arrays, NaN where missing): ``uncertainty`` where it is not NaN, else
     the mean of ``lower`` and ``upper`` when both are given, else the one
-    that is given, else NaN. Infinite values are kept (an infinite side
-    gives an infinite mean).
+    that is given, else NaN. NaN therefore means missing, never invalid.
+
+    Values are not validated here, but an invalid one is never hidden: a
+    negative bound (including -inf) makes the result the smaller bound
+    (negative), not a mean that may look valid (-0.1 and 0.3 give -0.1,
+    not 0.1; +inf and -inf give -inf, not NaN), and a +inf bound gives
+    +inf. A program that rejects negative or infinite uncertainties thus
+    sees every pick that has one.
     """
     unc = np.asarray(uncertainty, dtype=np.float64)
     lo = np.asarray(lower, dtype=np.float64)
     hi = np.asarray(upper, dtype=np.float64)
     has_lo, has_hi = ~np.isnan(lo), ~np.isnan(hi)
-    with np.errstate(invalid="ignore"):  # (inf and -inf: NaN, no warning)
+    with np.errstate(invalid="ignore"):  # (inf and -inf: NaN, replaced below)
         # Halves first: the sum of two large finite values would overflow.
         mean = 0.5 * lo + 0.5 * hi
+    mean = np.where((lo < 0) | (hi < 0), np.minimum(lo, hi), mean)
     side = np.where(has_lo & has_hi, mean, np.where(has_lo, lo, hi))
     return np.where(np.isnan(unc), side, unc)
 
@@ -98,7 +105,8 @@ def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataF
     where missing), for a program that keeps its own rule; the column
     ``derived_uncertainty`` holds one value per pick by the shared rule
     (:func:`derived_uncertainty`: the uncertainty, else the mean of both
-    bounds, else the one bound given, else NaN; infinity kept).
+    bounds, else the one bound given, else NaN for missing; a negative or
+    infinite value given stays visible as negative or infinite).
     """
     picks = tables.picks
     hint = picks["phase_hint"].to_numpy(dtype=object)
