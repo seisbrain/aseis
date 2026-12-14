@@ -17,6 +17,7 @@ from hypothesis import strategies as st
 from nll_helpers import SEARCH, is_mapped, pick_arrays, small_grids
 
 from aseis import nonlinloc as nll
+from aseis.testing import assert_runs_on_aseis_pool, make_synthetic_dataset
 
 OUTCOMES: Counter = Counter()
 SPECIAL = [np.nan, np.inf, -np.inf, 1e300, -1e300, 0.0, -1.0]
@@ -730,3 +731,40 @@ def test_angle_grids_are_bounded():
     i = np.broadcast_to(np.int64(0), (2**40, 1, 1))
     with pytest.raises(ValueError, match="nodes"):
         _nll.pack_angles(f, f, i)
+
+
+DATASET = (
+    "from aseis.testing import make_synthetic_dataset\n"
+    "from aseis import nonlinloc as nll\n"
+    "d = make_synthetic_dataset(n_events=2, n_stations=6, seed=3)\n"
+)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
+def test_grid2time_runs_on_the_aseis_pool():
+    """Travel-time grids (Grid2Time, angles, projections) run on aseis's
+    pool, never on rayon's global one."""
+    assert_runs_on_aseis_pool(
+        DATASET + "nll.travel_time_grids(d.inventory, d.model, grid_spacing=1.0)\n",
+        threads=3,
+    )
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
+def test_locate_runs_on_the_aseis_pool(tmp_path):
+    """Locations on grids read from files (so no grid is computed in the
+    checked process) run on aseis's pool."""
+    ds = make_synthetic_dataset(n_events=2, n_stations=6, seed=3)
+    grids = nll.travel_time_grids(
+        ds.inventory, ds.model, grid_spacing=1.0, directory=tmp_path
+    )
+    assert_runs_on_aseis_pool(
+        DATASET
+        + "import pathlib\n"
+        + f"paths = sorted(pathlib.Path({str(tmp_path)!r}).glob('*.time.hdr'))\n"
+        "grids = [nll.read_grid(p) for p in paths]\n"
+        f"assert len(grids) == {len(grids)}\n"
+        "nll.locate(d.catalog, d.inventory, grids=grids, search_spacing=2.0, "
+        f"projection={grids[0].projection.trans!r})\n",
+        threads=3,
+    )

@@ -307,7 +307,31 @@ def test_point_counts_are_bounded_before_allocating():
         for call in calls:
             with pytest.raises(ValueError, match=match):
                 call()
-    # at the limit nothing is refused; broadcasting scalars still works
+    # the bindings' limit, exactly: MAX_ROWS broadcast rows pass and one
+    # more is refused, for every element-wise binding
+    from aseis._aseis.common import MAX_ROWS
+
+    over = np.broadcast_to(np.float64(0.0), (MAX_ROWS + 1,))
+    for call in (
+        lambda a: _nll.interpolate(g.data, list(g.origin), list(g.spacing), a, a, a),
+        lambda a: _nll.travel_times(
+            t.data, list(t.origin), list(t.spacing), [0, 0, 0], a, a, a, mode="2D"
+        ),
+        lambda a: _nll.project(PROJECTION.trans, a, a),
+        lambda a: _nll.unproject(PROJECTION.trans, a, a),
+    ):
+        with pytest.raises(ValueError, match=f"is {MAX_ROWS + 1}, more than"):
+            call(over)
+    at = np.broadcast_to(np.float64(0.0), (MAX_ROWS,))
+    v = _nll.interpolate(g.data, list(g.origin), list(g.spacing), at, at, at)
+    assert v.shape == (MAX_ROWS,)
+    del v
+    # real arrays are not limited: their rows already take memory
+    real = np.zeros(MAX_ROWS + 1)
+    v = _nll.interpolate(g.data, list(g.origin), list(g.spacing), real, over, over)
+    assert v.shape == (MAX_ROWS + 1,)
+    del v, real
+    # broadcasting scalars still works
     x, _ = PROJECTION.to_xy(40.0, [-120.0, -119.0])
     assert x.shape == (2,) and x[0] == pytest.approx(0.0, abs=1e-9)
 

@@ -17,6 +17,7 @@ import pandas as pd
 from obspy.geodetics import kilometers2degrees
 
 from aseis.core import tables as T
+from aseis.core._objects import event_keys
 from aseis.core.geo import EARTH_RADIUS_KM
 from aseis.core.select import join_stations, phase_picks
 from aseis.core.stations import StationsLike
@@ -136,24 +137,17 @@ def _check_parameters(search_grid, params: dict) -> None:
 NSLC = ["network", "station", "location", "channel"]
 
 
-def _uncertainty(tables: T.EventTables, picks: pd.DataFrame) -> np.ndarray:
+def _positions(catalog, event_ids: pd.Series) -> np.ndarray:
     """
-    The time uncertainty (s) of each pick, from the raw pick table: its
-    ``uncertainty``, else the mean of its lower and upper uncertainties
-    (the one given when only one is), else NaN. Infinities stay.
+    The position in ``catalog`` of each event of its tables (``event_ids``):
+    the row itself for tables input, else the position of the event whose
+    table id (``aseis.core._objects.event_keys``) it is.
     """
-    raw = tables.picks
-    key = ["event_id", "resource_id"]
-    pos = pd.MultiIndex.from_frame(raw[key]).get_indexer(
-        pd.MultiIndex.from_frame(picks[key])
-    )
-    assert (pos >= 0).all(), "picks not in the pick table"
-    unc, lo, hi = (
-        raw[c].to_numpy(dtype=np.float64)[pos]
-        for c in ("uncertainty", "lower_uncertainty", "upper_uncertainty")
-    )
-    sides = np.where(np.isnan(lo), hi, np.where(np.isnan(hi), lo, 0.5 * (lo + hi)))
-    return np.where(np.isnan(unc), sides, unc)
+    if T.object_kind(catalog) == "tables":
+        return np.arange(len(event_ids))
+    pos = pd.Index(event_keys(T.events_of(catalog))).get_indexer(event_ids)
+    assert (pos >= 0).all(), "events of the tables not in the catalog"
+    return pos
 
 
 def _collect(tables: T.EventTables, stations: StationsLike, uncertainty: float):
@@ -177,10 +171,13 @@ def _collect(tables: T.EventTables, stations: StationsLike, uncertainty: float):
     timed = picks["time"].notna().to_numpy()
     joined = join_stations(picks[NSLC], stations, how="left")
     found = joined["latitude"].notna().to_numpy()
-    unc = _uncertainty(tables, picks)
-    # NaN (not given) and 0 take the default; infinite or negative values
-    # are errors of the pick.
-    bad = ~np.isnan(unc) & ~(np.isfinite(unc) & (unc >= 0))
+    # the shared rule (aseis.core.select.derived_uncertainty): NaN (not
+    # given) and 0 take the default; infinite or negative values, and
+    # sides that give no value (inf and -inf), are errors of the pick
+    unc = picks["derived_uncertainty"].to_numpy(dtype=np.float64)
+    raw = picks[["uncertainty", "lower_uncertainty", "upper_uncertainty"]]
+    given = ~np.isnan(raw.to_numpy(dtype=np.float64)).all(axis=1)
+    bad = given & ~(np.isfinite(unc) & (unc >= 0))
     _warn(
         PickSkippedWarning,
         "pick(s) without a time left out",
@@ -347,9 +344,12 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
     the rectangular coordinates. Events not located keep their origins
     and are listed in one :class:`LocationFailedWarning`. With
     ``return_arrays`` returns ``(catalog, arrays)``;
-    ``arrays["event_index"]`` maps result rows to rows of the event tables
-    (``aseis.core.tables.to_tables(catalog).events``), which are the
-    catalog's positions when every event converts.
+    ``arrays["event_index"]`` maps result rows to the events' positions in
+    ``catalog`` (rows of its events table for tables input), also when the
+    event tables leave an event out. Results share
+    unchanged objects with the input; deepcopy to edit them (every output
+    event has its own lists, but picks, unchanged origins and other
+    children are the input's objects).
 
     Picks left out (no time, an infinite or negative uncertainty, or
     dropped by the location) are listed in one :class:`PickSkippedWarning`
@@ -494,7 +494,7 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
         projection=projection,
         **params,
     )
-    result["event_index"] = order
+    result["event_index"] = _positions(catalog, ev["event_id"])[order]
     dropped = [
         (int(k), DROP_REASONS[int(r)])
         for k, r in zip(result["dropped_pick"], result["dropped_reason"], strict=True)

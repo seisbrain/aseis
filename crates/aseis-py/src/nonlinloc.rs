@@ -32,9 +32,7 @@ use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyList};
 use rayon::prelude::*;
 
-use crate::common::{
-    Addresses, Columns, MAX_ROWS, count, detach, limit, same_len, value_error, view,
-};
+use crate::common::{Addresses, Columns, MAX_ROWS, count, detach, rows_checked, value_error, view};
 
 fn err<T>(msg: impl std::fmt::Display) -> PyResult<T> {
     Err(value_error(msg))
@@ -86,27 +84,15 @@ fn shape_of(v: &GridValues) -> [usize; 3] {
     v.shape()
 }
 
-/// Rows of an element-wise function: the common length of `arrays`, at
-/// most `MAX_ROWS` when all of them are broadcast (zero strides take no
-/// memory however long they claim to be). A real array already bounds the
-/// per-row outputs, so it is not limited.
-fn rows(arrays: &[(&str, &ArrayView1<'_, f64>)]) -> PyResult<usize> {
-    let lens: Vec<(&str, usize)> = arrays.iter().map(|(name, a)| (*name, a.len())).collect();
-    let n = same_len(&lens, usize::MAX)?;
-    if n > 1 && arrays.iter().all(|(_, a)| a.strides()[0] == 0) {
-        limit("the number of rows of broadcast inputs", n, MAX_ROWS)?;
-    }
-    Ok(n)
-}
-
-/// The points `x`, `y` and `z` of an element-wise function ([`rows`]).
+/// The points `x`, `y` and `z` of an element-wise function
+/// ([`rows_checked`]: at most [`MAX_ROWS`] when every input is broadcast).
 fn points<'a>(
     x: &'a PyReadonlyArray1<'_, f64>,
     y: &'a PyReadonlyArray1<'_, f64>,
     z: &'a PyReadonlyArray1<'_, f64>,
 ) -> PyResult<[ArrayView1<'a, f64>; 3]> {
     let (x, y, z) = (view(x, "x")?, view(y, "y")?, view(z, "z")?);
-    rows(&[("x", &x), ("y", &y), ("z", &z)])?;
+    rows_checked(&[("x", &x), ("y", &y), ("z", &z)], MAX_ROWS)?;
     Ok([x, y, z])
 }
 
@@ -734,10 +720,6 @@ fn locate<'py>(
     for i in 0..k {
         let name = format!("grid_times[{i}]");
         let times = arrays[i].values(&name)?;
-        match times {
-            GridValues::F32(v) => addresses.record(&name, v.as_ptr()),
-            GridValues::F64(v) => addresses.record(&name, v.as_ptr()),
-        }
         let s = shape_of(&times);
         let geo = GridGeometry::new(
             s,
@@ -746,9 +728,7 @@ fn locate<'py>(
         )
         .map_err(|e| PyValueError::new_err(format!("{name}: {e}")))?;
         let ang = match angles_in.get(i) {
-            Some(Some(a)) => Some(AngleValues::Packed(
-                addresses.view(a, &format!("grid_angles[{i}]"))?,
-            )),
+            Some(Some(a)) => Some(AngleValues::Packed(view(a, &format!("grid_angles[{i}]"))?)),
             _ => None,
         };
         let g = TravelTimeGrid::new(
@@ -766,6 +746,16 @@ fn locate<'py>(
         )
         .map_err(|e| PyValueError::new_err(format!("{name}: {e}")))?;
         grids.push(g);
+    }
+    // the buffers the location reads, from the grids as built
+    for (i, g) in grids.iter().enumerate() {
+        match &g.times {
+            GridValues::F32(v) => addresses.record(&format!("grid_times[{i}]"), v.as_ptr()),
+            GridValues::F64(v) => addresses.record(&format!("grid_times[{i}]"), v.as_ptr()),
+        }
+        if let Some(AngleValues::Packed(a)) = &g.angles {
+            addresses.record(&format!("grid_angles[{i}]"), a.as_ptr());
+        }
     }
     let legacy = c.legacy_nonlinloc;
     let result = detach(py, || {
@@ -1401,7 +1391,7 @@ fn project<'py>(
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
     let p = MapProjection::parse(projection).map_err(value_error)?;
     let (la, lo) = (view(&latitude, "latitude")?, view(&longitude, "longitude")?);
-    rows(&[("latitude", &la), ("longitude", &lo)])?;
+    rows_checked(&[("latitude", &la), ("longitude", &lo)], MAX_ROWS)?;
     let xy: Vec<(f64, f64)> = detach(py, || {
         (0..la.len())
             .into_par_iter()
@@ -1424,7 +1414,7 @@ fn unproject<'py>(
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
     let p = MapProjection::parse(projection).map_err(value_error)?;
     let (x, y) = (view(&x, "x")?, view(&y, "y")?);
-    rows(&[("x", &x), ("y", &y)])?;
+    rows_checked(&[("x", &x), ("y", &y)], MAX_ROWS)?;
     let ll: Vec<(f64, f64)> = detach(py, || {
         (0..x.len())
             .into_par_iter()

@@ -25,6 +25,7 @@ from obspy.geodetics import gps2dist_azimuth
 
 from aseis import nonlinloc as nll
 from aseis.core import warnings as aw
+from aseis.core.params import Defaults
 from aseis.core.velocity import VelocityModel
 from aseis.testing import make_synthetic_dataset
 
@@ -274,8 +275,12 @@ def test_warnings_and_skipped_data(synthetic):
     assert issubclass(nll.LocationFailedWarning, aw.LocationFailedWarning)
     assert issubclass(nll.DuplicatePickWarning, aw.DuplicatePickWarning)
     assert issubclass(nll.NonLinLocWarning, aw.AseisWarning)
-    for own in (nll.PickSkippedWarning, nll.GridFailedWarning):
-        assert own.__mro__[1:] == (nll.NonLinLocWarning, *aw.AseisWarning.__mro__)
+    assert issubclass(nll.PickSkippedWarning, aw.PickSkippedWarning)
+    # grid failures have no shared kind
+    assert nll.GridFailedWarning.__mro__[1:] == (
+        nll.NonLinLocWarning,
+        *aw.AseisWarning.__mro__,
+    )
     assert out[1].preferred_origin() is not cat[1].preferred_origin()
     assert "smi:x/empty" in kinds[nll.EventSkippedWarning]
     assert "smi:x/nostation" in kinds[nll.EventSkippedWarning]
@@ -733,8 +738,10 @@ def test_scatter_values(synthetic, search):
 def test_defaults_come_from_rust():
     assert nll.DEFAULTS["method"] == _nll.DEFAULTS["method"] == "EDT_OT_WT"
     assert nll.DEFAULTS["octree"] == (10, 10, 5, 0.01, 20000, True)
+    # the Rust values, lists frozen to tuples
     for k, v in _nll.DEFAULTS.items():
-        assert nll.DEFAULTS[k] == v
+        assert nll.DEFAULTS[k] == Defaults({k: v})[k]
+    assert isinstance(nll.DEFAULTS, dict)
     assert set(nll.STATUS.values()) == {"located", "rejected", "not_located", "invalid"}
     assert nll.REASONS[0] == "none" and nll.IGNORE_REASONS[0] == "used"
     assert "duplicate" in nll.DROP_REASONS.values()

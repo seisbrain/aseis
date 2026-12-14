@@ -73,6 +73,13 @@ impl Fnv {
     }
 }
 
+/// FNV-1a digest of a text, as an integer column value.
+pub(crate) fn text_digest(text: &str) -> i64 {
+    let mut h = Fnv::new();
+    h.bytes(text.as_bytes());
+    h.0 as i64
+}
+
 /// Whether every value of `column` is an `f32` (NaN and infinities
 /// included), so that it is written as one.
 fn all_f32(column: &[f64]) -> bool {

@@ -471,3 +471,60 @@ def test_hyp_and_scatter_files(run, tmp_path):
     # The summary file holds every event.
     events = nll.parse_hyp(wd / "loc" / "aseis.sum.grid0.loc.hyp")
     assert len(events) == 6 and all(e["status"] == "LOCATED" for e in events)
+
+
+def test_both_apply_the_same_uncertainty_rule(tmp_path):
+    """
+    The original and the rewrite get the same observations: on picks with
+    one-sided, two-sided, zero, missing, negative and infinite
+    uncertainties, the reference wrapper writes exactly the picks and
+    errors the rewrite locates with (missing and 0 take the default; an
+    infinite or negative value leaves the pick out).
+    """
+    from obspy.core.event import QuantityError
+
+    from aseis.core import tables as T
+    from aseis.nonlinloc._catalog import _collect
+
+    ds = make_synthetic_dataset(n_events=2, seed=11)
+    cat = ds.catalog.copy()
+    rules = [
+        QuantityError(lower_uncertainty=0.1),
+        QuantityError(upper_uncertainty=0.2),
+        QuantityError(lower_uncertainty=0.05, upper_uncertainty=0.15),
+        QuantityError(uncertainty=-0.1),
+        QuantityError(uncertainty=math.inf),
+        QuantityError(lower_uncertainty=math.inf),
+        QuantityError(uncertainty=0.0),
+        QuantityError(),
+        QuantityError(uncertainty=0.03),
+    ]
+    for event in cat:
+        for k, pick in enumerate(event.picks):
+            pick.time_errors = rules[k % len(rules)].copy()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        reference_locate(cat, ds.inventory, ds.model, workdir=tmp_path)
+        port = _collect(T.to_tables(cat), ds.inventory, 0.05)
+    obs = nll.parse_obs(tmp_path / "aseis.obs")
+    event = np.repeat(np.arange(len(obs["offsets"]) - 1), np.diff(obs["offsets"]))
+    reference = {
+        (int(e), s, p): err
+        for e, s, p, err in zip(
+            event, obs["station"], obs["phase"], obs["error"], strict=True
+        )
+    }
+    rewrite = {
+        (int(e), s, p): err
+        for e, s, p, err in zip(
+            port["event"], port["label"], port["phase"], port["error"], strict=True
+        )
+    }
+    assert reference.keys() == rewrite.keys()
+    # rules 3-5 (negative, infinite) leave their picks out
+    skipped = sum(k % len(rules) in (3, 4, 5) for e in cat for k in range(len(e.picks)))
+    assert len(rewrite) == sum(len(e.picks) for e in cat) - skipped > 0
+    for key, err in rewrite.items():
+        assert reference[key] == pytest.approx(err, rel=1e-3), key
+    errors = set(np.round(list(rewrite.values()), 6))
+    assert {0.1, 0.2, 0.05, 0.03} <= errors

@@ -910,41 +910,84 @@ fn octree_skips_cells_without_times() {
 /// A named value of a location.
 type Field = (&'static str, fn(&EventLocation) -> f64);
 
-/// The golden columns of located events: per event the status, counts,
-/// hypocentre, origin time, quality values, covariance, expectation and
-/// ellipsoid; per arrival its values; per scatter sample its point and
-/// value.
+/// A named integer of a location.
+type IntField = (&'static str, fn(&EventLocation) -> i64);
+
+/// A named value of an arrival.
+type ArrivalField = (&'static str, fn(&LocatedArrival) -> f64);
+
+/// The golden columns of located events, every field of
+/// [`EventLocation`]: per event the status, reason, counts, hypocentre,
+/// origin time, quality values, expectation, covariance, ellipsoid,
+/// ellipse and search text (as a digest); per arrival every field; the
+/// dropped picks; per scatter and pdf sample its values.
 fn location_golden(locs: &[EventLocation]) -> crate::testutil::Golden {
     let mut out = crate::testutil::Golden::default();
-    out.int("status", locs.iter().map(|l| l.status as i64));
-    out.int("nphs", locs.iter().map(|l| l.nphs as i64));
-    out.int("arrivals", locs.iter().map(|l| l.arrivals.len() as i64));
-    out.int("scatter", locs.iter().map(|l| l.scatter.len() as i64));
-    let per_event: [Field; 15] = [
+    let ints: [IntField; 11] = [
+        ("status", |l| l.status as i64),
+        ("reason", |l| l.reason as i64),
+        ("failure_index", |l| {
+            l.failure_index.map_or(-1, |i| i as i64)
+        }),
+        ("nphs", |l| l.nphs as i64),
+        ("associated_phase_count", |l| {
+            l.associated_phase_count as i64
+        }),
+        ("used_station_count", |l| l.used_station_count as i64),
+        ("vp_vs_pairs", |l| l.vp_vs_pairs as i64),
+        ("arrivals", |l| l.arrivals.len() as i64),
+        ("dropped", |l| l.dropped.len() as i64),
+        ("scatter", |l| l.scatter.len() as i64),
+        ("pdf", |l| l.pdf.len() as i64),
+    ];
+    for (name, f) in ints {
+        out.int(name, locs.iter().map(f));
+    }
+    out.int(
+        "search",
+        locs.iter()
+            .map(|l| crate::testutil::text_digest(&l.search.text())),
+    );
+    let per_event: [Field; 34] = [
         ("x", |l| l.hypocenter[0]),
         ("y", |l| l.hypocenter[1]),
         ("z", |l| l.hypocenter[2]),
         ("origin_time", |l| l.origin_time),
+        ("latitude", |l| l.latitude),
+        ("longitude", |l| l.longitude),
         ("prob_max", |l| l.prob_max),
         ("misfit", |l| l.misfit),
+        ("misfit_max", |l| l.misfit_max),
         ("rms", |l| l.rms),
         ("gap", |l| l.gap),
         ("gap_secondary", |l| l.gap_secondary),
         ("min_distance", |l| l.min_distance),
+        ("max_distance", |l| l.max_distance),
         ("median_distance", |l| l.median_distance),
         ("vp_vs", |l| l.vp_vs),
+        ("ts_tp_range", |l| l.ts_tp_range),
+        ("expectation_lat", |l| l.expectation_latlon[0]),
+        ("expectation_lon", |l| l.expectation_latlon[1]),
+        ("ellipsoid_az1", |l| l.ellipsoid.az1),
+        ("ellipsoid_dip1", |l| l.ellipsoid.dip1),
         ("ellipsoid_len1", |l| l.ellipsoid.len1),
+        ("ellipsoid_az2", |l| l.ellipsoid.az2),
+        ("ellipsoid_dip2", |l| l.ellipsoid.dip2),
         ("ellipsoid_len2", |l| l.ellipsoid.len2),
+        ("ellipsoid_az3", |l| l.ellipsoid.az3),
+        ("ellipsoid_dip3", |l| l.ellipsoid.dip3),
         ("ellipsoid_len3", |l| l.ellipsoid.len3),
+        ("ellipse_az1", |l| l.ellipse.az1),
+        ("ellipse_len1", |l| l.ellipse.len1),
+        ("ellipse_len2", |l| l.ellipse.len2),
+        ("expectation0", |l| l.expectation[0]),
+        ("expectation1", |l| l.expectation[1]),
+        ("expectation2", |l| l.expectation[2]),
     ];
     for (name, f) in per_event {
         out.float(name, locs.iter().map(f));
     }
     for a in 0..3 {
-        out.float(
-            &format!("expectation{a}"),
-            locs.iter().map(|l| l.expectation[a]),
-        );
         for b in 0..3 {
             out.float(
                 &format!("covariance{a}{b}"),
@@ -953,15 +996,40 @@ fn location_golden(locs: &[EventLocation]) -> crate::testutil::Golden {
         }
     }
     let arrivals = || locs.iter().flat_map(|l| &l.arrivals);
-    out.float("residual", arrivals().map(|a| a.residual));
-    out.float("weight", arrivals().map(|a| a.weight));
-    out.float("travel_time", arrivals().map(|a| a.travel_time));
-    out.float("ray_dip", arrivals().map(|a| a.ray_dip));
+    out.int("arrival_pick", arrivals().map(|a| a.pick as i64));
+    out.int("arrival_ignored", arrivals().map(|a| a.ignored as i64));
+    out.int("arrival_ray_quality", arrivals().map(|a| a.ray_quality));
+    let per_arrival: [ArrivalField; 12] = [
+        ("travel_time", |a| a.travel_time),
+        ("residual", |a| a.residual),
+        ("weight", |a| a.weight),
+        ("station_x", |a| a.station[0]),
+        ("station_y", |a| a.station[1]),
+        ("station_z", |a| a.station[2]),
+        ("distance", |a| a.distance),
+        ("azimuth", |a| a.azimuth),
+        ("ray_azimuth", |a| a.ray_azimuth),
+        ("ray_dip", |a| a.ray_dip),
+        ("tt_error", |a| a.tt_error),
+        ("delay", |a| a.delay),
+    ];
+    for (name, f) in per_arrival {
+        out.float(name, arrivals().map(f));
+    }
+    let dropped = || locs.iter().flat_map(|l| &l.dropped);
+    out.int("dropped_pick", dropped().map(|d| d.0 as i64));
+    out.int("dropped_reason", dropped().map(|d| d.1 as i64));
     for c in 0..4 {
         out.float(
             &format!("scatter{c}"),
             locs.iter()
                 .flat_map(|l| l.scatter.iter().map(move |s| s[c])),
+        );
+    }
+    for c in 0..7 {
+        out.float(
+            &format!("pdf{c}"),
+            locs.iter().flat_map(|l| l.pdf.iter().map(move |s| s[c])),
         );
     }
     out

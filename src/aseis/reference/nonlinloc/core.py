@@ -173,6 +173,7 @@ def write_observations(path, catalog, picks, lookup, default_uncertainty) -> tup
     pick_ids: dict[tuple[int, str, str], str] = {}
     blocks = []
     missing = set()
+    invalid: list[str] = []
     for index, _event in enumerate(catalog):
         lines = [f"PUBLIC_ID {index + 1}"]
         for row in picks[picks["event_index"] == index].itertuples(index=False):
@@ -190,6 +191,17 @@ def write_observations(path, catalog, picks, lookup, default_uncertainty) -> tup
                     (coords.depth or 0.0) / 1000.0,
                 ),
             )
+            # aseis.nonlinloc.locate's rule: the shared derived uncertainty;
+            # missing (NaN) or 0 takes the default, an infinite or negative
+            # value leaves the pick out
+            unc = row.uncertainty
+            if (
+                unc is not None
+                and not np.isnan(unc)
+                and not (np.isfinite(unc) and unc >= 0)
+            ):
+                invalid.append(str(row.pick_id))
+                continue
             key = (index + 1, label, row.phase)
             if key in pick_ids:
                 warnings.warn(
@@ -200,8 +212,7 @@ def write_observations(path, catalog, picks, lookup, default_uncertainty) -> tup
                 continue
             pick_ids[key] = row.pick_id
             t = row.time
-            unc = row.uncertainty
-            if unc is None or not np.isfinite(unc) or unc <= 0:
+            if unc is None or np.isnan(unc) or unc == 0:
                 unc = default_uncertainty
             sec = t.second + t.microsecond / 1e6
             lines.append(
@@ -216,6 +227,12 @@ def write_observations(path, catalog, picks, lookup, default_uncertainty) -> tup
         warnings.warn(
             f"No coordinates for {len(missing)} channel(s), their picks are "
             f"skipped: {sorted(missing)[:10]}",
+            stacklevel=3,
+        )
+    if invalid:
+        warnings.warn(
+            f"{len(invalid)} pick(s) with an infinite or negative time "
+            f"uncertainty skipped: {invalid[:10]}",
             stacklevel=3,
         )
     with open(path, "w") as fh:

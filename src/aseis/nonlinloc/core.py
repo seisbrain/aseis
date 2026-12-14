@@ -69,22 +69,24 @@ class EventSkippedWarning(NonLinLocWarning, aw.EventSkippedWarning):
     """Events left out: no usable picks."""
 
 
-class MissingStationWarning(NonLinLocWarning, aw.MissingStationWarning):
-    """Picks on channels without coordinates (left out)."""
-
-
-class DuplicatePickWarning(NonLinLocWarning, aw.DuplicatePickWarning):
-    """
-    Picks dropped by the location as duplicates of another pick of the same
-    station and phase (``duplicates``).
-    """
-
-
-class PickSkippedWarning(NonLinLocWarning):
+class PickSkippedWarning(NonLinLocWarning, aw.PickSkippedWarning):
     """
     Picks not used, with the reason: no time, an invalid uncertainty, or
     dropped by the location (``DROP_REASONS``: no grid, grid too small for
-    the search grid...).
+    the search grid...). Picks on channels without coordinates
+    (:class:`MissingStationWarning`) and duplicates
+    (:class:`DuplicatePickWarning`) are skipped picks too.
+    """
+
+
+class MissingStationWarning(PickSkippedWarning, aw.MissingStationWarning):
+    """Picks on channels without coordinates (left out)."""
+
+
+class DuplicatePickWarning(PickSkippedWarning, aw.DuplicatePickWarning):
+    """
+    Picks dropped by the location as duplicates of another pick of the same
+    station and phase (``duplicates``).
     """
 
 
@@ -271,7 +273,9 @@ def travel_time_grids(
     One ``TIME2D``/``TIME`` :class:`Grid` per station and phase, with
     ``source``, ``phase``, ``projection`` and ``angles``. Stations whose
     grid fails (e.g. below the grid) are left out with a
-    :class:`GridFailedWarning`.
+    :class:`GridFailedWarning`. Results share unchanged objects with the
+    input; deepcopy to edit them (a given :class:`Projection` is the
+    grids' own ``projection``).
     """
     spacing = float(_default("grid_spacing", grid_spacing))
     margin = float(_default("margin", margin))
@@ -550,7 +554,10 @@ def locate_arrays(
     and ellipsoid azimuths are in the rectangular frame (clockwise from
     its y axis), whereas ``arrival_azimuth`` and ``arrival_ray_azimuth``
     are geographic;
-    ``search_info`` (pyarrow string array). Per arrival: ``arrival_event``,
+    ``search_info`` (text columns are pyarrow string arrays, as in every
+    aseis result: ``pd.array(a, dtype="str")`` gives pandas strings,
+    ``a.to_pylist()`` a list, and ``a[i].as_py()`` one ``str``; a pyarrow
+    scalar never equals a ``str``). Per arrival: ``arrival_event``,
     ``arrival_pick`` (input row), ``arrival_ignored``
     (:data:`IGNORE_REASONS`), ``arrival_travel_time``,
     ``arrival_residual``, ``arrival_weight``, ``arrival_station_xyz``,
