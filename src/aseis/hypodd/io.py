@@ -500,8 +500,9 @@ def read_inputs(path: PathLike) -> dict:
     ------
     ValueError
         A cluster (CID) or event (ID) selection, which ``relocate_df`` does
-        not take (:func:`aseis.hypodd.relocate_arrays` does), or a missing
-        file name for the data selected.
+        not take (:func:`aseis.hypodd.relocate_arrays` does), a missing file
+        name for the data selected, or a layer top other than the first at
+        or above depth 0.
 
     Warns
     -----
@@ -511,11 +512,16 @@ def read_inputs(path: PathLike) -> dict:
 
     Notes
     -----
-    Event depths and layer tops are read as km below sea level (hypoDD's
-    surface is the top of the model, usually 0). A cross-correlation time
-    becomes DT - OTC, as hypoDD uses it. Rows of events or stations
-    not in event.dat or station.dat are dropped, as :func:`read_dt_ct`
-    does.
+    hypoDD reads event depths, layer tops and station elevations in one
+    frame whose surface is depth 0: stations below it are put on it, and
+    the first layer extends upward, so the first top is not used
+    (black-box findings; see the crate's PORTING.md). ``relocate_df`` puts
+    that surface at the top of ``velocity_model``, so the model returned
+    has its first top at 0 and the other tops as in the file; depths (m
+    below sea level) and elevations (m) are those of the files. A
+    cross-correlation time becomes DT - OTC, as hypoDD uses it. Rows of
+    events or stations not in event.dat or station.dat are dropped, as
+    :func:`read_dt_ct` does.
     """
     path = Path(path)
     inp = read_hypodd_inp(path)
@@ -532,6 +538,13 @@ def read_inputs(path: PathLike) -> dict:
             raise ValueError(f"{path} names no {key} file")
         return path.parent / name
 
+    top = np.array(inp["model_top"], dtype=np.float64)
+    if len(top) > 1 and top[1] <= 0.0:
+        raise ValueError(
+            f"{path} has a layer top other than the first at or above depth 0 "
+            f"({top[1]} km), where relocate_df puts hypoDD's surface"
+        )
+    top[0] = 0.0
     events = read_events(file("events"))
     stations = read_stations(file("stations"))
     out: dict = {
@@ -555,9 +568,7 @@ def read_inputs(path: PathLike) -> dict:
                 "elevation": stations["elevation"],
             }
         ),
-        "velocity_model": VelocityModel(
-            inp["model_top"], inp["model_vp"], inp["model_vs"]
-        ),
+        "velocity_model": VelocityModel(top, inp["model_vp"], inp["model_vs"]),
         "use_catalog": inp["data"] != "cc",
         **{k: inp[k] for k in INPUT_PARAMETERS},
     }

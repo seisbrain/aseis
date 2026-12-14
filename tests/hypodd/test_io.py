@@ -9,7 +9,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from hypodd_helpers import OTC, file_arrays, synthetic_arrays, write_hypodd_files
+from hypodd_helpers import (
+    OTC,
+    file_arrays,
+    relocate_in_file_frame,
+    synthetic_arrays,
+    write_hypodd_files,
+)
 from obspy import UTCDateTime
 
 import aseis.hypodd as hypodd
@@ -467,4 +473,46 @@ def test_read_inputs_errors(tmp_path):
         data="cc",
     )
     with pytest.raises(ValueError, match="names no dt_cc file"):
+        io.read_inputs(tmp_path / "hypoDD.inp")
+
+
+@pytest.mark.parametrize("top_shift", [-1.5, 1.5])
+def test_read_inputs_keeps_the_frame_of_the_files(tmp_path, top_shift):
+    """
+    hypoDD reads depths, layer tops and elevations in one frame whose surface
+    is depth 0, and does not use its first layer top. relocate_df on
+    read_inputs therefore equals the crate run on the raw file values (the
+    frame of the Rust oracle tests) with the layer tops moved by
+    ``top_shift`` km, and a different first top changes nothing. With the
+    first top taken as the surface (as before), stations at elevation 0
+    under a top of -1.5 km went onto the top.
+    """
+    write_hypodd_files(tmp_path, data="ct", top_shift=top_shift, **INP)
+    inputs = io.read_inputs(tmp_path / "hypoDD.inp")
+    inp = io.read_hypodd_inp(tmp_path / "hypoDD.inp")
+    np.testing.assert_array_equal(
+        inputs["velocity_model"].depth, [0.0, *inp["model_top"][1:]]
+    )
+    out = hypodd.relocate_df(**inputs)
+    raw = relocate_in_file_frame(tmp_path, kinds=("ct",))
+    assert out["relocated"].all()
+    for column in ("latitude", "longitude"):
+        np.testing.assert_allclose(out[column], raw[column], rtol=0, atol=1e-9)
+    np.testing.assert_allclose(out["depth"], raw["depth"] * 1000, atol=1e-6)
+    # Another first top: the same inputs.
+    files = inp.pop("files")
+    top, vp, vs = inp.pop("model_top"), inp.pop("model_vp"), inp.pop("model_vs")
+    top[0] = -7.0
+    io.write_hypodd_inp(tmp_path / "hypoDD.inp", files, top, vp, vs, **inp)
+    again = io.read_inputs(tmp_path / "hypoDD.inp")
+    np.testing.assert_array_equal(
+        again["velocity_model"].depth, inputs["velocity_model"].depth
+    )
+
+
+def test_read_inputs_rejects_layers_above_the_surface(tmp_path):
+    """A second layer top at or above depth 0 has no place in relocate_df,
+    whose model top is hypoDD's surface."""
+    write_hypodd_files(tmp_path, data="ct", top_shift=-4.0, **INP)
+    with pytest.raises(ValueError, match=r"layer top other than the first"):
         io.read_inputs(tmp_path / "hypoDD.inp")
