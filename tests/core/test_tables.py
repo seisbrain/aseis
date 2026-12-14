@@ -2548,3 +2548,38 @@ def test_alien_arrival_of_a_dropped_pick_skips_the_event():
     with pytest.warns(aw.EventSkippedWarning, match="not the event's"):
         t = T.to_tables(frames)
     assert len(t.events) == 0
+
+
+def test_inplace_rebinds_the_callers_objects():
+    # e and f share an id-less pick. f's own amplitude and origin (with an
+    # arrival) name f's id of it, bound to it; an amplitude held by both
+    # events names it too. In place, f's own objects stay the caller's
+    # objects, rebound to f's copy of the pick; the shared amplitude is
+    # copied for f and left as it was in e.
+    rid = ev.ResourceIdentifier
+    pick = _idless(ev.Pick(time=T0, waveform_id=_wid("A")))
+    e, f = (ev.Event(resource_id=rid(f"smi:r5/{x}")) for x in "ef")
+    e.picks = f.picks = [pick]
+
+    def named():
+        pick_id = rid("smi:r5/f/pick/0")
+        pick_id.set_referred_object(pick, warn=False)
+        return pick_id
+
+    amplitude, both = ev.Amplitude(pick_id=named()), ev.Amplitude(pick_id=named())
+    arrival = ev.Arrival(pick_id=named(), phase="P")
+    origin = ev.Origin(time=T0, arrivals=[arrival])
+    f.picks = [pick]
+    f.amplitudes, f.origins = [amplitude, both], [origin]
+    e.amplitudes = [both]
+    cat = ev.Catalog(events=[e, f])
+    out = T.output_results(cat, T.to_tables(cat), {}, inplace=True)
+    assert out is cat and e.picks[0] is pick
+    mine = f.picks[0]
+    assert mine is not pick and mine.resource_id.id == "smi:r5/f/pick/0"
+    assert f.amplitudes[0] is amplitude and f.origins[0] is origin
+    assert origin.arrivals[0] is arrival
+    for held in (amplitude, arrival, f.amplitudes[1]):
+        assert held.pick_id.get_referred_object() is mine
+    assert f.amplitudes[1] is not both and e.amplitudes[0] is both
+    assert both.pick_id.get_referred_object() is pick

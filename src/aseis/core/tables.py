@@ -1079,6 +1079,9 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
     if relinking:
         for event in events:
             _pin_references(event)
+    # (In place, references are rebound on the caller's objects, except on
+    # objects shared between events, which are copied.)
+    shared = _shared_objects(events) if relinking and inplace else None
     out_events = []
     given = set()  # objects given an id in place (see _objects.with_ids)
     for event, key, lacks in zip(events, event_keys, lacking, strict=True):
@@ -1097,7 +1100,7 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
             )
             continue
         if relinking:
-            _relink(event, updates)
+            _relink(event, updates, shared)
         added = {
             n: by_event[key] for n, by_event in children.items() if key in by_event
         }
@@ -1240,14 +1243,17 @@ _RELINK_ORDER = (
 )
 
 
-def _relinked(obj, lookup: dict):
+def _relinked(obj, lookup: dict, shared: set | None):
     """
-    ``obj``, or a shallow copy of it (with copies of the nested objects on
-    the way) whose references to ids of ``lookup`` (event list name to
-    {id: object}) that resolve to another object are new resource ids
-    bound to the object of ``lookup``.
+    ``obj`` with its references to ids of ``lookup`` (event list name to
+    {id: object}) that resolve to another object replaced by new resource
+    ids bound to the object of ``lookup``: on ``obj`` itself (and its
+    nested objects) when ``shared`` (in place) does not hold its ``id()``,
+    else on a shallow copy (with copies of the nested objects on the way).
     """
     refs, nested, containers = _plan(type(obj))
+    if shared is not None and id(obj) in shared:
+        shared = None  # (its nested objects are shared too: copies)
     d = obj.__dict__
     changes = {}
     for name in refs:
@@ -1259,26 +1265,48 @@ def _relinked(obj, lookup: dict):
     for name in nested:
         value = d.get(name)
         if value is not None:
-            new = _relinked(value, lookup)
+            new = _relinked(value, lookup, shared)
             if new is not value:
                 changes[name] = new
     for name in containers:
         values = d.get(name) or []
-        new = [_relinked(v, lookup) if hasattr(v, "_properties") else v for v in values]
+        new = [
+            _relinked(v, lookup, shared) if hasattr(v, "_properties") else v
+            for v in values
+        ]
         if any(a is not b for a, b in zip(new, values, strict=True)):
             changes[name] = new
-    return _objects.updated(obj, changes, False) if changes else obj
+    if not changes:
+        return obj
+    return _objects.updated(obj, changes, shared is not None)
 
 
-def _relink(event, updates: dict) -> None:
+def _shared_objects(events) -> set:
+    """The ``id()`` of the objects (and arrivals) held by more than one event."""
+    seen, shared = set(), set()
+    for event in events:
+        mine = set()
+        for attr in _RELINK_ORDER:
+            for o in getattr(event, attr):
+                mine.add(id(o))
+                if attr == "origins":
+                    mine.update(id(a) for a in o.arrivals)
+        shared |= seen & mine
+        seen |= mine
+    return shared
+
+
+def _relink(event, updates: dict, shared: set | None = None) -> None:
     """
     Make the output's references name the output's objects: where
     ``updates`` (from :func:`aseis.core._objects.with_ids`) replace objects
-    of the caller's ObsPy ``event`` by copies, every object referring to an
-    id of the event's objects but resolving to another object than the
-    first with that id in the output (the one the tables keep) is copied
-    in turn with a reference bound to that object, list by list, so the
-    caller's objects keep their own references.
+    of the caller's ObsPy ``event`` by copies, every reference to an id of
+    the event's objects that resolves to another object than the first
+    with that id in the output (the one the tables keep) is bound to that
+    object, list by list. Without ``shared``, on copies of the objects
+    holding them, so the caller's objects keep their own references; with
+    it (in place), on the caller's objects themselves, except those that
+    ``shared`` names (held by other events too), which are copied.
     """
     if not any(
         any(
@@ -1293,7 +1321,7 @@ def _relink(event, updates: dict) -> None:
         warnings.simplefilter("ignore")  # (ObsPy's "object no longer exists")
         for attr in _RELINK_ORDER:
             current = updates.get(attr, getattr(event, attr))
-            new = [_relinked(o, lookup) for o in current]
+            new = [_relinked(o, lookup, shared) for o in current]
             if any(a is not b for a, b in zip(new, current, strict=True)):
                 updates[attr] = new
             lookup[attr] = _first_by_id(o for o in new if o.resource_id is not None)
