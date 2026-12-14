@@ -28,6 +28,7 @@ from aseis.hypoinverse import (
     LocationFailedWarning,
     MissingStationWarning,
     PickSkippedWarning,
+    _catalog,
     layered_model,
     locate,
     weight_codes,
@@ -89,11 +90,11 @@ def test_output_kinds_agree(dataset):
 
 
 def test_tables_with_events_interleaved(dataset):
-    # Each event's picks go to the engine in the order the event lists them
-    # (as Hypoinverse reads a phase file; within an event the order matters,
-    # see tests/hypoinverse/test_reference.py). Tables may interleave the
-    # picks of several events: any interleaving that keeps each event's own
-    # order gives the same results, bit for bit.
+    # Each event's picks go to the engine as phase cards in the order the
+    # event lists its channels (as Hypoinverse reads a phase file; within
+    # an event the order matters, see tests/hypoinverse/test_reference.py).
+    # Tables may interleave the picks of several events: any interleaving
+    # that keeps each event's own order gives the same results, bit for bit.
     tables = T.to_tables(dataset.catalog)
     want = located(run(tables, dataset))
     event = tables.picks["event_id"].to_numpy(dtype=object)
@@ -106,6 +107,35 @@ def test_tables_with_events_interleaved(dataset):
         shuffled = tables.copy()
         shuffled.picks = tables.picks.iloc[order].reset_index(drop=True)
         np.testing.assert_array_equal(located(run(shuffled, dataset)), want)
+
+
+def test_picks_are_read_as_phase_cards(dataset):
+    # One card per channel, in the order the channels first appear, with
+    # its P before its S; an S beyond the card's seconds (999.99 s after
+    # its P's minute) is a card of its own, as in the engine.
+    cat = Catalog([dataset.catalog[0].copy()])
+    picks = cat[0].picks
+    for p in picks:
+        p.waveform_id.channel_code = "HHZ"
+    picks.reverse()  # each station's S listed before its P
+    late = next(p for p in picks if p.phase_hint == "S")
+    late.time += 1000
+    inputs = _catalog.collect(
+        cat,
+        dataset.inventory,
+        weight_thresholds=DEFAULTS["weight_thresholds"],
+        use_catalog_trial=False,
+    )
+    listed = [(p.waveform_id.station_code, p.phase_hint) for p in picks]
+    first: dict[str, int] = {}
+    for k, (station, _) in enumerate(listed):
+        first.setdefault(station, k)
+    want = sorted(listed, key=lambda x: (first[x[0]], x[1]))
+    pk = inputs.picks
+    assert list(zip(pk["station"], pk["phase"], strict=True)) == want
+    assert want[0][1] == "P" and want[1][1] == "S"  # listed S, P
+    on_p_card = (pk["phase"] == "S") & (pk["station"] != late.waveform_id.station_code)
+    np.testing.assert_array_equal(inputs.card_starts(), ~on_p_card.to_numpy())
 
 
 def test_arrivals_keep_the_catalog_order(dataset):

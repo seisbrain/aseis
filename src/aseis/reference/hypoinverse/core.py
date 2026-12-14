@@ -81,42 +81,26 @@ def write_inputs(
         )
     )
     offsets = inputs.offsets
+    # The port's phase cards (P and S of a channel on one line when the S
+    # fits the line's seconds), in the port's order.
+    starts = inputs.card_starts()
     for e, ev in enumerate(inputs.events.itertuples(index=False)):
         if offsets[e] == offsets[e + 1]:
             continue
         event_number = e + 1
-        lines: dict[tuple, PhaseLine] = {}
+        out_lines: list[PhaseLine] = []
         for k in range(offsets[e], offsets[e + 1]):
             net, sta, loc, cha, phase, onset, polarity, code, time = rows[k]
             pick_rows[(event_number, net, sta, loc, cha, phase)] = k
-            line = lines.setdefault((net, sta, loc, cha), PhaseLine(sta, net, cha, loc))
+            if starts[k]:
+                out_lines.append(PhaseLine(sta, net, cha, loc))
+            line = out_lines[-1]
             onset = _ONSET.get(onset, " ")
             if phase == "P":
                 line.p_time, line.p_onset, line.p_weight = time, onset, code
                 line.p_polarity = _POLARITY.get(polarity, " ")
             else:
                 line.s_time, line.s_onset, line.s_weight = time, onset, code
-        # S times share the base minute of P on the same line; split lines
-        # whose S is too late for the 5-column seconds field.
-        out_lines = []
-        for line in lines.values():
-            if line.p_time is not None and line.s_time is not None:
-                base_min = (
-                    line.p_time - line.p_time.second - line.p_time.microsecond / 1e6
-                )
-                if line.s_time - base_min >= 999.99:
-                    s_only = PhaseLine(
-                        line.station,
-                        line.network,
-                        line.channel,
-                        line.location,
-                        s_time=line.s_time,
-                        s_onset=line.s_onset,
-                        s_weight=line.s_weight,
-                    )
-                    line.s_time = None
-                    out_lines.append(s_only)
-            out_lines.append(line)
         first = min(times[offsets[e] : offsets[e + 1]])
         time = first if math.isnan(ev.origin_time) else UTCDateTime(ev.origin_time)
         lat, lon = _given(ev.latitude), _given(ev.longitude)

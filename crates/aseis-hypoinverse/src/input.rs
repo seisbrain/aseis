@@ -29,10 +29,15 @@ pub const MAX_ELEVATION: f64 = 20_000.0;
 /// overflow residuals.
 pub const MAX_DELAY: f64 = 3600.0;
 
-/// Phase lines more than this many whole minutes from the reference minute
-/// of their event (the trial origin time, else the first pick) are skipped,
-/// as `hyphs.for` skips phase cards "with wrong time".
+/// Phase cards more than this many whole minutes from the reference minute
+/// of their event (the trial origin time's, else the first card's) are
+/// skipped, as `hyphs.for` skips phase cards "with wrong time". See
+/// [`Picks`] for the cards.
 pub const PHASE_WINDOW_MINUTES: f64 = 6.0;
+
+/// Seconds after its card's minute that an S time on a P pick's card may
+/// have: the range of the card's `F5.2` seconds field.
+pub const CARD_SECONDS: (f64, f64) = (-99.99, 999.99);
 
 /// Phase codes of [`Picks::phase`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,7 +224,13 @@ impl<'a> Stations<'a> {
 
 /// Arrival times of all events, grouped by event.
 ///
-/// The picks of event `e` are rows `event_offsets[e]..event_offsets[e + 1]`.
+/// The picks of event `e` are rows `event_offsets[e]..event_offsets[e + 1]`,
+/// in the order of a Hypoinverse phase file. As there, they make phase
+/// cards: an S pick listed directly after the P pick of the same station is
+/// on that P's card when it is within [`CARD_SECONDS`] of the P's minute,
+/// and every other pick is a card of its own. A card's minute is its first
+/// pick's; the time window ([`PHASE_WINDOW_MINUTES`]) keeps or skips whole
+/// cards.
 #[derive(Debug, Clone, Copy)]
 pub struct Picks<'a> {
     /// Offsets of the events into the pick rows (`n_events + 1` values,

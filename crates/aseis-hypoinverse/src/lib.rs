@@ -34,8 +34,8 @@ pub use config::{
 };
 pub use error::HypoError;
 pub use input::{
-    FixMode, MAX_DELAY, MAX_ELEVATION, MAX_EVENTS, MAX_PICKS, MAX_STATIONS, PHASE_WINDOW_MINUTES,
-    Phase, Picks, Stations, Trials,
+    CARD_SECONDS, FixMode, MAX_DELAY, MAX_ELEVATION, MAX_EVENTS, MAX_PICKS, MAX_STATIONS,
+    PHASE_WINDOW_MINUTES, Phase, Picks, Stations, Trials,
 };
 pub use locate::{locate, trial_datums};
 pub use model::{
