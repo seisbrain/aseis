@@ -1,20 +1,26 @@
 //! Golden results: every column of `focal_mechanisms`' output on fixed
 //! synthetic data sets: polarities only and with S/P ratios, given rays and
 //! takeoff tables, several grid spacings, events with 0, 1 and 8
-//! observations, in the default and the legacy mode. They pin the
-//! arithmetic, so a change meant to keep the results (an optimization, a
-//! refactoring) is checked to keep them, while the differential tests only
-//! bound the results.
+//! observations, in the default and the legacy mode. The differential tests
+//! only bound the results; these pin them.
 //!
 //! Each case is checked three ways (PORTING.md, "Golden results"):
 //!
 //! - one thread gives the same as all threads, bit for bit (always);
-//! - tolerance pins [`PINS`]: the integer and quality columns exactly and
-//!   the sum of each float column within [`tolerance`] (always);
+//! - tolerance pins [`PINS`]: the integer and quality columns exactly and a
+//!   position-weighted sum of each float column within [`tolerance`]
+//!   (always). The weights make the pins see values that move between rows
+//!   as well as values that change;
 //! - exact digests [`GOLDEN`] of every column, bit for bit, only when
 //!   ``ASEIS_GOLDEN_EXACT`` is on (set, not empty, not ``0``) on linux
-//!   x86-64; otherwise a mismatch prints a note. Other math libraries (or
-//!   glibc's non-FMA code path) change the last bits of some results.
+//!   x86-64; otherwise a mismatch prints a note, and setting it on another
+//!   platform prints that the exact check was skipped. Other math libraries
+//!   (or glibc's non-FMA code path) change the last bits of some results.
+//!
+//! A change meant to keep the results bit for bit (an optimization, a
+//! refactoring) is proven to keep them only by a run with
+//! ``ASEIS_GOLDEN_EXACT=1`` on linux x86-64; without it the pins prove the
+//! results stayed within [`tolerance`].
 //!
 //! A change meant to alter results must update both tables: run
 //!
@@ -147,16 +153,28 @@ fn discrete_digest(out: &FocalMechanisms) -> u64 {
     h.0
 }
 
-/// Sum of the values of each float column of `out` that are not NaN.
+/// Weighted sum of each float column of `out`: value `k` of `n` (NaN
+/// values left out) weighs `1 + k / n`. The weights grow along the column,
+/// so the sum changes when values move between rows (two events' results
+/// swapped, an event's rows reordered), and they are at least 1, so it
+/// changes by at least as much as any one value.
 fn sums(out: &FocalMechanisms) -> [f64; 16] {
-    float_columns(out).map(|c| c.iter().filter(|x| !x.is_nan()).sum())
+    float_columns(out).map(|c| {
+        let n = c.len() as f64;
+        c.iter()
+            .enumerate()
+            .filter(|(_, x)| !x.is_nan())
+            .map(|(k, x)| (1.0 + k as f64 / n) * x)
+            .sum()
+    })
 }
 
-/// Absolute tolerance of a pinned column sum of value `want`: 1e-9 plus
-/// 1e-13 of the value, at most 7.4e-9 for the largest sum (63774). Other
-/// math libraries moved the sums by at most 3.6e-12 (4.2e-15 relative;
-/// PORTING.md, "Golden results"), and a change of 1e-6 in any one value
-/// exceeds the tolerance ([`pins_catch_a_change_of_one_millionth`]).
+/// Absolute tolerance of a pinned weighted sum of value `want`: 1e-9 plus
+/// 1e-13 of the value, at most 1.1e-8 for the largest sum. Other math
+/// libraries moved the sums by at most 5e-12 (PORTING.md, "Golden
+/// results"), and a change of 1e-6 in any one value, or values moved
+/// between rows, exceed the tolerance
+/// ([`pins_catch_a_change_of_one_millionth`], [`pins_catch_reordered_rows`]).
 fn tolerance(want: f64) -> f64 {
     1e-9 + 1e-13 * want.abs()
 }
@@ -175,17 +193,32 @@ fn check_pins(out: &FocalMechanisms, pins: &Pins) -> Vec<String> {
     for ((name, got), want) in FLOAT_NAMES.iter().zip(sums(out)).zip(pins.sums) {
         let off = (got - want).abs();
         if off.is_nan() || off > tolerance(want) {
-            bad.push(format!("sum of {name}: {got:?} != {want:?}"));
+            bad.push(format!("weighted sum of {name}: {got:?} != {want:?}"));
         }
     }
     bad
 }
 
 /// Whether exact digests are asserted: ``ASEIS_GOLDEN_EXACT`` is set (not
-/// empty, not "0") on linux x86-64, the platform they were made on.
+/// empty, not "0") on linux x86-64, the platform they were made on. Set
+/// elsewhere, it is ignored with a note.
 fn exact_golden() -> bool {
     let on = std::env::var("ASEIS_GOLDEN_EXACT").is_ok_and(|v| !v.is_empty() && v != "0");
-    on && cfg!(all(target_os = "linux", target_arch = "x86_64"))
+    let platform = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    if on && !platform {
+        note(
+            "ASEIS_GOLDEN_EXACT is set, but exact digests are only checked on linux \
+             x86-64: the exact check was skipped",
+        );
+    }
+    on && platform
+}
+
+/// Write `message` as a note straight to stderr (the test harness
+/// captures eprintln! of a test that passes).
+fn note(message: &str) {
+    let line = format!("note: {message}\n");
+    std::io::stderr().write_all(line.as_bytes()).unwrap();
 }
 
 /// How a case gets its rays.
@@ -346,43 +379,43 @@ const PINS: &[(&str, [Pins; 2])] = &[
             Pins {
                 discrete: 0x30a3d74a103a628d,
                 sums: [
-                    2036.175,
-                    546.7869999999999,
-                    2550.4624152329984,
-                    1237.7115352663295,
-                    -1393.2947502646462,
-                    837.3899640344054,
-                    852.9937633746106,
-                    7.088000000000002,
-                    2.5257385772848484,
+                    3234.532625,
+                    868.3899999999999,
+                    3896.943692664792,
+                    1796.714123931833,
+                    -2212.150786166532,
+                    1237.5305255294313,
+                    1264.8777808734678,
+                    10.261899999999999,
+                    3.526048869720132,
                     0.0,
-                    12.724384241333635,
-                    41875.80046458791,
-                    19289.999999999996,
-                    -12615.0,
-                    43950.745999999985,
-                    23207.088999999996,
+                    18.588801815260183,
+                    62037.562470267694,
+                    29011.0625,
+                    -23244.59375,
+                    65240.80749609373,
+                    34973.04830468751,
                 ],
             },
             Pins {
                 discrete: 0x35dd775338eff8d0,
                 sums: [
-                    2031.0,
-                    537.0,
-                    3031.0681883523052,
-                    1135.2383802601676,
-                    -1464.9861034230785,
-                    796.8908322254973,
-                    797.930699024709,
-                    7.166,
-                    2.734742150164278,
+                    3227.125,
+                    854.25,
+                    4502.012301897541,
+                    1632.555403912262,
+                    -2324.4049788469883,
+                    1181.228475338625,
+                    1188.7198976129757,
+                    10.249894736842103,
+                    3.746236438796777,
                     0.0,
-                    12.453266988710826,
-                    41875.80046458791,
-                    19289.999999999996,
-                    -12615.0,
-                    43950.745999999985,
-                    23207.088999999996,
+                    18.61735134039974,
+                    62037.562470267694,
+                    29011.0625,
+                    -23244.59375,
+                    65240.80749609373,
+                    34973.04830468751,
                 ],
             },
         ],
@@ -393,43 +426,43 @@ const PINS: &[(&str, [Pins; 2])] = &[
             Pins {
                 discrete: 0xda2f0d66dd4ad5f2,
                 sums: [
-                    1898.589,
-                    1075.0489979215968,
-                    2041.5701767096384,
-                    721.9108389333867,
-                    937.4926129333617,
-                    471.7441701732719,
-                    462.85228486100334,
-                    3.711424430641822,
-                    2.2178638345785435,
+                    3005.7665,
+                    1603.8175322940974,
+                    2917.328883516066,
+                    1064.4571382755307,
+                    1395.2244646698568,
+                    679.1296961035063,
+                    683.6268095687843,
+                    5.291885187276491,
+                    3.0832270003917865,
                     0.0,
-                    7.413564778059592,
-                    32776.63586305343,
-                    10233.999999999998,
-                    8287.0,
-                    43950.745999999985,
-                    24564.171980071595,
+                    10.715033126299234,
+                    47547.14092693486,
+                    15855.489999999998,
+                    8904.519999999991,
+                    65240.80749609373,
+                    36864.82781748117,
                 ],
             },
             Pins {
                 discrete: 0x08d2ea8677fd427c,
                 sums: [
-                    1892.0,
-                    1067.0,
-                    2165.972982226448,
-                    798.4273036813288,
-                    182.70392993924364,
-                    538.9007159188482,
-                    521.6195753166322,
-                    4.004057971014492,
-                    3.4831677058515926,
+                    2996.0625,
+                    1591.6875,
+                    3044.405535666208,
+                    1171.623829712642,
+                    177.90282339724843,
+                    785.5835297168633,
+                    775.7760691378818,
+                    5.644164596273292,
+                    4.90679607878776,
                     0.0,
-                    4.29590989783707,
-                    32776.63586305343,
-                    10233.999999999998,
-                    8287.0,
-                    43950.745999999985,
-                    24564.171980071595,
+                    6.271083730695529,
+                    47547.14092693486,
+                    15855.489999999998,
+                    8904.519999999991,
+                    65240.80749609373,
+                    36864.82781748117,
                 ],
             },
         ],
@@ -440,43 +473,43 @@ const PINS: &[(&str, [Pins; 2])] = &[
             Pins {
                 discrete: 0xe019e060161d9c2f,
                 sums: [
-                    949.722,
-                    175.59799999999998,
-                    1346.4476776888118,
-                    428.08035427922266,
-                    -670.5244751833905,
-                    445.34791206801447,
-                    452.2002993890092,
-                    1.2982851153039832,
-                    2.200864902974274,
+                    1222.87,
+                    211.6853333333333,
+                    1872.773357105276,
+                    658.5238647210172,
+                    -728.6654560651752,
+                    629.8391245835173,
+                    638.0889543410505,
+                    1.9172348008385744,
+                    2.834493171037397,
                     0.0,
-                    5.194034695735052,
-                    13210.357219251337,
-                    2431.0,
-                    -255.00000000000006,
-                    1555.9589999999998,
-                    975.3399999999999,
+                    7.662600569246743,
+                    19675.266568627452,
+                    3246.425,
+                    -1236.525,
+                    2414.0236666666665,
+                    1390.6656666666668,
                 ],
             },
             Pins {
                 discrete: 0x302a269f5f9d7938,
                 sums: [
-                    949.0,
-                    174.0,
-                    1011.3151735852452,
-                    267.591411016307,
-                    -65.26587407768454,
-                    332.26000301793874,
-                    340.32142342180356,
-                    1.1308134171907755,
-                    1.5643320982707867,
+                    1221.6666666666665,
+                    209.33333333333331,
+                    1439.9126328863774,
+                    394.249253477161,
+                    -89.61466606717767,
+                    463.20723278990334,
+                    473.6698355120624,
+                    1.6664835779175404,
+                    2.1125684750435743,
                     0.0,
-                    4.486385241509462,
-                    13210.357219251337,
-                    2431.0,
-                    -255.00000000000006,
-                    1555.9589999999998,
-                    975.3399999999999,
+                    6.198712520742589,
+                    19675.266568627452,
+                    3246.425,
+                    -1236.525,
+                    2414.0236666666665,
+                    1390.6656666666668,
                 ],
             },
         ],
@@ -487,43 +520,43 @@ const PINS: &[(&str, [Pins; 2])] = &[
             Pins {
                 discrete: 0x334d077d457ada4e,
                 sums: [
-                    1241.725,
-                    387.807,
-                    4111.508507936048,
-                    1214.1786098741868,
-                    -466.3203089570104,
-                    909.6291001011953,
-                    924.3994883502507,
-                    7.573999999999999,
-                    4.1270026809010725,
-                    8.019621113199923,
-                    12.767492624300635,
-                    63774.06104459269,
-                    21800.0,
-                    -1205.0,
-                    30931.91500000001,
-                    15104.610999999997,
+                    1996.5054545454545,
+                    606.054090909091,
+                    6267.692933294085,
+                    1815.2445513698117,
+                    -961.8022090469856,
+                    1376.427017601651,
+                    1394.5828500734897,
+                    10.44942857142857,
+                    6.4198637460361905,
+                    12.254098785414074,
+                    18.854312947817355,
+                    98527.84656860758,
+                    32520.458333333343,
+                    -5887.138888888883,
+                    46204.41103550294,
+                    22672.07228994083,
                 ],
             },
             Pins {
                 discrete: 0xa10c067ec23b32c8,
                 sums: [
-                    1237.0,
-                    381.0,
-                    4881.033947143576,
-                    1465.7680121272333,
-                    -828.0701808553165,
-                    1152.3436709240534,
-                    1165.0541417771954,
-                    8.136000000000001,
-                    4.998868966511362,
-                    14.171436259959982,
-                    15.244150902860083,
-                    63774.06104459269,
-                    21800.0,
-                    -1205.0,
-                    30931.91500000001,
-                    15104.610999999997,
+                    1989.7272727272727,
+                    596.090909090909,
+                    7562.618485599109,
+                    2193.672668782508,
+                    -1419.583792473416,
+                    1742.9912788120255,
+                    1757.6789209370622,
+                    11.27856,
+                    7.599127080372913,
+                    21.10638472043627,
+                    22.45812049016529,
+                    98527.84656860758,
+                    32520.458333333343,
+                    -5887.138888888883,
+                    46204.41103550294,
+                    22672.07228994083,
                 ],
             },
         ],
@@ -534,43 +567,43 @@ const PINS: &[(&str, [Pins; 2])] = &[
             Pins {
                 discrete: 0x103623a8a2681f59,
                 sums: [
-                    1324.577,
-                    696.579883439254,
-                    4784.841611319776,
-                    1238.063712755451,
-                    -682.7040228847442,
-                    1215.4902254429778,
-                    1187.1457712706176,
-                    5.975464788732394,
-                    7.046746982643158,
-                    9.763374230501048,
-                    13.446593771205139,
-                    51485.42308441697,
-                    14896.0,
-                    -3525.0,
-                    30931.91500000001,
-                    16321.947442509085,
+                    2142.938272727273,
+                    1046.315293885758,
+                    7228.104653742239,
+                    1839.9990225368851,
+                    -772.236816304257,
+                    1804.7329322526623,
+                    1754.9021635625109,
+                    8.858587875076548,
+                    10.458131126495188,
+                    14.738390027229773,
+                    19.660486723936714,
+                    75376.89474921682,
+                    21929.425000000003,
+                    -5000.253571428573,
+                    46204.41103550294,
+                    24426.749956393345,
                 ],
             },
             Pins {
                 discrete: 0xe1a53f0ac41a88e9,
                 sums: [
-                    1320.0,
-                    691.0,
-                    4284.205096627765,
-                    1162.9055519520332,
-                    -796.790208863336,
-                    1149.9760411736638,
-                    1116.0197173129575,
-                    5.893464788732394,
-                    6.701624498761748,
-                    19.92847543110503,
-                    7.103852549787958,
-                    51485.42308441697,
-                    14896.0,
-                    -3525.0,
-                    30931.91500000001,
-                    16321.947442509085,
+                    2136.7272727272725,
+                    1038.0,
+                    6439.229454147809,
+                    1722.5946230574712,
+                    -921.0295079376465,
+                    1709.851559133123,
+                    1648.3518062279045,
+                    8.685572343149808,
+                    9.725854445864455,
+                    29.339158711088047,
+                    10.520070497075766,
+                    75376.89474921682,
+                    21929.425000000003,
+                    -5000.253571428573,
+                    46204.41103550294,
+                    24426.749956393345,
                 ],
             },
         ],
@@ -581,43 +614,43 @@ const PINS: &[(&str, [Pins; 2])] = &[
             Pins {
                 discrete: 0xccb7451f2b8d7969,
                 sums: [
-                    783.492,
-                    202.858,
-                    954.0388690317795,
-                    393.55863051924666,
-                    91.57586199539355,
-                    421.6500806052283,
-                    424.7728113645304,
-                    0.8985514099714695,
-                    1.2042719558562451,
-                    4.920419758439591,
-                    4.405686211068376,
-                    12820.0,
-                    1280.0000000000002,
-                    -2380.0,
-                    1787.1059999999998,
-                    692.612,
+                    945.82,
+                    250.8093333333333,
+                    1349.993709696842,
+                    602.7176543081052,
+                    350.25895378028326,
+                    602.4951087820172,
+                    607.7528770848418,
+                    1.2812343076919612,
+                    1.9539770985030582,
+                    6.619718760461863,
+                    6.261876483558478,
+                    19238.25,
+                    1993.7500000000002,
+                    -3030.25,
+                    2525.514222222222,
+                    990.0583333333332,
                 ],
             },
             Pins {
                 discrete: 0x9dc368e606107c4e,
                 sums: [
-                    783.0,
-                    201.0,
-                    1436.490358720673,
-                    435.45004274612074,
-                    262.13339555448704,
-                    487.08534993181377,
-                    484.64749148239247,
-                    1.093228353903627,
-                    0.9923673761115269,
-                    8.827342630505155,
-                    4.444485902805656,
-                    12820.0,
-                    1280.0000000000002,
-                    -2380.0,
-                    1787.1059999999998,
-                    692.612,
+                    945.0,
+                    248.0,
+                    2010.0255222006035,
+                    632.0381587438192,
+                    362.5977244754698,
+                    699.0358408303572,
+                    695.0584371771499,
+                    1.6060729654324488,
+                    1.747380995706449,
+                    11.9307120097536,
+                    6.463094183262877,
+                    19238.25,
+                    1993.7500000000002,
+                    -3030.25,
+                    2525.514222222222,
+                    990.0583333333332,
                 ],
             },
         ],
@@ -708,13 +741,11 @@ fn outputs_match_golden_results() {
             continue;
         }
         let message = format!(
-            "{name}: digests {digests:x?} differ from {golden:x?}; the results moved \
-             within the pinned tolerances (see the module documentation)"
+            "{name}: exact digests {digests:x?} differ from {golden:x?} (not checked \
+             without ASEIS_GOLDEN_EXACT; see the module documentation)"
         );
         assert!(!exact, "{message}");
-        // Straight to stderr: the test harness captures eprintln! of a test
-        // that passes.
-        writeln!(std::io::stderr(), "note: {message}").unwrap();
+        note(&message);
     }
 }
 
@@ -744,6 +775,47 @@ fn pins_catch_a_change_of_one_millionth() {
     let mut changed = out.clone();
     changed.solution_quality[0] ^= 1;
     assert_eq!(check_pins(&changed, pins).len(), 1);
+}
+
+#[test]
+fn pins_catch_reordered_rows() {
+    // Values moved between rows, with every column's values unchanged as a
+    // set, fail the pins in every case and mode.
+    for (name, outs) in run_cases() {
+        let pins = &PINS.iter().find(|(n, _)| *n == name).unwrap().1;
+        for (out, pins) in outs.iter().zip(pins) {
+            // Each event's acceptable mechanisms in reverse order.
+            let mut changed = out.clone();
+            for col in [
+                &mut changed.acceptable_strike,
+                &mut changed.acceptable_dip,
+                &mut changed.acceptable_rake,
+            ] {
+                let ev = &out.acceptable_event;
+                let mut start = 0;
+                while start < ev.len() {
+                    let end = start + ev[start..].iter().take_while(|&&e| e == ev[start]).count();
+                    col[start..end].reverse();
+                    start = end;
+                }
+            }
+            if changed != *out {
+                let bad = check_pins(&changed, pins);
+                assert_eq!(bad.len(), 3, "{name}: {bad:?}");
+            }
+            // The strikes of the first solutions of two events swapped.
+            let firsts: Vec<usize> = (0..out.solution_event.len())
+                .filter(|&k| k == 0 || out.solution_event[k] != out.solution_event[k - 1])
+                .collect();
+            if let [a, .., b] = firsts[..] {
+                let mut changed = out.clone();
+                changed.strike.swap(a, b);
+                assert_ne!(changed.strike, out.strike, "{name}");
+                let bad = check_pins(&changed, pins);
+                assert_eq!(bad.len(), 1, "{name}: {bad:?}");
+            }
+        }
+    }
 }
 
 /// [`float_columns`], mutable.

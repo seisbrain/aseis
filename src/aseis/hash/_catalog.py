@@ -38,8 +38,13 @@ class EventSkippedWarning(HashWarning, aw.EventSkippedWarning):
     """Events left out: no usable origin, or a source below the tables."""
 
 
-class MechanismFailedWarning(HashWarning, aw.LocationFailedWarning):
-    """Events for which HASH found no mechanism (quality E or F)."""
+class MechanismFailedWarning(HashWarning):
+    """
+    Events for which HASH found no mechanism (quality E or F).
+
+    Not a :class:`aseis.core.warnings.LocationFailedWarning`: the events'
+    locations are given, not computed.
+    """
 
 
 class DepthClampedWarning(HashWarning, aw.DepthClampedWarning):
@@ -107,9 +112,13 @@ class Inputs:
 
 
 def _known(values) -> np.ndarray:
-    """Finite and nonzero (an uncertainty of 0 means unknown, as in HASH)."""
+    """Given: not NaN (missing) and not 0 (unknown, as in HASH).
+
+    Other values, infinite ones included, are passed on, and the engine
+    fails an event with an infinite uncertainty (quality F).
+    """
     v = np.asarray(values, dtype=np.float64)
-    return np.isfinite(v) & (v != 0.0)
+    return ~np.isnan(v) & (v != 0.0)
 
 
 def _events(tables: T.EventTables, bottom: float | None):

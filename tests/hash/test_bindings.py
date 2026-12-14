@@ -206,11 +206,48 @@ def test_validation(table):
         TakeoffTable(*LAYERS, min_depth=-2.0)
     with pytest.raises(ValueError, match="depth has 3 elements but distance has 2"):
         table.takeoff(np.zeros(2), np.zeros(3))
-    # Lookups are allocated per row: a broadcast input cannot ask for more
-    # than common.MAX_ROWS.
+    # Lookups are allocated per row: inputs that are all broadcast cannot ask
+    # for more than common.MAX_ROWS.
     many = np.broadcast_to(np.zeros(1), common.MAX_ROWS + 1)
     with pytest.raises(ValueError, match="more than the limit"):
         table.takeoff(many, many)
+    # With an array in memory, broadcasting the other input is fine.
+    distance = np.linspace(0.0, 100.0, 5)
+    for depth in (np.broadcast_to(10.0, 5), np.full(5, 10.0)):
+        angle, kind = table.takeoff(distance, depth)
+        assert angle.shape == kind.shape == (5,)
+    np.testing.assert_array_equal(
+        table.takeoff(distance, np.broadcast_to(10.0, 5))[0],
+        table.takeoff(distance, np.full(5, 10.0))[0],
+    )
+
+
+def slow_tests() -> bool:
+    """``ASEIS_SLOW_TESTS`` is on: set, not empty, not "0"."""
+    return os.environ.get("ASEIS_SLOW_TESTS", "") not in ("", "0")
+
+
+@pytest.mark.skipif(
+    not slow_tests(), reason="needs about 1.3 GB; set ASEIS_SLOW_TESTS=1 to run"
+)
+def test_takeoff_takes_any_number_of_lookups_in_memory(table):
+    """
+    Arrays in memory are not limited: a 6000 x 6000 mesh, flattened, also
+    with the depth broadcast.
+    """
+    mesh = np.meshgrid(np.linspace(0, 120, 6000), np.linspace(0, 25, 6000))
+    distance, depth = (a.ravel() for a in mesh)
+    del mesh
+    assert distance.size > common.MAX_ROWS
+    angle, kind = table.takeoff(distance, depth)
+    assert angle.shape == kind.shape == distance.shape
+    k = 1234567
+    one = table.takeoff(distance[k : k + 1], depth[k : k + 1])
+    assert (angle[k], kind[k]) == (one[0][0], one[1][0])
+    del angle, kind
+    flat = np.broadcast_to(depth[k], distance.shape)
+    angle, kind = table.takeoff(distance, flat)
+    assert (angle[k], kind[k]) == (one[0][0], one[1][0])
 
 
 def test_invalid_observation_fails_only_its_event():

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+import inspect
 import warnings
 
 import numpy as np
@@ -10,7 +12,8 @@ from conftest import requires_reference
 from hash_helpers import add_arrivals, preferred, rotation, shifted, true_origins
 from obspy.core.event import OriginUncertainty
 
-from aseis.hash import focal_mechanisms
+from aseis.core.params import Defaults
+from aseis.hash import DEFAULTS, focal_mechanisms
 from aseis.reference.hash import focal_mechanisms as reference
 from aseis.testing import make_synthetic_dataset
 
@@ -68,6 +71,48 @@ def run_both(ds, **kw):
         ref = summary(reference(ds.catalog, **kw))
         new = summary(focal_mechanisms(ds.catalog, legacy_hash_v12=True, **kw))
     return ref, new
+
+
+def test_defaults_come_from_the_port(dataset, monkeypatch):
+    """The oracle's defaults are the port's: aseis.hash.DEFAULTS."""
+    port = inspect.signature(focal_mechanisms).parameters
+    ref = inspect.signature(reference).parameters
+    shared = set(port) & set(ref)
+    assert {"n_trials", "azimuth_uncertainty", "takeoff_uncertainty"} <= shared
+    assert all(ref[name].default == port[name].default for name in shared)
+    # Changed defaults reach hash_aseis.
+    mod = importlib.import_module("aseis.reference.hash.core")
+    changed = dict(
+        min_observations=7,
+        max_azimuthal_gap=80.0,
+        max_takeoff_gap=50.0,
+        grid_spacing=4.0,
+        n_trials=9,
+        bad_fraction=0.2,
+        max_distance=110.0,
+        cutoff_angle=40.0,
+        min_multiple_probability=0.2,
+        sp_noise=0.4,
+        azimuth_uncertainty=3.0,
+        takeoff_uncertainty=6.0,
+    )
+    monkeypatch.setattr(mod, "DEFAULTS", Defaults({**DEFAULTS, **changed}))
+    seen = {}
+
+    def spy(inputs, *args, **kw):
+        seen.update(kw, takeoff_sigma=set(inputs.observations["takeoff_sigma"]))
+        return []
+
+    monkeypatch.setattr(mod, "_run", spy)
+    cat = dataset.catalog.copy()[:1]
+    for arrival in cat[0].preferred_origin().arrivals:
+        arrival.takeoff_angle_errors.uncertainty = None
+    reference(cat)
+    assert seen["control"] == "7 80 50 4.0 9 500 0.2 110.0 40.0 0.2"
+    assert (seen["sp_noise"], seen["azimuth_uncertainty"]) == (0.4, 3.0)
+    assert seen["takeoff_sigma"] == {6.0}
+    with pytest.raises(ValueError, match="whole degrees"):
+        reference(cat, max_azimuthal_gap=80.5)
 
 
 @pytest.mark.parametrize("tables", [False, True])

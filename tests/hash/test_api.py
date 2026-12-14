@@ -24,7 +24,7 @@ from obspy.geodetics import gps2dist_azimuth
 
 from aseis.core import warnings as aw
 from aseis.core.stations import channel_table
-from aseis.core.tables import EventTables, to_tables
+from aseis.core.tables import EventTables, stream_id, to_tables
 from aseis.core.traveltime import first_arrival
 from aseis.core.velocity import VelocityModel
 from aseis.hash import (
@@ -38,6 +38,7 @@ from aseis.hash import (
     focal_mechanisms_from_arrays,
     takeoff_table,
 )
+from aseis.hash._catalog import collect
 from aseis.testing import double_couple_tensor, make_synthetic_dataset, radiation
 
 MECHANISM = (30.0, 60.0, 90.0)
@@ -362,6 +363,83 @@ def test_arrival_takeoff_uncertainty_is_used(with_arrivals):
     assert mechanisms(own) != mechanisms(forty)
 
 
+def test_nan_uncertainties_are_missing(dataset, with_arrivals):
+    """A NaN uncertainty means missing: the default replaces it, as None."""
+    nan, unset = with_arrivals.catalog.copy()[:2], with_arrivals.catalog.copy()[:2]
+    for cat, value in [(nan, float("nan")), (unset, None)]:
+        for event in cat:
+            for arrival in event.preferred_origin().arrivals:
+                arrival.takeoff_angle_errors.uncertainty = value
+    kw = dict(takeoff_uncertainty=4.0, n_trials=8)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        want = mechanisms(focal_mechanisms(unset, **kw))
+        assert all(want) and mechanisms(focal_mechanisms(nan, **kw)) == want
+    # The origin's depth uncertainty, with tables.
+    nan, unset = dataset.catalog.copy()[:2], dataset.catalog.copy()[:2]
+    for cat, value in [(nan, float("nan")), (unset, None)]:
+        for event in cat:
+            event.preferred_origin().depth_errors.uncertainty = value
+    args = (dataset.inventory, dataset.model)
+    kw = dict(depth_uncertainty=1.5, n_trials=8)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        want = mechanisms(focal_mechanisms(unset, *args, **kw))
+        assert all(want) and mechanisms(focal_mechanisms(nan, *args, **kw)) == want
+
+
+@pytest.mark.parametrize("value", [float("inf"), -float("inf")])
+def test_infinite_uncertainties_fail_the_event(dataset, with_arrivals, value):
+    """An infinite uncertainty is invalid: quality F and a warning."""
+    cat = with_arrivals.catalog.copy()[:2]
+    cat[0].preferred_origin().arrivals[0].takeoff_angle_errors.uncertainty = value
+    invalid = rf"{cat[0].resource_id} \(F: {FAILURES[4]}\)"
+    with pytest.warns(MechanismFailedWarning, match=invalid):
+        out = focal_mechanisms(cat, n_trials=8)
+    assert not out[0].focal_mechanisms and out[1].focal_mechanisms
+    cat = dataset.catalog.copy()[:2]
+    cat[0].preferred_origin().depth_errors.uncertainty = value
+    invalid = rf"{cat[0].resource_id} \(F: {FAILURES[4]}\)"
+    with pytest.warns(MechanismFailedWarning, match=invalid):
+        out = focal_mechanisms(cat, dataset.inventory, dataset.model, n_trials=8)
+    assert not out[0].focal_mechanisms and out[1].focal_mechanisms
+
+
+def test_events_without_a_resource_id_get_their_own_streams(dataset):
+    """
+    Events read without a resource id get content ids, so each has its own
+    random stream, which does not depend on the other events.
+    """
+    cat = dataset.catalog.copy()[:3]
+    for event in cat:
+        event.resource_id = None
+    inputs = collect(
+        cat, dataset.inventory, True, sp_ratios=None, takeoff_uncertainty=10.0
+    )
+    streams = inputs.events["stream"].tolist()
+    assert len(set(streams)) == 3
+    assert stream_id("None") not in streams
+    args = (dataset.inventory, dataset.model)
+    full = mechanisms(focal_mechanisms(cat, *args, n_trials=6))
+    assert all(full)
+    assert mechanisms(focal_mechanisms(cat[1:], *args, n_trials=6)) == full[1:]
+
+
+def test_repeated_pick_ids_skip_the_event(dataset):
+    """
+    :func:`aseis.core.tables.to_tables` leaves out an event that repeats a
+    pick resource id, with the shared skip warning.
+    """
+    cat = dataset.catalog.copy()[:2]
+    cat[0].picks.append(cat[0].picks[0].copy())
+    with pytest.warns(
+        aw.EventSkippedWarning, match=r"repeated within the event \(picks\)"
+    ) as rec:
+        out = focal_mechanisms(cat, dataset.inventory, dataset.model, n_trials=6)
+    assert not any(issubclass(w.category, HashWarning) for w in rec)
+    assert not out[0].focal_mechanisms and out[1].focal_mechanisms
+
+
 def test_results_do_not_depend_on_other_events(dataset):
     kw = dict(n_trials=6, seed=3)
     full = focal_mechanisms(dataset.catalog, dataset.inventory, dataset.model, **kw)
@@ -442,7 +520,9 @@ def test_repeated_events_get_the_same_result(dataset):
 def test_warnings_are_shared_kinds():
     assert issubclass(HashWarning, aw.AseisWarning)
     assert issubclass(EventSkippedWarning, aw.EventSkippedWarning)
-    assert issubclass(MechanismFailedWarning, aw.LocationFailedWarning)
+    assert issubclass(MechanismFailedWarning, HashWarning)
+    # A quality failure is not a location failure.
+    assert not issubclass(MechanismFailedWarning, aw.LocationFailedWarning)
     assert issubclass(DepthClampedWarning, aw.DepthClampedWarning)
 
 
@@ -559,10 +639,25 @@ def test_invalid_arguments(dataset):
 
 
 class Unreadable(Catalog):
-    """A catalog that fails when its events are read."""
+    """A catalog that fails when its events are read, in any way."""
+
+    @property
+    def events(self):
+        raise AssertionError("the catalog was read")
+
+    @events.setter
+    def events(self, value):
+        pass
 
     def __iter__(self):
         raise AssertionError("the catalog was read")
+
+
+def test_unreadable_fails_when_read():
+    with pytest.raises(AssertionError, match="was read"):
+        to_tables(Unreadable())
+    with pytest.raises(AssertionError, match="was read"):
+        list(Unreadable())
 
 
 @pytest.mark.parametrize("inplace", [False, True])

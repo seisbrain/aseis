@@ -15,6 +15,7 @@ from aseis.core.programs import ProgramError, run_program
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import VelocityModel
 from aseis.core.workdir import working_directory
+from aseis.hash import DEFAULTS
 from aseis.hash._catalog import (
     SOLUTION_COLUMNS,
     EventSkippedWarning,
@@ -159,18 +160,18 @@ def focal_mechanisms(
     velocity_models: VelocityModel | Sequence[VelocityModel] | None = None,
     *,
     sp_ratios: pd.DataFrame | None = None,
-    min_observations: int = 8,
-    max_azimuthal_gap: int = 90,
-    max_takeoff_gap: int = 60,
-    grid_spacing: float = 5.0,
-    n_trials: int = 30,
-    bad_fraction: float = 0.1,
-    max_distance: float = 120.0,
-    cutoff_angle: float = 45.0,
-    min_multiple_probability: float = 0.1,
-    sp_noise: float = 0.3,
-    azimuth_uncertainty: float = 5.0,
-    takeoff_uncertainty: float = 10.0,
+    min_observations: int | None = None,
+    max_azimuthal_gap: int | None = None,
+    max_takeoff_gap: int | None = None,
+    grid_spacing: float | None = None,
+    n_trials: int | None = None,
+    bad_fraction: float | None = None,
+    max_distance: float | None = None,
+    cutoff_angle: float | None = None,
+    min_multiple_probability: float | None = None,
+    sp_noise: float | None = None,
+    azimuth_uncertainty: float | None = None,
+    takeoff_uncertainty: float | None = None,
     depth_uncertainty: float | None = None,
     output: str | None = None,
     workdir: str | os.PathLike | None = None,
@@ -181,16 +182,33 @@ def focal_mechanisms(
 
     The catalog is read as :func:`aseis.hash.focal_mechanisms` reads it (the
     same events, observations and warnings; any input kind, returned as
-    ``output``, by default the input's kind) and the parameters have the
-    same names and meanings, within the limits compiled into HASH: up to 10
-    velocity models, which must share their surface depth; tables to 100 km
-    below the models' surface (deeper events are skipped) and to 300 km
-    distance; at most 500 trials and 1000 observations per event; a grid
-    spacing of at least 2 degrees; integer gap limits. Each event's
-    preferred solution and its multiples are added as focal mechanisms;
-    ``catalog`` is not changed.
+    ``output``, by default the input's kind). The parameters it shares with
+    :func:`aseis.hash.focal_mechanisms` have the same names, meanings and
+    defaults (:data:`aseis.hash.DEFAULTS`); it has no ``max_mechanisms``,
+    ``max_depth``, ``seed``, ``legacy_hash_v12`` or ``inplace``, and works
+    within the limits compiled into HASH: up to 10 velocity models, which
+    must share their surface depth; tables to 100 km below the models'
+    surface (deeper events are skipped) and to 300 km distance; at most 500
+    trials and 1000 observations per event; a grid spacing of at least 2
+    degrees; whole-degree gap limits. Each event's preferred solution and
+    its multiples are added as focal mechanisms; ``catalog`` is not
+    changed.
     """
     output = T.check_output(output, source=catalog)
+    min_observations = DEFAULTS.value("min_observations", min_observations)
+    max_azimuthal_gap = _whole("max_azimuthal_gap", max_azimuthal_gap)
+    max_takeoff_gap = _whole("max_takeoff_gap", max_takeoff_gap)
+    grid_spacing = DEFAULTS.value("grid_spacing", grid_spacing)
+    n_trials = DEFAULTS.value("n_trials", n_trials)
+    bad_fraction = DEFAULTS.value("bad_fraction", bad_fraction)
+    max_distance = DEFAULTS.value("max_distance", max_distance)
+    cutoff_angle = DEFAULTS.value("cutoff_angle", cutoff_angle)
+    min_multiple_probability = DEFAULTS.value(
+        "min_multiple_probability", min_multiple_probability
+    )
+    sp_noise = DEFAULTS.value("sp_noise", sp_noise)
+    azimuth_uncertainty = DEFAULTS.value("azimuth_uncertainty", azimuth_uncertainty)
+    takeoff_uncertainty = DEFAULTS.value("takeoff_uncertainty", takeoff_uncertainty)
     if grid_spacing < MIN_GRID_SPACING:
         raise ValueError(f"grid_spacing must be at least {MIN_GRID_SPACING}")
     if not 1 <= n_trials <= MAX_TRIALS:
@@ -254,6 +272,14 @@ def focal_mechanisms(
             ],
         )
     return T.output_results(catalog, inputs.tables, results, output=output)
+
+
+def _whole(name: str, value) -> int:
+    """A gap limit (or its default) as the whole degrees HASH reads."""
+    value = DEFAULTS.value(name, value)
+    if value != int(value):
+        raise ValueError(f"HASH reads {name} in whole degrees, got {value}")
+    return int(value)
 
 
 def _run(

@@ -114,7 +114,9 @@ impl PyTakeoffTable {
     /// Takeoff angles (degrees from the downward vertical) at epicentral
     /// ``distance`` (km) for sources at ``depth`` (km below sea level), as
     /// HASH's GET_TTS: returns the angles (NaN where there is none) and how
-    /// each was obtained (0 none, 1 interpolated, 2 extrapolated).
+    /// each was obtained (0 none, 1 interpolated, 2 extrapolated). When
+    /// both inputs are broadcast (``np.broadcast_to``), at most
+    /// ``common.MAX_ROWS`` lookups; otherwise any number.
     #[allow(clippy::type_complexity)]
     fn takeoff<'py>(
         &self,
@@ -123,7 +125,12 @@ impl PyTakeoffTable {
         depth: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>)> {
         let (x, z) = (view(&distance, "distance")?, view(&depth, "depth")?);
-        let n = same_len(&[("distance", x.len()), ("depth", z.len())], MAX_ROWS)?;
+        // With an input in memory the output is no larger than it; only
+        // inputs that are all broadcast (zero stride) can ask for any number
+        // of lookups.
+        let broadcast = x.strides()[0] == 0 && z.strides()[0] == 0;
+        let max = if broadcast { MAX_ROWS } else { usize::MAX };
+        let n = same_len(&[("distance", x.len()), ("depth", z.len())], max)?;
         let table = &self.0;
         let (angle, kind): (Vec<f64>, Vec<i64>) = detach(py, || {
             (0..n)

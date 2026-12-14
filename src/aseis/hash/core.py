@@ -298,8 +298,13 @@ def focal_mechanisms(
     acceptable mechanism) get a :class:`MechanismFailedWarning`; events
     whose perturbed depths went below the tables, which clamps them as in
     HASH, a :class:`DepthClampedWarning`. Each kind is one warning per call
-    listing the event ids; all subclass :class:`HashWarning` and the shared
-    kinds of :mod:`aseis.core.warnings`. Depths above the model's surface
+    listing the event ids; all subclass :class:`HashWarning`, and the
+    skipped and clamped kinds also the shared kinds of
+    :mod:`aseis.core.warnings`. Events that
+    :func:`aseis.core.tables.to_tables` cannot read (for example, a pick
+    resource id repeated within an event, or a time out of range) are left
+    out with the shared :class:`aseis.core.warnings.EventSkippedWarning`,
+    which is not a :class:`HashWarning`. Depths above the model's surface
     are clamped to it without a warning.
 
     Parameters
