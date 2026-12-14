@@ -615,6 +615,34 @@ mod tests {
         assert!(!confirmed(&two, &fns, 5));
     }
 
+    #[test]
+    fn uncertainty_floor_and_polarity() {
+        // A pick at its trigger in band 6 (64 samples): the uncertainty is
+        // the floor, T/40 (Lomax et al.), T/20 in filterpicker 1.1.0.
+        let p = FilterPickerParams::default();
+        let fixed = Setup::new(0.01, &p).unwrap();
+        let legacy = Setup {
+            legacy: true,
+            ..Setup::new(0.01, &p).unwrap()
+        };
+        let fns = vec![40.0; 100];
+        let at = |sum: f64| Candidate {
+            trigger: 10,
+            band: 6,
+            below: 10,
+            sum,
+            abs_sum: 1.0,
+        };
+        let pick = |s: &Setup, sum: f64| declare(s, &fns, &[at(sum)])[0].clone();
+        assert!((pick(&fixed, 1.0).uncertainty - 0.016).abs() < 1e-15);
+        assert!((pick(&legacy, 1.0).uncertainty - 0.032).abs() < 1e-15);
+        // Polarity: the sign of the summed first differences when they
+        // make up more than 66% of their absolute sum, else undecidable.
+        assert_eq!(pick(&fixed, -0.7).polarity, -1);
+        assert_eq!(pick(&fixed, 0.66).polarity, 0);
+        assert_eq!(pick(&fixed, 1.0).polarity, 1);
+    }
+
     proptest! {
         #[test]
         fn picks_are_ordered_and_bounded(
