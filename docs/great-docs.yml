@@ -18,6 +18,7 @@ bibliography:
   - bib/nonlinloc.bib
   - bib/growclust.bib
   - bib/hypodd.bib
+  - bib/pick.bib
 
 homepage: user_guide
 
@@ -33,6 +34,7 @@ user_guide:
       - nonlinloc.qmd
       - growclust.qmd
       - hypodd.qmd
+      - pick.qmd
 
 reference:
   title: API Reference
@@ -97,6 +99,21 @@ reference:
         - aseis.hypodd.catalog_differential_times
         - aseis.hypodd.ph2dt
         - aseis.hypodd.travel_times
+    - title: Phase picking
+      desc: Characteristic functions, triggers and pickers on ObsPy streams.
+      contents:
+        - aseis.pick.characteristic
+        - aseis.pick.trigger
+        - aseis.pick.trigger_arrays
+        - aseis.pick.filterpicker
+        - aseis.pick.filterpicker_arrays
+        - aseis.pick.baer
+        - aseis.pick.baer_arrays
+        - aseis.pick.ar_aic
+        - aseis.pick.ar_aic_arrays
+        - aseis.pick.refine
+        - aseis.pick.refine_arrays
+        - aseis.pick.empty_picks
     - title: Shared tables and models
       desc: Event and station tables, velocity models and differential times shared by every program.
       contents:

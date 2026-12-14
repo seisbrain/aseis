@@ -9,6 +9,7 @@ aseis rewrites established seismology programs in Rust, exposes them to Python t
 | Hypoinverse 1.41 | `crates/aseis-hypoinverse` | `aseis.hypoinverse` | `vendor/hypoinverse` (Fortran, public domain) |
 | NonLinLoc | `crates/aseis-nonlinloc` | `aseis.nonlinloc` | `vendor/nonlinloc` (C, GPL-3) |
 | HypoDD | `crates/aseis-hypodd` | `aseis.hypodd` | not vendored; black-box binary only (see Licensing) |
+| Pickers (FilterPicker, ObsPy triggers) | `crates/aseis-pick` | `aseis.pick` | not vendored: PyPI `filterpicker==1.1.0` (MIT, optional, installed locally) and `obspy.signal.trigger` (LGPL-3.0) |
 
 ## Layout
 
