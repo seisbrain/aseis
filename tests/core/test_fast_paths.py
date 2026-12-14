@@ -175,6 +175,45 @@ class TestReadPicks:
         assert len(T.output_results(cat, part, res, output="tables").origins) == 4
         assert all(not e.picks for e in T.from_tables(part, kind).events)
 
+    @pytest.mark.parametrize("kind", ["obspy", "pydantic"])
+    @pytest.mark.parametrize("output", ["obspy", "tables"])
+    def test_new_ids_checked_against_the_source(self, kind, output):
+        # Unread pick tables are not empty ones: a new pick (amplitude,
+        # arrival) repeating a source object's id raises, as with full tables.
+        cat = T.convert(_catalog(), kind)
+        part = T.to_tables(cat, read_picks=False)
+        assert part.unread == set(T.PICK_TABLES) == part.copy().unread
+        assert "unread=" in repr(part) and not T.to_tables(cat).unread
+        first = T.to_tables(cat).picks.iloc[[0]]
+        for full in (T.to_tables(cat), part):
+            with pytest.raises(ValueError, match="new picks repeat resource ids"):
+                T.output_results(cat, full, {"picks": first}, output=output)
+        amp = T.to_tables(cat).amplitudes.iloc[[1]]
+        with pytest.raises(ValueError, match="new amplitudes repeat"):
+            T.output_results(cat, part, {"amplitudes": amp}, output=output)
+        origins = T.to_tables(cat).origins.iloc[[0]]
+        arrivals = T.to_tables(cat).arrivals.iloc[[0]]
+        with pytest.raises(ValueError, match="new arrivals repeat"):
+            T.output_results(
+                cat,
+                part,
+                {
+                    "origins": origins.assign(resource_id="smi:o"),
+                    "arrivals": arrivals.assign(origin_id="smi:o"),
+                },
+                output=output,
+            )
+        # A new id is fine, and the output keeps the source's pick.
+        fresh = first.assign(resource_id="smi:fp/new")
+        out = T.output_results(cat, part, {"picks": fresh}, output=output)
+        if output == "tables":
+            assert out.picks["resource_id"].tolist() == ["smi:fp/new"]
+            assert out.unread == part.unread
+        else:
+            assert [len(e.picks) for e in out.events] == [2, 1]
+        # A tables source has no objects to repeat (its output is the tables').
+        assert len(T.output_results(part, part, {"picks": first}).picks) == 1
+
     def test_checks_still_apply(self):
         cat = _catalog(read_far=True)
         cat.events[0].magnitudes.append(cat.events[0].magnitudes[0].copy())
@@ -241,6 +280,22 @@ class TestDtEvents:
         with pytest.raises(ValueError, match="unique"):
             relative.dt_events(dt_in, ["a", "a"])
 
+    def test_ids_compare_as_text(self):
+        # Event numbers against the text ids check_differential_times gives.
+        dt_in = relative.check_differential_times(
+            pd.DataFrame(
+                {"event_id_1": [1, 2], "event_id_2": [2, 3], "network": "XX"}
+                | {"station": "A", "phase": "P", "dt": 0.1, "weight": 1.0}
+            )
+        )
+        found = relative.dt_events(dt_in, np.array([1, 2]))
+        assert found.event_1.tolist() == [0, 1] and found.event_2.tolist() == [1, -1]
+        assert found.unknown == ["3"]
+        raw = pd.DataFrame({"event_id_1": [1, 2], "event_id_2": [2, 1]})
+        assert relative.dt_events(raw, ["1", "2"]).event_1.tolist() == [0, 1]
+        with pytest.raises(ValueError, match="unique"):
+            relative.dt_events(dt_in, [1, "1", 2])
+
     def test_matches_a_lookup(self):
         dt_in = _dt_frame(5000)
         ids = [f"e{i}" for i in range(0, 60, 2)]
@@ -272,7 +327,7 @@ class TestDtTable:
         assert out["event_id_2"].tolist() == ["b", "c"]
         assert out["dt"].tolist() == [-0.5, -2.0]
         assert out["weight"].tolist() == [0.75, 1.25]  # (NaN weighs 1.0)
-        assert out["cc"].isna().all()
+        assert out["cc"].isna().all() and out["kind"].tolist() == ["ct", "ct"]
         given = relative.dt_table(picks, travel, [0], [1], weight=[0.3])
         assert given["weight"].tolist() == [0.3]
         assert len(relative.dt_table(picks, travel, [], [])) == 0
@@ -290,11 +345,72 @@ class TestDtTable:
         with pytest.raises(ValueError, match=match):
             relative.dt_table(self._picks(), np.zeros(4), *args)
 
+    def test_negative_pick_weights_select(self):
+        # ph2dt's pair weight (|w1| + |w2|) / 2: a negative pick weight is a
+        # flag to select the reading, so dt weights are never negative.
+        picks = self._picks().assign(time_weight=[-0.5, 1.0, -2.0, 1.0])
+        out = relative.dt_table(picks, np.zeros(4), [0, 0, 2], [1, 2, 1])
+        assert out["weight"].tolist() == [0.75, 1.25, 1.5]
+
     def test_other_errors(self):
         with pytest.raises(ValueError, match="one value per pick"):
             relative.dt_table(self._picks(), np.zeros(3), [0], [1])
         with pytest.raises(ValueError, match="one value per pair"):
             relative.dt_table(self._picks(), np.zeros(4), [0], [1], weight=[1, 2])
+
+
+class TestDtKinds:
+    @staticmethod
+    def _table(**extra):
+        n = len(next(iter(extra.values()))) if extra else 3
+        return pd.DataFrame(
+            {"event_id_1": ["a"] * n, "event_id_2": ["b"] * n, "network": "XX"}
+            | {"station": "A", "phase": "P", "dt": 0.1, "weight": 1.0}
+            | extra
+        )
+
+    def test_inferred_where_missing(self):
+        # Tables without kind (made before it) read as before: cc rows where
+        # cc is finite, catalog rows elsewhere.
+        out = relative.check_differential_times(self._table(cc=[0.9, np.nan, -0.2]))
+        assert out["kind"].tolist() == ["cc", "ct", "cc"]
+        assert out["kind"].dtype == "str"
+        out = relative.check_differential_times(self._table())
+        assert list(out.columns) == relative.DT_ALL_COLUMNS
+        assert out["kind"].tolist() == ["ct"] * 3
+
+    def test_given_kinds_are_kept(self):
+        # A failed correlation stays a "cc" row, told apart from catalog ones.
+        table = self._table(cc=[np.nan, np.nan, 0.5], kind=["cc", "ct", "cc"])
+        out = relative.check_differential_times(table)
+        assert out["kind"].tolist() == ["cc", "ct", "cc"]
+        failed = (out["kind"] == "cc") & out["cc"].isna()
+        assert failed.tolist() == [True, False, False]
+
+    def test_old_and_new_tables_concatenated(self):
+        old = self._table(cc=[0.7, np.nan, np.nan])
+        new = self._table(cc=[np.nan], kind=["cc"])
+        both = pd.concat([old, new], ignore_index=True)
+        out = relative.check_differential_times(both)
+        assert out["kind"].tolist() == ["cc", "ct", "ct", "cc"]
+        empty = self._table(kind=["", None, "ct"], cc=[0.5, 0.5, 0.5])
+        out = relative.check_differential_times(empty)
+        assert out["kind"].tolist() == ["cc", "cc", "ct"]
+
+    @pytest.mark.parametrize("bad", ["CC", "catalog", 1])
+    def test_unknown_kind(self, bad):
+        with pytest.raises(ValueError, match="kind must be one of"):
+            relative.check_differential_times(self._table(kind=["ct", bad, "cc"]))
+
+    def test_catalog_tables_are_ct(self, synthetic):
+        dt = relative.catalog_differential_times(synthetic.catalog)
+        assert len(dt) and set(dt["kind"]) == {"ct"}
+        assert list(dt.columns) == relative.DT_ALL_COLUMNS
+        empty = relative.catalog_differential_times(synthetic.catalog[:1])
+        assert list(empty.columns) == relative.DT_ALL_COLUMNS and not len(empty)
+        assert relative.check_differential_times(dt)["kind"].tolist() == list(
+            dt["kind"]
+        )
 
 
 def test_pick_weights():

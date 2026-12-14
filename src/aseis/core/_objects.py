@@ -390,11 +390,22 @@ def read_events(
     return {
         "events": _event_columns(events, keys),
         "origins": _origin_columns(events, keys),
-        "picks": _pick_columns(phases, phase_keys, brief),
-        "arrivals": _arrival_columns(phases, phase_keys),
-        "amplitudes": _amplitude_columns(phases, phase_keys),
+        **pick_columns(phases, phase_keys, brief),
         "focal_mechanisms": _focal_mechanism_columns(events, keys),
         "magnitudes": _magnitude_columns(events, keys),
+    }
+
+
+def pick_columns(events: list, keys: list, brief: bool = False) -> dict[str, dict]:
+    """
+    The picks, arrivals and amplitudes columns of :func:`read_events` for
+    ``events`` with event ids ``keys`` (their :func:`event_keys` in the
+    whole list, so some of a list's events can be read alone).
+    """
+    return {
+        "picks": _pick_columns(events, keys, brief),
+        "arrivals": _arrival_columns(events, keys),
+        "amplitudes": _amplitude_columns(events, keys),
     }
 
 
@@ -1853,6 +1864,7 @@ __all__ = [
     "lacks_ids",
     "own_lists",
     "paused_gc",
+    "pick_columns",
     "read_events",
     "updated",
     "with_ids",
