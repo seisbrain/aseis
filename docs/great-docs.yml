@@ -42,7 +42,7 @@ hero:
   badges: false
 
 announcement:
-  content: "**Experimental:** tested against the original programs. Check results before relying on them."
+  content: "**Experimental:** aseis is an experiment in agentic engineering. It is tested against the original programs; check results before relying on them."
   type: warning
   dismissable: true
 
