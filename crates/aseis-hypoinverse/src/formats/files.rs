@@ -43,10 +43,17 @@ pub(crate) fn fit(text: String, width: usize, what: &str) -> Result<String, Hypo
     Ok(format!("{text:>width$}"))
 }
 
-/// A code left-aligned in `width` columns, or an error if it is longer.
+/// A code left-aligned in `width` columns, or an error if it is longer or
+/// holds a control character (a CR or LF would end the record early).
 /// Fixed-column fields are blank-padded, so trailing blanks are padding:
 /// they are written as given and read back trimmed.
 pub(crate) fn code(text: &str, width: usize, what: &str) -> Result<String, HypoError> {
+    if text.chars().any(char::is_control) {
+        return Err(format_error(
+            0,
+            format!("{what} {text:?} contains a control character"),
+        ));
+    }
     if text.chars().count() > width {
         return Err(format_error(
             0,
@@ -429,6 +436,32 @@ mod tests {
         assert_eq!(code("  ", 2, "location").unwrap(), "  ");
         assert_eq!(code("IP ", 3, "remark").unwrap(), "IP ");
         assert!(code("ABCDEF", 5, "station").is_err());
+    }
+
+    #[test]
+    fn control_characters_are_refused() {
+        // A CR or LF would split the record (found 2026-12-14 by review:
+        // a station "S1\n" wrote two lines, which the reader refused).
+        for text in ["S1\n", "S1\r", "\nS1", "S\t1", "S1\0", "\u{85}"] {
+            let err = code(text, 5, "station").unwrap_err().to_string();
+            assert!(err.contains("contains a control character"), "{err}");
+        }
+        let station = |name: &str| StationRecord {
+            station: name.into(),
+            network: "XX".into(),
+            component1: String::new(),
+            channel: "HHZ".into(),
+            location: String::new(),
+            latitude: 38.0,
+            longitude: -122.0,
+            elevation: 10.0,
+            weight: 1.0,
+        };
+        assert!(write_stations(&[station("S1\n")]).is_err());
+        let model = LayeredModel::new(aview1(&[5.0, 8.0]), aview1(&[0.0, 15.0])).unwrap();
+        assert!(write_crh("GEY\r\n", &model).is_err());
+        let text = write_stations(&[station("S1 ")]).unwrap();
+        assert_eq!(read_stations(&text).unwrap()[0].station, "S1");
     }
 
     #[test]

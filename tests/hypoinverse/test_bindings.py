@@ -411,6 +411,26 @@ def test_writers_take_padded_codes():
     assert again["p_remark"][k] == padded["p_remark"][k].rstrip()
 
 
+def test_writers_refuse_control_characters():
+    # A CR or LF in a code would end its fixed-column record early: "S1\n"
+    # wrote two lines, which read_stations refused (2026-12-14 review).
+    one = np.ones(1)
+    for bad in ("S1\n", "S1\r", "\tS1", "S\x001"):
+        with pytest.raises(ValueError, match="contains a control character"):
+            _hyp.write_stations([bad], ["XX"], ["HHZ"], [""], one, one, one)
+        with pytest.raises(ValueError, match="contains a control character"):
+            _hyp.write_delays([bad], ["XX"], one)
+    _, crh = _hyp.read_crh((TESTONE / "gey.crh").read_text())
+    with pytest.raises(ValueError, match=r"model name .* control character"):
+        _hyp.write_crh("GEY\r\n", crh)
+    arc = hp.read_archive((TESTONE / "testone.arc").read_text())
+    k = int(np.flatnonzero(arc["has_p"])[0])
+    remark = arc["p_remark"].astype(object)
+    remark[k] = "I\nP"
+    with pytest.raises(ValueError, match=r"remark .* control character"):
+        _hyp.write_archive(dict(arc, p_remark=remark.astype(str)))
+
+
 def test_archive_round_trip():
     arc = hp.read_archive((TESTONE / "testone.arc").read_text())
     assert len(arc["header_minute"]) == 1
@@ -918,7 +938,9 @@ def station_columns(draw):
     ]
     if draw(st.integers(0, 3)) == 0:
         if draw(st.booleans()):
-            codes[draw(st.integers(0, 3))] = draw(st.text(max_size=7))
+            codes[draw(st.integers(0, 3))] = draw(
+                st.text(max_size=7) | st.sampled_from(["S1\n", "\rS", "A\x00", "\x85"])
+            )
         else:
             values[draw(st.integers(0, 3))] = draw(floats)
     return codes, values
