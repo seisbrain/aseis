@@ -920,12 +920,49 @@ fn growclust3d_mapping() {
     ] {
         assert!(matches!(p.growclust3d(), Err(ProjError::Unsupported(_))));
     }
+    // every name of GrowClust3D's map is a PROJ ellipsoid
+    let mut mapped = 0;
+    for (name, ..) in super::ellipsoid::NLL_ELLIPSOIDS {
+        if let Some(proj) = Ellipsoid::growclust3d_proj_name(name) {
+            assert!(Ellipsoid::proj(proj).is_ok(), "{name} -> {proj}");
+            mapped += 1;
+        }
+    }
+    assert_eq!(mapped, 12);
     // NonLinLoc names absent from GrowClust3D's map
     let nad = Projection::from_nll_trans("TRANS_MERC NAD-27 35 -118 0").unwrap();
     assert!(matches!(
         nad.growclust3d(),
         Err(ProjError::UnknownEllipsoid(_))
     ));
+}
+
+#[test]
+fn spherical_azimuthal_equidistant_edges() {
+    // the origin and its antipode on the equator: cos(c) is exactly +-1
+    let p = Projection::from_nll_trans("AZIMUTHAL_EQUIDIST WGS-84 0 20 0").unwrap();
+    assert_eq!(p.to_xy(0.0, 20.0), (0.0, 0.0));
+    assert_eq!(p.to_xy(0.0, -160.0), (0.0, 0.0));
+    // inverse at the poles
+    for (lat0, sign) in [(90.0, 1.0), (-90.0, -1.0)] {
+        let p =
+            Projection::from_nll_trans(&format!("AZIMUTHAL_EQUIDIST WGS-84 {lat0} 20 0")).unwrap();
+        let (x, y) = p.to_xy(sign * 80.0, 50.0);
+        let (lat, lon) = p.to_latlon(x, y);
+        assert!((lat - sign * 80.0).abs() < 1e-9 && (lon - 50.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn text_form_errors() {
+    for text in [
+        "aeqd a=1e20 f=0 lat0=1 lon0=2 rotation=0",
+        "tmerc proj:WGS84 lat0=1 lon0=2 rotation=0 scale=-1 false_easting=0",
+        "simple lat0=1 lon0=2",
+        "simple lat0=1 lon0=2 rotation=0 extra=3",
+    ] {
+        assert!(Projection::from_string(text).is_err(), "{text}");
+    }
 }
 
 #[test]

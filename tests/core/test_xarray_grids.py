@@ -220,6 +220,21 @@ class TestMakeAndCheck:
         with pytest.raises(ValueError, match="make_grid"):
             G.check_grid(da.interp(x=[-1.0, -0.8, -0.6]))
 
+    def test_tolerance_is_relative_to_the_spacing(self):
+        """Codex F3: far from the origin a coordinate off by 5e-7 of a 1 km
+        spacing is refused (interpolating there would give NaN), and so is
+        a strided selection at a small spacing."""
+        da = G.make_grid(np.zeros((2, 1, 1)), origin=(1000, 0, 0), spacing=(1, 1, 1),
+                         grid_type="VELOCITY")  # fmt: skip
+        with pytest.raises(ValueError, match="make_grid"):
+            G.check_grid(da.assign_coords(x=[1000.0, 1001.0000005]))
+        assert G.interpolate(da, 1001.0, 0.0, 0.0) == 0.0
+        fine = G.make_grid(np.zeros((5, 1, 1)), origin=(5000, 0, 0),
+                           spacing=(1e-6, 1, 1), grid_type="VELOCITY")  # fmt: skip
+        G.check_grid(fine.isel(x=slice(1, None)))
+        with pytest.raises(ValueError, match="make_grid"):
+            G.check_grid(fine.isel(x=slice(None, None, 2)))
+
     def test_coordinates_off_the_float_lattice(self):
         """R2 (Codex's regression): with coordinates ``0.1 * arange(4)`` the
         node at x = 0.1 gives its own value, not NaN from the invalid
@@ -580,8 +595,79 @@ class TestFiles:
             G.read_grid(tmp_path / "b.time")
         write(tmp_path / "c.time", (2, 2, 2), "TIME")
         write(tmp_path / "c.angle", (2, 2, 3), "ANGLE")
-        with pytest.raises(ValueError, match="different shapes"):
+        with pytest.raises(ValueError, match="not on the nodes"):
             G.read_grid(tmp_path / "c.time")
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"origin": [1.0, 0.0, 0.0]},
+            {"spacing": [1.0, 1.0, 2.0]},
+            {"kind": "ANGLE2D", "shape": [1, 2, 2]},
+            {"source": ("XX_B_--", 0.0, 0.0, 0.0)},
+        ],
+    )
+    def test_companion_angles_must_be_on_the_same_nodes(self, tmp_path, change):
+        """Codex F2: an angle file at origin 1 next to times at origin 0 is
+        refused, not aligned by xarray into a larger NaN-filled copy."""
+
+        def write(
+            root,
+            kind,
+            shape=(2, 2, 2),
+            origin=(0.0,) * 3,
+            spacing=(1.0,) * 3,
+            source=("XX_A_--", 0.0, 0.0, 0.0),
+        ):
+            hdr = _common.format_grid_header(
+                list(shape), list(origin), list(spacing), kind, source=source
+            )
+            root.with_name(root.name + ".hdr").write_text(hdr)
+            np.zeros(shape, np.float32).tofile(root.with_name(root.name + ".buf"))
+            return root  # fmt: skip
+
+        write(tmp_path / "m.P.XX_A_--.time", "TIME")
+        write(tmp_path / "m.P.XX_A_--.angle", change.pop("kind", "ANGLE"), **change)
+        with pytest.raises(ValueError, match="not on the nodes"):
+            G.read_grid(tmp_path / "m.P.XX_A_--.time")
+
+    def test_writing_times_alone_removes_old_angles(self, tmp_path, nll_grids):
+        """Codex F1: times written without angles over a root that has angle
+        files from an earlier calculation are not read with those angles."""
+        ds = as_dataset(nll_grids["3D"][0])
+        root = tmp_path / "m.P.XX_S0_--.time"
+        G.write_grid(root, ds)
+        assert isinstance(G.read_grid(root), xr.Dataset)
+        G.write_grid(root, ds["time"])
+        back = G.read_grid(root)
+        assert isinstance(back, xr.DataArray) and back.name == "time"
+        assert not root.with_suffix(".angle.hdr").exists()
+        assert not root.with_suffix(".angle.buf").exists()
+        # other roots and grid types leave angle files alone
+        G.write_grid(root, ds)
+        G.write_grid(tmp_path / "m.P.XX_S0_--.mod", linear())
+        assert isinstance(G.read_grid(root), xr.Dataset)
+
+    def test_two_d_header_x_spacing_round_trips(self, tmp_path):
+        """Codex F4: the x spacing of a 2D header, which 2D grids do not
+        use, is kept (attrs['dx']) so the header round-trips exactly."""
+        hdr = _common.format_grid_header(
+            [1, 2, 2],
+            [3.0, 0.0, 0.0],
+            [0.5, 1.0, 2.0],
+            "TIME2D",
+            source=("XX_A_--", 0.0, 0.0, 0.0),
+        )
+        (tmp_path / "t.time.hdr").write_text(hdr)
+        np.zeros(4, np.float32).tofile(tmp_path / "t.time.buf")  # fmt: skip
+        da = G.read_grid(tmp_path / "t.time")
+        assert da.attrs["x0"] == 3.0 and da.attrs["dx"] == 0.5
+        assert G.geometry(da)[1] == (1.0, 2.0)
+        assert G.grid_header(da) == hdr
+        G.write_grid(tmp_path / "u.time", da)
+        assert (tmp_path / "u.time.hdr").read_text() == hdr
+        with pytest.raises(ValueError, match="dx"):
+            G.check_grid(da.assign_attrs(dx=0.0))
 
     def test_lazy_values_must_be_loaded(self, tmp_path):
         da = linear()

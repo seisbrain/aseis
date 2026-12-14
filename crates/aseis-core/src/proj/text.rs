@@ -304,10 +304,11 @@ impl Projection {
         };
         let ell = self.ellipsoid.expect("these kinds have an ellipsoid");
         let ell = match ell.id {
-            EllipsoidId::Nll(name) => Ellipsoid::proj(
-                Ellipsoid::growclust3d_proj_name(name)
-                    .ok_or_else(|| ProjError::UnknownEllipsoid(name.to_string()))?,
-            )?,
+            EllipsoidId::Nll(name) => {
+                let proj = Ellipsoid::growclust3d_proj_name(name)
+                    .ok_or_else(|| ProjError::UnknownEllipsoid(name.to_string()))?;
+                Ellipsoid::proj(proj).expect("GrowClust3D's names are PROJ ellipsoids")
+            }
             _ => ell,
         };
         let p = Self::new(kind, Some(ell), self.lat0, self.lon0, self.rotation)?;
@@ -413,11 +414,8 @@ impl fmt::Display for Projection {
             Some((e, EllipsoidId::Custom)) => write!(f, " a={} f={}", e.a, e.f)?,
             None => {}
         }
-        write!(
-            f,
-            " lat0={} lon0={} rotation={}",
-            self.lat0, self.lon0, self.rotation
-        )?;
+        let (lat0, lon0, rotation) = (self.lat0, self.lon0, self.rotation);
+        write!(f, " lat0={lat0} lon0={lon0} rotation={rotation}")?;
         if self.kind == ProjectionKind::TransverseMercator {
             write!(f, " scale={} false_easting={}", self.k0, self.false_easting)?;
         }

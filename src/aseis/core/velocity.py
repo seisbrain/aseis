@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from aseis.core.grid import geometry, make_grid
+from aseis.core.grid import evenly_spaced, geometry, make_grid
 from aseis.core.proj import Projection, as_projection
 
 
@@ -157,8 +157,7 @@ def _axis(name: str, values, spacing: float | None) -> tuple[float, float, int]:
         spacing = (c[-1] - c[0]) / (len(c) - 1)
     if not spacing > 0:
         raise ValueError(f"{name} must increase")
-    expected = c[0] + np.arange(len(c)) * spacing
-    if np.max(np.abs(c - expected)) > 1e-9 * max(spacing, abs(c[0]), abs(c[-1])):
+    if not evenly_spaced(c, spacing):
         raise ValueError(f"{name} must be evenly spaced")
     return float(c[0]), float(spacing), len(c)
 
@@ -245,32 +244,29 @@ def check_velocity_grid(model, *, cubic: bool = False) -> xr.Dataset:
         raise ValueError("a 3D velocity model needs a 'vp' variable")
     extra = set(model.data_vars) - {"vp", "vs"}
     if extra:
-        raise ValueError(f"unknown velocity model variables {sorted(extra)}")
+        raise ValueError(f"unknown velocity model variables {sorted(map(str, extra))}")
     text = model.attrs.get("projection")
     if not isinstance(text, str):
         raise ValueError(
             "a 3D velocity model needs attrs['projection'] (the frame of x and y)"
         )
     Projection.from_string(text)
-    geo = None
+    geos = []
     for name in model.data_vars:
         da = model[name]
         if da.attrs.get("grid_type") not in ("VELOCITY", None):
             raise ValueError(f"{name} must be a VELOCITY grid (km/s)")
         if "grid_type" not in da.attrs:
             da = da.assign_attrs(grid_type="VELOCITY")
-        g = geometry(da)
-        if geo is not None and g != geo:
+        geos.append(geometry(da))
+        if geos[-1] != geos[0]:
             raise ValueError("vp and vs must have the same geometry")
-        geo = g
-        values = da.variable._data
+        values = da.data
         if not np.all(np.isfinite(values)) or not np.all(values > 0):
             raise ValueError(f"{name} must be finite and positive")
-    if "vs" in model.data_vars and not np.all(
-        model["vs"].variable._data < model["vp"].variable._data
-    ):
+    if "vs" in model.data_vars and not np.all(model["vs"].data < model["vp"].data):
         raise ValueError("vs must be smaller than vp everywhere")
-    spacing = geo[1]
+    spacing = geos[0][1]
     if cubic and not (spacing[0] == spacing[1] == spacing[2]):
         raise ValueError(f"the model needs equal spacings on all axes, not {spacing}")
     return model

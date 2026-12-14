@@ -28,7 +28,8 @@ location PDFs) is a DataArray that follows one convention, checked by
   line, when NonLinLoc can express the projection), and for time and angle
   grids ``station`` (label ``NET_STA_LOC``, see :func:`station_label`),
   ``source`` (x, y, depth km) and ``phase``; ``units``; for 2D grids
-  ``x0``, the x origin of the NonLinLoc header.
+  ``x0`` and ``dx``, the x origin and spacing of the NonLinLoc header
+  (which 2D grids do not use; kept so that headers round-trip exactly).
 
 A travel-time grid with take-off angles is an :class:`xarray.Dataset` with a
 ``time`` and an ``angles`` variable. The angles stay packed (memory-mapped
@@ -42,6 +43,7 @@ fallback): use :func:`travel_time` with ``with_angles=True``.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 from pathlib import Path
@@ -142,7 +144,7 @@ def make_grid(
     "depth")`` for ``TIME2D``/``ANGLE2D``. ``projection`` (a
     :class:`~aseis.core.proj.Projection` or its text) is the frame of x and
     y. Other keywords become attrs: ``station``, ``source`` (x, y, depth
-    km) and ``phase`` for time and angle grids, ``units``, ``x0`` for 2D
+    km) and ``phase`` for time and angle grids, ``units``, ``x0`` and ``dx`` for 2D
     grids. The result passes :func:`check_grid`.
     """
     data = np.asarray(data)
@@ -180,6 +182,17 @@ def make_grid(
     return check_grid(da)
 
 
+def evenly_spaced(c: np.ndarray, spacing: float) -> bool:
+    """
+    Whether the coordinates ``c`` are ``c[0] + i * spacing``: within 1e-9 of
+    the spacing, plus a few units in the last place of the positions for
+    the rounding of ``origin + i * spacing``.
+    """
+    expected = c[0] + np.arange(len(c)) * spacing
+    ulps = 4 * float(np.spacing(max(abs(c[0]), abs(c[-1]), abs(expected[-1]))))
+    return bool(np.max(np.abs(c - expected)) <= 1e-9 * spacing + ulps)
+
+
 def _check_axis(grid: xr.DataArray, dim: str, spacing: float) -> None:
     if dim not in grid.coords:
         raise ValueError(f"the grid has no {dim!r} coordinate; {_REBUILD}")
@@ -192,9 +205,7 @@ def _check_axis(grid: xr.DataArray, dim: str, spacing: float) -> None:
         raise ValueError(f"the grid has no nodes along {dim!r}")
     if not np.all(np.isfinite(c)):
         raise ValueError(f"the {dim!r} coordinate has non-finite values")
-    expected = c[0] + np.arange(n) * spacing
-    tol = 1e-9 * max(spacing, abs(c[0]), abs(c[-1]))
-    if np.max(np.abs(c - expected)) > tol:
+    if not evenly_spaced(c, spacing):
         raise ValueError(
             f"the {dim!r} coordinates are not {c[0]} + i * {spacing} "
             f"(attrs['spacing']): a strided or resampled selection changes the "
@@ -252,7 +263,7 @@ def check_grid(grid):
         ) from None
     if not all(s > 0 for s in spacing):
         raise ValueError(f"attrs['spacing'] must be positive, not {spacing}")
-    for dim, s in zip(grid.dims, spacing, strict=True):
+    for dim, s in zip(want, spacing, strict=True):
         _check_axis(grid, dim, s)
     projection = attrs.get("projection")
     if projection is not None:
@@ -268,6 +279,10 @@ def check_grid(grid):
         _floats("attrs['source']", attrs.get("source", ()), 3)
     if "x0" in attrs:
         _floats("attrs['x0']", (attrs["x0"],), 1)
+    if "dx" in attrs:
+        (dx,) = _floats("attrs['dx']", (attrs["dx"],), 1)
+        if dx <= 0:
+            raise ValueError(f"attrs['dx'] must be positive, not {dx}")
     return grid
 
 
@@ -297,11 +312,12 @@ def projection_of(grid) -> Projection | None:
 
 def _rust(da: xr.DataArray):
     """``(values, origin, spacing)`` of a checked grid as NonLinLoc's 3D grid."""
-    values = da.variable._data
+    values = np.asarray(da.data)  # the numpy array itself (check_grid)
     origin, spacing, _ = geometry(da)
     if da.dims == DIMS_2D:
         x0 = float(da.attrs.get("x0", 0.0))
-        return values[None], [x0, *origin], [spacing[0], *spacing]
+        dx = float(da.attrs.get("dx", spacing[0]))
+        return np.expand_dims(values, 0), [x0, *origin], [dx, *spacing]
     return values, list(origin), list(spacing)
 
 
@@ -398,14 +414,14 @@ def travel_time(grid, x, y, depth, *, with_angles: bool = False):
     angles = grid.get("angles") if isinstance(grid, xr.Dataset) else None
     if times.attrs["grid_type"] not in ("TIME", "TIME2D"):
         raise ValueError("travel_time needs a TIME or TIME2D grid")
-    if with_angles and angles is None:
-        raise ValueError("the grid has no angles (a Dataset with an 'angles' grid)")
-    pts, shape = _points(x, y, depth)
-    values, origin, spacing = _rust(times)
     packed = None
     if with_angles:
+        if angles is None:
+            raise ValueError("the grid has no angles (a Dataset with an 'angles' grid)")
         # a Dataset's variables share their coordinates, so the shapes agree
         packed = _rust(angles)[0]
+    pts, shape = _points(x, y, depth)
+    values, origin, spacing = _rust(times)
     out = _common.grid_travel_times(
         values,
         origin,
@@ -486,8 +502,10 @@ def write_grid(path, grid) -> Path:
 
     A Dataset with ``time`` and ``angles`` is written to ``<root>`` and to
     the angle root NonLinLoc reads with it (``.time`` replaced by
-    ``.angle``), so ``root`` must end in ``.time``. The projection must have
-    a NonLinLoc ``TRANSFORM`` form.
+    ``.angle``), so ``root`` must end in ``.time``. A time grid written
+    without angles to a ``.time`` root removes the angle files there, which
+    belong to an earlier calculation. The projection must have a NonLinLoc
+    ``TRANSFORM`` form.
     """
     root = _root(path)
     if isinstance(grid, xr.Dataset):
@@ -503,7 +521,21 @@ def write_grid(path, grid) -> Path:
             return root
         grid = _first(grid)
     _write(root, grid)
+    if grid.attrs["grid_type"] in ("TIME", "TIME2D") and root.suffix == ".time":
+        _remove_angles(root.with_suffix(".angle"))
     return root
+
+
+def _remove_angles(aroot: Path) -> None:
+    """
+    Remove the angle files of an earlier calculation at a time root, so
+    that :func:`read_grid` does not pair them with new times. The header
+    goes first: without it the angles are not read. On Windows a ``.buf``
+    still mapped by a live grid cannot be removed and stays, unread.
+    """
+    aroot.with_name(aroot.name + ".hdr").unlink(missing_ok=True)
+    with contextlib.suppress(PermissionError):
+        aroot.with_name(aroot.name + ".buf").unlink(missing_ok=True)
 
 
 def _read_one(root: Path, mmap: bool, phase: str | None) -> xr.DataArray:
@@ -532,7 +564,7 @@ def _read_one(root: Path, mmap: bool, phase: str | None) -> xr.DataArray:
         if shape[0] != 1:
             raise ValueError(f"a {grid_type} grid has one x node, not {shape[0]}")
         data = data[0]
-        attrs["x0"] = origin[0]
+        attrs["x0"], attrs["dx"] = origin[0], spacing[0]
         origin, spacing = origin[1:], spacing[1:]
     if h["source"] is not None:
         label, *xyz = h["source"]
@@ -551,6 +583,24 @@ def _read_one(root: Path, mmap: bool, phase: str | None) -> xr.DataArray:
         projection=h["projection"],
         **attrs,
     )
+
+
+def _check_companion(time, angles, root: Path, aroot: Path) -> None:
+    """The angle grid read with a time grid must be on the same nodes."""
+    want = time.attrs["grid_type"].replace("TIME", "ANGLE")
+    same = (
+        angles.attrs["grid_type"] == want
+        and geometry(angles) == geometry(time)
+        and all(
+            angles.attrs.get(k) == time.attrs.get(k)
+            for k in ("projection", "x0", "dx", "station", "source")
+        )
+    )
+    if not same:
+        raise ValueError(
+            f"{aroot} is not on the nodes of {root} (grid type, origin, spacing, "
+            "shape, projection and source must match)"
+        )
 
 
 def read_grid(path, *, mmap: bool = True, phase: str | None = None):
@@ -576,9 +626,9 @@ def read_grid(path, *, mmap: bool = True, phase: str | None = None):
         aroot = root.with_suffix(".angle")
         if aroot.with_name(aroot.name + ".hdr").exists():
             angles = _read_one(aroot, mmap, phase)
-            if angles.shape != da.shape:
-                raise ValueError(f"{aroot} and {root} have different shapes")
-            keep = ("projection", "nll_transform", "station", "source", "phase", "x0")
+            _check_companion(da, angles, root, aroot)
+            keep = ("projection", "nll_transform", "station", "source", "phase")
+            keep += ("x0", "dx")
             attrs = {k: da.attrs[k] for k in keep if k in da.attrs}
             return xr.Dataset({"time": da, "angles": angles}, attrs=attrs)
     return da

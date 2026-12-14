@@ -408,6 +408,27 @@ mod tests {
                 .azimuth,
             -1.0
         );
+        // the reference corner just east of north, the others west of it
+        g.azimuth.fill(350.0);
+        g.azimuth[[0, 0, 0]] = 10.0;
+        let a = interp_angles(&geo, &g.view(), [0.9, 0.9, 0.9], false).unwrap();
+        assert!(a.azimuth > 350.0 && a.azimuth < 351.0);
+        // packed words and split arrays agree; shapes
+        let packed = AngleGrid {
+            packed: Array3::from_shape_fn((2, 2, 2), |(i, j, k)| pack(g.get([i, j, k]))),
+        };
+        assert_eq!(packed.view().shape(), Some([2, 2, 2]));
+        assert_eq!(g.view().shape(), Some([2, 2, 2]));
+        assert_eq!(packed.view().get([0, 0, 0]), packed.get([0, 0, 0]));
+        let p = interp_angles(&geo, &packed.view(), [0.9, 0.9, 0.9], false).unwrap();
+        assert!((p.azimuth - a.azimuth).abs() < 0.1);
+        let short = Array3::zeros((1, 2, 2));
+        let mismatched = AngleValues::Split {
+            azimuth: g.azimuth.view(),
+            dip: g.dip.view(),
+            quality: short.view(),
+        };
+        assert_eq!(mismatched.shape(), None);
         assert_eq!(resolve_2d_azimuth(1.0, 30.0), 30.0);
         assert_eq!(resolve_2d_azimuth(-1.0, 30.0), 210.0);
         assert_eq!(resolve_2d_azimuth(400.0, 200.0), 20.0);

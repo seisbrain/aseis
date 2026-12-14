@@ -165,11 +165,10 @@ impl MappedFile {
                 self.map.len()
             )));
         }
-        if cfg!(target_endian = "big") {
-            return Err(GridError::InvalidGrid(
-                "mapping little-endian grid files needs a little-endian host".into(),
-            ));
-        }
+        #[cfg(target_endian = "big")]
+        return Err(GridError::InvalidGrid(
+            "mapping little-endian grid files needs a little-endian host".into(),
+        ));
         // SAFETY: f32 and f64 accept every bit pattern; the prefix is empty
         // because the map is page-aligned (asserted).
         let (pre, vals, _) = unsafe { self.map.align_to::<T>() };
@@ -276,11 +275,19 @@ mod tests {
                     ..h.clone()
                 }
             );
-            match (ft, d) {
-                (FloatType::Float, GridData::F32(v)) => assert_eq!(v, a.mapv(|x| x as f32)),
-                (FloatType::Double, GridData::F64(v)) => assert_eq!(v, a),
-                _ => panic!("wrong type"),
-            }
+            assert_eq!(matches!(d, GridData::F32(_)), ft == FloatType::Float);
+            let d = d.view();
+            let narrow = |x: f64| {
+                if ft == FloatType::Float {
+                    f64::from(x as f32)
+                } else {
+                    x
+                }
+            };
+            assert!(
+                a.indexed_iter()
+                    .all(|((i, j, k), &x)| d.get([i, j, k]) == narrow(x))
+            );
             let bad = Array3::<f64>::zeros((1, 1, 1));
             assert!(write_grid(&root, &h, &GridValues::F64(bad.view())).is_err());
         }
@@ -311,10 +318,15 @@ mod tests {
         ];
         let a = Array3::from_shape_vec((1, 1, 3), words.to_vec()).unwrap();
         let bytes = encode(&GridValues::F32(a.view()), FloatType::Float);
-        let GridData::F32(back) = decode(&bytes, [1, 1, 3], FloatType::Float).unwrap() else {
-            panic!("FLOAT")
-        };
-        assert_eq!(back.mapv(f32::to_bits), a.mapv(f32::to_bits));
+        let back = decode(&bytes, [1, 1, 3], FloatType::Float).unwrap();
+        let back = back.view();
+        let bits: Vec<u32> = back
+            .as_slice_f32()
+            .unwrap()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        assert_eq!(bits, words.map(f32::to_bits));
         assert!(decode(&[], [100000, 100000, 100000], FloatType::Double).is_err());
         assert!(decode(&[0, 0, 0], [1, 1, 1], FloatType::Float).is_err());
         let d = decode(
