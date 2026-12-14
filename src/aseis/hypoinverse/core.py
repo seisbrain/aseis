@@ -255,7 +255,7 @@ def locate_arrays(
     rms_error_factor : float, default 1.0
         Weight of the RMS in the error estimates [ERC].
     max_iterations : int, default 20
-        Iteration limit [CON].
+        Iterations after which a location stops near its RMS minimum; not a cap [CON].
     min_adjustment : float, default 0.04
         Stop when the hypocentral step is smaller than this (km) [CON].
     min_rms_change : float, default 0.001
@@ -340,6 +340,14 @@ def locate_arrays(
     Hypoinverse does, cards more than 6 minutes from the event's reference
     minute (that of the trial origin time, else of its first card) are
     skipped (``pick_skipped``).
+
+    Iteration stops when the hypocentral step or the RMS change is below
+    ``min_adjustment`` or ``min_rms_change`` or, after ``max_iterations``
+    iterations, when the RMS is within ``rback`` of its minimum, but not
+    before both weighting start iterations (4 by default) have passed.
+    ``max_iterations`` is therefore not a hard cap: a guard stops 100
+    iterations after it, and events that iterate past it get remark
+    ``"#"``. The damping is halved after 3/5 of ``max_iterations``.
 
     Without a trial, the location starts below the station of the earliest
     weighted P, 2 s before it. Trial depths are model depths: below the
@@ -533,7 +541,7 @@ def locate(
     rms_error_factor : float, default 1.0
         Weight of the RMS in the error estimates [ERC].
     max_iterations : int, default 20
-        Iteration limit [CON].
+        Iterations after which a location stops near its RMS minimum; not a cap [CON].
     min_adjustment : float, default 0.04
         Stop when the hypocentral step is smaller than this (km) [CON].
     min_rms_change : float, default 0.001
@@ -627,6 +635,14 @@ def locate(
     early weighted P picks the trial starts below the last, and at equal
     distance the depth datum takes the first channel. The order of picks
     across events does not matter.
+
+    Iteration stops when the hypocentral step or the RMS change is below
+    ``min_adjustment`` or ``min_rms_change`` or, after ``max_iterations``
+    iterations, when the RMS is within ``rback`` of its minimum, but not
+    before both weighting start iterations (4 by default) have passed.
+    ``max_iterations`` is therefore not a hard cap: a guard stops 100
+    iterations after it, and events that iterate past it get remark
+    ``"#"``. The damping is halved after 3/5 of ``max_iterations``.
 
     All warnings subclass :class:`HypoinverseWarning` and, where one
     exists, the shared kind of :mod:`aseis.core.warnings`. Objects that

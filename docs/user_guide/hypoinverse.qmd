@@ -100,9 +100,11 @@ Trial depths are below the model top (layered and table models) or sea level (gr
 
 | Option | Default | Original | Meaning |
 |---|---|---|---|
-| `max_iterations` | 20 | `CON` | Iteration limit. |
+| `max_iterations` | 20 | `CON` | Stop near the RMS minimum after this many iterations; not a cap. |
 | `min_adjustment` | 0.04 | `CON` | Stop below this step (km). |
 | `min_rms_change` | 0.001 | `CON` | Stop below this RMS change (s). |
+
+No stopping test applies before both weighting start iterations (4 by default), so a location can run past `max_iterations`; a guard stops it 100 iterations later, with remark `#`.
 
 **Damping and step control** (`DAM`):
 
