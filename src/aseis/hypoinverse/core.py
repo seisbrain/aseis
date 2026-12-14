@@ -170,9 +170,12 @@ def locate_arrays(
     1]`` of the ``pick_*`` arrays: ``pick_station`` is a station row,
     ``pick_phase`` 0 (P) or 1 (S), ``pick_time`` an absolute time (e.g.
     epoch seconds) and ``pick_weight_code`` a Hypoinverse weight code 0-9.
-    As Hypoinverse does, picks more than 6 minutes from the event's
-    reference minute (that of the trial origin time, else of its first
-    pick) are skipped (``pick_skipped``).
+    The rows are read as Hypoinverse phase cards: an S directly after a P
+    of the same station shares that P's card when it fits the card's
+    seconds field (to the centisecond, ``CARD_CENTISECONDS``), and every
+    other pick is a card of its own. As Hypoinverse does, cards more than
+    6 minutes from the event's reference minute (that of the trial origin
+    time, else of its first card) are skipped (``pick_skipped``).
     The optional ``trial_*`` arrays (all or none) have one value per event,
     NaN where not given; ``trial_fix`` is 0 (free), 1 (depth), 2
     (hypocenter, given a trial epicenter) or 3 (hypocenter and origin time,
