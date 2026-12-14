@@ -103,9 +103,9 @@ The aseis columns are given on one thread and on all threads (`RAYON_NUM_THREADS
 How the work is scheduled:
 
 - Traces run in parallel.
-- A default call writes each output in one pass from the input into a new, uninitialised array: `normalize` divides into it, `taper` copies the middle and multiplies the ends, and trim/slice copy runs and write the fill.
-- The element-wise kernels (`normalize`, `taper` and its cosine windows, and the conversion of the copy to float64) also split one long trace (from 2 x 65,536 samples) across threads; each sample is computed as it is without splitting, so results do not depend on the thread count.
-- Calls with fewer than 65,536 samples in all, calls on a one-thread pool, and single-trace calls of kernels that do not split run on the calling thread. Handing these to the pool would only move the data to another core.
+- A default call writes each output in one pass from the input into a new, uninitialised array: `normalize` divides into it and `taper` copies the middle and multiplies the ends (both for unmasked, contiguous float64 data; other inputs are converted to float64 first), and trim/slice copy runs and write the fill.
+- Within a pool, the element-wise work (`normalize`, `taper` and its cosine windows, and the conversion of a copy to float64) also splits a long trace (from 2 x 65,536 samples) across threads; each sample is computed as it is without splitting, so results do not depend on the thread count.
+- Calls with fewer than 65,536 samples in all and calls on a one-thread pool run on the calling thread, and so do single-trace calls other than `normalize` and `Stream.normalize(global_max=True)`: in the benchmark, sending one trace to the pool for `taper` or `detrend` cost more than splitting it saved. Handing these to the pool would only move the data to another core.
 - Stats are copied by a deep copy that shares strings and numbers, about four times faster than `copy.deepcopy`. On 500 short traces, copying stats was more than half the Python overhead.
 
 Where aseis is not faster:
@@ -113,4 +113,3 @@ Where aseis is not faster:
 - `normalize` of one trace in place, on one thread, ties with ObsPy. Both are bound by the division of every sample (wider SIMD does not help: measured 0.47 ms with SSE2, AVX2 or AVX-512 for 10^6 samples), and finding the peak takes one pass.
 - `trim` with padding of one trace in place ties with ObsPy: both make one copy.
 - `trim` with padding of 500 traces in place is slower on one thread (0.14 s against 0.07 s); with all threads it is faster. ObsPy pads one trace at a time, so each old array is freed before the next one is allocated and the allocator reuses the memory. aseis builds every padded trace in one call before any input is released, so the 400 MB of output is fresh memory, and touching it costs about 100,000 page faults (about 1 µs each; counted with `getrusage`). A trim without padding, in place, makes no copy at all: the data are views, as in ObsPy.
-

@@ -114,19 +114,27 @@ def _derive(
 def _copy_stats(stats: obspy.core.trace.Stats) -> obspy.core.trace.Stats:
     """``copy.deepcopy(stats)``, four times faster for the usual stats:
     strings and numbers are shared (they cannot change in place), times
-    and lists of strings copied directly, anything else deep-copied."""
+    and lists of strings copied directly, anything else deep-copied. One
+    memo keeps values shared between fields (or referring back to the
+    stats) shared in the copy, as ``deepcopy`` does."""
     new = object.__new__(type(stats))
+    memo: dict[int, Any] = {id(stats): new}
     d = new.__dict__
     for k, v in stats.__dict__.items():
         t = type(v)
         if t in _ATOMIC:
             d[k] = v
-        elif t is UTCDateTime:
-            d[k] = UTCDateTime(ns=v.ns, precision=v.precision)
+            continue
+        if id(v) in memo:
+            d[k] = memo[id(v)]
+            continue
+        if t is UTCDateTime:
+            c = UTCDateTime(ns=v.ns, precision=v.precision)
         elif t is list and all(type(x) in _ATOMIC for x in v):
-            d[k] = list(v)
+            c = list(v)
         else:
-            d[k] = copy.deepcopy(v)
+            c = copy.deepcopy(v, memo)
+        memo[id(v)] = d[k] = c
     return new
 
 

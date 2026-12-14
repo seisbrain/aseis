@@ -668,3 +668,11 @@ def test_copied_stats_equal_a_deep_copy():
     new.mseed.blocks.append(3)
     assert tr.stats.processing == ["a"]
     assert tr.stats.mseed.blocks == [1, 2]
+    # Shared values stay shared, as deepcopy keeps them.
+    tr.stats.alias = tr.stats.processing
+    tr.stats.same_time = tr.stats.pick
+    tr.stats.mseed.root = tr.stats
+    new = core._copy_stats(tr.stats)
+    assert new.alias is new.processing
+    assert new.same_time is new.pick
+    assert new.mseed.root is new

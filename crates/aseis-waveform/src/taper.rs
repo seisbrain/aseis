@@ -143,6 +143,7 @@ pub fn taper_into(
 ) -> Result<TaperOutcome> {
     let n = src.len();
     if n == 0 {
+        out.clear();
         return Ok(TaperOutcome::default());
     }
     let (sides, wlen, outcome) = window(n, sampling_rate, t)?;
@@ -210,7 +211,7 @@ mod tests {
         assert!(taper(&mut d, None, 1.0, &spec(Some(f64::NAN), None, Side::Both)).is_err());
         let mut empty: Vec<f64> = vec![];
         taper(&mut empty, None, 1.0, &spec(Some(0.1), None, Side::Both)).unwrap();
-        let mut out = vec![];
+        let mut out = vec![42.0];
         taper_into(&empty, 1.0, &spec(Some(0.1), None, Side::Both), &mut out).unwrap();
         assert!(out.is_empty());
         assert!(taper_into(&[1.0], 1.0, &spec(Some(-1.0), None, Side::Both), &mut out).is_err());
@@ -245,7 +246,7 @@ mod tests {
                 let t = spec(Some(0.3), None, side);
                 let mut inplace = src[..n].to_vec();
                 let a = taper(&mut inplace, None, 1.0, &t).unwrap();
-                let mut out = vec![];
+                let mut out = vec![7.0];
                 let b = taper_into(&src[..n], 1.0, &t, &mut out).unwrap();
                 assert_eq!(a, b);
                 assert_eq!(inplace, out);

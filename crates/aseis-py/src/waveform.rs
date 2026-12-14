@@ -232,16 +232,24 @@ fn parallel(py: Python<'_>, samples: usize) -> PyResult<bool> {
     Ok(samples >= PARALLEL_MIN_SAMPLES && pool_threads(py)? > 1)
 }
 
-/// The number of threads of aseis's pool, asked once per process (a pool
-/// rebuilt after a fork has as many; a different number would change
-/// only the scheduling).
+/// The number of threads of aseis's pool, asked once per process (a forked
+/// child builds its own pool, which may have another size).
 fn pool_threads(py: Python<'_>) -> PyResult<usize> {
-    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    if let Some(&n) = THREADS.get() {
+    static THREADS: std::sync::Mutex<Option<(u32, usize)>> = std::sync::Mutex::new(None);
+    let pid = std::process::id();
+    let cached = *THREADS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((owner, n)) = cached
+        && owner == pid
+    {
         return Ok(n);
     }
     let n = detach(py, rayon::current_num_threads)?;
-    Ok(*THREADS.get_or_init(|| n))
+    *THREADS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((pid, n));
+    Ok(n)
 }
 
 /// Runs `f` with the GIL released: in aseis's pool when `parallel`, else
