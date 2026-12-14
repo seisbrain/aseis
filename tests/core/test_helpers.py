@@ -599,6 +599,15 @@ def test_uncertainty_from_lower_and_upper():
         (np.nan, inf, 0.1, inf),
         (np.nan, np.nan, inf, inf),
         (np.nan, 1e308, 1e308, 1e308),  # no overflow
+        # An invalid (negative) bound is never averaged into a valid value
+        # or into NaN (which means missing): the result is that value.
+        (np.nan, -0.1, 0.3, -0.1),
+        (np.nan, 0.3, -0.1, -0.1),
+        (np.nan, -0.2, -0.1, -0.2),
+        (np.nan, -inf, 0.3, -inf),
+        (np.nan, inf, -inf, -inf),
+        (np.nan, -0.5, np.nan, -0.5),
+        (-0.5, 0.1, 0.1, -0.5),  # a given uncertainty is kept as is
     ]
     unc, lo, hi, want = (list(c) for c in zip(*rows, strict=True))
     picks = pd.DataFrame(
@@ -624,7 +633,7 @@ def test_uncertainty_from_lower_and_upper():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         both = select.derived_uncertainty([np.nan], [inf], [-inf])
-    assert np.isnan(both[0])
+    assert both[0] == -inf
 
 
 def test_preferred_origin_is_per_event():
