@@ -296,6 +296,18 @@ class TestDtEvents:
         with pytest.raises(ValueError, match="unique"):
             relative.dt_events(dt_in, [1, "1", 2])
 
+    def test_columns_are_not_promoted_together(self):
+        # An int column and a float column keep their own texts ("1" is not
+        # "1.0"), and an object column does not merge 1 with 1.0.
+        raw = pd.DataFrame({"event_id_1": [1], "event_id_2": [2.0]})
+        found = relative.dt_events(raw, ["1", "2.0"])
+        assert found.event_1.tolist() == [0] and found.event_2.tolist() == [1]
+        mixed = pd.DataFrame(
+            {"event_id_1": pd.Series([1, 1.0], dtype=object), "event_id_2": ["a"] * 2}
+        )
+        found = relative.dt_events(mixed, ["1.0", "a", "1"])
+        assert found.event_1.tolist() == [2, 0] and found.known.all()
+
     def test_matches_a_lookup(self):
         dt_in = _dt_frame(5000)
         ids = [f"e{i}" for i in range(0, 60, 2)]

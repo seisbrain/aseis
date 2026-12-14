@@ -178,14 +178,28 @@ def dt_events(dt: pd.DataFrame, event_ids) -> DtEvents:
     events = pd.Index(id_strings(pd.Series(event_ids, dtype=object)))
     if not events.is_unique:
         raise ValueError("event ids must be unique (as text)")
-    codes_1, ids_1 = pd.factorize(dt["event_id_1"], use_na_sentinel=False)
-    codes_2, ids_2 = pd.factorize(dt["event_id_2"], use_na_sentinel=False)
-    ids = id_strings(pd.Series(np.concatenate([ids_1, ids_2]), dtype=object))
+    codes_1, ids_1 = _text_codes(dt["event_id_1"])
+    codes_2, ids_2 = _text_codes(dt["event_id_2"])
+    ids = pd.concat([ids_1, ids_2], ignore_index=True)
     found = events.get_indexer(ids).astype(np.int64)
     event_1 = found[: len(ids_1)][codes_1]
     event_2 = found[len(ids_1) :][codes_2]
     unknown = sorted(set(ids[found < 0]))
     return DtEvents(event_1, event_2, (event_1 >= 0) & (event_2 >= 0), unknown)
+
+
+def _text_codes(column: pd.Series) -> tuple[np.ndarray, pd.Series]:
+    """
+    Codes of a column of ids into its distinct ids as text
+    (:func:`aseis.core._keys.id_strings`; the texts may repeat). A column
+    of one type (str, int, float) is factorized first, so only its distinct
+    values are converted; an object column is converted first, since
+    factorizing would merge values that differ as text (``1`` and ``1.0``).
+    """
+    if column.dtype == object:
+        column = id_strings(column)
+    codes, uniques = pd.factorize(column, use_na_sentinel=False)
+    return codes, id_strings(pd.Series(uniques, dtype=object))
 
 
 def _located(t) -> pd.DataFrame:
