@@ -12,9 +12,13 @@
 //! * [`rng`]: the deterministic random number generator.
 //! * [`proj`]: map projections (NonLinLoc's `TRANS` transforms and
 //!   GrowClust3D's PROJ projections) and their text forms.
+//! * [`grid`]: regular grids: geometry, borrowed values, NonLinLoc grid
+//!   headers and `.buf` files, trilinear interpolation and packed take-off
+//!   angles.
 
 pub mod geo;
 pub mod geom;
+pub mod grid;
 pub mod limits;
 pub mod proj;
 pub mod rng;
