@@ -55,7 +55,7 @@ def cross(a, b):
 
 
 def dot(a, b):
-    return sum(x * y for x, y in zip(a, b))
+    return sum(x * y for x, y in zip(a, b, strict=True))
 
 
 def plane_vectors(strike, dip):
@@ -81,7 +81,14 @@ def arc(strike, dip, a0, a1, n=40):
     points = []
     for i in range(n + 1):
         a = math.radians(a0 + (a1 - a0) * i / n)
-        points.append(project(tuple(math.cos(a) * p + math.sin(a) * q for p, q in zip(sv, dv))))
+        points.append(
+            project(
+                tuple(
+                    math.cos(a) * p + math.sin(a) * q
+                    for p, q in zip(sv, dv, strict=True)
+                )
+            )
+        )
     return points
 
 
@@ -103,7 +110,7 @@ def beachball(strike, dip, rake, size, centre, radius, ink, accent, stroke):
     """SVG text of a beachball with filled compressional quadrants."""
     sv, dv = plane_vectors(strike, dip)
     r = math.radians(rake)
-    slip = tuple(math.cos(r) * a - math.sin(r) * b for a, b in zip(sv, dv))
+    slip = tuple(math.cos(r) * a - math.sin(r) * b for a, b in zip(sv, dv, strict=True))
     n = normal(strike, dip)
     strike2, dip2 = auxiliary_plane(slip)
     null_axis = cross(normal(strike, dip), normal(strike2, dip2))
@@ -119,25 +126,37 @@ def beachball(strike, dip, rake, size, centre, radius, ink, accent, stroke):
             points = h1 + list(reversed(h2))
             end, start = points[-1], points[0]
             a_end = math.atan2(end[0], end[1])
-            turn = (math.atan2(start[0], start[1]) - a_end + math.pi) % (2 * math.pi) - math.pi
-            points += [(math.sin(a_end + turn * i / 24), math.cos(a_end + turn * i / 24)) for i in range(1, 24)]
+            turn = (math.atan2(start[0], start[1]) - a_end + math.pi) % (
+                2 * math.pi
+            ) - math.pi
+            for i in range(1, 24):
+                a = a_end + turn * i / 24
+                points.append((math.sin(a), math.cos(a)))
             # Fill the quadrant if a point inside it is compressional.
             a = a_end + turn / 2
             mx, my = 0.7 * math.sin(a), 0.7 * math.cos(a)
             plunge = math.pi / 2 - 2 * math.asin(math.hypot(mx, my) / math.sqrt(2))
             v = vec(math.atan2(mx, my), plunge)
             if dot(n, v) * dot(slip, v) > 0:
-                xy = " L".join(f"{centre + radius * x:.2f},{centre - radius * y:.2f}" for x, y in points)
+                xy = " L".join(
+                    f"{centre + radius * x:.2f},{centre - radius * y:.2f}"
+                    for x, y in points
+                )
                 paths.append(f'<path d="M{xy}Z" fill="{accent}"/>')
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" width="{size}" height="{size}">'
-        + "".join(paths)
-        + f'<circle cx="{centre}" cy="{centre}" r="{radius}" fill="none" stroke="{ink}" stroke-width="{stroke}"/></svg>'
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        f'viewBox="0 0 {size} {size}" width="{size}" height="{size}">'
     )
+    circle = (
+        f'<circle cx="{centre}" cy="{centre}" r="{radius}" fill="none" '
+        f'stroke="{ink}" stroke-width="{stroke}"/>'
+    )
+    return svg + "".join(paths) + circle + "</svg>"
 
 
 if __name__ == "__main__":
-    strike, dip, rake = map(float, sys.argv[1:4]) if len(sys.argv) > 1 else (29.0, 65.0, 20.0)
+    default = (29.0, 65.0, 20.0)
+    strike, dip, rake = map(float, sys.argv[1:4]) if len(sys.argv) > 1 else default
     here = Path(__file__).parent
     for name, args in LOGOS.items():
         (here / f"{name}.svg").write_text(beachball(strike, dip, rake, *args))

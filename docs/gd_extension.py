@@ -11,7 +11,8 @@ import re
 
 import griffe as gf
 
-_ROLE = re.compile(r":(?:py:)?(?P<role>exc|class|func|meth|attr|const|mod|obj|data|type):`(?P<target>[^`]+)`")
+_ROLES = "exc|class|func|meth|attr|const|mod|obj|data|type"
+_ROLE = re.compile(rf":(?:py:)?(?P<role>{_ROLES}):`(?P<target>[^`]+)`")
 
 
 def _code_span(match: re.Match[str]) -> str:
