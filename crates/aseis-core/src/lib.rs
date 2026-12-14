@@ -10,10 +10,13 @@
 //! * [`stats`]: median and MAD.
 //! * [`limits`]: size and offset checks before allocating.
 //! * [`rng`]: the deterministic random number generator.
+//! * [`proj`]: map projections (NonLinLoc's `TRANS` transforms and
+//!   GrowClust3D's PROJ projections) and their text forms.
 
 pub mod geo;
 pub mod geom;
 pub mod limits;
+pub mod proj;
 pub mod rng;
 pub mod stats;
 pub mod time;
