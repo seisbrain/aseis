@@ -81,17 +81,17 @@ These change how the rewrite computes, not what: both modes give the original's 
 
 ## Performance
 
-`benches/compare.py` generates synthetic networks with known events (true picks with errors of max(1% of the time, 0.4 s), plus false picks, half as many as the true ones) and runs PyOcto 0.2.2 (`n_threads`), the port and the port's legacy mode (`RAYON_NUM_THREADS`), each in its own process, on the same picks with the same settings (PyOcto's `shallow` and `deep` example configurations; 0D: homogeneous model; 1D: a table of a layered model, the same file for all three). "shallow": 10 x 10 stations over 2 x 2 degrees, events at 0 to 30 km; "deep": 20 x 8 stations over 8 x 3 degrees, 0 to 200 km. Wall times in seconds, one run each, on an Intel i7-11800H (8 cores, 16 threads), with one fuzzer running on one core during the runs. "Same events" is the share of the default mode's events that have exactly the same picks as one of the original's; those events' times and coordinates were identical to the original's (difference 0.0). Legacy mode gave the original's events and assignments exactly in every case.
+`benches/compare.py` generates synthetic networks with known events (true picks with errors of max(1% of the time, 0.4 s), plus false picks, half as many as the true ones) and runs PyOcto 0.2.2 (`n_threads`), the port and the port's legacy mode (`RAYON_NUM_THREADS`), each in its own process, on the same picks with the same settings (PyOcto's `shallow` and `deep` example configurations; 0D: homogeneous model; 1D: a table of a layered model, the same file for all three). "shallow": 10 x 10 stations over 2 x 2 degrees, events at 0 to 30 km; "deep": 20 x 8 stations over 8 x 3 degrees, 0 to 200 km. Wall times in seconds on an Intel i7-11800H (8 cores, 16 threads), shared with other jobs. The PyOcto columns are from an earlier run on the same machine (one run each, with a fuzzer on one core), not rerun; the port and legacy columns are the best of 3 runs after the changes of "Same results, less work", which left every output unchanged. "Same events" is the share of the default mode's events that have exactly the same picks as one of the original's; those events' times and coordinates were identical to the original's (difference 0.0). Legacy mode gave the original's events and assignments exactly in every case.
 
 | network | events | picks | model | PyOcto 1 thread | port 1 | legacy 1 | speed-up 1 | PyOcto 16 threads | port 16 | legacy 16 | speed-up 16 | same events |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| shallow | 2000 | 138654 | 0D | 67.2 | 7.6 | 15.1 | 8.9 | 9.5 | 1.29 | 1.80 | 7.4 | 99.9% |
-| shallow | 2000 | 138654 | 1D | 74.0 | 12.1 | 20.6 | 6.1 | 9.9 | 1.47 | 2.22 | 6.8 | 99.7% |
-| shallow | 4000 | 287341 | 0D | 234.6 | 31.5 | 57.6 | 7.4 | 33.0 | 3.83 | 6.20 | 8.6 | 97.6% |
-| shallow | 4000 | 287341 | 1D | 268.8 | 51.1 | 80.9 | 5.3 | 31.5 | 7.27 | 11.00 | 4.3 | 98.3% |
-| deep | 2000 | 96019 | 0D | 298.3 | 72.0 | 100.6 | 4.1 | 47.6 | 9.47 | 13.06 | 5.0 | 99.8% |
-| deep | 2000 | 96019 | 1D | 214.9 | 93.6 | 98.0 | 2.3 | 24.9 | 9.70 | 10.47 | 2.6 | 100% |
-| deep | 4000 | 193341 | 0D | 881.0 | 209.1 | 277.2 | 4.2 | 106.8 | 21.19 | 30.13 | 5.0 | 97.5% |
-| deep | 4000 | 193341 | 1D | 659.2 | 229.2 | 294.2 | 2.9 | 81.2 | 23.60 | 31.32 | 3.4 | 99.5% |
+| shallow | 2000 | 138654 | 0D | 67.2 | 2.33 | 8.67 | 28.9 | 9.5 | 0.34 | 1.02 | 27.9 | 99.9% |
+| shallow | 2000 | 138654 | 1D | 74.0 | 3.55 | 8.83 | 20.9 | 9.9 | 0.48 | 0.96 | 20.6 | 99.7% |
+| shallow | 4000 | 287341 | 0D | 234.6 | 11.03 | 33.52 | 21.3 | 33.0 | 1.49 | 3.64 | 22.2 | 97.6% |
+| shallow | 4000 | 287341 | 1D | 268.8 | 14.46 | 32.14 | 18.6 | 31.5 | 1.81 | 3.50 | 17.5 | 98.3% |
+| deep | 2000 | 96019 | 0D | 298.3 | 8.51 | 27.50 | 35.0 | 47.6 | 1.11 | 3.19 | 42.7 | 99.8% |
+| deep | 2000 | 96019 | 1D | 214.9 | 12.70 | 23.67 | 16.9 | 24.9 | 1.56 | 2.88 | 15.9 | 100% |
+| deep | 4000 | 193341 | 0D | 881.0 | 45.17 | 113.35 | 19.5 | 106.8 | 5.57 | 12.77 | 19.2 | 97.5% |
+| deep | 4000 | 193341 | 1D | 659.2 | 58.06 | 101.53 | 11.4 | 81.2 | 6.53 | 12.89 | 12.4 | 99.5% |
 
-The port is 2.3 to 8.9 times faster than PyOcto on one thread and 2.6 to 8.6 times on 16. Legacy mode, which keeps the original's pairwise EDT loss and exact results, is itself 2.2 to 4.5 times faster than PyOcto on one thread; the O(n) loss (deviation 2) adds a factor of 1.05 to 2.0 on top (compare the port and legacy columns). The smallest gains are on the deep network with the 1D table. Run with `python crates/aseis-pyocto/benches/compare.py OUT --events 2000 4000 --reps 1` (needs `pyocto==0.2.2`); `cargo bench -p aseis-pyocto` times the Rust core alone.
+The port is 11 to 35 times faster than PyOcto on one thread and 12 to 43 times on 16. Legacy mode, which keeps the original's pairwise EDT loss and exact results, is 6.5 to 11 times faster than PyOcto on one thread; the O(n) loss (deviation 2) adds a factor of 1.7 to 3.7 on top (compare the port and legacy columns). The smallest gains are on the deep network with the 1D table. Run with `python crates/aseis-pyocto/benches/compare.py OUT --events 2000 4000 --reps 3` (`--impls port legacy` without `pyocto==0.2.2`); `cargo bench -p aseis-pyocto` times the Rust core alone.
