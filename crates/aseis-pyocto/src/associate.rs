@@ -103,10 +103,13 @@ struct Locator {
 
 /// Scratch space of the distance criterion.
 struct Filter {
-    node_stations: Vec<u32>,
     heap: StdHeap<Distance>,
-    delete: Vec<bool>,
-    deleted: Vec<u32>,
+    /// Per station: kept (cleared after use).
+    keep: Vec<bool>,
+    /// The kept stations, and those popped since the fraction was last
+    /// met.
+    kept: Vec<u32>,
+    pending: Vec<u32>,
 }
 
 /// One search: the settings, models and stations shared by the slices.
@@ -304,10 +307,10 @@ impl Search<'_> {
         let mut cache =
             GroupCache::new(self.config.legacy_pyocto, self.config.pick_cache_hash_size);
         let mut filter = Filter {
-            node_stations: Vec::new(),
             heap: StdHeap::new(),
-            delete: vec![false; n_stations],
-            deleted: Vec::new(),
+            keep: vec![false; n_stations],
+            kept: Vec::new(),
+            pending: Vec::new(),
         };
         let mut locator = Locator::default();
         let mut events = Vec::new();
@@ -330,7 +333,7 @@ impl Search<'_> {
                 break;
             };
             node.picks.retain(|&i| !used[i as usize]);
-            self.filter_distance(
+            let enough = self.filtered_enough(
                 &node.volume,
                 &mut node.picks,
                 &active,
@@ -338,8 +341,7 @@ impl Search<'_> {
                 &mut stations,
                 &mut filter,
             );
-            let counts = stations.count(&node.picks, all);
-            if !self.sufficient(counts) {
+            if !enough {
                 continue;
             }
             if node.volume.maxw() <= self.config.min_node_size {
@@ -406,14 +408,12 @@ impl Search<'_> {
         events
     }
 
-    /// The distance criterion (`filter_distance_criterion`): among the
-    /// stations with picks in the slice, ordered by distance from the box
-    /// (nearest point for stations with picks in `picks`, farthest for the
-    /// others), the picks of a station are removed when fewer than
-    /// `min_pick_fraction` of the stations up to it have picks, unless the
-    /// fraction recovers further out. Nothing is removed when the stations
-    /// of `picks` are more than that fraction of all.
-    fn filter_distance(
+    /// Applies the distance criterion to `picks` and tells whether enough
+    /// remain (`filter_distance_criterion`, then `picks_sufficient`). The
+    /// criterion only removes picks, so picks that are not enough before
+    /// it are not filtered, and the counts are taken again only when it
+    /// removed some.
+    fn filtered_enough(
         &self,
         volume: &Volume,
         picks: &mut Vec<u32>,
@@ -421,14 +421,51 @@ impl Search<'_> {
         all: &[Pick],
         stations: &mut Stations,
         f: &mut Filter,
-    ) {
+    ) -> bool {
+        if picks.len() < self.config.n_picks as usize {
+            return false;
+        }
+        let counts = stations.mark_count(picks, all);
+        if !self.sufficient(counts) {
+            stations.clear();
+            return false;
+        }
+        let removed = self.filter_distance(volume, picks, active, all, stations, f);
+        stations.clear();
+        !removed || self.sufficient(stations.count(picks, all))
+    }
+
+    /// The distance criterion (`filter_distance_criterion`): among the
+    /// stations with picks in the slice, ordered by distance from the box
+    /// (nearest point for stations with picks in `picks`, farthest for the
+    /// others), the picks of a station are removed when fewer than
+    /// `min_pick_fraction` of the stations up to it have picks, unless the
+    /// fraction recovers further out. Nothing is removed when the stations
+    /// of `picks` (marked in `stations`) are at least that fraction of
+    /// all. Returns whether picks were removed.
+    ///
+    /// The stations are taken from the heap only until the fraction can no
+    /// longer recover (with `k` stations of `picks`, after `n` stations it
+    /// is at most `k / (n + 1)` further out, and rounded division keeps
+    /// that order), so the stations kept are those up to the last place
+    /// the fraction was met, as with the original's full pass.
+    fn filter_distance(
+        &self,
+        volume: &Volume,
+        picks: &mut Vec<u32>,
+        active: &[u32],
+        all: &[Pick],
+        stations: &Stations,
+        f: &mut Filter,
+    ) -> bool {
         let fraction = self.config.min_pick_fraction;
         if fraction == 0.0 {
-            return;
+            return false;
         }
-        stations.sorted(picks, all, &mut f.node_stations);
-        if f.node_stations.len() as f64 / active.len() as f64 > fraction {
-            return;
+        let k = stations.n_marked() as f64;
+        // (the original's last step has this fraction and keeps all)
+        if k / active.len() as f64 >= fraction {
+            return false;
         }
         // std::priority_queue ordered by ascending distance.
         let nearer = |a: &Distance, b: &Distance| a.dist > b.dist;
@@ -437,7 +474,7 @@ impl Search<'_> {
             let st = &self.stations[s as usize];
             let (x0, x1) = min_max_dist(volume.x, volume.wx, st.x);
             let (y0, y1) = min_max_dist(volume.y, volume.wy, st.y);
-            let has_pick = f.node_stations.binary_search(&s).is_ok();
+            let has_pick = stations.has(s);
             let dist = if has_pick {
                 (x0 * x0 + y0 * y0).sqrt()
             } else {
@@ -452,30 +489,32 @@ impl Search<'_> {
                 nearer,
             );
         }
+        f.kept.clear();
+        f.pending.clear();
         let (mut with_picks, mut total) = (0.0f64, 0.0f64);
         while let Some(e) = f.heap.pop(nearer) {
             total += 1.0;
             if e.has_pick {
                 with_picks += 1.0;
-                if with_picks / total < fraction && !f.delete[e.station as usize] {
-                    f.delete[e.station as usize] = true;
-                    f.deleted.push(e.station);
-                }
+                f.pending.push(e.station);
             }
             if with_picks / total >= fraction {
-                for &s in &f.deleted {
-                    f.delete[s as usize] = false;
-                }
-                f.deleted.clear();
+                f.kept.append(&mut f.pending);
+            } else if k / (total + 1.0) < fraction {
+                break;
             }
         }
-        if !f.deleted.is_empty() {
-            picks.retain(|&i| !f.delete[all[i as usize].station as usize]);
-            for &s in &f.deleted {
-                f.delete[s as usize] = false;
-            }
-            f.deleted.clear();
+        if f.kept.len() as f64 == k {
+            return false;
         }
+        for &s in &f.kept {
+            f.keep[s as usize] = true;
+        }
+        picks.retain(|&i| f.keep[all[i as usize].station as usize]);
+        for &s in &f.kept {
+            f.keep[s as usize] = false;
+        }
+        true
     }
 
     /// `create_event`: locate the node's picks, then match and relocate
@@ -524,8 +563,7 @@ impl Search<'_> {
                     }
                 }
             }
-            self.filter_distance(&volume, &mut picks, active, all, stations, filter);
-            if !self.sufficient(stations.count(&picks, all)) {
+            if !self.filtered_enough(&volume, &mut picks, active, all, stations, filter) {
                 return None;
             }
             volume = self.locate(&picks, all, locator);

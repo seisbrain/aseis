@@ -64,6 +64,14 @@ impl Stations {
 
     /// The counts of the picks `picks` (indices into `all`).
     pub(crate) fn count(&mut self, picks: &[u32], all: &[Pick]) -> Counts {
+        let c = self.mark_count(picks, all);
+        self.reset();
+        c
+    }
+
+    /// The counts of `picks`, leaving their stations marked (see
+    /// [`Stations::has`], [`Stations::n_marked`]) until [`Stations::clear`].
+    pub(crate) fn mark_count(&mut self, picks: &[u32], all: &[Pick]) -> Counts {
         self.mark(picks, all);
         let mut c = Counts {
             picks: picks.len(),
@@ -75,8 +83,23 @@ impl Stations {
             c.s += usize::from(m & 2 != 0);
             c.both += usize::from(m == 3);
         }
-        self.reset();
         c
+    }
+
+    /// Whether station `s` is marked.
+    #[inline]
+    pub(crate) fn has(&self, s: u32) -> bool {
+        self.marks[s as usize] != 0
+    }
+
+    /// The number of stations marked.
+    pub(crate) fn n_marked(&self) -> usize {
+        self.touched.len()
+    }
+
+    /// Unmark the stations.
+    pub(crate) fn clear(&mut self) {
+        self.reset();
     }
 
     /// The stations of `picks`, sorted and unique, into `out`
