@@ -621,14 +621,15 @@ except ValueError as exc:
 @pytest.mark.parametrize("case", sorted(BROADCAST_CASES))
 def test_broadcast_inputs_are_bounded_before_allocation(case):
     code = BROADCAST_SETUP.format(call=BROADCAST_CASES[case])
-    # The test is about allocations sized by the inputs, not about threads:
-    # every worker of aseis's pool (sized like rayon's, by RAYON_NUM_THREADS
-    # or the core count) reserves a stack and a glibc malloc arena (64 MiB
-    # of address space each), which on a many-core machine takes the
-    # process past the 3 GiB limit before any input is read (16 cores:
-    # 3.8 GB of address space after building one table). Two threads and
-    # two arenas keep it well under.
-    env = dict(os.environ, RAYON_NUM_THREADS="2", MALLOC_ARENA_MAX="2")
+    # With the default thread count: aseis's pool caps itself under
+    # RLIMIT_AS (each worker reserves a stack and a malloc arena), so no
+    # thread or arena setting is needed (before: RAYON_NUM_THREADS=2 and
+    # MALLOC_ARENA_MAX=2, without which the table build aborted on 16 cores).
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("RAYON_NUM_THREADS", "MALLOC_ARENA_MAX")
+    }
     proc = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,

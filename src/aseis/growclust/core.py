@@ -18,9 +18,9 @@ from aseis.core import warnings as aw
 from aseis.core._keys import id_strings
 from aseis.core.checks import require_columns
 from aseis.core.params import Defaults
-from aseis.core.relative import DT_COLUMNS, check_differential_times
+from aseis.core.relative import DT_COLUMNS, check_differential_times, dt_events
 from aseis.core.stations import StationsLike, channel_table, first_channels
-from aseis.core.times import epoch_seconds, from_seconds
+from aseis.core.times import checked_ns, epoch_seconds
 from aseis.core.velocity import VelocityModel
 
 PROGRAM = "growclust"
@@ -143,6 +143,11 @@ class TravelTimeWarning(GrowClustWarning):
 
 class DifferentialTimeWarning(GrowClustWarning):
     """Differential times larger than ``tdifmax`` in magnitude are dropped."""
+
+
+class TimeOutOfRangeWarning(GrowClustWarning, aw.TimeOutOfRangeWarning):
+    """Relocated origin times outside ``datetime64[ns]``: those events are
+    reported as not relocated (time NaT)."""
 
 
 class MissingCorrelationWarning(GrowClustWarning, aw.MissingCorrelationWarning):
@@ -517,21 +522,26 @@ def _check_sizes(
         )
 
 
-def _epoch_seconds(values) -> np.ndarray:
-    """Seconds since 1970 of numbers (taken as they are), or of anything
-    :func:`aseis.core.times.epoch_seconds` reads (datetime64,
-    ``UTCDateTime``, ISO strings, ...); NaN where missing."""
-    col = pd.Series(values)
+#: The int64 nanoseconds of NaT.
+_NAT = np.iinfo(np.int64).min
+
+
+def _event_times(values) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Event times as int64 nanoseconds since 1970 (``_NAT`` where missing or
+    outside ``datetime64[ns]``: never an error) and as float seconds since
+    1970 for Rust (NaN there). Numbers are seconds since 1970, passed on as
+    given; anything else is read by :mod:`aseis.core.times` (datetime64 of
+    any unit, Timestamps, ``UTCDateTime``, ISO strings).
+    """
+    col = pd.Series(values).reset_index(drop=True)
+    ns, _ = checked_ns(col)
+    ok = ns != _NAT
     if pd.api.types.is_numeric_dtype(col) and not pd.api.types.is_bool_dtype(col):
-        return col.to_numpy(np.float64)
-    return np.asarray(epoch_seconds(col), dtype=np.float64)
-
-
-def _lookup(values, keys: pd.Index) -> np.ndarray:
-    """Position of each of ``values`` (text) in ``keys``, -1 where absent.
-    Distinct values are looked up once."""
-    codes, uniques = pd.factorize(values, use_na_sentinel=False)
-    return keys.get_indexer(pd.Index(uniques))[codes]
+        seconds = np.where(ok, col.to_numpy(np.float64), np.nan)
+    else:
+        seconds = np.asarray(epoch_seconds(ns.view("datetime64[ns]")), np.float64)
+    return ns, seconds
 
 
 def _station_keys(network, station) -> tuple[np.ndarray, pd.Index]:
@@ -547,11 +557,6 @@ def _station_keys(network, station) -> tuple[np.ndarray, pd.Index]:
 
 #: Columns of the station rows given to Rust.
 _STATION_COLUMNS = ("network", "station", "latitude", "longitude", "elevation")
-
-#: Largest magnitude (s from 1970) of a usable event time: about 2261-07,
-#: inside the datetime64[ns] range of the result table with room for the
-#: relocation's time shift.
-_MAX_EPOCH_SECONDS = 9.2e9
 
 
 def _check_cc(dts: pd.DataFrame) -> None:
@@ -621,7 +626,7 @@ def _inputs(
     ids = id_strings(events["event_id"]).to_numpy(dtype=object)
     if not pd.Index(ids).is_unique:
         raise ValueError("event_id values must be unique")
-    t = _epoch_seconds(events["time"])
+    ns, t = _event_times(events["time"])
     lat = events["latitude"].to_numpy(np.float64)
     lon = events["longitude"].to_numpy(np.float64)
     depth = (
@@ -630,7 +635,7 @@ def _inputs(
         else np.zeros(len(events))
     )
     depth = np.where(np.isnan(depth), 0.0, depth)
-    usable = (np.abs(t) <= _MAX_EPOCH_SECONDS) & np.isfinite(lat) & np.isfinite(lon)
+    usable = (ns != _NAT) & np.isfinite(lat) & np.isfinite(lon)
     _warn(
         UnusableEventWarning,
         "without a usable origin (time, latitude and longitude) left out",
@@ -663,23 +668,15 @@ def _inputs(
     st_number[good] = np.searchsorted(st_rows, st_row[good])
     station = st_number[code]
 
-    event1 = _lookup(dts["event_id_1"], index)
-    event2 = _lookup(dts["event_id_2"], index)
-    known = (event1 >= 0) & (event2 >= 0)
-    if not known.all():
-        named = np.concatenate(
-            [
-                dts["event_id_1"].to_numpy(dtype=object)[event1 < 0],
-                dts["event_id_2"].to_numpy(dtype=object)[event2 < 0],
-            ]
-        )
-        _warn(
-            UnknownEventWarning,
-            "not in the catalog or without a usable origin, their differential "
-            "times left out",
-            named,
-            "event(s)",
-        )
+    found = dt_events(dts, index)
+    event1, event2, known = found.event_1, found.event_2, found.known
+    _warn(
+        UnknownEventWarning,
+        "not in the catalog or without a usable origin, their differential "
+        "times left out",
+        found.unknown,
+        "event(s)",
+    )
     dt = dts["dt"].to_numpy(np.float64)
     large = np.flatnonzero(np.abs(dt) > tdifmax)
     if len(large):
@@ -719,7 +716,7 @@ def _inputs(
         dt=dt[keep],
         rxcor=rxcor[keep],
     )
-    return ids, rows, arrays, stas
+    return ids, ns, rows, arrays, stas
 
 
 def _station_grids(grids: Mapping, stas: pd.DataFrame, arrays: dict, projection):
@@ -853,7 +850,8 @@ def relocate_tables(
         below sea level; missing is 0), the starting locations (obsplus
         events-table names). Rows without time, latitude or longitude are
         left out with an :class:`UnusableEventWarning`, as are times
-        outside 1678 to 2261. Ids are read as text
+        outside ``datetime64[ns]`` (1677-09-21 to 2262-04-11), whatever
+        their type. Ids are read as text
         (:func:`aseis.core._keys.id_strings`, so ObsPy and pydantic resource
         ids give their id), as in the differential times.
     stations
@@ -917,12 +915,16 @@ def relocate_tables(
     A DataFrame with one row per input event, in input order, with the
     columns of :data:`RESULT_COLUMNS`: ``event_id`` (text, an Arrow
     ``str`` column as in HypoDD's results), ``time``
-    (datetime64[ns]), ``latitude``, ``longitude``, ``depth`` (m below sea
+    (datetime64[ns]; the input time, exact to the ns, shifted by the
+    relocation's time offset where relocated; NaT where unusable),
+    ``latitude``, ``longitude``, ``depth`` (m below sea
     level), ``horizontal_uncertainty`` and ``depth_uncertainty`` (m,
     bootstrap MAD), ``time_uncertainty`` (s) (NaN unless ``n_bootstrap``
     is at least 3, or 2 for GrowClust3D), ``standard_error`` (RMS
     residual, s), ``relocated`` (part of a cluster of two or more; other
-    rows keep the input location), ``cluster`` (-1 for an event left
+    rows keep the input location; an event whose relocated time
+    ``datetime64[ns]`` cannot hold is reported as not relocated, with
+    time NaT and a :class:`TimeOutOfRangeWarning`), ``cluster`` (-1 for an event left
     out for an unusable origin, as in HypoDD's results), ``cluster_size``,
     ``n_pairs``, ``n_dt_p`` and ``n_dt_s`` (the event's P and S
     differential times in its cluster's residuals: all its differential
@@ -949,7 +951,7 @@ def relocate_tables(
         config,
     )
     tic = _time.perf_counter()
-    ids, rows, arrays, stas = _inputs(
+    ids, ns, rows, arrays, stas = _inputs(
         events,
         stations,
         differential_times,
@@ -993,18 +995,39 @@ def relocate_tables(
         aw.warn(TravelTimeWarning, "GrowClust: " + "; ".join(results["warnings"]))
     results["catalog_index"] = rows.astype(np.int64)
     results["timings"] = timings
-    table = _result_table(ids, events, rows, results)
+    table = _result_table(ids, ns, events, rows, results)
     return (table, results) if return_results else table
 
 
-def _result_table(ids, events: pd.DataFrame, rows, results: dict) -> pd.DataFrame:
-    """The result table of :func:`relocate_tables`."""
+def _shifted(ns: np.ndarray, seconds: np.ndarray) -> np.ndarray:
+    """
+    ``ns`` (int64 nanoseconds, not NaT) shifted by ``seconds`` (rounded to
+    the nanosecond), ``_NAT`` where the result is not a ``datetime64[ns]``
+    time (or the shift not finite).
+    """
+    out = np.full(len(ns), _NAT, dtype=np.int64)
+    ok = np.abs(seconds) < 1e9  # (NaN not)
+    shift = np.zeros(len(ns), dtype=np.int64)
+    shift[ok] = np.round(seconds[ok] * 1e9).astype(np.int64)
+    up = ok & (shift >= 0)
+    down = ok & (shift < 0)
+    ok[up] = ns[up] <= np.iinfo(np.int64).max - shift[up]
+    ok[down] = ns[down] > _NAT - shift[down]
+    out[ok] = ns[ok] + shift[ok]
+    return out
+
+
+def _result_table(ids, ns, events: pd.DataFrame, rows, results: dict) -> pd.DataFrame:
+    """
+    The result table of :func:`relocate_tables`. Times are exact to the
+    ns: an event's input time (``ns``), shifted by its relocation's time
+    offset where relocated.
+    """
     n = len(ids)
     ev = results["events"]
-    t0 = _epoch_seconds(events["time"])
     out = {
         "event_id": pd.array(ids, dtype="str"),
-        "time": t0.copy(),
+        "time": ns.copy(),
         "latitude": events["latitude"].to_numpy(np.float64).copy(),
         "longitude": events["longitude"].to_numpy(np.float64).copy(),
         "depth": (
@@ -1024,9 +1047,20 @@ def _result_table(ids, events: pd.DataFrame, rows, results: dict) -> pd.DataFram
     out["rms_p"] = nan.copy()
     out["rms_s"] = nan.copy()
     moved = ev["cluster_size"] > 1
+    times = _shifted(ns[rows], ev["time_offset"])
+    lost = moved & (times == _NAT)
+    _warn(
+        TimeOutOfRangeWarning,
+        "with a relocated time outside datetime64[ns] (1677-09-21 to "
+        "2262-04-11) reported as not relocated, with time NaT",
+        ids[rows[lost]],
+        "event(s)",
+    )
+    out["time"][rows[lost]] = _NAT
+    moved &= ~lost
     r = rows[moved]
     out["relocated"][r] = True
-    out["time"][r] = t0[r] + ev["time_offset"][moved]
+    out["time"][r] = times[moved]
     out["latitude"][r] = ev["latitude"][moved]
     out["longitude"][r] = ev["longitude"][moved]
     out["depth"][r] = ev["depth"][moved] * 1000.0
@@ -1038,10 +1072,5 @@ def _result_table(ids, events: pd.DataFrame, rows, results: dict) -> pd.DataFram
         out[name][rows] = ev[name]
     for name in ("rms_p", "rms_s"):
         out[name][rows] = ev[name]
-    # An event left out for an unusable time (infinite, out of range) gets
-    # NaT: it must not fail the others.
-    seconds = out["time"]
-    out["time"] = np.full(n, np.datetime64("NaT", "ns"))
-    ok = np.abs(seconds) <= _MAX_EPOCH_SECONDS
-    out["time"][ok] = from_seconds(seconds[ok])
+    out["time"] = out["time"].view("datetime64[ns]")
     return pd.DataFrame(out, columns=list(RESULT_COLUMNS))

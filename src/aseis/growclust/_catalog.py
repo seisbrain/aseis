@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from aseis.core import tables as T
+from aseis.core._keys import id_strings
 from aseis.core._objects import event_keys
 from aseis.core.select import preferred_origins
 from aseis.core.stations import StationsLike, channel_table
@@ -69,21 +70,31 @@ def events_table(catalog) -> pd.DataFrame:
     event's reference origin (the preferred one, else the last; NaN or NaT
     without one), in catalog order.
     """
-    return _events(T.to_tables(catalog))
+    return _events(T.to_tables(catalog, read_picks=False))
 
 
 def _positions(catalog, event_ids) -> np.ndarray:
     """
-    The position in ``catalog`` of each event of its tables (``event_ids``):
-    the row itself for tables input, else the position of the event whose
-    table id (:func:`aseis.core._objects.event_keys`) it is (the tables
-    leave out events they cannot read).
+    The position in ``catalog`` of each event of its tables (``event_ids``),
+    which leave out events they cannot read: for objects, the event whose
+    table id (:func:`aseis.core._objects.event_keys`) it is; for a mapping
+    of tables, the row of its ``events`` table with that id (their ids are
+    unique), -1 for an event that only other tables name; for
+    :class:`aseis.core.tables.EventTables`, the row itself (returned as
+    given, nothing is left out).
     """
-    if T.object_kind(catalog) == "tables":
+    if isinstance(catalog, T.EventTables):
         return np.arange(len(event_ids), dtype=np.int64)
-    pos = pd.Index(event_keys(T.events_of(catalog))).get_indexer(event_ids)
-    assert (pos >= 0).all(), "events of the tables not in the catalog"
-    return pos.astype(np.int64)
+    if T.object_kind(catalog) == "tables":
+        given = catalog.get("events")
+        if given is None:
+            return np.full(len(event_ids), -1, dtype=np.int64)
+        keys = id_strings(given["event_id"].reset_index(drop=True))
+    else:
+        keys = event_keys(T.events_of(catalog))
+    pos = pd.Index(keys).get_indexer(event_ids).astype(np.int64)
+    assert T.object_kind(catalog) == "tables" or (pos >= 0).all()
+    return pos
 
 
 def _n_events(catalog) -> int:
@@ -225,7 +236,9 @@ def relocate(
         Also return the binding's result dict (see
         :func:`aseis.growclust.relocate_arrays`; depths in km) with
         ``catalog_index`` (the position in ``catalog`` of the event of each
-        result row; events the tables leave out have none) and ``timings``
+        result row: for a mapping of tables, the row of its ``events``
+        table, -1 for an event only other tables name; events the tables
+        leave out have none) and ``timings``
         (seconds: ``catalog`` (reading the tables), ``collect``,
         ``tables``, ``rust`` and ``output``, which replaces the former
         ``copy`` and ``attach``).
@@ -247,8 +260,10 @@ def relocate(
     that are not GrowClust's: objects that repeat a resource id within an
     event are used once (``DuplicateWarning``), times outside
     ``datetime64[ns]`` of objects GrowClust does not use are dropped
-    (``TimeOutOfRangeWarning``), and events that the tables leave out are
-    unchanged (``EventSkippedWarning``).
+    (the shared ``TimeOutOfRangeWarning``, not
+    :class:`aseis.growclust.TimeOutOfRangeWarning`, which is for relocated
+    times), and events that the tables leave out are unchanged
+    (``EventSkippedWarning``).
     """
     if replaced:
         # The former names and the binding's names name their replacement.
@@ -268,7 +283,7 @@ def relocate(
     _check_sizes(_n_events(catalog), None, len(differential_times), config)
 
     tic = _time.perf_counter()
-    tables = T.to_tables(catalog)
+    tables = T.to_tables(catalog, read_picks=False)
     events = _events(tables)
     stas = channel_table(stations)
     convert = _time.perf_counter() - tic

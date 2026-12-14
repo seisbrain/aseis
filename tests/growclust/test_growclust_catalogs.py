@@ -111,7 +111,9 @@ def test_unreadable_reference_origin_leaves_the_event(dataset, dts):
     """A reference origin time outside datetime64[ns] leaves its event out
     with the shared ``EventSkippedWarning`` and unchanged (before: pandas'
     ``OutOfBoundsDatetime``); an unused origin or pick out of range is
-    dropped with ``TimeOutOfRangeWarning`` and changes nothing."""
+    dropped with ``TimeOutOfRangeWarning`` and changes nothing. Picks are
+    not read (``to_tables(..., read_picks=False)``): one out of range is not
+    even seen, and the output keeps it."""
     cat = dataset.catalog.copy()
     cat[1].origins[-1].time = UTCDateTime(1500, 1, 1)
     with pytest.warns(aw.EventSkippedWarning, match="1 event"):
@@ -121,9 +123,12 @@ def test_unreadable_reference_origin_leaves_the_event(dataset, dts):
     cat = dataset.catalog.copy()
     cat[0].picks[0].time = UTCDateTime(1500, 1, 1)
     cat[1].origins.insert(0, Origin(time=UTCDateTime(1500, 1, 1)))
-    with pytest.warns(aw.TimeOutOfRangeWarning, match="2 pick"):
+    with pytest.warns(aw.TimeOutOfRangeWarning, match="^1 pick.*: origins "):
         rows, _ = run(cat, dataset, dts)
     assert rows == run(dataset.catalog, dataset, dts)[0]
+    with pytest.warns(aw.TimeOutOfRangeWarning):
+        out = relocate(cat, dataset.inventory, dts, dataset.model, **SHIFTS)
+    assert out[0].picks[0].time.year == 1500
 
 
 @pytest.mark.filterwarnings("ignore::aseis.growclust.UnknownEventWarning")
@@ -155,10 +160,66 @@ def test_catalog_index_names_catalog_positions(dataset, dts, dropped):
     np.testing.assert_array_equal(res["catalog_index"], np.arange(len(cat)))
 
 
-def test_repeated_pick_ids_warn_and_change_nothing(dataset, dts, clean):
+@pytest.mark.filterwarnings("ignore::aseis.growclust.UnknownEventWarning")
+@pytest.mark.parametrize("dropped", [0, 5])
+def test_catalog_index_of_a_mapping_of_tables(dataset, dts, dropped):
+    """For a mapping of tables, ``catalog_index`` is the row of its
+    ``events`` table, also when the tables leave an event out (here one
+    whose time datetime64[ns] cannot hold, in a datetime64[us] column);
+    an event that only another table names has -1. Before: the row of the
+    normalized tables, shifted by every event left out."""
+    import obsplus
+
+    ev = obsplus.events_to_df(dataset.catalog)
+    ev["time"] = ev["time"].astype("datetime64[us]")
+    ev.loc[dropped, "time"] = pd.Timestamp("2300-01-01")
+    ev.index = ev.index + 100  # (not the positions)
+    with pytest.warns(aw.EventSkippedWarning, match="1 event"):
+        out, res = relocate(
+            {"events": ev},
+            dataset.inventory,
+            dts,
+            dataset.model,
+            return_results=True,
+            **SHIFTS,
+        )
+    want = [k for k in range(len(ev)) if k != dropped]
+    np.testing.assert_array_equal(res["catalog_index"], want)
+    new = out.origins[out.origins["method_id"].str.endswith("growclust")]
+    lat = dict(zip(new["event_id"], new["latitude"], strict=True))
+    for row, k in enumerate(res["catalog_index"]):
+        assert lat[ev["event_id"].iloc[k]] == res["events"]["latitude"][row]
+    # An event named only by the origins table comes last, with -1.
+    tables = to_tables(dataset.catalog)
+    mapping = {"events": tables.events.drop(index=3), "origins": tables.origins}
+    _, res = relocate(
+        mapping, dataset.inventory, dts, dataset.model, return_results=True, **SHIFTS
+    )
+    np.testing.assert_array_equal(res["catalog_index"], [*range(11), -1])
+    # Without an events table every event is named only by other tables.
+    _, res = relocate(
+        {"origins": tables.origins},
+        dataset.inventory,
+        dts,
+        dataset.model,
+        return_results=True,
+        **SHIFTS,
+    )
+    np.testing.assert_array_equal(res["catalog_index"], [-1] * 12)
+
+
+def test_repeated_ids_warn_and_change_nothing(dataset, dts, clean):
+    """A repeated origin id warns (``DuplicateWarning``); a repeated pick
+    id is not seen, since picks are not read, and both change nothing."""
+    cat = dataset.catalog.copy()
+    cat[2].origins.insert(0, cat[2].origins[0].copy())
+    with pytest.warns(aw.DuplicateWarning, match="repeat a resource id"):
+        rows, _ = run(cat, dataset, dts)
+    assert rows == clean[0]
     cat = dataset.catalog.copy()
     cat[2].picks.append(cat[2].picks[0].copy())
-    with pytest.warns(aw.DuplicateWarning, match="repeat a resource id"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         rows, _ = run(cat, dataset, dts)
     assert rows == clean[0]
 
@@ -271,27 +332,59 @@ def test_events_table_ids_are_read_as_the_differential_times(dataset, dts):
     assert got["relocated"].all()
 
 
+#: Unusable times of each kind of time column (rows 0, 4, 7 and 9), as
+#: functions of the column's ns.
+LEFT = [0, 4, 7, 9]
+TIME_FORMS = {
+    "seconds": (
+        lambda ns: ns / 1e9,
+        [np.inf, -np.inf, 1e12, np.nan],
+    ),
+    "datetime64[us]": (
+        lambda ns: ns.astype("datetime64[ns]").astype("datetime64[us]"),
+        ["2300-01-01", "1500-06-01", "9999-12-31", "NaT"],
+    ),
+    "datetime64[s]": (
+        lambda ns: ns.astype("datetime64[ns]").astype("datetime64[s]"),
+        ["2300-01-01", "1500-06-01", "9999-12-31", "NaT"],
+    ),
+    "Timestamps": (
+        lambda ns: np.array(
+            [pd.Timestamp(t) for t in ns.astype("datetime64[ns]")], dtype=object
+        ),
+        [pd.Timestamp("2300-01-01"), pd.Timestamp("1500-06-01"), None, pd.NaT],
+    ),
+}
+
+
 @pytest.mark.filterwarnings("ignore::aseis.growclust.UnknownEventWarning")
-def test_result_table_of_unusable_events(dataset, dts):
-    """An event left out for an unusable time (infinite, beyond 2261) gets
-    NaT and the others are relocated (before: the conversion of the times
-    failed the whole run); left-out events have cluster -1 and the ids are
-    an Arrow ``str`` column, as in HypoDD's results."""
+@pytest.mark.parametrize("form", TIME_FORMS)
+def test_result_table_of_unusable_events(dataset, dts, form):
+    """An event left out for an unusable time (missing, infinite, outside
+    ``datetime64[ns]``, whatever the column's type) gets NaT and the others
+    are relocated (before: the conversion of the times failed the whole
+    run, for numbers and then for datetime64 and Timestamps); left-out
+    events have cluster -1 and the ids are an Arrow ``str`` column, as in
+    HypoDD's results."""
     ev = events_table(dataset.catalog)
-    seconds = ev["time"].to_numpy("datetime64[ns]").astype(np.int64) / 1e9
+    make, bad_values = TIME_FORMS[form]
+    times = make(ev["time"].to_numpy("datetime64[ns]").astype(np.int64))
     clean = relocate_tables(
-        ev.assign(time=seconds), dataset.inventory, dts, dataset.model, **SHIFTS
+        ev.assign(time=times), dataset.inventory, dts, dataset.model, **SHIFTS
     )
     assert str(clean["event_id"].dtype) == "str"
     assert clean["event_id"].array.dtype.storage == "pyarrow"
-    bad = seconds.copy()
-    bad[[0, 4, 7, 9]] = [np.inf, -np.inf, 1e12, np.nan]
+    bad = times.copy()
+    bad[LEFT] = np.array(bad_values, dtype=bad.dtype)
+    assert ev.assign(time=bad)["time"].dtype == (
+        object if form == "Timestamps" else form.replace("seconds", "float64")
+    )
     with pytest.warns(UnusableEventWarning, match="^4 event"):
         got = relocate_tables(
             ev.assign(time=bad), dataset.inventory, dts, dataset.model, **SHIFTS
         )
     left = np.zeros(len(ev), dtype=bool)
-    left[[0, 4, 7, 9]] = True
+    left[LEFT] = True
     assert got["time"][left].isna().all() and got["time"][~left].notna().all()
     assert (got["cluster"][left] == -1).all() and (got["cluster"][~left] >= 1).all()
     assert (got["cluster_size"][left] == 0).all()
@@ -301,6 +394,62 @@ def test_result_table_of_unusable_events(dataset, dts):
     # Also without events (pandas infers str only from values).
     none = relocate_tables(ev.iloc[:0], dataset.inventory, dts.iloc[:0], dataset.model)
     assert str(none["event_id"].dtype) == "str"
+
+
+def test_result_times_are_exact_to_the_ns(dataset, dts):
+    """An event that is not relocated keeps its input time to the ns, and a
+    relocated one is its input time shifted by the time offset rounded to
+    the ns (before: both went through float seconds since 1970, about
+    0.24 us)."""
+    ev = events_table(dataset.catalog)
+    ev["time"] = ev["time"] + pd.to_timedelta(np.arange(len(ev)) * 37 + 1, "ns")
+    alone = ev["event_id"][11]
+    d = dts[(dts["event_id_1"] != alone) & (dts["event_id_2"] != alone)]
+    table, res = relocate_tables(
+        ev, dataset.inventory, d, dataset.model, return_results=True, **SHIFTS
+    )
+    assert not table["relocated"][11] and table["relocated"][:11].all()
+    assert table["time"][11] == ev["time"][11]
+    shift = np.round(res["events"]["time_offset"][:11] * 1e9).astype(np.int64)
+    want = ev["time"][:11].to_numpy("datetime64[ns]").astype(np.int64) + shift
+    np.testing.assert_array_equal(
+        table["time"][:11].to_numpy("datetime64[ns]").astype(np.int64), want
+    )
+
+
+def test_relocated_times_near_the_end_of_datetime64(dataset, dts):
+    """A relocated time is converted over the whole ``datetime64[ns]``
+    range (before: input times above 9.2e9 s plus a positive offset gave
+    NaT on rows reported as relocated); one beyond it is reported as not
+    relocated, with time NaT, the input location and a
+    :class:`aseis.growclust.TimeOutOfRangeWarning`."""
+    from aseis.growclust import TimeOutOfRangeWarning
+
+    ev = events_table(dataset.catalog)
+    at = ev.assign(time=np.full(len(ev), np.datetime64(int(9.2e18), "ns")))
+    table, res = relocate_tables(
+        at, dataset.inventory, dts, dataset.model, return_results=True, **SHIFTS
+    )
+    offsets = res["events"]["time_offset"]
+    assert (offsets > 0).any() and (offsets < 0).any()
+    assert table["relocated"].all() and table["time"].notna().all()
+    # 50 us before the last time datetime64[ns] holds: the later ones are lost.
+    end = np.iinfo(np.int64).max - 50_000
+    late = ev.assign(time=np.full(len(ev), np.datetime64(end, "ns")))
+    with pytest.warns(TimeOutOfRangeWarning) as record:
+        table, res = relocate_tables(
+            late, dataset.inventory, dts, dataset.model, return_results=True, **SHIFTS
+        )
+    lost = res["events"]["time_offset"] * 1e9 > 50_000
+    assert 0 < lost.sum() < len(ev)
+    assert str(record[0].message).startswith(f"{lost.sum()} event(s) with a")
+    assert issubclass(TimeOutOfRangeWarning, GrowClustWarning)
+    assert issubclass(TimeOutOfRangeWarning, aw.TimeOutOfRangeWarning)
+    assert table["time"][lost].isna().all() and table["time"][~lost].notna().all()
+    assert not table["relocated"][lost].any() and table["relocated"][~lost].all()
+    np.testing.assert_array_equal(table["latitude"][lost], ev["latitude"][lost])
+    assert table["horizontal_uncertainty"][lost].isna().all()
+    assert (table["cluster"] >= 1).all()
 
 
 def test_tables_need_a_dataframe(dataset, dts):
