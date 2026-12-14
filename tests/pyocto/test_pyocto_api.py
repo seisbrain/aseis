@@ -523,6 +523,66 @@ class TestOctoAssociator:
                 expected = expected.drop(columns="idx")
             pd.testing.assert_frame_equal(out, expected)
 
+    @staticmethod
+    def _shared_pick():
+        """One pick that two overlapping slices both make an event of."""
+        stations = pd.DataFrame({"id": ["A"], "x": [0.0], "y": [0.0], "z": [0.0]})
+        picks = pd.DataFrame({"station": ["A"], "phase": ["P"], "time": [0.0]})
+        assoc = po.OctoAssociator(
+            velocity_model=po.VelocityModel0D(VP, VS, 1.0),
+            xlim=(0.0, 0.0),
+            ylim=(0.0, 0.0),
+            zlim=(0.0, 0.0),
+            time_before=2.0,
+            time_slicing=1.0,
+            min_interevent_time=-1.0,
+            n_picks=1,
+            n_p_picks=1,
+            n_s_picks=0,
+            n_p_and_s_picks=0,
+        )
+        return assoc, picks, stations
+
+    def test_shared_pick_without_duplicate_labels(self):
+        """Two events of one pick, from picks that forbid duplicate index
+        labels: PyOcto's merge gives both assignments."""
+        assoc, picks, stations = self._shared_pick()
+        _, plain = assoc.associate(picks, stations)
+        assert plain["pick_idx"].tolist() == [0, 0]
+        strict = picks.set_flags(allows_duplicate_labels=False)
+        _, out = assoc.associate(strict, stations)
+        expected = pd.merge(
+            plain[["event_idx", "pick_idx", "residual"]],
+            strict.assign(idx=np.arange(len(strict))),
+            left_on="pick_idx",
+            right_on="idx",
+            validate="m:1",
+        ).drop(columns="idx")
+        pd.testing.assert_frame_equal(out, expected)
+
+    def test_index_named_idx_raises_as_pyocto(self):
+        """An index level named idx makes PyOcto's merge key ambiguous."""
+        assoc, picks, stations = self._shared_pick()
+        picks.index.name = "idx"
+        with pytest.raises(ValueError, match="ambiguous"):
+            assoc.associate(picks, stations)
+
+    def test_shared_pick_in_associate_df(self):
+        """associate_df gives a pick of two events twice, also from picks
+        that forbid duplicate index labels."""
+        assoc, picks, stations = self._shared_pick()
+        settings = {
+            k: getattr(assoc, k)
+            for k in ("xlim", "ylim", "zlim", "time_before", "time_slicing")
+        }
+        settings |= {"min_interevent_time": -1.0, "n_picks": 1, "n_p_picks": 1}
+        settings |= {"n_s_picks": 0, "n_p_and_s_picks": 0}
+        model = po.VelocityModel0D(VP, VS, 1.0)
+        strict = picks.set_flags(allows_duplicate_labels=False)
+        _, out = po.associate_df(strict, stations, model, **settings)
+        assert out["pick_idx"].tolist() == [0, 0]
+        assert out["station"].tolist() == ["A", "A"]
+
     def test_needs_coordinates(self, case):
         stations, picks, _ = case
         with pytest.raises(ValueError, match="local coordinate"):

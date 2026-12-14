@@ -67,7 +67,8 @@ fn cell(q: f64, n: usize) -> Option<(usize, f64)> {
     }
 }
 
-/// `min(max(ceil(q), 0), last)` for finite `q`, by truncation.
+/// `min(max(ceil(q), 0), last)` by truncation; NaN gives 0, as
+/// `ceil(q).max(0.0).min(last)` does.
 #[inline]
 fn ceil_below(q: f64, last: usize) -> usize {
     if q >= last as f64 {
@@ -291,7 +292,14 @@ impl TravelTimeTable {
             return None;
         }
         let ix_min = qx_min as usize;
-        let ix_max = ceil_below(max_dist / self.delta, nx - 1);
+        // (the distance has no `max(0.0)`, and `f64::min` ignores NaN: a
+        // NaN farthest distance takes the last column)
+        let qx_max = max_dist / self.delta;
+        let ix_max = if qx_max.is_nan() {
+            nx - 1
+        } else {
+            ceil_below(qx_max, nx - 1)
+        };
         let (z_min, z_max) = (v.z_min(), v.z_max());
         let qz_min = z_min / self.delta;
         if qz_min >= nz as f64 {
@@ -475,25 +483,43 @@ mod tests {
             + t.at(tt, ix + 1, iz + 1) * ax * az
     }
 
-    fn floor_ranges(
+    fn floor_extreme_times(
         t: &TravelTimeTable,
-        z_min: f64,
-        z_max: f64,
+        v: &Volume,
         min_dist: f64,
         max_dist: f64,
-    ) -> Option<[usize; 4]> {
+        phase: Phase,
+    ) -> Option<(f64, f64)> {
         let (nx, nz) = (t.nx as f64, t.nz as f64);
         let fx_min = (min_dist / t.delta).floor();
         if fx_min >= nx {
             return None;
         }
         let fx_max = (max_dist / t.delta).ceil().min(nx - 1.0);
+        let (z_min, z_max) = (v.z_min(), v.z_max());
         let fz_min = (z_min / t.delta).floor().max(0.0);
         if fz_min >= nz {
             return None;
         }
         let fz_max = (z_max / t.delta).ceil().max(0.0).min(nz - 1.0);
-        Some([fx_min, fx_max, fz_min, fz_max].map(|f| f as usize))
+        let [ix_min, ix_max, iz_min, iz_max] = [fx_min, fx_max, fz_min, fz_max].map(|f| f as usize);
+        let p = phase_index(phase);
+        let tt = t.times(phase);
+        let mut min_tt = t.at(tt, ix_min, iz_min).min(t.at(tt, ix_min, iz_max));
+        for &k in t.minima[p].col(ix_min) {
+            let depth = f64::from(k) * t.delta;
+            if z_min <= depth && depth <= z_max {
+                min_tt = min_tt.min(t.at(tt, ix_min, k as usize));
+            }
+        }
+        let mut max_tt = t.at(tt, ix_max, iz_min).max(t.at(tt, ix_max, iz_max));
+        for &k in t.maxima[p].col(ix_max) {
+            let depth = f64::from(k) * t.delta;
+            if z_min <= depth && depth <= z_max {
+                max_tt = max_tt.max(t.at(tt, ix_max, k as usize));
+            }
+        }
+        Some((min_tt, max_tt))
     }
 
     /// Values on and near the nodes, negative zero, below zero and beyond
@@ -508,6 +534,7 @@ mod tests {
             }),
             Just(-0.0),
             Just(1e-300),
+            Just(f64::NAN),
             -5.0..20.0f64,
             Just(1e12),
         ]
@@ -530,16 +557,41 @@ mod tests {
             let (z_min, z_max) = (z.min(x), z.max(x));
             let v = Volume::new(0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0);
             let v = Volume { z: (z_min + z_max) / 2.0, wz: z_max - z_min, ..v };
-            let old = floor_ranges(&t, v.z_min(), v.z_max(), min_dist, max_dist);
-            let new = t.extreme_times(&v, min_dist, max_dist, Phase::P);
-            prop_assert_eq!(old.is_none(), new.is_none());
-            if let Some([x0, x1, z0, z1]) = old {
-                prop_assert_eq!(x0 as f64, (min_dist / delta).floor());
-                prop_assert_eq!(ceil_below(max_dist / delta, t.nx - 1), x1);
-                prop_assert_eq!((v.z_min() / delta) as usize, z0);
-                prop_assert_eq!(ceil_below(v.z_max() / delta, t.nz - 1), z1);
+            for phase in [Phase::P, Phase::S] {
+                let old = floor_extreme_times(&t, &v, min_dist, max_dist, phase);
+                let new = t.extreme_times(&v, min_dist, max_dist, phase);
+                let bits = |w: Option<(f64, f64)>| w.map(|(a, b)| (a.to_bits(), b.to_bits()));
+                prop_assert_eq!(bits(old), bits(new));
             }
         }
+    }
+
+    /// A NaN farthest distance takes the last column, as the original's
+    /// `ceil(q).min(nx - 1)` does; a NaN depth takes the first row.
+    #[test]
+    fn nan_distances_take_the_originals_columns() {
+        let p = vec![0.0, 0.0, 10.0, 10.0];
+        let t = TravelTimeTable::from_times(2, 2, 1.0, p.clone(), p).unwrap();
+        let v = Volume::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(
+            t.extreme_times(&v, 0.0, f64::NAN, Phase::P),
+            Some((0.0, 10.0))
+        );
+        assert_eq!(ceil_below(f64::NAN, 1), 0);
+        // the model: a box at x = NaN reaches the pick at 5 s
+        let model = crate::model::VelocityModel::Table(crate::model::TableModel::new(
+            std::sync::Arc::new(t),
+            0.0,
+        ));
+        let station = crate::model::Station {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            p_residual: 0.0,
+            s_residual: 0.0,
+        };
+        let v = Volume { x: f64::NAN, ..v };
+        assert!(model.contains(&v, 5.0, Phase::P, 0, &[station]));
     }
 
     #[test]

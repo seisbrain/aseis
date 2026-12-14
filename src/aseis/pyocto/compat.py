@@ -374,8 +374,12 @@ class OctoAssociator:
                 events = pd.concat([events, events2])
                 events = events.sort_values("time").reset_index(drop=True)
                 assignments = pd.concat([assignments, assignments2], ignore_index=True)
-        if {"idx", *assignments.columns} & set(picks.columns):
-            # PyOcto's merge: its suffixes for shared column names
+        labels = {*picks.columns, *picks.index.names}
+        if not picks.flags.allows_duplicate_labels or (
+            {"idx", *assignments.columns} & labels
+        ):
+            # PyOcto's merge: its suffixes for shared column names, its
+            # error for an index level named like a key, and its flags
             assignments = pd.merge(
                 assignments,
                 picks_org,

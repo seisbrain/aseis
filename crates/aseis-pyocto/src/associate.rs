@@ -211,6 +211,9 @@ impl Step {
             &mut step.children,
             &mut step.bounds,
         );
+        // exactly the size that `Step::levels` counts (pushing would
+        // round the capacity up to a power of two)
+        step.times = Vec::with_capacity(step.children.len() * stations.len() * 2);
         for child in &step.children {
             for s in 0..stations.len() {
                 for phase in [Phase::P, Phase::S] {
@@ -836,11 +839,13 @@ impl Search<'_> {
             }
             // Locating the same picks gives the same box, from which the
             // same picks are matched: the remaining iterations change
-            // nothing (the original runs them). (Its origin time is not
-            // NaN: that needs every located pick without a travel time,
-            // and a matched pick has one.)
+            // nothing (the original runs them). The original rejects the
+            // relocated box's origin time of NaN (in legacy mode the
+            // first location's NaN time is kept and can match picks).
             if picks == located {
-                debug_assert!(!volume.t.is_nan());
+                if volume.t.is_nan() {
+                    return None;
+                }
                 break;
             }
             volume = self.locate(&picks, all, locator);
@@ -1345,10 +1350,45 @@ mod tests {
         assert_eq!(Step::levels(&c, 10, level - 1), 0);
         assert_eq!(Step::levels(&c, 10, level), 1);
         assert_eq!(Step::levels(&c, 10, level * 5), 2);
-        assert!(Step::levels(&c, 10, usize::MAX) > 20);
+        // as many levels as fit in the address space, for any pointer width
+        let fit = (0..)
+            .scan(0u128, |total, l| {
+                *total += u128::from(level as u64) << (2 * l);
+                Some(*total)
+            })
+            .take_while(|&t| t <= usize::MAX as u128)
+            .count();
+        assert_eq!(Step::levels(&c, 10, usize::MAX) as usize, fit);
         assert_eq!(Step::levels(&c, usize::MAX / 8, usize::MAX), 0);
         let none = VelocityModel::Homogeneous(crate::model::Homogeneous::new(6.0, 3.5, 1.0));
         assert!(Step::build(&c.root_volume(), 0, &c, &none, &[]).is_none());
+    }
+
+    /// The cached travel times allocate no more than the budget.
+    #[test]
+    fn cached_steps_allocate_the_budget() {
+        fn bytes(step: &Step) -> usize {
+            assert_eq!(step.times.capacity(), step.times.len());
+            step.times.capacity() * std::mem::size_of::<f64>()
+                + step.next.iter().map(bytes).sum::<usize>()
+        }
+        let c = Config::new((0.0, 100.0), (0.0, 100.0), (0.0, 30.0), 10.0);
+        let stations = vec![
+            Station {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                p_residual: 0.0,
+                s_residual: 0.0,
+            };
+            800
+        ];
+        let model = VelocityModel::Homogeneous(crate::model::Homogeneous::new(6.0, 3.5, 1.0));
+        let levels = Step::levels(&c, stations.len(), STEP_CACHE_BYTES);
+        assert_eq!(levels, 2);
+        let step = Step::build(&c.root_volume(), levels, &c, &model, &stations).unwrap();
+        assert_eq!(step.next.len(), 4);
+        assert!(bytes(&step) <= STEP_CACHE_BYTES);
     }
 
     proptest! {

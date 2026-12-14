@@ -387,8 +387,10 @@ def associate_df(
 
 
 def merge_picks(assignments: pd.DataFrame, picks: pd.DataFrame) -> pd.DataFrame:
-    """The assignments followed by the columns of their pick rows."""
-    rows = picks.iloc[assignments["pick_idx"].to_numpy()].reset_index(drop=True)
+    """The assignments followed by the columns of their pick rows (a pick
+    of two events twice, also from picks that forbid duplicate labels)."""
+    rows = picks.set_flags(allows_duplicate_labels=True)
+    rows = rows.iloc[assignments["pick_idx"].to_numpy()].reset_index(drop=True)
     return pd.concat([assignments.reset_index(drop=True), rows], axis=1)
 
 

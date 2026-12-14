@@ -551,3 +551,41 @@ proptest! {
         }
     }
 }
+
+/// Legacy refinement that matches the located picks again still rejects
+/// an origin time of NaN (elevation corrections of opposite infinite
+/// sign), as the original does after relocating them.
+#[test]
+fn refinement_rejects_a_nan_origin_time() {
+    let st: Vec<Station> = [-1.0, 1.0]
+        .iter()
+        .map(|&z| Station {
+            x: 0.0,
+            y: 0.0,
+            z,
+            p_residual: 0.0,
+            s_residual: 0.0,
+        })
+        .collect();
+    let mut model = TableModel::new(
+        Arc::new(TravelTimeTable::from_times(2, 2, 1.0, vec![0.0; 4], vec![0.0; 4]).unwrap()),
+        0.0,
+    );
+    model.surface_p_velocity = 1e-310;
+    let model = VelocityModel::Table(model);
+    let mut c = Config::new((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), 1.0);
+    c.time_slicing = 3.0;
+    c.min_node_size = 25.0;
+    (c.n_picks, c.n_p_picks, c.n_s_picks, c.n_p_and_s_picks) = (2, 2, 0, 0);
+    c.legacy_pyocto = true;
+    let time = Array1::from(vec![0.0, 1.0]);
+    let station = Array1::from(vec![0_i64, 1]);
+    let phase = Array1::from(vec![0_i64, 0]);
+    let picks = Picks {
+        time: time.view(),
+        station: station.view(),
+        phase: phase.view(),
+    };
+    let out = associate(&st, picks, &c, &model, &model).unwrap();
+    assert_eq!(out, Association::default());
+}
