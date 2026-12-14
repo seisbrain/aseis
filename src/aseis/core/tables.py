@@ -60,12 +60,14 @@ One bad object never aborts a catalog, and costs as little as it can:
   the first is kept, the others are left out of the tables, with one
   ``DuplicateWarning`` naming event, kind and id;
 - a pick or origin time outside 1677-09-21 to 2262-04-11: that pick or
-  origin (with its arrivals) is left out of the tables, with one
-  ``TimeOutOfRangeWarning``; other times out of range are stored as
+  origin (with the arrivals that name it) is left out of the tables, with
+  one ``TimeOutOfRangeWarning``; other times out of range are stored as
   missing;
 - the whole event is left out (``EventSkippedWarning``) only when its
-  reference origin (the preferred one, else the last) cannot be read, or,
-  for tables input, when arrivals name an origin the event does not have;
+  reference origin (the preferred one, else the last) cannot be read and
+  the program needs it (``to_tables(..., need_origin=True)``, the
+  default), or, for tables input, when arrivals name an origin the event
+  does not have;
 - a pydantic output leaves out events with an origin without a time
   (which obsplus requires), with one warning too.
 
@@ -340,7 +342,9 @@ def _derive_from_summary(frames: dict) -> dict:
     return frames
 
 
-def _normalize(frames: Mapping[str, pd.DataFrame | None]) -> dict[str, pd.DataFrame]:
+def _normalize(
+    frames: Mapping[str, pd.DataFrame | None], need_origin: bool = True
+) -> dict[str, pd.DataFrame]:
     frames = _derive_from_summary(dict(frames))
     out, bad = {}, {}
     for name in TABLES:
@@ -352,7 +356,7 @@ def _normalize(frames: Mapping[str, pd.DataFrame | None]) -> dict[str, pd.DataFr
         out["arrivals"] = _fill_arrival_events(arrivals, [out["origins"]])
     # (First, so an event whose rows are all left out stays an event.)
     out["events"] = _add_missing_events(out)
-    out = _finish(out, bad)
+    out = _finish(out, bad, need_origin=need_origin)
     for name, column in PREFERRED.items():
         out[name] = _set_preferred(out[name], out["events"], column)
     return out
@@ -401,7 +405,12 @@ _REFERENCED = ("origins", "picks", "focal_mechanisms", "magnitudes")
 _RANGE_TEXT = "1677-09-21 to 2262-04-11 (datetime64[ns])"
 
 
-def _finish(frames: dict, bad: dict, arrival_origins: np.ndarray | None = None) -> dict:
+def _finish(
+    frames: dict,
+    bad: dict,
+    arrival_origins: np.ndarray | None = None,
+    need_origin: bool = True,
+) -> dict:
     """
     ``frames`` without the rows, and events, that cannot be used, with one
     warning of each kind:
@@ -411,10 +420,11 @@ def _finish(frames: dict, bad: dict, arrival_origins: np.ndarray | None = None) 
       first row is kept, the others are left out
       (:class:`DuplicateWarning`, naming event, table and id);
     - a pick or origin time outside the ``datetime64[ns]`` range: that row
-      is left out (:class:`TimeOutOfRangeWarning`), and the whole event
+      is left out (:class:`TimeOutOfRangeWarning`) with the arrivals of
+      that origin or pick, and, with ``need_origin``, the whole event
       (:class:`EventSkippedWarning`) when the origin is its reference
-      origin (its preferred one, else its last); an origin's arrivals go
-      with it;
+      origin (its preferred one, else its last); without, an event whose
+      preferred origin is left out has no preferred origin;
     - arrivals of an origin that is not the event's (tables input only):
       the event is left out (:class:`EventSkippedWarning`).
 
@@ -459,7 +469,7 @@ def _finish(frames: dict, bad: dict, arrival_origins: np.ndarray | None = None) 
                 continue
             kept = _all(keep[name], len(mask))
             dropped = mask & kept
-            if name == "origins":
+            if name == "origins" and need_origin:
                 reference = _reference_origins(frames, kept)
                 lost = dropped & reference
                 reasons.setdefault(
@@ -469,17 +479,34 @@ def _finish(frames: dict, bad: dict, arrival_origins: np.ndarray | None = None) 
             keep[name] = kept & ~mask
             out_of_range += _named(name, frames[name][dropped])
     frames = dict(frames)
-    origins = frames["origins"]
-    if keep["origins"] is not None and len(frames["arrivals"]):
-        arrivals = frames["arrivals"]
-        if arrival_origins is not None:
-            orphan = ~keep["origins"][arrival_origins]
-        else:  # an arrival belongs to the kept origin of its id, if any
-            lost = keys(origins[~keep["origins"]], "event_id", "resource_id")
-            kept = keys(origins[keep["origins"]], "event_id", "resource_id")
-            lost = set(lost) - set(kept)
-            orphan = isin(keys(arrivals, "event_id", "origin_id"), lost)
+    origins, picks = frames["origins"], frames["picks"]
+    arrivals = frames["arrivals"]
+    if len(arrivals) and (keep["origins"] is not None or keep["picks"] is not None):
+        orphan = np.zeros(len(arrivals), dtype=bool)
+        if keep["origins"] is not None:
+            if arrival_origins is not None:
+                orphan |= ~keep["origins"][arrival_origins]
+            else:  # an arrival belongs to the kept origin of its id, if any
+                orphan |= isin(
+                    keys(arrivals, "event_id", "origin_id"),
+                    _lost_ids(origins, keep["origins"]),
+                )
+        if keep["picks"] is not None:  # (a repeat's id stays, with the first)
+            orphan |= isin(
+                keys(arrivals, "event_id", "pick_id"), _lost_ids(picks, keep["picks"])
+            )
         keep["arrivals"] = ~orphan
+    if keep["origins"] is not None:
+        # A preferred origin left out (need_origin=False) leaves none.
+        events = frames["events"]
+        lost = _lost_ids(origins, keep["origins"])
+        gone_pref = isin(keys(events, "event_id", "preferred_origin_id"), lost)
+        if gone_pref.any():
+            events = events.copy()
+            values = events["preferred_origin_id"].to_numpy(dtype=object).copy()
+            values[gone_pref] = ""
+            events["preferred_origin_id"] = pd.array(values, dtype="str")
+            frames["events"] = events
     frames = {
         name: df if keep[name] is None else df[keep[name]].reset_index(drop=True)
         for name, df in frames.items()
@@ -536,6 +563,12 @@ def _finish(frames: dict, bad: dict, arrival_origins: np.ndarray | None = None) 
     if parts:
         aw.warn(aw.TimeOutOfRangeWarning, "; ".join(parts))
     return frames
+
+
+def _lost_ids(df: pd.DataFrame, kept: np.ndarray) -> set:
+    """The (event, resource id) keys of the rows left out that no kept row has."""
+    k = keys(df, "event_id", "resource_id")
+    return set(k[~kept]) - set(k[kept])
 
 
 def _named(table: str, rows: pd.DataFrame) -> list[tuple[str, str]]:
@@ -654,7 +687,7 @@ def events_of(obj) -> list:
     return [obj] if single else list(obj.events)
 
 
-def to_tables(obj) -> EventTables:
+def to_tables(obj, *, need_origin: bool = True) -> EventTables:
     """
     Event tables of ``obj``: :class:`EventTables` (returned as is), a mapping
     of table names to DataFrames (normalized; e.g. ``{"events":
@@ -669,6 +702,15 @@ def to_tables(obj) -> EventTables:
     events. Objects without an id get one. Objects (and, rarely, events)
     that cannot be used are left out, and times out of range stored as NaT,
     with warnings (see the module docstring).
+
+    ``need_origin`` (default True) is for programs that read the event's
+    reference origin (its preferred one, else its last): an event whose
+    reference origin time cannot be held is left out whole. A program that
+    never reads it (e.g. one that locates from the picks alone) passes
+    False: that origin is left out like any other (with a
+    ``TimeOutOfRangeWarning``), the event is kept, and its preferred origin
+    id is cleared if it named that origin. An :class:`EventTables` input is
+    returned as is either way.
     """
     kind = object_kind(obj)
     if kind == "tables":
@@ -677,18 +719,18 @@ def to_tables(obj) -> EventTables:
         unknown = sorted(set(obj) - set(TABLES))
         if unknown:
             raise TypeError(f"unknown tables {unknown}; known: {list(TABLES)}")
-        return EventTables._trusted(_normalize(dict(obj)))
-    return _read(obj)
+        return EventTables._trusted(_normalize(dict(obj), need_origin))
+    return _read(obj, need_origin=need_origin)
 
 
-def _read(obj, brief: bool = False) -> EventTables:
+def _read(obj, brief: bool = False, need_origin: bool = True) -> EventTables:
     """:func:`to_tables` of objects (``brief``: see ``_objects.read_events``)."""
     with _objects.paused_gc():  # many lists over a large heap of objects
         columns = _objects.read_events(events_of(obj), brief)
         bad = {n: cols.pop(_objects.OUT_OF_RANGE, {}) for n, cols in columns.items()}
         arrival_origins = columns["arrivals"].pop(_objects.ORIGIN_ROW)
         frames = {n: _frame(cols, n) for n, cols in columns.items()}
-    return EventTables._trusted(_finish(frames, bad, arrival_origins))
+    return EventTables._trusted(_finish(frames, bad, arrival_origins, need_origin))
 
 
 def _frame(columns: dict, name: str) -> pd.DataFrame:
@@ -1042,6 +1084,7 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
         for event in events:
             _pin_references(event)
     out_events = []
+    given = set()  # objects given an id in place (see _objects.with_ids)
     for event, key in zip(events, event_keys, strict=True):
         if key not in affected:
             # (A copy with lists of its own, unless the input is the output.)
@@ -1054,7 +1097,7 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
         added = {
             n: by_event[key] for n, by_event in children.items() if key in by_event
         }
-        updates = _objects.with_ids(event, key, k, inplace)
+        updates = _objects.with_ids(event, key, k, inplace, given)
         if relinking and _objects.keeps_id_when_copied(event):
             _relink(event, updates)
         for n, v in added.items():
@@ -1243,11 +1286,20 @@ def _relink(event, updates: dict) -> None:
         if any(a is not b for a, b in zip(new, current, strict=True)):
             updates[attr] = new
         originals = {id(o) for o in old}
-        copies[attr] = {
-            o.resource_id.id: o
-            for o in new
-            if id(o) not in originals and o.resource_id is not None
-        }
+        copies[attr] = _first_by_id(
+            o for o in new if id(o) not in originals and o.resource_id is not None
+        )
+
+
+def _first_by_id(objs) -> dict:
+    """
+    {id: object} of ``objs``, the first of those that repeat an id: the one
+    the tables keep (see :func:`_finish`).
+    """
+    out = {}
+    for o in objs:
+        out.setdefault(o.resource_id.id, o)
+    return out
 
 
 def _bind_references(event, updates: dict, added: dict) -> None:
@@ -1264,9 +1316,9 @@ def _bind_references(event, updates: dict, added: dict) -> None:
             return
         table = lookup.get(attr)
         if table is None:
-            table = lookup[attr] = {
-                o.resource_id.id: o for o in getattr(event, attr) if o.resource_id
-            }
+            table = lookup[attr] = _first_by_id(
+                o for o in getattr(event, attr) if o.resource_id
+            )
         obj = table.get(rid.id)
         if obj is not None:
             rid.set_referred_object(obj, warn=False)
