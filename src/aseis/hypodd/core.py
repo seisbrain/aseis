@@ -257,7 +257,9 @@ def relocate_arrays(
         their magnitude), with the data removed only in a set with a
         residual cutoff. Use 0 to leave a type of data out of a set.
         :func:`relocate` and :func:`relocate_df` warn of a -9 type weight
-        for data that are given.
+        for data that are given. Warnings and errors name a set by its row
+        counted from 1 ("iteration set 2" is the second row); no result
+        holds a set number.
     cluster (0)
         Relocate only this cluster (1-based; 0 for all) (CID).
     event_ids
@@ -651,7 +653,8 @@ def _check(opt: dict, velocity_model: VelocityModel) -> bool:
 def _warn_type_weights(iterations, kinds: list[str]) -> None:
     """A :class:`HypoddWarning` for type weights of -9 of the data
     ``kinds`` given ("cc", "ct") in valid iteration sets (see
-    :func:`relocate_arrays`); those of data not given do nothing."""
+    :func:`relocate_arrays`); those of data not given do nothing. Sets are
+    numbered from 1, as in the errors of the Rust crate."""
     if iterations is None:
         return
     columns = [c for k in kinds for c in _TYPE_WEIGHT_COLUMNS[k]]
@@ -662,7 +665,7 @@ def _warn_type_weights(iterations, kinds: list[str]) -> None:
     if len(sets):
         aw.warn(
             HypoddWarning,
-            f"iteration set(s) {', '.join(str(i) for i in sets)} give a type "
+            f"iteration set(s) {', '.join(str(i + 1) for i in sets)} give a type "
             "weight (WTCCP, WTCCS, WTCTP or WTCTS) of -9, which the user guide "
             "calls 'data not used' but hypoDD reads as -999: those data weigh "
             "999 (and are removed only in a set with a residual cutoff). Give "
