@@ -231,7 +231,7 @@ Used when the catalog differential times are made from the picks (by `catalog_di
 
 ### Iteration sets
 
-`iterations` is an (n, 10) array, one row per set of iterations, with the columns of hypoDD.inp's iteration lines. A cutoff of -9 is off. A weight of 0 leaves that data out of the set; -9 does not (the original weighs such data 999, and `relocate` warns), so use 0.
+`iterations` is an (n, 10) array, one row per set of iterations, with the columns of hypoDD.inp's iteration lines. A cutoff of -9 is off. A weight of 0 leaves that data out of the set; -9 does not (the original weighs such data 999, and `relocate` warns), so use 0. Warnings and errors number the sets from 1, in row order.
 
 | Column | Meaning | Default, catalog data only |
 |---|---|---|
