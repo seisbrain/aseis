@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -222,13 +229,110 @@ def assert_strings_moved(func, *args, **kwargs):
     return result
 
 
+#: The names of the threads of aseis's rayon pool (``aseis-<i>``).
+POOL_THREAD = re.compile(r"aseis-[0-9]+")
+
+
+def thread_census() -> dict[str, int]:
+    """
+    Linux only: the threads of this process by kind, from
+    ``/proc/self/task/*/comm``, the main thread not counted. ``"aseis"``:
+    workers of aseis's rayon pool (``aseis-<i>``); ``"unnamed"``: threads
+    with the process's own name, as rayon's global pool workers (which
+    have no name) and threads of C libraries have; ``"named"``: the rest.
+    """
+    tasks = Path("/proc/self/task")
+    if not tasks.is_dir():
+        raise RuntimeError("thread_census needs Linux (/proc/self/task)")
+    main = (tasks / str(os.getpid()) / "comm").read_text().strip()
+    census = Counter({"aseis": 0, "unnamed": 0, "named": 0})
+    for task in tasks.iterdir():
+        if task.name == str(os.getpid()):
+            continue
+        try:
+            name = (task / "comm").read_text().strip()
+        except FileNotFoundError:  # (the thread ended meanwhile)
+            continue
+        if POOL_THREAD.fullmatch(name):
+            census["aseis"] += 1
+        else:
+            census["unnamed" if name == main else "named"] += 1
+    return dict(census)
+
+
+_POOL_CHECK = """
+import json, sys
+from aseis.testing import thread_census
+before = thread_census()
+exec(compile(sys.argv[1], "<pool check>", "exec"), {"__name__": "__pool_check__"})
+print(json.dumps([before, thread_census()]))
+"""
+
+
+def assert_runs_on_aseis_pool(
+    code: str, *, threads: int = 2, env: dict | None = None, timeout: float = 300
+) -> dict[str, int]:
+    """
+    Linux only: run ``code`` (Python source calling aseis) in a new Python
+    process with ``RAYON_NUM_THREADS=threads`` and assert that its parallel
+    work ran on aseis's pool, not rayon's global one: afterwards the
+    process has ``threads`` ``aseis-<i>`` threads and no unnamed thread
+    that was not there before ``code`` ran (rayon's global pool, built on
+    first use in a new process, leaves its unnamed workers running).
+    Returns the census after the call (:func:`thread_census`).
+
+    A program test passes the calls of its entry points::
+
+        assert_runs_on_aseis_pool(
+            "from aseis.testing import make_synthetic_dataset\n"
+            "import aseis.hash as h\n"
+            "d = make_synthetic_dataset()\n"
+            "h.focal_mechanisms(d.catalog, d.inventory, d.model)\n",
+            threads=3,
+        )
+
+    ``_pool_threads()`` alone cannot show this: it builds aseis's pool
+    itself, whatever the program's binding used.
+    """
+    env = {
+        **os.environ,
+        "OPENBLAS_NUM_THREADS": "1",  # (no library threads to confuse)
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        **(env or {}),
+        "RAYON_NUM_THREADS": str(threads),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", _POOL_CHECK, code],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=timeout,
+    )
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    before, after = json.loads(proc.stdout.strip().splitlines()[-1])
+    new = after["unnamed"] - before["unnamed"]
+    assert new == 0, (
+        f"{new} unnamed thread(s) appeared: parallel work ran outside aseis's pool "
+        "(use common::detach, not py.detach)"
+    )
+    assert after["aseis"] == threads, (
+        f"{after['aseis']} aseis pool threads, not {threads}: the code ran no "
+        "parallel work on aseis's pool"
+    )
+    return after
+
+
 __all__ = [
     "DEFAULT_MODEL",
+    "POOL_THREAD",
     "SyntheticDataset",
+    "assert_runs_on_aseis_pool",
     "assert_strings_moved",
     "double_couple_tensor",
     "epicentral_distance_km",
     "kilometers2degrees",
     "make_synthetic_dataset",
     "radiation",
+    "thread_census",
 ]

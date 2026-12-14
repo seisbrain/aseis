@@ -4,7 +4,8 @@
 //!
 //! * [`geom`]: vector geometry and focal mechanism parameterizations.
 //! * [`geo`]: flat-earth distances, kilometres-per-degree constants and
-//!   angle wrapping, with each port's exact expressions.
+//!   angle wrapping, with each port's exact expressions; WGS84 geodesic
+//!   distances and azimuths.
 //! * [`time`]: civil dates and times (proleptic Gregorian, UTC).
 //! * [`stats`]: median and MAD.
 //! * [`limits`]: size and offset checks before allocating.

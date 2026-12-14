@@ -9,7 +9,8 @@ Shared helpers of the program interfaces.
 - :mod:`aseis.core.times`: ``datetime64[ns]`` conversions.
 - :mod:`aseis.core.warnings`, :mod:`aseis.core.params`: shared warning
   kinds and parameter defaults.
-- :mod:`aseis.core.geo`: longitude wrapping and spherical distances.
+- :mod:`aseis.core.geo`: longitude wrapping, spherical distances and WGS84
+  geodesic distances and azimuths.
 - :mod:`aseis.core.stations`, :mod:`aseis.core.velocity`,
   :mod:`aseis.core.relative`: station tables, velocity models and
   differential times.
