@@ -1,29 +1,101 @@
 ---
 title: "HASH"
+tbl-colwidths: [30, 9, 19, 42]
 ---
 
-HASH computes double-couple focal mechanisms of small earthquakes from P-wave first-motion polarities and, optionally, S/P amplitude ratios [@hardebeck2002; @hardebeck2003]. It repeats a grid search over many trials with perturbed rays, keeps every mechanism that fits within an allowed number of wrong polarities, and returns the average of that set with an uncertainty and a quality grade. `aseis.hash` is a Rust rewrite of HASH v1.2 by Hardebeck and Shearer [@hardebeck2008hash], a US Government public domain work. See the [API reference](../reference/index.qmd) for `focal_mechanisms_from_arrays` and `takeoff_table`.
+HASH computes double-couple focal mechanisms of small earthquakes from P-wave first-motion polarities and, optionally, S/P amplitude ratios, each with an uncertainty and a quality grade [@hardebeck2002; @hardebeck2003]. `aseis.hash.focal_mechanisms` adds them to every event of an ObsPy catalog in one call.
+
+- **Original:** HASH v1.2 by Jeanne Hardebeck and Peter Shearer [@hardebeck2008hash].
+- **License:** the original is a US Government work in the public domain; aseis is GPL-3.
+- **Not ported:** HASH's file input and output (the `hash_driver` programs).
+- **Differences:** [below](#differences-from-the-original) and in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-hash/PORTING.md).
 
 ## Example
 
-```python
+HASH needs located events. The example events share one mechanism, strike 30°, dip 60°, rake 90°, whose auxiliary plane is 210/30/90:
+
+```{python}
 import aseis.hash
+import aseis.hypoinverse
 from aseis import examples
 
 ex = examples.load()
-cat = aseis.hash.focal_mechanisms(ex.catalog, ex.inventory, ex.model)
+located = aseis.hypoinverse.locate(ex.catalog, ex.inventory, ex.model)
+cat = aseis.hash.focal_mechanisms(located, ex.inventory, ex.model)
 fm = cat[0].preferred_focal_mechanism()
-plane = fm.nodal_planes.nodal_plane_2
-print(round(plane.strike), round(plane.dip), round(plane.rake))  # 29 45 89
-print(fm.comments[0].text)  # HASH quality B; probability 0.92; ...
+p = fm.nodal_planes.nodal_plane_1
+print(f"strike {p.strike:.0f}, dip {p.dip:.0f}, rake {p.rake:.0f}")
+print(fm.comments[0].text)
 ```
 
-With `velocity_models` (here `ex.model`) takeoff angles are traced in the models and stations give the azimuths and distances. Without them, the azimuth and takeoff angle of each pick's arrival are used (for example after `aseis.hypoinverse.locate`), and `stations` is not needed. Only first-arrival P picks (`P`, `p`, `Pg`, `Pn`, `Pb`, `P*`) with a positive or negative polarity are read; picks without an `impulsive` onset get half weight. To add S/P ratios, pass `sp_ratios`, a DataFrame with columns `event_id`, `network`, `station` and `sp_ratio` (linear, corrected for station effects).
+With 16 stations the dip is the loosest of the three; the difference from the truth is within the reported fault plane uncertainty. The beachballs show the true and the HASH mechanism with the P polarities (filled: up, open: down) on the lower hemisphere:
+
+```{python}
+#| code-fold: true
+#| code-summary: "Plot code"
+#| fig-alt: "Two beachballs, the true mechanism and the HASH solution, with the 16 P first-motion polarities plotted on both."
+import matplotlib.pyplot as plt
+import numpy as np
+from obspy.imaging.beachball import beach
+
+event = cat[0]
+picks = {pick.resource_id: pick for pick in event.picks}
+x, y, up = [], [], []
+for arrival in event.preferred_origin().arrivals:
+    pick = picks[arrival.pick_id]
+    if arrival.phase != "P" or pick.polarity not in ("positive", "negative"):
+        continue
+    azimuth, takeoff = arrival.azimuth, arrival.takeoff_angle
+    if takeoff > 90:  # upgoing ray: plot its lower-hemisphere antipode
+        azimuth, takeoff = azimuth + 180, 180 - takeoff
+    r = np.sqrt(2) * np.sin(np.radians(takeoff) / 2)  # equal-area radius
+    x.append(r * np.sin(np.radians(azimuth)))
+    y.append(r * np.cos(np.radians(azimuth)))
+    up.append(pick.polarity == "positive")
+x, y, up = np.array(x), np.array(y), np.array(up)
+
+fig, axes = plt.subplots(1, 2, figsize=(6, 3.2), layout="constrained")
+for ax, (s, d, r), title in [
+    (axes[0], (30, 60, 90), "True"),
+    (axes[1], (p.strike, p.dip, p.rake), "HASH"),
+]:
+    ax.add_collection(
+        beach(
+            (s, d, r), xy=(0, 0), width=2, facecolor="#b4441f", linewidth=1
+        )
+    )
+    ax.scatter(x[up], y[up], s=36, c="k", zorder=200)
+    ax.scatter(
+        x[~up], y[~up], s=36, facecolor="w", edgecolor="k", zorder=200
+    )
+    ax.set(
+        xlim=(-1.1, 1.1),
+        ylim=(-1.1, 1.1),
+        aspect="equal",
+        title=f"{title}: {s:.0f}/{d:.0f}/{r:.0f}",
+    )
+    ax.axis("off")
+plt.show()
+```
+
+- With `velocity_models` (here `ex.model`), takeoff angles are traced in the models and the stations give the azimuths and distances. Without them, the azimuth and takeoff angle of each pick's arrival are used (for example after `aseis.hypoinverse.locate`), and `stations` is not needed.
+- Picks: first-arrival P only ([which phases](basics.qmd#catalogs-in-catalogs-out)) with a positive or negative polarity; picks without an `impulsive` onset get half weight.
+- S/P ratios: pass `sp_ratios`, a DataFrame with columns `event_id`, `network`, `station` and `sp_ratio` (linear, corrected for station effects).
+- Full signature: [`aseis.hash.focal_mechanisms`](../reference/hash.focal_mechanisms.qmd).
 
 ## Configuration
 
-Options left `None` take the value in `aseis.hash.DEFAULTS`. For `output` and `inplace` see [output and inplace](intro.qmd#output-and-inplace).
+Options left `None` take the value in `aseis.hash.DEFAULTS`. For `output` and `inplace` see [Output and inplace](basics.qmd#output-and-inplace).
 
+| Option | Default | Original | Meaning |
+|---|---|---|---|
+| `sp_ratios` | None | S/P amplitude file (hash_driver3) | S/P ratio table; when given, only impulsive polarities are used. |
+| `min_observations` | 8 | `npolmin` | Fewest polarities (plus S/P ratios) for a mechanism. |
+| `max_azimuthal_gap` | 90 | `max_agap` | Largest azimuthal gap (degrees). |
+| `n_trials` | 30 | `nmc` | Monte-Carlo trials of the rays; the first is unperturbed. |
+| `seed` | 0 | none | Seed of the random perturbations. |
+
+::: {.callout-note collapse="true" title="All 18 options"}
 | Option | Default | Original | Meaning |
 |---|---|---|---|
 | `sp_ratios` | None | S/P amplitude file (hash_driver3) | S/P ratio table; when given, only impulsive polarities are used. |
@@ -44,14 +116,15 @@ Options left `None` take the value in `aseis.hash.DEFAULTS`. For `output` and `i
 | `max_depth` | 100 | `dep2` | Deepest source of the takeoff tables (km below sea level); deeper events are skipped. |
 | `seed` | 0 | none | Seed of the random perturbations. |
 | `legacy_hash_v12` | False | none | Reproduce HASH v1.2's gap, misfit and probability bugs. |
+:::
 
 ## Results
 
-- Each event gets one `FocalMechanism` per solution; the most likely is the preferred one. Nodal plane 1 is the solution and plane 2 its auxiliary plane.
+- Each event gets one `FocalMechanism` per solution; the most likely is the preferred one. Nodal plane 1 is the solution's preferred plane and plane 2 its auxiliary plane; polarities alone cannot tell which is the fault.
 - The mechanism holds `azimuthal_gap`, `station_polarity_count`, `misfit` (weighted misfit fraction) and `station_distribution_ratio`.
 - A comment holds the quality grade (A to D), probability, fault and auxiliary plane uncertainties (degrees), takeoff gap, number of acceptable mechanisms, and with S/P ratios their number and misfit.
 - Events without a mechanism (grade E: gap too large; F: too few observations, none acceptable or invalid data) get none and are listed in a `MechanismFailedWarning`.
-- Warnings: `EventSkippedWarning`, `MechanismFailedWarning`, `DepthClampedWarning`, `MissingStationWarning`, `MissingRayWarning` and `RatioSkippedWarning`, all subclasses of `aseis.hash.HashWarning` (see [warnings](intro.qmd#warnings)).
+- Warnings: `EventSkippedWarning`, `MechanismFailedWarning`, `DepthClampedWarning`, `MissingStationWarning`, `MissingRayWarning` and `RatioSkippedWarning`, all subclasses of `aseis.hash.HashWarning` (see [warnings](basics.qmd#warnings)).
 
 ## Differences from the original
 
@@ -60,7 +133,5 @@ Options left `None` take the value in `aseis.hash.DEFAULTS`. For `output` and `i
 - Fixed array limits are gone; `grid_spacing` may go down to 1 degree.
 - Invalid data fail only their own event, and trial depths clamped to the takeoff tables are reported (`DepthClampedWarning`).
 - Takeoff angles are measured from the downward vertical (QuakeML), and depths are km below sea level.
-
-The full list is in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-hash/PORTING.md).
 
 ## References

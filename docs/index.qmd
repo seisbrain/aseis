@@ -1,0 +1,101 @@
+---
+description: "Rust rewrites of Hypoinverse, NonLinLoc, GrowClust, HypoDD and HASH, run from Python on ObsPy catalogs."
+---
+
+aseis runs five standard earthquake seismology programs as Python functions. Pass an ObsPy catalog, your stations and a velocity model, and get the catalog back with new locations or focal mechanisms: nothing to compile and no control files to write.
+
+::: {.gd-cta-grid .aseis-programs}
+[[Hypoinverse]{.gd-cta-title} [Absolute locations in 1D layered models]{.gd-cta-desc}](user-guide/hypoinverse.qmd){.gd-cta-card}
+
+[[NonLinLoc]{.gd-cta-title} [Probabilistic locations with full uncertainty]{.gd-cta-desc}](user-guide/nonlinloc.qmd){.gd-cta-card}
+
+[[GrowClust]{.gd-cta-title} [Relative relocation by hierarchical clustering]{.gd-cta-desc}](user-guide/growclust.qmd){.gd-cta-card}
+
+[[HypoDD]{.gd-cta-title} [Double-difference relative relocation]{.gd-cta-desc}](user-guide/hypodd.qmd){.gd-cta-card}
+
+[[HASH]{.gd-cta-title} [Focal mechanisms from P polarities and S/P ratios]{.gd-cta-desc}](user-guide/hash.qmd){.gd-cta-card}
+:::
+
+## Which program?
+
+| Program | Adds | Needs beyond picks, stations and a 1D model |
+|---|---|---|
+| [Hypoinverse](user-guide/hypoinverse.qmd) | absolute locations | nothing |
+| [NonLinLoc](user-guide/nonlinloc.qmd) | locations with full uncertainty | nothing (grids are built for you) |
+| [GrowClust](user-guide/growclust.qmd) | relative relocations | starting locations; differential times |
+| [HypoDD](user-guide/hypodd.qmd) | relative relocations | starting locations; optional cross-correlation times |
+| [HASH](user-guide/hash.qmd) | focal mechanisms | P polarities; optional S/P ratios |
+
+## Install
+
+```bash
+pip install "aseis>=0.1"
+```
+
+aseis needs Python 3.14 or newer; see [Installation](user-guide/installation.qmd) for platforms and troubleshooting.
+
+## Quick tour
+
+`examples.load()` returns a small synthetic dataset: 12 events at 16 stations, with starting locations about 3 km off and the true locations in `ex.truth`. `dt` holds differential times, the travel-time differences between event pairs at shared stations that GrowClust and HypoDD fit.
+
+```{python}
+import aseis.growclust
+import aseis.hash
+import aseis.hypodd
+import aseis.hypoinverse
+import aseis.nonlinloc
+from aseis import examples
+
+ex = examples.load()
+cat, inv, model = ex.catalog, ex.inventory, ex.model
+dt = ex.differential_times
+
+located = aseis.hypoinverse.locate(cat, inv, model)
+probabilistic = aseis.nonlinloc.locate(cat, inv, model)
+clustered = aseis.growclust.relocate(located, inv, dt, model)
+relocated = aseis.hypodd.relocate(located, inv, model, catalog_dt=dt)
+mechanisms = aseis.hash.focal_mechanisms(located, inv, model)
+```
+
+Each call returns a new catalog with the results added as each event's preferred origin or focal mechanism. The median distance from the true hypocenters, on these exact synthetic picks (not a benchmark):
+
+```{python}
+#| code-fold: true
+#| code-summary: "Error code"
+import numpy as np
+import pandas as pd
+from aseis.core import to_tables
+
+truth = ex.truth.set_index("event_id")
+
+
+def median_error(catalog):
+    """Median distance (m) of the preferred origins from the truth."""
+    o = to_tables(catalog).origins.query("preferred").set_index("event_id")
+    t = truth.loc[o.index]
+    m_per_degree = 111_195
+    east = (o.longitude - t.longitude) * np.cos(np.radians(t.latitude))
+    east *= m_per_degree
+    north = (o.latitude - t.latitude) * m_per_degree
+    down = o.depth - t.depth_km * 1000
+    return np.hypot(np.hypot(east, north), down).median()
+
+
+results = {
+    "input catalog": cat,
+    "Hypoinverse": located,
+    "NonLinLoc": probabilistic,
+    "GrowClust": clustered,
+    "HypoDD": relocated,
+}
+pd.DataFrame(
+    {
+        "median error (m)": [
+            round(median_error(c)) for c in results.values()
+        ]
+    },
+    index=list(results),
+)
+```
+
+Next: [Inputs and outputs](user-guide/basics.qmd) explains what the programs read and return, and [Workflow](user-guide/workflow.qmd) chains them on your own picks.

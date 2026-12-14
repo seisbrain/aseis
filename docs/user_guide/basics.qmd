@@ -1,0 +1,82 @@
+---
+title: "Inputs and outputs"
+---
+
+Every program is one Python function with the same shape:
+
+```python
+program.function(catalog, stations, velocity_model, **options)
+```
+
+GrowClust also takes the differential times as its third argument, and HypoDD makes its own unless you pass `catalog_dt`. This page describes what these arguments can be and what comes back.
+
+## Catalogs in, catalogs out
+
+The first argument is an ObsPy `Catalog` or `Event` [@beyreuther2010], an [obsplus](https://niosh-mining.github.io/obsplus/) pydantic catalog, or [event tables](#event-tables). The result is the same kind, or the kind named by `output` (`"obspy"`, `"pydantic"` or `"tables"`).
+
+The programs read picks, each event's preferred origin (else its last) and the origin's arrivals. Only first arrivals count as P or S: `P`, `Pg`, `Pn`, `Pb`, `P*` and the same for S (`aseis.core.select.FIRST_ARRIVALS`); depth and core phases such as `pP` or `PKP` are not used.
+
+## Stations
+
+`stations` is an ObsPy `Inventory`, or a DataFrame with `network`, `station`, `latitude`, `longitude` and `elevation` (m) columns, and optionally `location`, `channel` and `depth`. Picks at unknown stations are left out with a `MissingStationWarning`.
+
+## Velocity models
+
+`aseis.VelocityModel` is a 1D model of constant-velocity layers: layer tops in km below sea level and velocities in km/s.
+
+```{python}
+from aseis import VelocityModel
+
+model = VelocityModel.from_vp_vs_ratio(
+    depth=[0.0, 4.0, 15.0, 30.0], vp=[5.0, 6.0, 6.6, 8.0], vp_vs=1.75
+)
+```
+
+Hypoinverse also takes its own `CrustModel`, and NonLinLoc and GrowClust travel-time grids; see their pages.
+
+## Configuration
+
+Each program is configured with keyword arguments on its main function; there is no control file. Each program page maps every option to the original program's parameter, for example:
+
+```python
+aseis.hypoinverse.locate(cat, inv, model, trial_depth=8.0, min_stations=6)
+```
+
+An option left at `None` takes the program's default, listed in its `DEFAULTS` (e.g. `aseis.hash.DEFAULTS["n_trials"]` is 30). Invalid values raise `ValueError`.
+
+## Output and inplace
+
+By default the input catalog is not changed: the result shares unchanged objects (picks, earlier origins) with it, so deep-copy before editing those. `inplace=True` adds the results to the input catalog and returns it.
+
+## Event tables
+
+Catalogs are converted once into pandas tables (events, origins, picks, arrivals, focal mechanisms, ...). They are also the quickest way to look at every result at once:
+
+```{python}
+import aseis.hypoinverse
+from aseis import examples
+from aseis.core import from_tables, to_tables
+
+ex = examples.load()
+tables = aseis.hypoinverse.locate(
+    to_tables(ex.catalog), ex.inventory, ex.model
+)
+origins = tables.origins.query("preferred").sort_values("time")
+origins[["event_id", "latitude", "longitude", "depth"]].head(3)
+```
+
+Pass tables from one program to the next to avoid converting back and forth, and convert at the end with `from_tables(tables, "obspy")`. The [Workflow](workflow.qmd) page builds tables from your own DataFrames.
+
+## Warnings
+
+Problems with single events or picks never stop a run. Each kind of problem gives one warning per call listing what was affected. All subclass `aseis.core.warnings.AseisWarning`, so `warnings.simplefilter("error", AseisWarning)` turns them into errors.
+
+## Threads and reproducibility
+
+The Rust code runs events, grid nodes and bootstrap samples in parallel on all CPUs; set `RAYON_NUM_THREADS` to use fewer. Results do not depend on the number of threads, and programs with random steps take a `seed`.
+
+## Example data
+
+`aseis.examples.load()` returns a small synthetic dataset: 12 events near 40°N 120°W at 16 stations, with exact first-arrival picks, P polarities from one mechanism (strike 30°, dip 60°, rake 90°) and starting origins a few km off. Its fields are `catalog`, `inventory`, `model`, `differential_times` and `truth` (the true locations, depth in km). Each call returns new objects, so they can be changed freely.
+
+## References
