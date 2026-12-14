@@ -16,7 +16,11 @@ from obspy import UTCDateTime
 from obspy.core.event import Origin, ResourceIdentifier
 
 from aseis.core import warnings as aw
+from aseis.core.tables import to_tables
 from aseis.growclust import (
+    GrowClustWarning,
+    MissingCorrelationWarning,
+    UnusableEventWarning,
     catalog_differential_times,
     events_table,
     relocate,
@@ -122,6 +126,35 @@ def test_unreadable_reference_origin_leaves_the_event(dataset, dts):
     assert rows == run(dataset.catalog, dataset, dts)[0]
 
 
+@pytest.mark.filterwarnings("ignore::aseis.growclust.UnknownEventWarning")
+@pytest.mark.parametrize("dropped", [0, 5])
+def test_catalog_index_names_catalog_positions(dataset, dts, dropped):
+    """``catalog_index`` gives each result row's position in the catalog,
+    also when the tables leave an event out (at the start or in the
+    middle); before it gave the row of the events table."""
+    cat = dataset.catalog.copy()
+    cat[dropped].origins[-1].time = UTCDateTime(1500, 1, 1)
+    with pytest.warns(aw.EventSkippedWarning, match="1 event"):
+        out, res = relocate(
+            cat, dataset.inventory, dts, dataset.model, return_results=True, **SHIFTS
+        )
+    want = [k for k in range(len(cat)) if k != dropped]
+    np.testing.assert_array_equal(res["catalog_index"], want)
+    assert res["catalog_index"].dtype == np.int64
+    for row, k in enumerate(res["catalog_index"]):
+        o = out[k].preferred_origin()
+        assert (o.latitude, o.depth) == (
+            res["events"]["latitude"][row],
+            res["events"]["depth"][row] * 1000.0,
+        )
+    # Tables input: the row of the events table.
+    tables = to_tables(dataset.catalog)
+    _, res = relocate(
+        tables, dataset.inventory, dts, dataset.model, return_results=True, **SHIFTS
+    )
+    np.testing.assert_array_equal(res["catalog_index"], np.arange(len(cat)))
+
+
 def test_repeated_pick_ids_warn_and_change_nothing(dataset, dts, clean):
     cat = dataset.catalog.copy()
     cat[2].picks.append(cat[2].picks[0].copy())
@@ -131,24 +164,55 @@ def test_repeated_pick_ids_warn_and_change_nothing(dataset, dts, clean):
 
 
 def test_correlations(dataset, dts, clean):
-    """rxcor is ``cc`` where finite and 1.0 where NaN or infinite (before:
-    ``weight``, and a ``ValueError`` for a NaN); ``weight`` is never read."""
+    """rxcor is ``cc`` as given in [-1, 1] and 1.0 where NaN (no correlation
+    measured, as for catalog differential times); ``weight`` is never read.
+    A table mixing the two warns with the count; ``cc`` outside [-1, 1]
+    and a table without ``cc`` (the former format, where ``weight`` was
+    the correlation) are errors (before: rxcor was ``weight``, then ``cc``
+    with NaN and +-inf read as 1.0 and no ``cc`` column a warning)."""
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert run(dataset.catalog, dataset, dts.assign(weight=0.01))[0] == clean[0]
         ones = run(dataset.catalog, dataset, dts.assign(cc=1.0))
-        for bad in (np.nan, np.inf, -np.inf):
-            assert run(dataset.catalog, dataset, dts.assign(cc=bad))[0] == ones[0]
+        assert run(dataset.catalog, dataset, dts.assign(cc=np.nan))[0] == ones[0]
     assert ones[0] != clean[0]
-    # Without a cc column every rxcor is 1.0, with one warning.
-    with pytest.warns(aw.MissingCorrelationWarning, match="no cc column"):
-        assert run(dataset.catalog, dataset, dts.drop(columns="cc"))[0] == ones[0]
-    # A finite cc is used as given, also negative: min_cc_keep (rmincut,
-    # default 0) then cuts it.
-    low = dts.assign(cc=np.where(np.arange(len(dts)) % 3 == 0, -0.5, dts["cc"]))
-    _, res = run(dataset.catalog, dataset, low)
-    _, full = clean
-    assert 0 < res["events"]["n_dt_p"].sum() < full["events"]["n_dt_p"].sum()
+    some = dts.assign(cc=np.where(np.arange(len(dts)) % 4 == 0, np.nan, dts["cc"]))
+    n = int(some["cc"].isna().sum())
+    with pytest.warns(MissingCorrelationWarning, match=f"^{n} of {len(dts)} "):
+        mixed = run(dataset.catalog, dataset, some)
+    assert mixed[0] == run(dataset.catalog, dataset, some.fillna({"cc": 1.0}))[0]
+    assert issubclass(MissingCorrelationWarning, GrowClustWarning)
+    assert issubclass(MissingCorrelationWarning, aw.MissingCorrelationWarning)
+    for bad in (np.inf, -np.inf, 1.0001, -1.5):
+        wrong = dts.copy()
+        wrong.loc[wrong.index[5], "cc"] = bad
+        with pytest.raises(ValueError, match=r"cc must lie in \[-1, 1\].* 1 diff"):
+            run(dataset.catalog, dataset, wrong)
+    with pytest.raises(ValueError, match="rename weight to cc if it holds corr"):
+        run(dataset.catalog, dataset, dts.drop(columns="cc"))
+    # An empty table needs no cc.
+    empty = dts.drop(columns="cc").iloc[:0]
+    assert run(dataset.catalog, dataset, empty)[0] == [None] * len(dataset.catalog)
+
+
+@pytest.mark.parametrize("min_cc_keep", [None, 0.7])
+def test_min_cc_keep_cuts_correlations_as_given(dataset, dts, min_cc_keep):
+    """``min_cc_keep`` (rmincut) cuts a differential time whose ``cc`` is
+    below it, negative ones included (default 0): the result is the one
+    without those rows, and not the one with their correlation taken as
+    its magnitude. ``min_pair_cc`` -1 keeps every pair, since its average
+    counts the cut rows too."""
+    cc = np.where(np.arange(len(dts)) % 3 == 0, -dts["cc"], dts["cc"])
+    low = dts.assign(cc=cc)
+    cut = 0.0 if min_cc_keep is None else min_cc_keep
+    kw = {"min_cc_keep": min_cc_keep, "min_pair_cc": -1.0}
+    got, res = run(dataset.catalog, dataset, low, **kw)
+    want, ref = run(dataset.catalog, dataset, low[low["cc"] >= cut], **kw)
+    assert got == want
+    for key in ("cluster", "n_pairs", "n_dt_p", "n_dt_s", "rms", "time_offset"):
+        np.testing.assert_array_equal(res["events"][key], ref["events"][key])
+    absolute, _ = run(dataset.catalog, dataset, low.assign(cc=np.abs(cc)), **kw)
+    assert absolute != got
 
 
 def test_events_table_keeps_nanoseconds(dataset):
@@ -182,6 +246,63 @@ def test_new_origins(dataset, dts):
     assert o.depth_errors.uncertainty > 0 and o.time_errors.uncertainty > 0
 
 
+def test_events_table_ids_are_read_as_the_differential_times(dataset, dts):
+    """Pydantic resource ids in the events table give their id, as in the
+    differential times (before: their repr, so that no differential time
+    matched an event and nothing was relocated)."""
+    from aseis.core.tables import convert
+
+    pydantic = convert(dataset.catalog, "pydantic")
+    ev = events_table(dataset.catalog)
+    plain = relocate_tables(ev, dataset.inventory, dts, dataset.model, **SHIFTS)
+    rids = ev.assign(event_id=[e.resource_id for e in pydantic.events])
+    assert not isinstance(rids["event_id"][0], str)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        # Differential times keyed by the id strings or by the same objects.
+        to_rid = dict(zip(ev["event_id"], rids["event_id"], strict=True))
+        objects = dts.assign(
+            event_id_1=dts["event_id_1"].map(to_rid),
+            event_id_2=dts["event_id_2"].map(to_rid),
+        )
+        for d in (dts, objects):
+            got = relocate_tables(rids, dataset.inventory, d, dataset.model, **SHIFTS)
+            pd.testing.assert_frame_equal(got, plain)
+    assert got["relocated"].all()
+
+
+@pytest.mark.filterwarnings("ignore::aseis.growclust.UnknownEventWarning")
+def test_result_table_of_unusable_events(dataset, dts):
+    """An event left out for an unusable time (infinite, beyond 2261) gets
+    NaT and the others are relocated (before: the conversion of the times
+    failed the whole run); left-out events have cluster -1 and the ids are
+    an Arrow ``str`` column, as in HypoDD's results."""
+    ev = events_table(dataset.catalog)
+    seconds = ev["time"].to_numpy("datetime64[ns]").astype(np.int64) / 1e9
+    clean = relocate_tables(
+        ev.assign(time=seconds), dataset.inventory, dts, dataset.model, **SHIFTS
+    )
+    assert str(clean["event_id"].dtype) == "str"
+    assert clean["event_id"].array.dtype.storage == "pyarrow"
+    bad = seconds.copy()
+    bad[[0, 4, 7, 9]] = [np.inf, -np.inf, 1e12, np.nan]
+    with pytest.warns(UnusableEventWarning, match="^4 event"):
+        got = relocate_tables(
+            ev.assign(time=bad), dataset.inventory, dts, dataset.model, **SHIFTS
+        )
+    left = np.zeros(len(ev), dtype=bool)
+    left[[0, 4, 7, 9]] = True
+    assert got["time"][left].isna().all() and got["time"][~left].notna().all()
+    assert (got["cluster"][left] == -1).all() and (got["cluster"][~left] >= 1).all()
+    assert (got["cluster_size"][left] == 0).all()
+    assert got["relocated"][~left].all() and not got["relocated"][left].any()
+    assert str(got["event_id"].dtype) == "str"
+    pd.testing.assert_series_equal(got["event_id"], clean["event_id"])
+    # Also without events (pandas infers str only from values).
+    none = relocate_tables(ev.iloc[:0], dataset.inventory, dts.iloc[:0], dataset.model)
+    assert str(none["event_id"].dtype) == "str"
+
+
 def test_tables_need_a_dataframe(dataset, dts):
     with pytest.raises(TypeError, match="events must be a pandas DataFrame"):
         relocate_tables(dataset.catalog, dataset.inventory, dts, dataset.model)
@@ -213,6 +334,51 @@ def test_reference_inputs_are_built_independently(dataset):
     pd.testing.assert_frame_equal(_station_rows(pd.concat([table, table])), table)
     with pytest.raises(TypeError, match="Inventory or a pandas DataFrame"):
         _station_rows([])
+
+
+def test_reference_station_reader_reads_missing_values(dataset, tmp_path, monkeypatch):
+    """Missing network or station codes are "" and missing coordinates NaN,
+    as :mod:`aseis.core.stations` reads them (before: the text "None" or
+    "nan", so no differential time matched, and a TypeError for a None
+    elevation); the largest distance skips NaN coordinates and is computed
+    in blocks of events."""
+    from aseis.core.stations import station_table
+    from aseis.reference.growclust import core as ref
+
+    table = station_table(dataset.inventory)
+    odd = table.astype({"network": object, "elevation": object})
+    odd["network"] = None
+    odd.loc[1, "network"] = np.nan
+    odd.loc[0, "elevation"] = None
+    rows = ref._station_rows(odd)
+    assert rows["network"].tolist() == [""] * len(table)
+    assert np.isnan(rows["elevation"][0])
+    assert rows["elevation"][1:].tolist() == table["elevation"][1:].tolist()
+    dts = catalog_differential_times(dataset.catalog).assign(network="")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _, _, distance = ref.write_inputs(
+            tmp_path, dataset.catalog, odd, dts, dataset.model
+        )
+    stations = (tmp_path / "stlist.txt").read_text().splitlines()
+    assert len(stations) == dts["station"].nunique()
+    xcor = (tmp_path / "xcordata.txt").read_text().splitlines()
+    assert sum(not line.startswith("#") for line in xcor) == len(dts)
+    # A station without coordinates does not make the distance NaN.
+    odd.loc[2, "latitude"] = np.nan
+    _, _, with_nan = ref.write_inputs(
+        tmp_path, dataset.catalog, odd, dts, dataset.model
+    )
+    assert np.isfinite(with_nan) and with_nan <= distance
+    events = [(40.0 + 0.01 * k, -120.0) for k in range(10)]
+    coords = [(39.5, -120.5), (np.nan, -120.0), (39.0, np.nan)]
+    whole = ref._max_distance_km(events, coords)
+    assert whole == ref._max_distance_km(events, coords[:1]) > 50.0
+    assert ref._max_distance_km(events, coords[1:]) == 0.0
+    assert ref._max_distance_km([], coords) == ref._max_distance_km(events, []) == 0.0
+    # The farthest event is in the last block.
+    monkeypatch.setattr(ref, "_DISTANCE_BLOCK", 3)
+    assert ref._max_distance_km(events, coords) == whole
 
 
 def test_table_inputs_are_counted_before_reading(dataset, dts, monkeypatch):

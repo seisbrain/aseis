@@ -13,7 +13,9 @@
 //!   `tests/data/golden/` (always): every value of every column of the
 //!   output, element by element. Integer values (counts, indices, cluster
 //!   numbers, the bytes of the warnings) match exactly, NaN matches NaN,
-//!   and float values match within [`tolerance`];
+//!   and float values match within [`column_tolerance`]: 1000 times the
+//!   column's change measured with other math libraries ([`NOISE`]), at
+//!   least about 1000 ulps;
 //! - exact digests [`GOLDEN`] (FNV-1a of the Debug text, every `f64` bit
 //!   for bit), only when ``ASEIS_GOLDEN_EXACT`` is on (set, not empty, not
 //!   ``0``) on linux x86-64; otherwise a mismatch prints a note. Other math
@@ -23,7 +25,10 @@
 //! A change meant to keep the results bit for bit (an optimization, a
 //! refactoring) is proven to keep them only by a run with
 //! ``ASEIS_GOLDEN_EXACT=1`` on linux x86-64; without it the pins prove the
-//! results stayed within [`tolerance`].
+//! results stayed within [`column_tolerance`]. A change of the arithmetic
+//! that moves results by less than other math libraries do (e.g. `hypot`
+//! for the square root of a sum of squares, 1e-15 here) passes the pins:
+//! only the exact digests catch it.
 //!
 //! A change meant to alter results must update both: run
 //!
@@ -89,33 +94,98 @@ fn fnv(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Absolute tolerance of a pinned float `want` (all columns but the event
-/// times): 1e-7 plus 1e-13 of its size. Other math libraries moved values
-/// by at most 1.0e-12 (OpenLibm; 3.2e-13 with glibc's non-FMA code path;
-/// PORTING.md, "Golden results"), and no integer, no NaN and no event time.
-/// A change of 1e-6 exceeds it: [`outputs_match_golden_results`] checks
-/// that every tolerance is below 1e-6.
-fn tolerance(want: f64) -> f64 {
-    1e-7 + 1e-13 * want.abs()
-}
+/// The largest change of each float column measured with other math
+/// libraries (glibc's non-FMA code path, `GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA`,
+/// and OpenLibm, `LD_PRELOAD`) against the fixtures written on linux x86-64
+/// with glibc, over all cases (PORTING.md, "Golden results"; printed by
+/// ``ASEIS_GOLDEN_NOISE=1``). Every float column must be listed.
+const NOISE: &[(&str, f64)] = &[
+    ("bootstrap.depth", 0.0),
+    ("bootstrap.depth_mean", 0.0),
+    ("bootstrap.lat", 2.1e-14),
+    ("bootstrap.lat_mean", 2.8e-14),
+    ("bootstrap.lon", 0.0),
+    ("bootstrap.lon_mean", 0.0),
+    ("bootstrap.size_mean", 0.0),
+    ("bootstrap.time_offset", 4.3e-13),
+    ("clusters.depth", 0.0),
+    ("clusters.lat", 1.4e-14),
+    ("clusters.lon", 0.0),
+    ("clusters.time_offset", 8.3e-18),
+    ("events.depth", 0.0),
+    ("events.lat", 2.1e-14),
+    ("events.lon", 0.0),
+    ("events.mad_h", 6.9e-13),
+    ("events.mad_t", 3.1e-13),
+    ("events.mad_z", 0.0),
+    ("events.rms", 1.2e-13),
+    ("events.rms_p", 1.5e-13),
+    ("events.rms_s", 3.3e-13),
+    ("events.se_h", 5.2e-13),
+    ("events.se_t", 2.1e-13),
+    ("events.se_z", 0.0),
+    ("events.time", 2.4e-14),
+    ("events.time_offset", 2.4e-13),
+    ("events.x_km", 1.8e-15),
+    ("events.y_km", 1.1e-15),
+    ("events.z_km", 0.0),
+    ("fine.depth", 0.0),
+    ("fine.range", 0.0),
+    ("fine.vp", 0.0),
+    ("fine.vs", 0.0),
+    ("merges.ddep", 0.0),
+    ("merges.distance", 9.8e-13),
+    ("merges.dlat", 2.8e-14),
+    ("merges.dlon", 0.0),
+    ("merges.rmed", 3.3e-13),
+    ("merges.rms", 1.1e-13),
+    ("p.depth", 0.0),
+    ("p.distance", 0.0),
+    ("p.pmax", 0.0),
+    ("p.time", 5.6e-13),
+    ("s.depth", 0.0),
+    ("s.distance", 0.0),
+    ("s.pmax", 0.0),
+    ("s.time", 1.0e-12),
+    ("summary.residuals", 2.0e-14),
+];
+
+/// The tolerance of a column is this many times its measured noise ...
+const NOISE_MARGIN: f64 = 1000.0;
+
+/// ... and at least this (absolute) plus [`FLOOR_RELATIVE`] of the value,
+/// about 1000 ulps, for columns where no change was measured.
+const FLOOR_ABSOLUTE: f64 = 1e-12;
+const FLOOR_RELATIVE: f64 = 1e-13;
 
 /// Absolute tolerance of a pinned event time (s, relative to the event's
 /// input time). Times are near 1.6e9 s, where one ulp is 2.4e-7 s, and the
 /// difference from the input time is a whole number of those ulps: a libm
-/// difference that rounds the other way moves it by one ulp. Two ulps
-/// (4.8e-7 s) and a margin; a change of 1e-6 s still fails it.
+/// difference that rounds the other way moves it by one ulp (none was
+/// measured). Two ulps (4.8e-7 s) and a margin; a change of 1e-6 s still
+/// fails it, and the time offset itself (`events.time_offset`) is pinned
+/// to its noise.
 const TIME_TOLERANCE: f64 = 5e-7;
 
 /// The float column whose values are times relative to the input times.
 const TIME_COLUMN: &str = "events.time";
 
-/// Tolerance of value `want` of float column `name`.
+/// The measured noise of float column `name`.
+fn noise(name: &str) -> f64 {
+    NOISE
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("no measured noise for column {name}"))
+        .1
+}
+
+/// Tolerance of value `want` of float column `name`: [`NOISE_MARGIN`]
+/// times the column's [`NOISE`], at least the floor.
 fn column_tolerance(name: &str, want: f64) -> f64 {
     if name == TIME_COLUMN {
-        TIME_TOLERANCE
-    } else {
-        tolerance(want)
+        return TIME_TOLERANCE;
     }
+    (NOISE_MARGIN * noise(name)).max(FLOOR_ABSOLUTE + FLOOR_RELATIVE * want.abs())
 }
 
 /// The tolerance pins of one case (a fixture): every value of every column.
@@ -636,6 +706,11 @@ fn outputs_match_golden_results() {
         println!("];");
     }
     assert_eq!(cases.len(), GOLDEN.len());
+    if flag("ASEIS_GOLDEN_NOISE") {
+        for (name, moved) in largest_moves(cases) {
+            note(&format!("largest move of {name}: {moved:.1e}"));
+        }
+    }
     let exact = exact_golden();
     for (c, (golden_name, golden)) in cases.iter().zip(GOLDEN) {
         assert_eq!(c.name, *golden_name);
@@ -654,6 +729,26 @@ fn outputs_match_golden_results() {
         assert!(!exact, "{message}: {:#018x} != {golden:#018x}", c.digest);
         note(&message);
     }
+}
+
+/// The largest change of each float column from its fixture over all
+/// cases (infinite where NaN and a number trade places): the noise that
+/// [`NOISE`] records, printed with ``ASEIS_GOLDEN_NOISE`` on.
+fn largest_moves(cases: &[Case]) -> std::collections::BTreeMap<String, f64> {
+    let mut moves = std::collections::BTreeMap::new();
+    for c in cases {
+        for ((name, got), (_, want)) in c.got.values.iter().zip(&c.want.values) {
+            let m: &mut f64 = moves.entry(name.clone()).or_default();
+            for (g, w) in got.iter().zip(want) {
+                if g.is_nan() != w.is_nan() {
+                    *m = f64::INFINITY;
+                } else if !g.is_nan() {
+                    *m = m.max((g - w).abs());
+                }
+            }
+        }
+    }
+    moves
 }
 
 #[test]
@@ -888,7 +983,7 @@ fn pins_catch_reordered_rows() {
                 p.values[col].1 = swapped(&swapped(v, i, j), k, l);
                 let (before, after) = (linear_sum(v), linear_sum(&p.values[col].1));
                 assert!(
-                    (after - before).abs() <= tolerance(before),
+                    (after - before).abs() <= column_tolerance(name, before),
                     "{}: {name} not a cancelling double swap",
                     c.name
                 );

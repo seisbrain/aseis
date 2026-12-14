@@ -16,7 +16,6 @@ from aseis.core.programs import ProgramError, run_program
 from aseis.core.relative import (
     check_differential_times,
     event_numbers,
-    growclust_rxcor,
     station_codes,
 )
 from aseis.core.velocity import VelocityModel
@@ -117,13 +116,24 @@ def _reference_origin(event: Event) -> Origin | None:
     return event.origins[-1] if event.origins else None
 
 
+def _code(value) -> str:
+    """A network or station code as text; missing (None, NaN) is ""."""
+    return "" if value is None or pd.isna(value) else str(value)
+
+
+def _number(value) -> float:
+    """A coordinate as a float; missing (None, NaN) is NaN."""
+    return math.nan if value is None or pd.isna(value) else float(value)
+
+
 def _station_rows(stations) -> pd.DataFrame:
     """
     One row per network and station: network, station, latitude,
     longitude, elevation (m), from the first channel (row) listed for it,
     or an Inventory station's own coordinates when it has no channel.
-    Read directly from the Inventory or DataFrame, independently of
-    :mod:`aseis.core.stations`, which the rewrite uses.
+    Missing codes are "" and missing coordinates NaN. Read directly from
+    the Inventory or DataFrame, independently of :mod:`aseis.core.stations`,
+    which the rewrite uses.
     """
     rows = {}
     if isinstance(stations, Inventory):
@@ -131,37 +141,45 @@ def _station_rows(stations) -> pd.DataFrame:
             for sta in net:
                 item = sta.channels[0] if sta.channels else sta
                 rows.setdefault(
-                    (net.code, sta.code),
+                    (_code(net.code), _code(sta.code)),
                     (item.latitude, item.longitude, item.elevation),
                 )
     elif isinstance(stations, pd.DataFrame):
         for r in stations.itertuples(index=False):
             rows.setdefault(
-                (str(r.network), str(r.station)),
+                (_code(r.network), _code(r.station)),
                 (r.latitude, r.longitude, r.elevation),
             )
     else:
         raise TypeError("stations must be an obspy Inventory or a pandas DataFrame")
     return pd.DataFrame(
-        [(*key, *map(float, value)) for key, value in rows.items()],
+        [(*key, *map(_number, value)) for key, value in rows.items()],
         columns=["network", "station", "latitude", "longitude", "elevation"],
     )
 
 
+#: Events per block of :func:`_max_distance_km` (memory: block x stations).
+_DISTANCE_BLOCK = 4096
+
+
 def _max_distance_km(events, coords) -> float:
     """Largest epicentral distance (km, 6371 km sphere) between an event
-    and a station, from (latitude, longitude) pairs."""
-    if not events or not coords:
-        return 0.0
-    e = np.radians(np.array(events, dtype=float))
-    s = np.radians(np.array(list(coords), dtype=float))
-    lat1, lon1 = e[:, :1], e[:, 1:]
+    and a station, from (latitude, longitude) pairs, ignoring NaN
+    coordinates (0 when none are left), in blocks of events."""
+    e = np.radians(np.array(events, dtype=float).reshape(-1, 2))
+    s = np.radians(np.array(list(coords), dtype=float).reshape(-1, 2))
     lat2, lon2 = s[:, 0], s[:, 1]
-    h = (
-        np.sin((lat2 - lat1) / 2) ** 2
-        + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
-    )
-    return float(2 * 6371.0 * np.arcsin(np.sqrt(np.clip(h, 0, 1))).max())
+    best = 0.0
+    for k in range(0, len(e), _DISTANCE_BLOCK):
+        lat1, lon1 = e[k : k + _DISTANCE_BLOCK, :1], e[k : k + _DISTANCE_BLOCK, 1:]
+        h = (
+            np.sin((lat2 - lat1) / 2) ** 2
+            + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
+        )
+        d = 2 * 6371.0 * np.arcsin(np.sqrt(np.clip(h, 0, 1)))
+        if np.isfinite(d).any():
+            best = max(best, float(np.nanmax(d)))
+    return best
 
 
 def write_inputs(
@@ -232,8 +250,11 @@ def write_inputs(
 
     dt = dt[dt["event_id_1"].isin(numbers) & dt["event_id_2"].isin(numbers)]
     # GrowClust's rxcor (which min_cc selects on) is the correlation
-    # coefficient: cc, or 1.0 where unknown (growclust_rxcor), never weight.
-    dt = dt.assign(rxcor=growclust_rxcor(dt))
+    # coefficient as given, or 1.0 where none was measured (NaN), never
+    # weight; computed here, not by the rewrite's code, so that the oracle
+    # checks its mapping.
+    cc = dt["cc"].to_numpy(dtype=float)
+    dt = dt.assign(rxcor=np.where(np.isnan(cc), 1.0, cc))
     with open(os.path.join(workdir, "xcordata.txt"), "w") as fh:
         for (e1, e2), group in dt.groupby(["event_id_1", "event_id_2"], sort=False):
             fh.write(f"# {numbers[e1]} {numbers[e2]} 0.0\n")
@@ -353,8 +374,9 @@ def relocate(
         :func:`aseis.core.relative.event_numbers` names them), network,
         station, phase (P/S), dt (travel time 1 minus travel time 2, s),
         weight (not read), and optionally cc, the cross-correlation
-        coefficient that GrowClust reads as rxcor (1.0 where missing, NaN
-        or infinite; :func:`aseis.core.relative.growclust_rxcor`). See
+        coefficient that GrowClust reads as rxcor (as given; 1.0 where NaN
+        or the column is missing, which also warns). Unlike the rewrite,
+        no ``cc`` value is refused: the original reads what it is given. See
         :func:`aseis.core.relative.catalog_differential_times`.
     velocity_model
         Layered model used to compute travel-time tables.

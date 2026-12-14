@@ -640,12 +640,21 @@ def test_broadcast_inputs_are_bounded_before_allocation(case):
     assert proc.stdout.startswith("ValueError"), proc.stdout
 
 
-#: A call of each binding entry point that runs parallel work.
+#: A call of each binding entry point, and of each branch of one, that runs
+#: parallel work (``relocate`` with tables and with a velocity model).
 POOL_CALLS = {
     "TravelTimeTables": "small_tables()",
     "relocate": (
         "a, _ = cluster_arrays(n_events=10, seed=3)\n"
         "relocate_arrays(**a, tables=small_tables(), nboot=4)"
+    ),
+    "relocate model": (
+        "from aseis.testing import DEFAULT_MODEL\n"
+        "a, _ = cluster_arrays(n_events=10, seed=3)\n"
+        "depth, vp = DEFAULT_MODEL.nodes(60.0, 'P')\n"
+        "_, vs = DEFAULT_MODEL.nodes(60.0, 'S')\n"
+        "relocate_arrays(**a, model_depth=depth, model_vp=vp, model_vs=vs, "
+        "tt_dep1=30.0, tt_ddep=1.0, tt_del1=60.0, tt_ddel=2.0, nboot=4)"
     ),
     "relocate_3d": (
         "d = heterogeneous_dataset(n_events=6, n_stations=5)\n"

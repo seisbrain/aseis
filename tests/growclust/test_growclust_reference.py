@@ -24,6 +24,7 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 from conftest import requires_reference
 from growclust_helpers import COMMENT
@@ -104,6 +105,23 @@ def noisy_dts(dataset, noise, seed=0):
     # cuts select on it); the weight is not read.
     dts["cc"] = rng.uniform(0.5, 1.0, len(dts)).round(4)
     return dts
+
+
+def varied_cc_dts(dataset, seed=6):
+    """
+    Differential times whose correlations vary by pair (a pair's level
+    from 0.2 to 1, each row within about 0.3 of it, clipped to [-1, 1]),
+    with every seventh not measured (NaN, which both read as 1.0), so that
+    ``min_cc_keep`` (rmincut) and ``min_pair_cc`` (rpsavgmin) cut some rows
+    and pairs.
+    """
+    dts = noisy_dts(dataset, 0.003, seed=seed)
+    rng = np.random.default_rng(seed + 100)
+    pair = pd.factorize(dts["event_id_1"] + " " + dts["event_id_2"])[0]
+    level = rng.uniform(0.2, 1.0, pair.max() + 1)[pair]
+    cc = np.clip(level + rng.normal(0, 0.3, len(dts)), -1.0, 1.0).round(4)
+    cc[::7] = np.nan
+    return dts.assign(cc=cc)
 
 
 def run_both(dataset, dts, kw):
@@ -191,3 +209,31 @@ def test_bootstrap_matches_reference_statistically(dataset):
             values.append(np.median(out))
         assert values[0] > 0 and values[1] > 0, name
         assert 1 / 1.5 < values[1] / values[0] < 1.5, (name, values)
+
+
+def test_correlation_cuts_match_reference(dataset):
+    """``min_cc_keep`` (rmincut) and ``min_pair_cc`` (rpsavgmin) cut rows
+    and pairs in both programs alike, on correlations from -1 to 1 with
+    some not measured (NaN; both read 1.0, mapped independently). Each cut
+    removes data here and changes the result, so the comparison checks
+    that both reach the original."""
+    dts = varied_cc_dts(dataset)
+    kw = dict(min_cc_keep=0.1, min_pair_cc=0.45, hshiftmax=10.0, vshiftmax=10.0)
+    rxcor = dts["cc"].fillna(1.0)
+    assert (rxcor < 0).any() and 0.05 < (rxcor < kw["min_cc_keep"]).mean() < 0.3
+    means = rxcor.groupby([dts["event_id_1"], dts["event_id_2"]]).mean()
+    assert 0.05 < (means < kw["min_pair_cc"]).mean() < 0.3
+    ref, new = run_both(dataset, dts, kw)
+    assert assert_same(ref, new, TIGHT) >= 8
+    mine = [summary(e) for e in new]
+    for relaxed in (dict(min_cc_keep=-1.0), dict(min_pair_cc=-1.0)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            other = relocate(
+                dataset.catalog,
+                dataset.inventory,
+                dts,
+                dataset.model,
+                **{**kw, **relaxed},
+            )
+        assert [summary(e) for e in other] != mine, relaxed

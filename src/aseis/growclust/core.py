@@ -15,9 +15,10 @@ import pandas as pd
 
 from aseis._aseis import growclust as _growclust
 from aseis.core import warnings as aw
+from aseis.core._keys import id_strings
 from aseis.core.checks import require_columns
 from aseis.core.params import Defaults
-from aseis.core.relative import check_differential_times, growclust_rxcor
+from aseis.core.relative import DT_COLUMNS, check_differential_times
 from aseis.core.stations import StationsLike, channel_table, first_channels
 from aseis.core.times import epoch_seconds, from_seconds
 from aseis.core.velocity import VelocityModel
@@ -142,6 +143,11 @@ class TravelTimeWarning(GrowClustWarning):
 
 class DifferentialTimeWarning(GrowClustWarning):
     """Differential times larger than ``tdifmax`` in magnitude are dropped."""
+
+
+class MissingCorrelationWarning(GrowClustWarning, aw.MissingCorrelationWarning):
+    """Some differential times have a correlation (``cc``) and others none
+    (NaN): those without one count as fully correlated (rxcor 1.0)."""
 
 
 def _warn(category: type[GrowClustWarning], what: str, items, noun: str) -> None:
@@ -355,7 +361,7 @@ def relocate_arrays(
     station,
     phase,
     dt,
-    rxcor,
+    rxcor=None,
     *,
     tables: TravelTimeTables | None = None,
     grids=None,
@@ -374,8 +380,9 @@ def relocate_arrays(
     times, one row per observation: 0-based ``event1``, ``event2`` and
     ``station`` indices, ``phase`` (1 = P, 2 = S), ``dt`` (t1 - t2, s) and
     ``rxcor`` (the cross-correlation coefficient, which ``rmin``,
-    ``rpsavgmin`` and ``rmincut`` select on). Arrays of the right dtype
-    are read in place.
+    ``rpsavgmin`` and ``rmincut`` select on; it was ``weight`` before
+    the migration onto the shared core). Arrays of the right dtype are
+    read in place.
 
     Travel times: ``tables`` (:class:`TravelTimeTables`) runs the Fortran
     GrowClust algorithm, unless a ``projection`` (:class:`Projection`) is
@@ -394,6 +401,11 @@ def relocate_arrays(
     ``warnings`` and ``settings`` (every parameter as the relocation
     resolved it, named as the binding's keywords). Missing values are NaN.
     """
+    if "weight" in params or rxcor is None:
+        raise TypeError(
+            "relocate_arrays() needs rxcor, the cross-correlation coefficient of "
+            "each differential time (weight= is replaced by rxcor=)"
+        )
 
     def f64(a):
         return np.asarray(a, dtype=np.float64)
@@ -536,6 +548,54 @@ def _station_keys(network, station) -> tuple[np.ndarray, pd.Index]:
 #: Columns of the station rows given to Rust.
 _STATION_COLUMNS = ("network", "station", "latitude", "longitude", "elevation")
 
+#: Largest magnitude (s from 1970) of a usable event time: about 2261-07,
+#: inside the datetime64[ns] range of the result table with room for the
+#: relocation's time shift.
+_MAX_EPOCH_SECONDS = 9.2e9
+
+
+def _check_cc(dts: pd.DataFrame) -> None:
+    """
+    A non-empty table without ``cc`` is refused: before the migration onto
+    the shared core GrowClust read ``weight`` as the correlation, so such
+    a table would silently lose its correlations.
+    """
+    if "cc" not in dts.columns and len(dts):
+        raise ValueError(
+            "differential times have no cc column, the cross-correlation "
+            "coefficient GrowClust reads as rxcor (weight is not read; it was "
+            "the correlation before aseis moved to cc): rename weight to cc if "
+            "it holds correlations, or add cc=NaN for differential times "
+            "without one (rxcor 1.0)"
+        )
+
+
+def _rxcor(cc: np.ndarray) -> np.ndarray:
+    """
+    GrowClust's rxcor of each differential time: ``cc`` where given, 1.0
+    where NaN (no correlation measured: a catalog differential time, which
+    counts as fully correlated). A table that mixes the two warns with the
+    number of rows without one; ``cc`` outside [-1, 1] (infinite included)
+    is a ValueError.
+    """
+    bad = np.flatnonzero(np.abs(cc) > 1.0)  # infinite included, NaN not
+    if len(bad):
+        raise ValueError(
+            f"cc must lie in [-1, 1], or be NaN where no correlation was "
+            f"measured; {len(bad)} differential time(s) are not, e.g. "
+            f"{float(cc[bad[0]])} in row {bad[0]}"
+        )
+    missing = np.isnan(cc)
+    n = int(missing.sum())
+    if 0 < n < len(cc):
+        aw.warn(
+            MissingCorrelationWarning,
+            f"{n} of {len(cc)} differential time(s) have no correlation (cc "
+            "NaN) and count as fully correlated (rxcor 1.0), while the others "
+            "have one",
+        )
+    return np.where(missing, 1.0, cc)
+
 
 def _inputs(
     events: pd.DataFrame,
@@ -550,11 +610,15 @@ def _inputs(
     size events x stations.
     """
     require_columns(events, ("event_id", "time", "latitude", "longitude"), "events")
-    dts = check_differential_times(dts, reads_cc=True)
+    require_columns(dts, DT_COLUMNS, "differential times")
+    _check_cc(dts)
+    dts = check_differential_times(dts)
+    rxcor = _rxcor(dts["cc"].to_numpy(np.float64))
     # The station-level coordinates: each station's first channel
     # (aseis.core.select.join_stations' rule for rows without a channel).
     first = first_channels(channel_table(stations))
-    ids = events["event_id"].astype(str).to_numpy()
+    # Ids as the differential times' (check_differential_times) are read.
+    ids = id_strings(events["event_id"]).to_numpy(dtype=object)
     if not pd.Index(ids).is_unique:
         raise ValueError("event_id values must be unique")
     t = _epoch_seconds(events["time"])
@@ -566,7 +630,7 @@ def _inputs(
         else np.zeros(len(events))
     )
     depth = np.where(np.isnan(depth), 0.0, depth)
-    usable = np.isfinite(t) & np.isfinite(lat) & np.isfinite(lon)
+    usable = (np.abs(t) <= _MAX_EPOCH_SECONDS) & np.isfinite(lat) & np.isfinite(lon)
     _warn(
         UnusableEventWarning,
         "without a usable origin (time, latitude and longitude) left out",
@@ -619,13 +683,23 @@ def _inputs(
     dt = dts["dt"].to_numpy(np.float64)
     large = np.flatnonzero(np.abs(dt) > tdifmax)
     if len(large):
-        e1 = dts["event_id_1"].to_numpy(dtype=object)
-        e2 = dts["event_id_2"].to_numpy(dtype=object)
-        _warn(
+        # Only the rows the message names are formatted; all are counted.
+        shown = large[: aw.MAX_LISTED]
+        e1 = dts["event_id_1"].to_numpy(dtype=object)[shown]
+        e2 = dts["event_id_2"].to_numpy(dtype=object)[shown]
+        more = len(large) - len(shown)
+        aw.warn(
             DifferentialTimeWarning,
-            f"larger than tdifmax = {tdifmax} s in magnitude left out",
-            (f"{e1[k]}-{e2[k]} ({dt[k]:g} s)" for k in large),
-            "differential time(s)",
+            aw.warning_message(
+                f"larger than tdifmax = {tdifmax} s in magnitude left out",
+                (
+                    f"{a}-{b} ({x:g} s)"
+                    for a, b, x in zip(e1, e2, dt[shown], strict=True)
+                ),
+                noun="differential time(s)",
+                count=len(large),
+            )
+            + (f" and {more} more" if more else ""),
         )
     keep = known & (station >= 0)
     keep[large] = False
@@ -643,7 +717,7 @@ def _inputs(
         station=station[keep],
         phase=np.where(is_s[keep], 2, 1).astype(np.int64),
         dt=dt[keep],
-        rxcor=growclust_rxcor(dts)[keep],
+        rxcor=rxcor[keep],
     )
     return ids, rows, arrays, stas
 
@@ -778,7 +852,10 @@ def relocate_tables(
         ``latitude``, ``longitude`` (degrees) and optionally ``depth`` (m
         below sea level; missing is 0), the starting locations (obsplus
         events-table names). Rows without time, latitude or longitude are
-        left out with an :class:`UnusableEventWarning`.
+        left out with an :class:`UnusableEventWarning`, as are times
+        outside 1678 to 2261. Ids are read as text
+        (:func:`aseis.core._keys.id_strings`, so ObsPy and pydantic resource
+        ids give their id), as in the differential times.
     stations
         An ObsPy Inventory or a station or channel table
         (:func:`aseis.core.stations.channel_table`; columns ``network``,
@@ -794,13 +871,17 @@ def relocate_tables(
         ``phase`` (P/S), ``dt`` (travel time 1 minus travel time 2, s),
         ``weight`` (not used) and ``cc``, the cross-correlation coefficient
         that GrowClust reads as rxcor (``min_cc``, ``min_pair_cc`` and
-        ``min_cc_keep`` select on it): ``cc`` where finite, 1.0 where NaN
-        or infinite, and 1.0 for every row without a ``cc`` column (with a
-        :class:`aseis.core.warnings.MissingCorrelationWarning`; see
-        :func:`aseis.core.relative.growclust_rxcor`). The ``weight`` of a
-        catalog or ph2dt table (a pick quality) is never read as a
-        correlation. See
-        :func:`aseis.core.relative.catalog_differential_times`.
+        ``min_cc_keep`` select on it), in [-1, 1] or NaN where no
+        correlation was measured (catalog differential times, see
+        :func:`aseis.core.relative.catalog_differential_times`), which
+        counts as fully correlated (rxcor 1.0). A table with some NaN and
+        some finite ``cc`` warns with the number of NaN rows
+        (:class:`MissingCorrelationWarning`); ``cc`` outside [-1, 1]
+        (infinite included) is a ValueError, and so is a table without a
+        ``cc`` column: ``weight`` was the correlation before the migration
+        onto the shared core, so rename it to ``cc`` if it holds
+        correlations, or add ``cc`` NaN. The ``weight`` of a catalog or
+        ph2dt table (a pick quality) is never read as a correlation.
         Differential times naming unknown events (or events without a
         usable origin) are left out with an :class:`UnknownEventWarning`,
         those larger than ``tdifmax`` in magnitude with a
@@ -829,18 +910,20 @@ def relocate_tables(
         Also return the binding's result dict (see :func:`relocate_arrays`;
         depths in km) with ``catalog_index`` (the ``events`` row of each
         result row) and ``timings`` (seconds spent collecting the inputs,
-        building tables, and in Rust).
+        ``collect``, building tables, ``tables``, and in Rust, ``rust``).
 
     Returns
     -------
     A DataFrame with one row per input event, in input order, with the
-    columns of :data:`RESULT_COLUMNS`: ``event_id``, ``time``
+    columns of :data:`RESULT_COLUMNS`: ``event_id`` (text, an Arrow
+    ``str`` column as in HypoDD's results), ``time``
     (datetime64[ns]), ``latitude``, ``longitude``, ``depth`` (m below sea
     level), ``horizontal_uncertainty`` and ``depth_uncertainty`` (m,
     bootstrap MAD), ``time_uncertainty`` (s) (NaN unless ``n_bootstrap``
     is at least 3, or 2 for GrowClust3D), ``standard_error`` (RMS
     residual, s), ``relocated`` (part of a cluster of two or more; other
-    rows keep the input location), ``cluster``, ``cluster_size``,
+    rows keep the input location), ``cluster`` (-1 for an event left
+    out for an unusable origin, as in HypoDD's results), ``cluster_size``,
     ``n_pairs``, ``n_dt_p`` and ``n_dt_s`` (the event's P and S
     differential times in its cluster's residuals: all its differential
     data with a correlation of at least ``min_cc`` at stations within
@@ -920,7 +1003,7 @@ def _result_table(ids, events: pd.DataFrame, rows, results: dict) -> pd.DataFram
     ev = results["events"]
     t0 = _epoch_seconds(events["time"])
     out = {
-        "event_id": ids,
+        "event_id": pd.array(ids, dtype="str"),
         "time": t0.copy(),
         "latitude": events["latitude"].to_numpy(np.float64).copy(),
         "longitude": events["longitude"].to_numpy(np.float64).copy(),
@@ -935,8 +1018,9 @@ def _result_table(ids, events: pd.DataFrame, rows, results: dict) -> pd.DataFram
         out[name] = nan.copy()
     out["standard_error"] = nan.copy()
     out["relocated"] = np.zeros(n, dtype=bool)
-    for name in ("cluster", "cluster_size", "n_pairs", "n_dt_p", "n_dt_s"):
+    for name in ("cluster_size", "n_pairs", "n_dt_p", "n_dt_s"):
         out[name] = np.zeros(n, dtype=np.int64)
+    out["cluster"] = np.full(n, -1, dtype=np.int64)  # left out: HypoDD's -1
     out["rms_p"] = nan.copy()
     out["rms_s"] = nan.copy()
     moved = ev["cluster_size"] > 1
@@ -954,5 +1038,10 @@ def _result_table(ids, events: pd.DataFrame, rows, results: dict) -> pd.DataFram
         out[name][rows] = ev[name]
     for name in ("rms_p", "rms_s"):
         out[name][rows] = ev[name]
-    out["time"] = from_seconds(out["time"])
+    # An event left out for an unusable time (infinite, out of range) gets
+    # NaT: it must not fail the others.
+    seconds = out["time"]
+    out["time"] = np.full(n, np.datetime64("NaT", "ns"))
+    ok = np.abs(seconds) <= _MAX_EPOCH_SECONDS
+    out["time"][ok] = from_seconds(seconds[ok])
     return pd.DataFrame(out, columns=list(RESULT_COLUMNS))

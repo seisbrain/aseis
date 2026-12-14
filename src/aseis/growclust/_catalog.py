@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from aseis.core import tables as T
+from aseis.core._objects import event_keys
 from aseis.core.select import preferred_origins
 from aseis.core.stations import StationsLike, channel_table
 from aseis.core.velocity import VelocityModel
@@ -69,6 +70,20 @@ def events_table(catalog) -> pd.DataFrame:
     without one), in catalog order.
     """
     return _events(T.to_tables(catalog))
+
+
+def _positions(catalog, event_ids) -> np.ndarray:
+    """
+    The position in ``catalog`` of each event of its tables (``event_ids``):
+    the row itself for tables input, else the position of the event whose
+    table id (:func:`aseis.core._objects.event_keys`) it is (the tables
+    leave out events they cannot read).
+    """
+    if T.object_kind(catalog) == "tables":
+        return np.arange(len(event_ids), dtype=np.int64)
+    pos = pd.Index(event_keys(T.events_of(catalog))).get_indexer(event_ids)
+    assert (pos >= 0).all(), "events of the tables not in the catalog"
+    return pos.astype(np.int64)
 
 
 def _n_events(catalog) -> int:
@@ -191,6 +206,14 @@ def relocate(
     output
         ``"pydantic"``, ``"obspy"`` or ``"tables"``; None (default) returns
         the kind of ``catalog`` (:func:`aseis.core.tables.check_output`).
+        ``"tables"`` returns event tables
+        (:class:`aseis.core.tables.EventTables`) with the new origins, not
+        the result table of :func:`aseis.growclust.relocate_tables`: the
+        cluster, cluster size, pair and differential-time counts and
+        ``rms_p``/``rms_s`` of each event are in its new origin's comment,
+        and per result row in ``results["events"]`` with
+        ``return_results`` (``catalog_index`` names the event); for the
+        table call ``relocate_tables(events_table(catalog), ...)``.
     inplace
         Add the origins to the events of ``catalog`` (of the output's kind)
         and return it. Otherwise (default) ``catalog`` is not changed; an
@@ -201,9 +224,11 @@ def relocate(
     return_results
         Also return the binding's result dict (see
         :func:`aseis.growclust.relocate_arrays`; depths in km) with
-        ``catalog_index`` (the event of each result row) and ``timings``
+        ``catalog_index`` (the position in ``catalog`` of the event of each
+        result row; events the tables leave out have none) and ``timings``
         (seconds: ``catalog`` (reading the tables), ``collect``,
-        ``tables``, ``rust`` and ``output``).
+        ``tables``, ``rust`` and ``output``, which replaces the former
+        ``copy`` and ``attach``).
 
     Parameters and sizes are checked before the catalog is read.
 
@@ -215,13 +240,15 @@ def relocate(
     RMS residual as ``quality.standard_error`` and, with enough bootstrap
     resamples, the MAD uncertainties (horizontal in ``origin_uncertainty``,
     depth and time errors). Other events keep their origins. With
-    ``return_results``, a tuple ``(catalog, results)``. All warnings
-    subclass :class:`aseis.growclust.GrowClustWarning` and, where one
-    exists, the shared kind of :mod:`aseis.core.warnings`. Objects that
-    repeat a resource id within an event are used once, with the shared
-    ``DuplicateWarning``; events that the event tables leave out are
-    unchanged, with the shared ``EventSkippedWarning``
-    (:mod:`aseis.core.tables`).
+    ``return_results``, a tuple ``(catalog, results)``. GrowClust's own
+    warnings subclass :class:`aseis.growclust.GrowClustWarning` and, where
+    one exists, the shared kind of :mod:`aseis.core.warnings`. Reading the
+    catalog (:func:`aseis.core.tables.to_tables`) raises shared warnings
+    that are not GrowClust's: objects that repeat a resource id within an
+    event are used once (``DuplicateWarning``), times outside
+    ``datetime64[ns]`` of objects GrowClust does not use are dropped
+    (``TimeOutOfRangeWarning``), and events that the tables leave out are
+    unchanged (``EventSkippedWarning``).
     """
     if replaced:
         # The former names and the binding's names name their replacement.
@@ -255,6 +282,9 @@ def relocate(
         return_results=True,
         **options,
     )
+    results["catalog_index"] = _positions(catalog, events["event_id"])[
+        results["catalog_index"]
+    ]
     timings = results["timings"]
     timings["catalog"] = convert
     tic = _time.perf_counter()

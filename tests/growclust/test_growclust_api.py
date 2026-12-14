@@ -154,7 +154,7 @@ def test_unrelocated_and_unusable_events(dataset, dts):
     cat.append(Event(resource_id="smi:local/empty"))
     extra = pd.DataFrame(
         [
-            ("smi:local/far", "smi:local/nowhere", "XX", "S000", "P", 0.1, 0.9, 0.9),
+            ("smi:local/far", "smi:local/nowhere", "XX", "S000", "P", 0.1, 0.9, np.nan),
             (
                 str(cat[0].resource_id),
                 str(cat[1].resource_id),
@@ -163,7 +163,7 @@ def test_unrelocated_and_unusable_events(dataset, dts):
                 "P",
                 0.0,
                 0.9,
-                0.9,
+                np.nan,
             ),
         ],
         columns=dts.columns,
@@ -314,6 +314,11 @@ def test_lower_level_functions():
     )
     big = table_grid(200.0, 1000.0)
     assert big["tt_ddep"] == 1.6 and big["tt_ddel"] == 2.1
+    # The former weight= names its replacement, also next to rxcor.
+    rxcor = arrays.pop("rxcor")
+    for kw in ({"weight": rxcor}, {"weight": rxcor, "rxcor": rxcor}, {}):
+        with pytest.raises(TypeError, match="weight= is replaced by rxcor="):
+            relocate_arrays(**arrays, tables=small_tables(), **kw)
     from aseis.testing import DEFAULT_MODEL
 
     t = travel_time_tables(DEFAULT_MODEL, 10.0, 50.0, tt_ddel=5.0)
@@ -705,14 +710,36 @@ def test_stations_without_coordinates_are_dropped(dataset, dts):
         assert np.isfinite(res["datum_km"])
 
 
-def test_large_differential_times_are_skipped(dataset, dts):
+def test_large_differential_times_are_skipped(dataset, dts, monkeypatch):
     from aseis.growclust import DifferentialTimeWarning
 
     big = dts.copy()
     big.loc[big.index[:3], "dt"] = [40.0, -45.0, np.inf]
-    with pytest.warns(DifferentialTimeWarning, match=r"^3 differential time\(s\)"):
+    # The same pair and dt at another station counts too (the message
+    # names it once).
+    other = next(s for s in dts["station"] if s != big["station"].iloc[0])
+    big = pd.concat([big, big.iloc[[0]].assign(station=other)], ignore_index=True)
+    with pytest.warns(DifferentialTimeWarning, match=r"^4 differential time\(s\)"):
         out = relocate(dataset.catalog, dataset.inventory, big, dataset.model, **SHIFTS)
     assert len(out) == 12
+    # Only the rows the message names are formatted; the rest are counted.
+    many = dts.assign(dt=np.where(np.arange(len(dts)) < 40, 50.0, dts["dt"]))
+    formatted = []
+
+    def spy(what, items, **kw):
+        items = list(items)
+        formatted.append(len(items))
+        return real(what, items, **kw)
+
+    real = aw.warning_message
+    with monkeypatch.context() as m:
+        m.setattr(aw, "warning_message", spy)
+        with pytest.warns(DifferentialTimeWarning) as record:
+            relocate(dataset.catalog, dataset.inventory, many, dataset.model)
+    message = str(record[0].message)
+    assert message.startswith("40 differential time(s)")
+    assert message.endswith(f" and {40 - aw.MAX_LISTED} more")
+    assert formatted == [aw.MAX_LISTED]
     # Phases other than P and S are an error, not silently dropped.
     odd = dts.copy()
     odd.loc[odd.index[0], "phase"] = "X"
