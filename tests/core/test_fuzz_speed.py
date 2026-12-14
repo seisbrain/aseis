@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from _timing import best_time
-from hypothesis import HealthCheck, Phase, given, settings
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from obspy import UTCDateTime
 from obspy.core import event as ev
@@ -18,46 +18,104 @@ from aseis.core import schema
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 
-_text = st.one_of(st.none(), st.just(""), st.text(max_size=8))
-_float = st.one_of(st.none(), st.floats(allow_nan=True, allow_infinity=False))
-# Mostly times inside the datetime64[ns] range (1677-09-21 to 2262-04-11),
-# so the conversions run; sometimes outside it (the event is left out).
-_time = st.one_of(
-    st.none(),
-    st.floats(min_value=-5e9, max_value=5e9, allow_nan=False),
-    st.datetimes(
-        min_value=dt.datetime(1700, 1, 1), max_value=dt.datetime(2250, 1, 1)
-    ).map(pd.Timestamp),
-    st.datetimes(min_value=dt.datetime(2300, 1, 1)).map(pd.Timestamp),
-)
+
+class Draws:
+    """
+    The choices of the fuzz case builder: from hypothesis (``draw``) for the
+    robustness property, or from a seeded numpy ``rng`` for the statistics
+    test, whose sample must not depend on hypothesis's example sequence
+    (which mixes in constants from local modules, so it differs between an
+    editable install and a wheel, and with the modules imported).
+    """
+
+    def __init__(self, draw=None, rng=None):
+        self.draw, self.rng = draw, rng
+
+    def integer(self, lo: int, hi: int) -> int:
+        if self.draw is not None:
+            return self.draw(st.integers(lo, hi))
+        return int(self.rng.integers(lo, hi, endpoint=True))
+
+    def choice(self, items):
+        if self.draw is not None:
+            return self.draw(st.sampled_from(items))
+        return items[int(self.rng.integers(len(items)))]
+
+    def real(self, lo: float, hi: float) -> float:
+        if self.draw is not None:
+            return self.draw(st.floats(lo, hi))
+        return float(self.rng.uniform(lo, hi))
+
+    def odd_float(self) -> float:
+        """Any float but an infinity: NaN, signed zeros, extremes..."""
+        if self.draw is not None:
+            return self.draw(st.floats(allow_nan=True, allow_infinity=False))
+        special = [np.nan, 0.0, -0.0, 5e-324, -1.7e308, 1.7e308]
+        return self.choice([*special, self.real(-1e3, 1e3)])
+
+    def text(self, max_size: int) -> str:
+        if self.draw is not None:
+            return self.draw(st.text(max_size=max_size))
+        n = self.integer(0, max_size)
+        # ASCII mostly; sometimes NUL, Latin-1, CJK or astral characters.
+        ranges = [(0x20, 0x7E)] * 4 + [(0, 0), (0xA0, 0xFF), (0x4E00, 0x4E80)]
+        ranges.append((0x1F600, 0x1F64F))
+        return "".join(chr(self.integer(*self.choice(ranges))) for _ in range(n))
+
+
+def _optional_text(d: Draws, max_size: int = 8):
+    return d.choice([None, "", d.text(max_size)])
+
+
+def _optional_float(d: Draws):
+    return d.choice([None, d.odd_float()])
+
+
+#: The epoch, and the datetime64[ns] range (1677-09-21 to 2262-04-11).
+_EPOCH = dt.datetime(1970, 1, 1)
+
+
+def _time(d: Draws):
+    """
+    Mostly times inside the datetime64[ns] range, so the conversions run:
+    epoch seconds, or a Timestamp (microseconds) from 1700 to 2250;
+    sometimes one from 2300 on (the event is left out), or none.
+    """
+    kind = d.choice(["none", "seconds", "inside", "beyond"])
+    if kind == "none":
+        return None
+    if kind == "seconds":
+        return d.real(-5e9, 5e9)
+    lo, hi = (1700, 2250) if kind == "inside" else (2300, 9999)
+    seconds = d.real(
+        (dt.datetime(lo, 1, 1) - _EPOCH).total_seconds(),
+        (dt.datetime(hi, 1, 1) - _EPOCH).total_seconds(),
+    )
+    return pd.Timestamp(_EPOCH + dt.timedelta(seconds=round(seconds, 6)))
+
+
+def build_pick_frame(d: Draws) -> pd.DataFrame:
+    """Valid pick frames (event ids and times always given) with optional,
+    sometimes odd, other columns."""
+    n = d.integer(1, 12)
+    polarities = ["positive", "negative", "", None]
+    cols = {
+        "event_id": [d.choice(["e1", "e2", "e3"]) for _ in range(n)],
+        "time": [_time(d) for _ in range(n)],
+        "station": [_optional_text(d) for _ in range(n)],
+        "phase_hint": [_optional_text(d) for _ in range(n)],
+        "polarity": [d.choice(polarities) for _ in range(n)],
+        "backazimuth": [_optional_float(d) for _ in range(n)],
+        "comments": [[d.text(5) for _ in range(d.integer(0, 2))] for _ in range(n)],
+    }
+    keep = {"event_id", "time"}
+    keep |= {k for k in sorted(set(cols) - keep) if d.choice([False, True])}
+    return pd.DataFrame({k: v for k, v in cols.items() if k in keep})
 
 
 @st.composite
 def pick_frames(draw):
-    """Valid pick frames (event ids and times always given) with optional,
-    sometimes odd, other columns."""
-    n = draw(st.integers(1, 12))
-    events = st.sampled_from(["e1", "e2", "e3"])
-    cols = {
-        "event_id": draw(st.lists(events, min_size=n, max_size=n)),
-        "time": draw(st.lists(_time, min_size=n, max_size=n)),
-        "station": draw(st.lists(_text, min_size=n, max_size=n)),
-        "phase_hint": draw(st.lists(_text, min_size=n, max_size=n)),
-        "polarity": draw(
-            st.lists(
-                st.sampled_from(["positive", "negative", "", None]),
-                min_size=n,
-                max_size=n,
-            )
-        ),
-        "backazimuth": draw(st.lists(_float, min_size=n, max_size=n)),
-        "comments": draw(
-            st.lists(st.lists(st.text(max_size=5), max_size=2), min_size=n, max_size=n)
-        ),
-    }
-    keep = draw(st.sets(st.sampled_from(sorted(set(cols) - {"event_id", "time"}))))
-    keep |= {"event_id", "time"}
-    return pd.DataFrame({k: v for k, v in cols.items() if k in keep})
+    return build_pick_frame(Draws(draw=draw))
 
 
 def _round_trip(frame, output) -> bool:
@@ -78,31 +136,25 @@ def test_fuzz_converters(frame, output):
     _round_trip(frame, output)
 
 
-_REACHED: list[bool] = []
-
-
-@settings(
-    max_examples=100,
-    derandomize=True,
-    database=None,
-    phases=[Phase.generate],
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
-@given(pick_frames(), st.sampled_from(["pydantic", "obspy"]))
-def _reach(frame, output):
-    _REACHED.append(_round_trip(frame, output))
+#: The seed of the statistics test's sample.
+SAMPLE_SEED = 20261214
 
 
 def test_fuzz_reaches_times():
     """
-    Deterministic (derandomized) share of the examples that convert picks
-    with at least one time: measured 0.55 of 100; must stay above 0.3.
+    Share of 100 fuzz cases (from a seeded generator, through the same
+    case builder as the hypothesis property, so the sample does not depend
+    on hypothesis or the install) that convert picks with at least one
+    time: measured 0.92 (0.85 to 0.93 for seeds 1 to 4); must stay above
+    0.7.
     """
-    _REACHED.clear()
-    _reach()
-    share = sum(_REACHED) / len(_REACHED)
-    assert share > 0.3, share
+    d = Draws(rng=np.random.default_rng(SAMPLE_SEED))
+    reached = [
+        _round_trip(build_pick_frame(d), d.choice(["pydantic", "obspy"]))
+        for _ in range(100)
+    ]
+    share = sum(reached) / len(reached)
+    assert share > 0.7, share
 
 
 def _check_round_trip(t, output):
