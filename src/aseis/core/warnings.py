@@ -104,9 +104,10 @@ class DepthClampedWarning(AseisWarning):
 
 class MissingCorrelationWarning(AseisWarning):
     """
-    Differential times without a ``cc`` column given to a program that
-    reads the cross-correlation coefficient (GrowClust's rxcor, which
-    ``min_cc`` selects on): every coefficient is taken as 1.0.
+    Differential times without a cross-correlation coefficient (no ``cc``
+    column, or ``cc`` NaN) given to a program that reads one (GrowClust's
+    rxcor, which ``min_cc`` selects on): those coefficients are taken as
+    1.0. GrowClust's ``MissingCorrelationWarning`` subclasses it.
     """
 
 

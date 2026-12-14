@@ -9,8 +9,10 @@
 //!   ``ValueError`` (not ``TypeError``) for a wrong dtype or dimension.
 //! * Arrow (the PyCapsule interface, ``__arrow_c_array__`` or
 //!   ``__arrow_c_stream__``, imported through the C data interface): text
-//!   columns with [`ArrowStrings`] (``&str`` slices into the Arrow buffers,
-//!   no per-string copy, UTF-8 checked) and numeric columns with
+//!   columns with [`Strings`] (Arrow read as [`ArrowStrings`], ``&str``
+//!   slices into the Arrow buffers, no per-string copy, UTF-8 checked; a
+//!   list or numpy ``U`` array copied; [`Strings::extract_valid`] refuses
+//!   nulls) and numeric columns with
 //!   [`numeric_column`], which reads numpy arrays, and Arrow arrays of one
 //!   chunk without nulls, without a copy.
 //! * Zero-copy proof: build an [`Addresses`] from the hidden
@@ -148,7 +150,8 @@ fn thread_address_space() -> u64 {
 /// Without the cap, the workers' arenas use up the space their work then
 /// needs, and a failed allocation aborts the process (Rust does not
 /// return it as an error). Fewer threads change only the speed. If not
-/// even one worker fits, an error (``RuntimeError``) says so.
+/// even one worker fits in that half (a large ``RUST_MIN_STACK`` included),
+/// an error (``RuntimeError``) says so rather than starting one anyway.
 ///
 /// This leaves malloc alone (no ``M_ARENA_MAX``): the cap is local to
 /// aseis's pool, while an arena limit would change every thread of the
@@ -158,16 +161,18 @@ fn affordable_threads(wanted: usize) -> Result<usize, String> {
         return Ok(wanted);
     };
     let each = thread_address_space();
-    if left < each {
+    let fits = usize::try_from(left / 2 / each).unwrap_or(usize::MAX);
+    if fits == 0 {
         return Err(format!(
-            "the address-space limit (RLIMIT_AS, e.g. ulimit -v) leaves {} MiB, less \
-             than one worker thread needs ({} MiB); raise the limit",
+            "the address-space limit (RLIMIT_AS, e.g. ulimit -v) leaves {} MiB, \
+             less than twice the {} MiB one worker thread needs (its stack, \
+             RUST_MIN_STACK or 2 MiB, and a 64 MiB malloc arena; the other \
+             half is kept for the work); raise the limit",
             left >> 20,
             each >> 20
         ));
     }
-    let fits = usize::try_from(left / 2 / each).unwrap_or(usize::MAX);
-    Ok(wanted.min(fits.max(1)))
+    Ok(wanted.min(fits))
 }
 
 /// The address space left under a finite ``RLIMIT_AS`` (bytes), read from
@@ -764,6 +769,85 @@ impl ArrowStrings {
     }
 }
 
+/// A text column as a binding takes it (conventions: binding text is
+/// pyarrow ``large_string``, and every binding that takes text takes
+/// Arrow back): an Arrow array or stream of ``string``, ``large_string``
+/// or ``string_view`` (a pyarrow array, a pandas ``str`` Series; read in
+/// place, see [`ArrowStrings`]), or any other sequence of ``str`` (a list,
+/// a numpy ``U`` array, a tuple; copied into owned strings). ``None`` in
+/// a sequence is a null, as in Arrow.
+pub(crate) enum Strings {
+    /// Read in place from Arrow buffers.
+    Arrow(ArrowStrings),
+    /// Copied from a Python sequence.
+    Owned(Vec<Option<String>>),
+}
+
+impl Strings {
+    /// The text column `obj`, nulls kept; ``ValueError`` naming `name` for
+    /// anything else (numbers, dictionary-encoded strings, a single
+    /// ``str``).
+    pub(crate) fn extract(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Self> {
+        if obj.hasattr("__arrow_c_array__")? || obj.hasattr("__arrow_c_stream__")? {
+            return ArrowStrings::extract(obj, name).map(Self::Arrow);
+        }
+        obj.extract::<Vec<Option<String>>>()
+            .map(Self::Owned)
+            .map_err(|_| {
+                PyValueError::new_err(format!(
+                    "{name} must be an Arrow string array (e.g. pyarrow \
+                     large_string, a pandas str Series) or a sequence of str"
+                ))
+            })
+    }
+
+    /// [`Strings::extract`] without nulls: ``ValueError`` if any value is
+    /// null (``None``, a pandas missing value).
+    pub(crate) fn extract_valid(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Self> {
+        let column = Self::extract(obj, name)?;
+        let nulls = column.null_count();
+        if nulls > 0 {
+            return Err(PyValueError::new_err(format!(
+                "{name} must not hold missing values (nulls); {nulls} of {} are",
+                column.len()
+            )));
+        }
+        Ok(column)
+    }
+
+    /// Number of values.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Arrow(a) => a.len(),
+            Self::Owned(v) => v.len(),
+        }
+    }
+
+    /// Number of nulls.
+    pub(crate) fn null_count(&self) -> usize {
+        match self {
+            Self::Arrow(a) => a.null_count(),
+            Self::Owned(v) => v.iter().filter(|s| s.is_none()).count(),
+        }
+    }
+
+    /// Number of Arrow chunks (0 for a copied sequence).
+    pub(crate) fn n_chunks(&self) -> usize {
+        match self {
+            Self::Arrow(a) => a.n_chunks(),
+            Self::Owned(_) => 0,
+        }
+    }
+
+    /// The values in order (``None`` for nulls), borrowed.
+    pub(crate) fn iter(&self) -> Box<dyn Iterator<Item = Option<&str>> + '_> {
+        match self {
+            Self::Arrow(a) => Box::new(a.iter()),
+            Self::Owned(v) => Box::new(v.iter().map(Option::as_deref)),
+        }
+    }
+}
+
 /// A non-negative count from Python as ``usize``.
 pub(crate) fn count(name: &str, v: i64) -> PyResult<usize> {
     usize::try_from(v)
@@ -883,15 +967,15 @@ impl Addresses {
         Ok(column)
     }
 
-    /// [`ArrowStrings::extract`], recording each chunk's buffer addresses
+    /// [`Strings::extract`], recording each Arrow chunk's buffer addresses
     /// as ``"<name>[<chunk>].offsets"`` and ``"<name>[<chunk>].data"`` (or
-    /// ``.views`` and ``.data<j>`` for string views).
-    pub(crate) fn strings(&mut self, obj: &Bound<'_, PyAny>, name: &str) -> PyResult<ArrowStrings> {
-        let column = ArrowStrings::extract(obj, name)?;
-        if let Some(v) = &mut self.0 {
+    /// ``.views`` and ``.data<j>`` for string views); nothing for a copied
+    /// sequence.
+    pub(crate) fn strings(&mut self, obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Strings> {
+        let column = Strings::extract(obj, name)?;
+        if let (Some(v), Strings::Arrow(a)) = (&mut self.0, &column) {
             v.extend(
-                column
-                    .addresses()
+                a.addresses()
                     .into_iter()
                     .map(|(k, a)| (format!("{name}{k}"), a)),
             );
@@ -1238,20 +1322,28 @@ mod testing {
         self::offsets(o.view("offsets")?, n_rows, max_events)
     }
 
-    /// Integer codes of a text column (an Arrow string array or stream, e.g.
-    /// a pandas ``str`` Series): ``codes`` (int64, -1 for nulls) numbering the
-    /// distinct values in order of first appearance, and ``uniques`` (pyarrow
-    /// ``large_string``). The strings are read in place, without a per-string
-    /// copy. A test window onto [`ArrowStrings`] and [`Columns::put_str`].
+    /// Integer codes of a text column ([`Strings`]: an Arrow string array or
+    /// stream, e.g. a pandas ``str`` Series, or a sequence of str):
+    /// ``codes`` (int64, -1 for nulls) numbering the distinct values in
+    /// order of first appearance, and ``uniques`` (pyarrow
+    /// ``large_string``). Arrow strings are read in place, without a
+    /// per-string copy. ``valid`` refuses nulls
+    /// ([`Strings::extract_valid`]). A test window onto [`Strings`] and
+    /// [`Columns::put_str`].
     #[pyfunction]
-    #[pyo3(signature = (values, *, _debug_input_addresses=false))]
+    #[pyo3(signature = (values, *, valid=false, _debug_input_addresses=false))]
     fn _factorize_strings<'py>(
         py: Python<'py>,
         values: &Bound<'py, PyAny>,
+        valid: bool,
         _debug_input_addresses: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let mut addresses = Addresses::new(_debug_input_addresses);
-        let column = addresses.strings(values, "values")?;
+        let column = if valid {
+            Strings::extract_valid(values, "values")?
+        } else {
+            addresses.strings(values, "values")?
+        };
         limit("the number of values", column.len(), MAX_ROWS)?;
         let (codes, uniques) = py.detach(|| {
             let mut seen: HashMap<&str, i64> = HashMap::new();

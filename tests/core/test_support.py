@@ -572,12 +572,12 @@ class TestDifferentialTimeWeights:
 class TestGrowClustInputs:
     def test_rxcor(self):
         dt = pd.DataFrame(
-            {
-                "cc": [0.9, np.nan, 0.4, np.inf, -np.inf],
-                "weight": [0.1, 0.2, 0.3, 0.4, 0.5],
-            }
+            {"cc": [0.9, np.nan, 0.4, -1.0], "weight": [0.1, 0.2, 0.3, 0.4]}
         )
-        assert relative.growclust_rxcor(dt).tolist() == [0.9, 1.0, 0.4, 1.0, 1.0]
+        assert relative.growclust_rxcor(dt).tolist() == [0.9, 1.0, 0.4, -1.0]
+        for bad in (np.inf, -np.inf, 1.5):
+            with pytest.raises(ValueError, match=r"cc must lie in \[-1, 1\]"):
+                relative.growclust_rxcor(dt.assign(cc=[0.9, np.nan, bad, 0.0]))
 
     @staticmethod
     def _table(**extra):
