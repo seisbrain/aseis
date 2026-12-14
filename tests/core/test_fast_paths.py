@@ -308,6 +308,15 @@ class TestDtEvents:
         found = relative.dt_events(mixed, ["1.0", "a", "1"])
         assert found.event_1.tolist() == [2, 0] and found.known.all()
 
+    @pytest.mark.parametrize("dtype", ["float64", "Float64"])
+    def test_float_columns_keep_signed_zeros(self, dtype):
+        # 0.0 and -0.0 are equal numbers but different texts.
+        raw = pd.DataFrame(
+            {"event_id_1": pd.array([0.0, -0.0], dtype=dtype), "event_id_2": ["a"] * 2}
+        )
+        found = relative.dt_events(raw, ["-0.0", "a", "0.0"])
+        assert found.event_1.tolist() == [2, 0] and found.known.all()
+
     def test_matches_a_lookup(self):
         dt_in = _dt_frame(5000)
         ids = [f"e{i}" for i in range(0, 60, 2)]

@@ -191,12 +191,16 @@ def dt_events(dt: pd.DataFrame, event_ids) -> DtEvents:
 def _text_codes(column: pd.Series) -> tuple[np.ndarray, pd.Series]:
     """
     Codes of a column of ids into its distinct ids as text
-    (:func:`aseis.core._keys.id_strings`; the texts may repeat). A column
-    of one type (str, int, float) is factorized first, so only its distinct
-    values are converted; an object column is converted first, since
-    factorizing would merge values that differ as text (``1`` and ``1.0``).
+    (:func:`aseis.core._keys.id_strings`; the texts may repeat). A str or
+    integer column is factorized first, so only its distinct values are
+    converted; any other column (object, float) is converted first, since
+    factorizing would merge values that differ as text (``1`` and ``1.0``,
+    ``0.0`` and ``-0.0``).
     """
-    if column.dtype == object:
+    if not (
+        isinstance(column.dtype, pd.StringDtype)
+        or pd.api.types.is_integer_dtype(column.dtype)
+    ):
         column = id_strings(column)
     codes, uniques = pd.factorize(column, use_na_sentinel=False)
     return codes, id_strings(pd.Series(uniques, dtype=object))
