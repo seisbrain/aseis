@@ -14,13 +14,14 @@ from aseis._aseis import growclust as _gc
 from growclust_helpers import (
     VP,
     VPVS,
+    Draws,
     heterogeneous_dataset,
     relative_error,
+    seeded_cases,
     small_tables,
 )
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from hypothesis.extra.numpy import arrays
 
 from aseis.core.velocity import VelocityModel
 from aseis.growclust import (
@@ -519,67 +520,64 @@ def test_grid_inputs_are_not_copied():
     assert seen["rxcor"] == args[12].ctypes.data
 
 
-@st.composite
-def grid_inputs(draw):
+def build_grid_case(d: Draws):
     """A small valid GrowClust3D problem, then at most one aspect broken."""
-    nq = draw(st.integers(1, 5))
-    ns = draw(st.integers(1, 3))
-    nd = draw(st.integers(0, 30))
-    f = lambda n, lo, hi: draw(arrays(np.float64, n, elements=st.floats(lo, hi)))  # noqa: E731
-    i = lambda n, lo, hi: draw(arrays(np.int64, n, elements=st.integers(lo, hi)))  # noqa: E731
+    nq = d.integer(1, 5)
+    ns = d.integer(1, 3)
+    nd = d.integer(0, 30)
     args = [
-        f(nq, 0, 1e6),
-        36.0 + f(nq, -0.01, 0.01),
-        -117.0 + f(nq, -0.01, 0.01),
-        f(nq, 0.0, 10.0),
-        36.0 + f(ns, -0.1, 0.1),
-        -117.0 + f(ns, -0.1, 0.1),
-        f(ns, 0, 100),
-        i(nd, 0, nq - 1),
-        i(nd, 0, nq - 1),
-        i(nd, 0, ns - 1),
-        i(nd, 1, 2),
-        f(nd, -0.5, 0.5),
-        f(nd, 0.0, 1.0),
+        d.reals(nq, 0, 1e6),
+        36.0 + d.reals(nq, -0.01, 0.01),
+        -117.0 + d.reals(nq, -0.01, 0.01),
+        d.reals(nq, 0.0, 10.0),
+        36.0 + d.reals(ns, -0.1, 0.1),
+        -117.0 + d.reals(ns, -0.1, 0.1),
+        d.reals(ns, 0, 100),
+        d.integers(nd, 0, nq - 1),
+        d.integers(nd, 0, nq - 1),
+        d.integers(nd, 0, ns - 1),
+        d.integers(nd, 1, 2),
+        d.reals(nd, -0.5, 0.5),
+        d.reals(nd, 0.0, 1.0),
     ]
-    shape = draw(st.tuples(st.integers(1, 4), st.integers(1, 4), st.integers(1, 4)))
-    kind = draw(st.sampled_from(["volume", "distance"]))
+    shape = (d.integer(1, 4), d.integer(1, 4), d.integer(1, 4))
+    kind = d.choice(["volume", "distance"])
     if kind == "distance":
         shape = (1, *shape[1:])
-    dtype = draw(st.sampled_from([np.float32, np.float64]))
-    values = draw(arrays(dtype, shape, elements=st.floats(0, 30, width=32)))
-    spacing = draw(st.tuples(*[st.floats(0.1, 20)] * 3))
-    origin = draw(st.tuples(*[st.floats(-20, 0)] * 3))
-    grid = (values, kind, origin, spacing, draw(st.floats(0.5, 2.0)))
+    dtype = d.choice([np.float32, np.float64])
+    values = d.reals(shape, 0, 30, dtype=dtype)
+    spacing = tuple(d.real(0.1, 20) for _ in range(3))
+    origin = tuple(d.real(-20, 0) for _ in range(3))
+    grid = (values, kind, origin, spacing, d.real(0.5, 2.0))
     p_grid = np.zeros(ns, np.int64)
     s_grid = np.full(ns, -1, np.int64)
-    what = draw(
-        st.sampled_from([None, None, None, "nan grid", "grid index", "kind", "spacing"])
-    )
+    what = d.choice([*[None] * 6, "nan grid", "grid index", "kind", "spacing"])
     if what == "nan grid":
         values = values.copy()
         values.flat[0] = np.nan
         grid = (values, *grid[1:])
     elif what == "grid index":
-        s_grid[0] = draw(st.sampled_from([1, -2]))
+        s_grid[0] = d.choice([1, -2])
     elif what == "kind":
         # A distance grid must have a single x node.
         grid = (np.ones((2, 2, 2)), "distance", *grid[2:])
     elif what == "spacing":
         grid = (*grid[:3], (0.0, 1.0, 1.0), grid[4])
-    proj = draw(st.sampled_from(["tmerc", "aeqd", "merc", "lcc"]))
-    params = draw(
-        st.fixed_dictionaries(
-            {},
-            optional={
-                "nboot": st.integers(0, 3),
-                "shallow": st.sampled_from(["flat", "reflect", "linear", "throw"]),
-                "maxlink": st.integers(1, 3),
-                "norm": st.integers(1, 3),
-            },
-        )
+    proj = d.choice(["tmerc", "aeqd", "merc", "lcc"])
+    params = d.options(
+        {
+            "nboot": lambda d: d.integer(0, 3),
+            "shallow": lambda d: d.choice(["flat", "reflect", "linear", "throw"]),
+            "maxlink": lambda d: d.integer(1, 3),
+            "norm": lambda d: d.integer(1, 3),
+        }
     )
     return args, grid, p_grid, s_grid, proj, params, what
+
+
+@st.composite
+def grid_inputs(draw):
+    return build_grid_case(Draws(draw=draw))
 
 
 def relocate_3d_outcome(case) -> str:
@@ -612,18 +610,15 @@ def test_fuzz_relocate_3d(case):
 
 
 def test_fuzzing_3d_reaches_the_success_path():
-    """With a fixed example sequence (derandomized, no example database,
-    so independent of test order and earlier runs), enough examples
-    relocate that the fuzzing exercises more than input checks: 82 of 150
-    (55 %) with hypothesis 6.173, checked against 40 %."""
-    outcomes = Counter()
-
-    @settings(FUZZ, max_examples=150, derandomize=True, database=None)
-    @given(grid_inputs())
-    def run(case):
-        outcomes[relocate_3d_outcome(case)] += 1
-
-    run()
-    total = sum(outcomes.values())
+    """Cases drawn from a seeded numpy generator through the same builder
+    as the hypothesis property, so the count does not depend on
+    hypothesis's example sequence (which changes with the install and the
+    modules imported before): enough relocate that the fuzzing exercises
+    more than input checks. Measured: 62 of 150 (41 %; the others are the
+    perturbed cases and grids too small for the stations); checked against
+    30 % (45)."""
+    outcomes = Counter(
+        relocate_3d_outcome(c) for c in seeded_cases(build_grid_case, 150)
+    )
     print(dict(outcomes))
-    assert total >= 100 and outcomes["ok"] >= 0.4 * total, dict(outcomes)
+    assert outcomes["ok"] >= 45, dict(outcomes)

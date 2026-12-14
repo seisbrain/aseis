@@ -6,6 +6,8 @@ import re
 
 import numpy as np
 import pandas as pd
+from hypothesis import strategies as st
+from hypothesis.extra.numpy import arrays
 from obspy import Catalog, UTCDateTime
 from obspy.core.event import Event, Origin
 
@@ -206,3 +208,86 @@ def relative_error(xyz, true_xyz):
     a = xyz - xyz.mean(axis=0)
     b = true_xyz - true_xyz.mean(axis=0)
     return float(np.sqrt(((a - b) ** 2).sum(axis=1).mean()))
+
+
+#: Any float, the non-finite values included.
+ANY_FLOAT = st.floats(allow_nan=True, allow_infinity=True, width=64)
+#: The values a seeded ``Draws`` takes for "any float".
+SPECIAL_FLOATS = (np.nan, np.inf, -np.inf, 0.0, -0.0, -1.0, 1e-300, 1e300, -1e300)
+#: The seed of the statistics tests' samples.
+SAMPLE_SEED = 20261214
+
+
+class Draws:
+    """
+    The choices of a fuzz case builder: from hypothesis (``draw``) for the
+    robustness properties, or from a seeded numpy ``rng`` for the
+    statistics tests, whose samples must not depend on hypothesis's example
+    sequence (it mixes in constants from local modules, so it differs
+    between an editable install and a wheel, and with the modules
+    imported before).
+    """
+
+    def __init__(self, draw=None, rng=None):
+        assert (draw is None) != (rng is None)
+        self.draw, self.rng = draw, rng
+
+    def integer(self, lo: int, hi: int) -> int:
+        if self.draw is not None:
+            return self.draw(st.integers(lo, hi))
+        return int(self.rng.integers(lo, hi, endpoint=True))
+
+    def boolean(self) -> bool:
+        return self.choice([False, True])
+
+    def choice(self, items):
+        items = list(items)
+        if self.draw is not None:
+            return self.draw(st.sampled_from(items))
+        return items[int(self.rng.integers(len(items)))]
+
+    def real(self, lo: float, hi: float) -> float:
+        if self.draw is not None:
+            return self.draw(st.floats(lo, hi))
+        return float(self.rng.uniform(lo, hi))
+
+    def any_real(self) -> float:
+        """Any float (finite or not)."""
+        if self.draw is not None:
+            return self.draw(ANY_FLOAT)
+        if self.boolean():
+            return self.choice(SPECIAL_FLOATS)
+        return float(self.rng.normal(0.0, 1e3))
+
+    def reals(self, shape, lo: float, hi: float, dtype=np.float64) -> np.ndarray:
+        """An array of floats in [lo, hi]."""
+        if self.draw is not None:
+            width = 32 if dtype == np.float32 else 64
+            return self.draw(
+                arrays(dtype, shape, elements=st.floats(lo, hi, width=width))
+            )
+        return self.rng.uniform(lo, hi, shape).astype(dtype)
+
+    def any_reals(self, n: int) -> np.ndarray:
+        """An array of any floats."""
+        if self.draw is not None:
+            return self.draw(arrays(np.float64, n, elements=ANY_FLOAT))
+        return np.array([self.any_real() for _ in range(n)], dtype=np.float64)
+
+    def integers(self, n: int, lo: int, hi: int) -> np.ndarray:
+        """An int64 array of integers in [lo, hi]."""
+        if self.draw is not None:
+            return self.draw(arrays(np.int64, n, elements=st.integers(lo, hi)))
+        return self.rng.integers(lo, hi, n, endpoint=True, dtype=np.int64)
+
+    def options(self, builders: dict) -> dict:
+        """Each optional keyword included or not (``fixed_dictionaries``
+        with only optional keys); ``builders`` map names to functions of
+        this object."""
+        return {k: make(self) for k, make in builders.items() if self.boolean()}
+
+
+def seeded_cases(build, n: int, seed: int = SAMPLE_SEED) -> list:
+    """``n`` cases of ``build(Draws)`` from one seeded generator."""
+    d = Draws(rng=np.random.default_rng(seed))
+    return [build(d) for _ in range(n)]
