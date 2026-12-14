@@ -648,3 +648,23 @@ def test_fallback_restores_classes_when_a_trace_cannot_be_swapped():
     with pytest.raises(TypeError):
         st.detrend("spline", order=2, dspline=5, inplace=True)
     assert type(first) is Trace
+
+
+def test_copied_stats_equal_a_deep_copy():
+    from obspy.core.util import AttribDict
+
+    tr = obspy.read()[0]
+    tr.stats.processing = ["a"]
+    tr.stats.mseed = AttribDict({"encoding": "STEIM2", "blocks": [1, 2]})
+    tr.stats.picks = [UTCDateTime(0)]
+    tr.stats.pick = UTCDateTime(1.5, precision=3)
+    new = core._copy_stats(tr.stats)
+    assert new == copy.deepcopy(tr.stats)
+    assert type(new) is type(tr.stats)
+    assert new.pick.precision == 3
+    for key in ("processing", "mseed", "picks", "pick", "starttime", "response"):
+        assert new[key] is not tr.stats[key]
+    new.processing.append("b")
+    new.mseed.blocks.append(3)
+    assert tr.stats.processing == ["a"]
+    assert tr.stats.mseed.blocks == [1, 2]

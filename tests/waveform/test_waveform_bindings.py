@@ -405,12 +405,13 @@ def fuzz_case(d: Draws, outcomes: Counter):
         )
     else:
         dtype = d.choice(DTYPES)
-        ys = [
-            np.nan_to_num(x, posinf=0.0, neginf=0.0).clip(-1e4, 1e4).astype(dtype)
-            if dtype[0] == "i"
-            else x.astype(dtype)
-            for x in xs
-        ]
+        with np.errstate(over="ignore"):  # float64 beyond float32's range
+            ys = [
+                np.nan_to_num(x, posinf=0.0, neginf=0.0).clip(-1e4, 1e4).astype(dtype)
+                if dtype[0] == "i"
+                else x.astype(dtype)
+                for x in xs
+            ]
         rate = d.choice([1.0, 100.0, d.float()])
         call = lambda: rs.merge_arrays(  # noqa: E731
             ys,
@@ -492,6 +493,12 @@ out.append(st.trim(t - 1, t + 5, pad=True, fill_value=0.0))
 pieces = st.slice(t, t + 3) + st.slice(t + 2.5, t + 6) + st.slice(t + 7, t + 9)
 out.append(pieces.merge(method=1, fill_value="interpolate",
                         interpolation_samples=3))
+long = from_obspy(stream(2, 300_000))  # processed in parallel pieces
+out.append(long.normalize())
+out.append(long.copy().normalize(inplace=True))
+out.append(long.taper(0.5))
+out.append(long.copy().taper(0.5, inplace=True))
+out.append(long.detrend("demean"))
 rows = [[(tr.id, tr.stats.starttime.ns, np.asarray(tr.data)) for tr in s] for s in out]
 pickle.dump(rows, sys.stdout.buffer)
 """
