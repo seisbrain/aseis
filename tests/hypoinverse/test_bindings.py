@@ -28,15 +28,6 @@ from aseis.hypoinverse.formats import _text_arrays
 from aseis.testing import assert_runs_on_aseis_pool
 
 TESTONE = Path(__file__).parents[2] / "vendor" / "hypoinverse" / "testone"
-#: Fuzz tests run twice: "seeded" (derandomized, so its success fraction is
-#: reproducible and asserted with a measured margin) and "unseeded" (random
-#: examples, asserting only "ValueError, TypeError or success, never a
-#: crash").
-FUZZ_MODES = pytest.mark.parametrize(
-    "seeded", [True, False], ids=["seeded", "unseeded"]
-)
-
-floats = st.floats(allow_nan=True, allow_infinity=True, width=64)
 
 
 def table_model(v0=4.0, k=0.05, redv=0.125):
@@ -698,36 +689,160 @@ def test_writer_validation():
         _hyp.write_delays(["A"], ["B"], np.array([np.nan]))
 
 
-# Fuzzing: every binding raises ValueError or succeeds.
+# Fuzzing: every binding raises ValueError (or TypeError) or succeeds.
+#
+# Each fuzz case is built by a function of a Draws, which takes its choices
+# either from hypothesis, for the robustness properties ("hypothesis":
+# random examples, asserting only "ValueError, TypeError or success, never
+# a crash"), or from a seeded numpy generator, for the statistics
+# ("sampled": a fixed sample, the same in every run, install and test
+# selection, whose success fraction is asserted with a measured margin).
+# hypothesis's example sequence cannot carry statistics, even derandomized:
+# it mixes in constants from the local modules imported, so it differs
+# between an editable install and a wheel, and with the tests collected.
+
+FUZZ_MODES = pytest.mark.parametrize(
+    "sampled", [True, False], ids=["sampled", "hypothesis"]
+)
+
+#: Seed of the sampled fuzz cases.
+SAMPLE_SEED = 20261214
+
+floats = st.floats(allow_nan=True, allow_infinity=True, width=64)
+
+#: Floats that are not ordinary numbers, for the sampled ``Draws.wild``.
+WILD = [
+    np.nan,
+    np.inf,
+    -np.inf,
+    0.0,
+    -0.0,
+    1e300,
+    -1e300,
+    1.7976931348623157e308,
+    -1.7976931348623157e308,
+    5e-324,
+    2.2250738585072014e-308,
+]
+
+#: Characters of the sampled ``Draws.text``: printable ASCII, controls and
+#: a few non-ASCII letters.
+TEXT_CHARS = [chr(c) for c in range(32, 127)] + list("\t\r\n\x00\x85\x7féß€\U0001f600")
 
 
-def run_fuzz(strategy, check, min_success: float, *, seeded: bool, max_examples=150):
-    """Run ``check`` on examples of ``strategy``: it returns whether the
-    example reached the successful path, or raises ValueError or TypeError.
-    With ``seeded`` the examples are derandomized and at least
-    ``min_success`` of them must succeed (measured fractions are noted at
-    each call); otherwise only crashes fail."""
+class Draws:
+    """
+    The choices of a fuzz case builder: from hypothesis (``draw``) for the
+    robustness properties, or from a seeded numpy ``rng`` for the
+    statistics, whose samples must not depend on hypothesis's example
+    sequence.
+    """
+
+    def __init__(self, draw=None, rng=None):
+        self.draw, self.rng = draw, rng
+
+    def integer(self, lo: int, hi: int) -> int:
+        if self.draw is not None:
+            return self.draw(st.integers(lo, hi))
+        return int(self.rng.integers(lo, hi, endpoint=True))
+
+    def boolean(self) -> bool:
+        return self.choice([False, True])
+
+    def choice(self, items):
+        if self.draw is not None:
+            return self.draw(st.sampled_from(items))
+        return items[int(self.rng.integers(len(items)))]
+
+    def real(self, lo: float, hi: float) -> float:
+        if self.draw is not None:
+            return self.draw(st.floats(lo, hi))
+        return float(self.rng.uniform(lo, hi))
+
+    def wild(self) -> float:
+        """Any float: NaN, infinite, huge, tiny or ordinary."""
+        if self.draw is not None:
+            return self.draw(floats)
+        if self.boolean():
+            return self.choice(WILD)
+        return float(self.rng.normal() * 10.0 ** self.integer(-30, 30))
+
+    def real_or_wild(self, lo: float, hi: float) -> float:
+        if self.draw is not None:
+            return self.draw(st.floats(lo, hi) | floats)
+        return self.real(lo, hi) if self.boolean() else self.wild()
+
+    def reals(self, n: int, lo: float, hi: float, wild=False) -> np.ndarray:
+        """``n`` floats in ``[lo, hi]``, with ``wild`` sometimes any float."""
+        if self.draw is not None:
+            elements = st.floats(lo, hi) | floats if wild else st.floats(lo, hi)
+            return self.draw(arrays(np.float64, n, elements=elements))
+        draw = (
+            (lambda: self.real_or_wild(lo, hi)) if wild else lambda: self.real(lo, hi)
+        )
+        return np.array([draw() for _ in range(n)], dtype=np.float64)
+
+    def wilds(self, n: int) -> np.ndarray:
+        if self.draw is not None:
+            return self.draw(arrays(np.float64, n, elements=floats))
+        return np.array([self.wild() for _ in range(n)], dtype=np.float64)
+
+    def integers(self, n: int, lo: int, hi: int) -> np.ndarray:
+        if self.draw is not None:
+            return self.draw(arrays(np.int64, n, elements=st.integers(lo, hi)))
+        return self.rng.integers(lo, hi, size=n, endpoint=True).astype(np.int64)
+
+    def text(self, max_size: int, alphabet: str | None = None) -> str:
+        """Up to ``max_size`` characters, often only a few (as hypothesis's
+        text often is)."""
+        if self.draw is not None:
+            if alphabet is None:
+                return self.draw(st.text(max_size=max_size))
+            return self.draw(st.text(alphabet=alphabet, max_size=max_size))
+        chars = list(alphabet) if alphabet is not None else TEXT_CHARS
+        size = self.integer(0, max_size if self.boolean() else min(max_size, 3))
+        return "".join(self.choice(chars) for _ in range(size))
+
+
+def run_fuzz(build, check, success, *, sampled: bool, max_examples=150):
+    """Run ``check`` on the cases ``build(Draws)`` makes: it returns whether
+    the case reached the successful path, or raises ValueError or
+    TypeError. ``sampled`` cases come from a generator seeded with
+    :data:`SAMPLE_SEED`, and the fraction of them that succeed must be
+    within ``success`` (low, high): the measured fractions, noted at each
+    call (``pytest -s`` prints them), with a margin. The high bound keeps
+    the perturbations reaching the error paths. hypothesis cases fail only
+    on a crash."""
     outcomes = []
 
-    @settings(
-        max_examples=max_examples,
-        deadline=None,
-        derandomize=seeded,
-        database=None if seeded else settings.default.database,
-        suppress_health_check=[HealthCheck.too_slow],
-    )
-    @given(strategy)
-    def run(example):
+    def one(case):
         try:
-            outcomes.append(bool(check(example)))
+            outcomes.append(bool(check(case)))
         except (ValueError, TypeError):
             outcomes.append(False)
 
-    run()
+    if sampled:
+        rng = np.random.default_rng(SAMPLE_SEED)
+        for _ in range(max_examples):
+            one(build(Draws(rng=rng)))
+    else:
+
+        @settings(
+            max_examples=max_examples,
+            deadline=None,
+            suppress_health_check=[HealthCheck.too_slow],
+        )
+        @given(st.data())
+        def run(data):
+            one(build(Draws(draw=data.draw)))
+
+        run()
     assert outcomes
-    print(f"{check.__qualname__}: {np.mean(outcomes):.2f} of {len(outcomes)} succeeded")
-    if seeded:
-        assert np.mean(outcomes) >= min_success, (np.mean(outcomes), len(outcomes))
+    print(f"{check.__qualname__}: {sum(outcomes)} of {len(outcomes)} succeeded")
+    if sampled:
+        assert len(outcomes) == max_examples
+        low, high = success
+        assert low <= np.mean(outcomes) <= high, (np.mean(outcomes), len(outcomes))
 
 
 PERTURBATIONS = [
@@ -750,16 +865,15 @@ PERTURBATIONS = [
 ]
 
 
-@st.composite
-def pick_sets(draw):
+def pick_sets(d: Draws):
     """Valid noisy picks of a few events, with one aspect perturbed."""
-    n_sta = draw(st.integers(4, 12))
-    n_ev = draw(st.integers(0, 4))
+    n_sta = d.integer(4, 12)
+    n_ev = d.integer(0, 4)
     events = [
         (
-            draw(st.floats(38.3, 38.7)),
-            draw(st.floats(-122.7, -122.3)),
-            draw(st.floats(0.5, 25.0)),
+            d.real(38.3, 38.7),
+            d.real(-122.7, -122.3),
+            d.real(0.5, 25.0),
             1.6e9 + 100.0 * k,
         )
         for k in range(n_ev)
@@ -767,76 +881,60 @@ def pick_sets(draw):
     model = layered()
     kw = exact_picks(model, events, n=n_sta)
     n = len(kw["pick_time"])
-    kw["pick_time"] = kw["pick_time"] + draw(
-        arrays(np.float64, n, elements=st.floats(-0.1, 0.1))
-    )
-    kw["pick_weight_code"] = draw(arrays(np.int64, n, elements=st.integers(0, 4)))
-    how = draw(st.sampled_from(PERTURBATIONS))
-    pick = draw(st.integers(0, max(n - 1, 0)))
-    bad = draw(st.sampled_from([np.nan, np.inf, -np.inf, 1e300, -1e300]))
+    kw["pick_time"] = kw["pick_time"] + d.reals(n, -0.1, 0.1)
+    kw["pick_weight_code"] = d.integers(n, 0, 4)
+    how = d.choice(PERTURBATIONS)
+    pick = d.integer(0, max(n - 1, 0))
+    bad = d.choice([np.nan, np.inf, -np.inf, 1e300, -1e300])
     if how == "offsets":
-        kw["event_offsets"] = draw(
-            arrays(np.int64, n_ev + 1, elements=st.integers(-2, n + 2))
-        )
+        kw["event_offsets"] = d.integers(n_ev + 1, -2, n + 2)
     elif how == "station" and n:
-        kw["pick_station"][pick] = draw(st.sampled_from([-1, n_sta, 2**62]))
+        kw["pick_station"][pick] = d.choice([-1, n_sta, 2**62])
     elif how == "phase" and n:
-        kw["pick_phase"][pick] = draw(st.sampled_from([-1, 2, 7]))
+        kw["pick_phase"][pick] = d.choice([-1, 2, 7])
     elif how == "code" and n:
-        kw["pick_weight_code"][pick] = draw(st.sampled_from([-1, 9, 10, 99]))
+        kw["pick_weight_code"][pick] = d.choice([-1, 9, 10, 99])
     elif how == "time" and n:
         kw["pick_time"][pick] = bad
     elif how == "coordinates":
-        key = draw(
-            st.sampled_from(
-                ["station_latitude", "station_longitude", "station_elevation"]
-            )
-        )
-        kw[key][draw(st.integers(0, n_sta - 1))] = bad
+        key = d.choice(["station_latitude", "station_longitude", "station_elevation"])
+        kw[key][d.integer(0, n_sta - 1)] = bad
     elif how == "length":
-        key = draw(st.sampled_from(sorted(kw)))
+        key = d.choice(sorted(kw))
         kw[key] = kw[key][:-1] if len(kw[key]) else kw[key]
     elif how == "trials":
-        m = n_ev + draw(st.sampled_from([0, 0, 0, 1]))
+        m = n_ev + d.choice([0, 0, 0, 1])
         kw.update(
-            trial_latitude=draw(
-                arrays(np.float64, m, elements=st.floats(38, 39) | floats)
-            ),
-            trial_longitude=draw(arrays(np.float64, m, elements=st.floats(-123, -122))),
-            trial_model_depth=draw(
-                arrays(np.float64, m, elements=st.floats(-5, 50) | floats)
-            ),
-            trial_origin_time=1.6e9 + draw(arrays(np.float64, m, elements=floats)),
-            trial_fix=draw(arrays(np.int64, m, elements=st.integers(-1, 4))),
+            trial_latitude=d.reals(m, 38, 39, wild=True),
+            trial_longitude=d.reals(m, -123, -122),
+            trial_model_depth=d.reals(m, -5, 50, wild=True),
+            trial_origin_time=1.6e9 + d.wilds(m),
+            trial_fix=d.integers(m, -1, 4),
         )
     elif how == "vp_vs":
-        kw["vp_vs"] = draw(st.sampled_from([0.0, -1.0, np.nan, 1.0, 3.0]))
+        kw["vp_vs"] = d.choice([0.0, -1.0, np.nan, 1.0, 3.0])
     elif how == "settings":
         kw.update(
-            draw(
-                st.sampled_from(
-                    [
-                        {"legacy_hypoinverse141": True},
-                        {"max_iterations": 0},
-                        {"keep_weak_events": True},
-                        {"min_stations": 20},
-                        {"trial_depths": [0.0, 10.0, 30.0]},
-                        {"reading_error": -1.0},
-                    ]
-                )
+            d.choice(
+                [
+                    {"legacy_hypoinverse141": True},
+                    {"max_iterations": 0},
+                    {"keep_weak_events": True},
+                    {"min_stations": 20},
+                    {"trial_depths": [0.0, 10.0, 30.0]},
+                    {"reading_error": -1.0},
+                ]
             )
         )
     elif how == "site":
-        kw["station_site"] = draw(arrays(np.int64, n_sta, elements=st.integers(-1, 3)))
+        kw["station_site"] = d.integers(n_sta, -1, 3)
     elif how == "weight":
-        kw["station_weight"] = draw(
-            arrays(np.float64, n_sta, elements=st.floats(-0.5, 1.5) | floats)
-        )
+        kw["station_weight"] = d.reals(n_sta, -0.5, 1.5, wild=True)
     return kw
 
 
 @FUZZ_MODES
-def test_fuzz_locate(seeded):
+def test_fuzz_locate(sampled):
     def check(kw):
         out = _hyp.locate(**kw, p_model=layered())
         n_ev = len(kw["event_offsets"]) - 1
@@ -849,45 +947,39 @@ def test_fuzz_locate(seeded):
         assert np.isfinite(out["rms"][located]).all()
         return located.any()
 
-    # Seeded success fraction measured at 0.47.
-    run_fuzz(pick_sets(), check, 0.35, seeded=seeded)
+    # Sampled success measured at 60 of 150 (0.40).
+    run_fuzz(pick_sets, check, (0.3, 0.55), sampled=sampled)
 
 
-@st.composite
-def model_parameters(draw):
+def model_parameters(d: Draws):
     """Valid model parameters, sometimes with one value made invalid."""
-    n = draw(st.integers(1, 6))
-    velocity = np.sort(draw(arrays(np.float64, n, elements=st.floats(1.0, 9.0))))
-    top = np.concatenate(
-        [
-            [0.0],
-            np.cumsum(draw(arrays(np.float64, n - 1, elements=st.floats(0.1, 20.0)))),
-        ]
-    )
+    n = d.integer(1, 6)
+    velocity = np.sort(d.reals(n, 1.0, 9.0))
+    top = np.concatenate([[0.0], np.cumsum(d.reals(n - 1, 0.1, 20.0))])
     params = [
-        draw(st.floats(3.0, 6.0)),
-        draw(st.floats(0.01, 0.1)),
-        draw(st.floats(1.0, 30.0)),
+        d.real(3.0, 6.0),
+        d.real(0.01, 0.1),
+        d.real(1.0, 30.0),
         9.0,
-        draw(st.floats(0.0, 1.0)),
+        d.real(0.0, 1.0),
     ]
-    if draw(st.booleans()):
-        which = draw(st.integers(0, 6))
-        value = draw(floats)
+    if d.boolean():
+        which = d.integer(0, 6)
+        value = d.wild()
         if which < 5:
             params[which] = value
         elif which == 5:
-            velocity[draw(st.integers(0, n - 1))] = value
+            velocity[d.integer(0, n - 1)] = value
         else:
-            top[draw(st.integers(0, n - 1))] = value
-    x = draw(arrays(np.float64, 4, elements=st.floats(0, 300) | floats))
-    z = draw(arrays(np.float64, 4, elements=st.floats(-2, 60) | floats))
-    e = draw(arrays(np.float64, 4, elements=st.floats(-500, 3000)))
-    return velocity, top, params, (x, z, e), draw(st.booleans())
+            top[d.integer(0, n - 1)] = value
+    x = d.reals(4, 0, 300, wild=True)
+    z = d.reals(4, -2, 60, wild=True)
+    e = d.reals(4, -500, 3000)
+    return velocity, top, params, (x, z, e), d.boolean()
 
 
 @FUZZ_MODES
-def test_fuzz_models_and_rays(seeded):
+def test_fuzz_models_and_rays(sampled):
     def check(example):
         velocity, top, params, (x, z, e), legacy = example
         models = []
@@ -912,33 +1004,30 @@ def test_fuzz_models_and_rays(seeded):
             valid += ok.sum()
         return valid > 0
 
-    # Seeded success fraction measured at 0.95.
-    run_fuzz(model_parameters(), check, 0.75, seeded=seeded)
+    # Sampled success measured at 147 of 150 (0.98).
+    run_fuzz(model_parameters, check, (0.85, 1.0), sampled=sampled)
 
 
-@st.composite
-def tables(draw):
+def tables(d: Draws):
     """The gradient table with its grid, counts or values perturbed."""
     table, _ = table_model()
     p = table.parameters()
     grid, kdhr, kt = list(p["grid"]), p["kdhr"].copy(), p["kt"].copy()
-    how = draw(st.sampled_from(["none", "none", "grid", "kt", "shape"]))
+    how = d.choice(["none", "none", "grid", "kt", "shape"])
     if how == "grid":
-        k = draw(st.integers(0, 7))
-        grid[k] = draw(floats) if k % 2 == 0 else draw(st.integers(-3, 2**40))
+        k = d.integer(0, 7)
+        grid[k] = d.wild() if k % 2 == 0 else d.integer(-3, 2**40)
     elif how == "kt":
-        kt[draw(st.integers(0, 27)), draw(st.integers(0, 41))] = draw(
-            st.integers(-(2**40), 2**40)
-        )
+        kt[d.integer(0, 27), d.integer(0, 41)] = d.integer(-(2**40), 2**40)
     elif how == "shape":
-        kt = kt[:, : draw(st.integers(0, 41))]
-    x = draw(arrays(np.float64, 3, elements=st.floats(0, 400) | floats))
-    z = draw(arrays(np.float64, 3, elements=st.floats(-1, 80) | floats))
+        kt = kt[:, : d.integer(0, 41)]
+    x = d.reals(3, 0, 400, wild=True)
+    z = d.reals(3, -1, 80, wild=True)
     return tuple(grid), kdhr, kt, x, z
 
 
 @FUZZ_MODES
-def test_fuzz_table(seeded):
+def test_fuzz_table(sampled):
     def check(example):
         grid, kdhr, kt, x, z = example
         m = CrustModel.table(
@@ -947,31 +1036,30 @@ def test_fuzz_table(seeded):
         r = m.ray(x, z, np.zeros(3))
         return r["valid"].any()
 
-    # Seeded success fraction measured at 0.40.
-    run_fuzz(tables(), check, 0.3, seeded=seeded, max_examples=80)
+    # Sampled success measured at 29 of 80 (0.36).
+    run_fuzz(tables, check, (0.25, 0.5), sampled=sampled, max_examples=80)
 
 
 ARC_LINES = (TESTONE / "testone.arc").read_text().splitlines()
 STA_LINES = (TESTONE / "allseed.sta").read_text().splitlines()[:40]
 
 
-@st.composite
-def mutated(draw, lines):
+def mutated(d: Draws, lines):
     """Lines of a real file with a few characters replaced, or cut short."""
     out = list(lines)
-    for _ in range(draw(st.integers(0, 3))):
-        i = draw(st.integers(0, len(out) - 1))
+    for _ in range(d.integer(0, 3)):
+        i = d.integer(0, len(out) - 1)
         line = out[i]
-        j = draw(st.integers(0, max(len(line), 1)))
-        char = draw(st.sampled_from([*" 0123456789-+.ENSWXO*\t\r", "", "é"]))
+        j = d.integer(0, max(len(line), 1))
+        char = d.choice([*" 0123456789-+.ENSWXO*\t\r", "", "é"])
         out[i] = line[:j] + char + line[j + 1 :]
-    if draw(st.integers(0, 4)) == 0:
-        out = out[: draw(st.integers(0, len(out)))]
+    if d.integer(0, 4) == 0:
+        out = out[: d.integer(0, len(out))]
     return "\n".join(out)
 
 
 @FUZZ_MODES
-def test_fuzz_archive(seeded):
+def test_fuzz_archive(sampled):
     def check(text):
         arc = _hyp.read_archive(text)
         try:
@@ -983,12 +1071,15 @@ def test_fuzz_archive(seeded):
         assert len(again["header_minute"]) == len(arc["header_minute"])
         return len(arc["phase_station"]) > 0
 
-    # Seeded success fraction measured at 0.56.
-    run_fuzz(mutated(ARC_LINES) | st.text(max_size=300), check, 0.4, seeded=seeded)
+    def build(d):
+        return mutated(d, ARC_LINES) if d.boolean() else d.text(300)
+
+    # Sampled success measured at 56 of 150 (0.37).
+    run_fuzz(build, check, (0.28, 0.5), sampled=sampled)
 
 
 @FUZZ_MODES
-def test_fuzz_station_files(seeded):
+def test_fuzz_station_files(sampled):
     def check(example):
         text, other = example
         ok = []
@@ -1008,35 +1099,40 @@ def test_fuzz_station_files(seeded):
             ok.append(len(data["pick_time"]) > 0)
         return all(ok) and len(ok) == 2
 
-    # Seeded success fraction measured at 0.63.
-    run_fuzz(
-        st.tuples(mutated(STA_LINES), st.text(max_size=100)), check, 0.45, seeded=seeded
-    )
+    def build(d):
+        return mutated(d, STA_LINES), d.text(100)
+
+    # Sampled success measured at 77 of 150 (0.51).
+    run_fuzz(build, check, (0.4, 0.65), sampled=sampled)
 
 
-@st.composite
-def station_columns(draw):
+def station_columns(d: Draws):
     """One valid station row, sometimes with a value or code made invalid."""
-    code = st.text(alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", max_size=2)
-    codes = [draw(code) + "S", draw(code)[:2], draw(code) + "Z", draw(code)[:2]]
-    values = [
-        draw(st.floats(-89.9, 89.9)),
-        draw(st.floats(-179.9, 179.9)),
-        float(draw(st.integers(-999, 9999))),
-        draw(st.integers(0, 10)) / 10,
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    codes = [
+        d.text(2, alphabet) + "S",
+        d.text(2, alphabet)[:2],
+        d.text(2, alphabet) + "Z",
+        d.text(2, alphabet)[:2],
     ]
-    if draw(st.integers(0, 3)) == 0:
-        if draw(st.booleans()):
-            codes[draw(st.integers(0, 3))] = draw(
-                st.text(max_size=7) | st.sampled_from(["S1\n", "\rS", "A\x00", "\x85"])
+    values = [
+        d.real(-89.9, 89.9),
+        d.real(-179.9, 179.9),
+        float(d.integer(-999, 9999)),
+        d.integer(0, 10) / 10,
+    ]
+    if d.integer(0, 3) == 0:
+        if d.boolean():
+            codes[d.integer(0, 3)] = (
+                d.text(7) if d.boolean() else d.choice(["S1\n", "\rS", "A\x00", "\x85"])
             )
         else:
-            values[draw(st.integers(0, 3))] = draw(floats)
+            values[d.integer(0, 3)] = d.wild()
     return codes, values
 
 
 @FUZZ_MODES
-def test_fuzz_writers(seeded):
+def test_fuzz_writers(sampled):
     one = lambda x: np.array([x])  # noqa: E731
     arc = _hyp.read_archive((TESTONE / "testone.arc").read_text())
 
@@ -1058,7 +1154,7 @@ def test_fuzz_writers(seeded):
         assert back["latitude"][0] == pytest.approx(values[0], abs=1e-4)
         assert abs(back["elevation"][0] - values[2]) <= 0.5
         # Fixed-column fields are blank-padded: trailing blanks read back
-        # trimmed (the unseeded run found " ").
+        # trimmed (the hypothesis run found " ").
         assert back["station"][0] == codes[0].rstrip()
         text = _hyp.write_delays([codes[0]], [codes[1]], one(values[3]))
         assert _hyp.read_delays(text)["delay"][0] == pytest.approx(values[3], abs=0.006)
@@ -1069,47 +1165,46 @@ def test_fuzz_writers(seeded):
         assert len(_hyp.read_archive(_hyp.write_archive(changed))["header_minute"]) == 1
         return True
 
-    # Seeded success fraction measured at 0.90.
-    run_fuzz(station_columns(), check, 0.7, seeded=seeded)
+    # Sampled success measured at 133 of 150 (0.89).
+    run_fuzz(station_columns, check, (0.75, 0.97), sampled=sampled)
 
 
-def value_like(draw, v):
+def value_like(d: Draws, v):
     """A value of the type of ``v``: usually within a factor of 2 of it,
     sometimes anything of that type (negative, NaN, infinite, huge)."""
-    wild = draw(st.integers(0, 3)) == 0
+    wild = d.integer(0, 3) == 0
     if isinstance(v, bool):
-        return draw(st.booleans())
+        return d.boolean()
     if isinstance(v, int):
         if wild:
-            return draw(st.integers(-(2**63), 2**63 - 1))
-        return draw(st.integers(max(v // 2, 0), 2 * v + 1))
+            return d.integer(-(2**63), 2**63 - 1)
+        return d.integer(max(v // 2, 0), 2 * v + 1)
     if isinstance(v, float):
         if wild:
-            return draw(floats)
-        return draw(st.floats(min(v / 2, 2 * v), max(v / 2, 2 * v)))
+            return d.wild()
+        return d.real(min(v / 2, 2 * v), max(v / 2, 2 * v))
     if isinstance(v, (list, tuple)):
-        values = [value_like(draw, x) for x in v]
-        return type(v)(values[: len(v) - (wild and draw(st.booleans()))])
-    return draw(floats)
+        values = [value_like(d, x) for x in v]
+        return type(v)(values[: len(v) - (wild and d.boolean())])
+    return d.wild()
 
 
-@st.composite
-def setting_sets(draw):
+def setting_sets(d: Draws):
     """Up to two settings changed from their defaults, sometimes to the
     wrong type."""
     defaults = _hyp.defaults()
     out = {}
-    for _ in range(draw(st.integers(0, 2))):
-        key = draw(st.sampled_from(sorted(defaults)))
-        if draw(st.integers(0, 5)) == 0:
-            out[key] = draw(st.one_of(st.text(max_size=2), floats))
+    for _ in range(d.integer(0, 2)):
+        key = d.choice(sorted(defaults))
+        if d.integer(0, 5) == 0:
+            out[key] = d.text(2) if d.boolean() else d.wild()
         else:
-            out[key] = value_like(draw, defaults[key])
+            out[key] = value_like(d, defaults[key])
     return out
 
 
 @FUZZ_MODES
-def test_fuzz_settings(seeded):
+def test_fuzz_settings(sampled):
     model = layered()
     data = exact_picks(model, EVENTS[:1])
 
@@ -1118,8 +1213,8 @@ def test_fuzz_settings(seeded):
         assert len(out["status"]) == 1
         return out["status"][0] == 0
 
-    # Seeded success fraction measured at 0.61.
-    run_fuzz(setting_sets(), check, 0.45, seeded=seeded)
+    # Sampled success measured at 104 of 150 (0.69).
+    run_fuzz(setting_sets, check, (0.55, 0.85), sampled=sampled)
 
 
 # Threads.
