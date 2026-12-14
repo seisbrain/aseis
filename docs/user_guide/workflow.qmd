@@ -2,11 +2,16 @@
 title: "Workflow"
 ---
 
-This page goes from a table of picks to relocated events with focal mechanisms: Hypoinverse, then GrowClust (or HypoDD), then HASH. Everything stays in pandas tables.
+Picks → associate → locate → relocate → focal mechanisms, all in pandas tables:
+
+| Step | Program | Call |
+|---|---|---|
+| 1. Associate | PyOcto (coming) | |
+| 2. Locate | [Hypoinverse](hypoinverse.qmd) or [NonLinLoc](nonlinloc.qmd) | `locate(tables, stations, model)` |
+| 3. Relocate | [GrowClust](growclust.qmd) or [HypoDD](hypodd.qmd) | `relocate(located, stations, ...)` |
+| 4. Mechanisms | [HASH](hash.qmd) | `focal_mechanisms(relocated, stations, model)` |
 
 ## Your picks
-
-Picks are one DataFrame, one row per pick:
 
 | Column | Meaning |
 |---|---|
@@ -18,7 +23,9 @@ Picks are one DataFrame, one row per pick:
 | `location`, `channel` | Optional: SEED codes. |
 | `polarity`, `onset` | For HASH: `positive`/`negative` and `impulsive`/`emergent`. |
 
-Stations are another DataFrame with `network`, `station`, `latitude`, `longitude` and `elevation` (m). Events need only an `event_id`; with no starting origin, Hypoinverse starts below the station with the earliest P. The velocity model is an `aseis.VelocityModel` ([Velocity models](basics.qmd#velocity-models)).
+- Stations: a DataFrame with `network`, `station`, `latitude`, `longitude`, `elevation` (m).
+- Events: only an `event_id`; Hypoinverse starts below the station with the earliest P.
+- Model: an `aseis.VelocityModel` ([Velocity models](basics.qmd#velocity-models)).
 
 ```{python}
 #| echo: false
@@ -48,7 +55,11 @@ model = VelocityModel.from_vp_vs_ratio(
 picks.head(3)
 ```
 
-## 1. Locate
+## 1. Associate
+
+Coming: `aseis.pyocto` will group picks without events into events. Until then, picks need an `event_id`.
+
+## 2. Locate
 
 ```{python}
 import aseis.hypoinverse
@@ -58,11 +69,11 @@ located = aseis.hypoinverse.locate(
 )
 ```
 
-`output="tables"` returns `EventTables`, which every program also takes.
+`output="tables"` returns `EventTables`, which every program takes. [NonLinLoc](nonlinloc.qmd) works the same way.
 
-## 2. Relocate
+## 3. Relocate
 
-GrowClust needs differential times. Make them from the picks, or concatenate your own cross-correlation times (columns on the [GrowClust page](growclust.qmd)):
+GrowClust needs differential times: make them from the picks, or add your own cross-correlation times ([columns](growclust.qmd#example)).
 
 ```{python}
 import aseis.growclust
@@ -71,9 +82,9 @@ dt = aseis.growclust.catalog_differential_times(located)
 relocated = aseis.growclust.relocate(located, stations, dt, model)
 ```
 
-For HypoDD instead: `aseis.hypodd.relocate(located, stations, model)`.
+HypoDD instead: `aseis.hypodd.relocate(located, stations, model)`.
 
-## 3. Focal mechanisms
+## 4. Focal mechanisms
 
 ```{python}
 import aseis.hash
@@ -81,7 +92,7 @@ import aseis.hash
 result = aseis.hash.focal_mechanisms(relocated, stations, model)
 ```
 
-## Results as DataFrames
+## Results
 
 ```{python}
 origins = result.origins.query("preferred").sort_values("time")
@@ -94,4 +105,4 @@ result.focal_mechanisms[
 ].round().head(3)
 ```
 
-`from_tables(result, "obspy")` turns the tables into an ObsPy catalog, for example to write QuakeML.
+`from_tables(result, "obspy")` gives an ObsPy catalog, for example to write QuakeML.

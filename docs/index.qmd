@@ -1,30 +1,33 @@
 ---
-description: "Rust rewrites of Hypoinverse, NonLinLoc, GrowClust, HypoDD and HASH, run from Python on ObsPy catalogs."
+description: "A complete earthquake seismology environment in Python: association, location, relocation and focal mechanisms on ObsPy catalogs."
 ---
 
-aseis runs five standard earthquake seismology programs as Python functions. Pass an ObsPy catalog, your stations and a velocity model, and get the catalog back with new locations or focal mechanisms: nothing to compile and no control files to write.
+From picks to association, location, relocation and focal mechanisms, each step one Python call on an ObsPy catalog. The programs run as compiled Rust, so they are fast and need no compiler or binaries.
 
 ::: {.gd-cta-grid .aseis-programs}
-[[Hypoinverse]{.gd-cta-title} [Absolute locations in 1D layered models]{.gd-cta-desc}](user-guide/hypoinverse.qmd){.gd-cta-card}
+[[PyOcto]{.gd-cta-title} [Associate · coming soon]{.gd-cta-desc}]{.gd-cta-card .aseis-coming}
 
-[[NonLinLoc]{.gd-cta-title} [Probabilistic locations with full uncertainty]{.gd-cta-desc}](user-guide/nonlinloc.qmd){.gd-cta-card}
+[[Hypoinverse]{.gd-cta-title} [Locate · damped least squares]{.gd-cta-desc}](user-guide/hypoinverse.qmd){.gd-cta-card}
 
-[[GrowClust]{.gd-cta-title} [Relative relocation by hierarchical clustering]{.gd-cta-desc}](user-guide/growclust.qmd){.gd-cta-card}
+[[NonLinLoc]{.gd-cta-title} [Locate · probabilistic, full uncertainty]{.gd-cta-desc}](user-guide/nonlinloc.qmd){.gd-cta-card}
 
-[[HypoDD]{.gd-cta-title} [Double-difference relative relocation]{.gd-cta-desc}](user-guide/hypodd.qmd){.gd-cta-card}
+[[GrowClust]{.gd-cta-title} [Relocate · hierarchical clustering]{.gd-cta-desc}](user-guide/growclust.qmd){.gd-cta-card}
 
-[[HASH]{.gd-cta-title} [Focal mechanisms from P polarities and S/P ratios]{.gd-cta-desc}](user-guide/hash.qmd){.gd-cta-card}
+[[HypoDD]{.gd-cta-title} [Relocate · double difference]{.gd-cta-desc}](user-guide/hypodd.qmd){.gd-cta-card}
+
+[[HASH]{.gd-cta-title} [Focal mechanisms · P polarities, S/P ratios]{.gd-cta-desc}](user-guide/hash.qmd){.gd-cta-card}
 :::
 
 ## Which program?
 
-| Program | Adds | Needs beyond picks, stations and a 1D model |
+| Step | Program | Needs beyond picks, stations and a 1D model |
 |---|---|---|
-| [Hypoinverse](user-guide/hypoinverse.qmd) | absolute locations | nothing |
-| [NonLinLoc](user-guide/nonlinloc.qmd) | locations with full uncertainty | nothing (grids are built for you) |
-| [GrowClust](user-guide/growclust.qmd) | relative relocations | starting locations; differential times |
-| [HypoDD](user-guide/hypodd.qmd) | relative relocations | starting locations; optional cross-correlation times |
-| [HASH](user-guide/hash.qmd) | focal mechanisms | P polarities; optional S/P ratios |
+| Associate | PyOcto (coming) | picks without events |
+| Locate | [Hypoinverse](user-guide/hypoinverse.qmd) | nothing |
+| Locate | [NonLinLoc](user-guide/nonlinloc.qmd) | nothing; grids are built for you |
+| Relocate | [GrowClust](user-guide/growclust.qmd) | starting locations; differential times |
+| Relocate | [HypoDD](user-guide/hypodd.qmd) | starting locations |
+| Mechanisms | [HASH](user-guide/hash.qmd) | P polarities; optional S/P ratios |
 
 ## Install
 
@@ -32,11 +35,11 @@ aseis runs five standard earthquake seismology programs as Python functions. Pas
 pip install "aseis>=0.1"
 ```
 
-aseis needs Python 3.14 or newer; see [Installation](user-guide/installation.qmd) for platforms and troubleshooting.
+Python 3.14 or newer; see [Installation](user-guide/installation.qmd).
 
 ## Quick tour
 
-`examples.load()` returns a small synthetic dataset: 12 events at 16 stations, with starting locations about 3 km off and the true locations in `ex.truth`. `dt` holds differential times, the travel-time differences between event pairs at shared stations that GrowClust and HypoDD fit.
+`examples.load()` gives 12 synthetic events at 16 stations, starting about 3 km off, with the truth in `ex.truth`. `dt` holds differential times (travel-time differences of event pairs at shared stations).
 
 ```{python}
 import aseis.growclust
@@ -57,7 +60,7 @@ relocated = aseis.hypodd.relocate(located, inv, model, catalog_dt=dt)
 mechanisms = aseis.hash.focal_mechanisms(located, inv, model)
 ```
 
-Each call returns a new catalog with the results added as each event's preferred origin or focal mechanism. The median distance from the true hypocenters, on these exact synthetic picks (not a benchmark):
+Median distance from the true hypocenters (exact synthetic picks, not a benchmark):
 
 ```{python}
 #| code-fold: true
@@ -89,13 +92,9 @@ results = {
     "HypoDD": relocated,
 }
 pd.DataFrame(
-    {
-        "median error (m)": [
-            round(median_error(c)) for c in results.values()
-        ]
-    },
+    {"median error (m)": [round(median_error(c)) for c in results.values()]},
     index=list(results),
 )
 ```
 
-Next: [Inputs and outputs](user-guide/basics.qmd) explains what the programs read and return, and [Workflow](user-guide/workflow.qmd) chains them on your own picks.
+Next: the [Workflow](user-guide/workflow.qmd) runs these steps on your own picks.

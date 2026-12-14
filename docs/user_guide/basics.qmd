@@ -2,27 +2,28 @@
 title: "Inputs and outputs"
 ---
 
-Every program is one Python function with the same shape:
+Every program is one function of the same shape:
 
 ```python
 program.function(catalog, stations, velocity_model, **options)
 ```
 
-GrowClust also takes the differential times as its third argument, and HypoDD makes its own unless you pass `catalog_dt`. This page describes what these arguments can be and what comes back.
+GrowClust also takes the differential times third; HypoDD makes its own unless given `catalog_dt`.
 
 ## Catalogs in, catalogs out
 
-The first argument is an ObsPy `Catalog` or `Event` [@beyreuther2010], an [obsplus](https://niosh-mining.github.io/obsplus/) pydantic catalog, or [event tables](#event-tables). The result is the same kind, or the kind named by `output` (`"obspy"`, `"pydantic"` or `"tables"`).
-
-The programs read picks, each event's preferred origin (else its last) and the origin's arrivals. Only first arrivals count as P or S: `P`, `Pg`, `Pn`, `Pb`, `P*` and the same for S (`aseis.core.select.FIRST_ARRIVALS`); depth and core phases such as `pP` or `PKP` are not used.
+- **In:** an ObsPy `Catalog` or `Event` [@beyreuther2010], an [obsplus](https://niosh-mining.github.io/obsplus/) pydantic catalog, or [event tables](#event-tables).
+- **Out:** the same kind, or the one named by `output` (`"obspy"`, `"pydantic"`, `"tables"`).
+- **Read:** picks, each event's preferred origin (else its last) and its arrivals.
+- **Phases:** first arrivals only: `P`, `Pg`, `Pn`, `Pb`, `P*` and the same for S (`aseis.core.select.FIRST_ARRIVALS`). Depth and core phases (`pP`, `PKP`) are ignored.
 
 ## Stations
 
-`stations` is an ObsPy `Inventory`, or a DataFrame with `network`, `station`, `latitude`, `longitude` and `elevation` (m) columns, and optionally `location`, `channel` and `depth`. Picks at unknown stations are left out with a `MissingStationWarning`.
+An ObsPy `Inventory`, or a DataFrame with `network`, `station`, `latitude`, `longitude` and `elevation` (m), optionally `location`, `channel` and `depth`. Picks at unknown stations are left out with a `MissingStationWarning`.
 
 ## Velocity models
 
-`aseis.VelocityModel` is a 1D model of constant-velocity layers: layer tops in km below sea level and velocities in km/s.
+`aseis.VelocityModel` is a 1D model of constant-velocity layers: tops in km below sea level, velocities in km/s.
 
 ```{python}
 from aseis import VelocityModel
@@ -32,25 +33,25 @@ model = VelocityModel.from_vp_vs_ratio(
 )
 ```
 
-Hypoinverse also takes its own `CrustModel`, and NonLinLoc and GrowClust travel-time grids; see their pages.
+Hypoinverse also takes its own `CrustModel`; NonLinLoc and GrowClust take travel-time grids.
 
 ## Configuration
 
-Each program is configured with keyword arguments on its main function; there is no control file. Each program page maps every option to the original program's parameter, for example:
+Keyword arguments, no control files. Each program page maps every option to the original's parameter.
 
 ```python
 aseis.hypoinverse.locate(cat, inv, model, trial_depth=8.0, min_stations=6)
 ```
 
-An option left at `None` takes the program's default, listed in its `DEFAULTS` (e.g. `aseis.hash.DEFAULTS["n_trials"]` is 30). Invalid values raise `ValueError`.
+`None` takes the program's default from its `DEFAULTS` (e.g. `aseis.hash.DEFAULTS["n_trials"]` is 30). Invalid values raise `ValueError`.
 
 ## Output and inplace
 
-By default the input catalog is not changed: the result shares unchanged objects (picks, earlier origins) with it, so deep-copy before editing those. `inplace=True` adds the results to the input catalog and returns it.
+The input catalog is not changed. The result shares unchanged objects (picks, earlier origins) with it, so deep-copy before editing those. `inplace=True` adds the results to the input and returns it.
 
 ## Event tables
 
-Catalogs are converted once into pandas tables (events, origins, picks, arrivals, focal mechanisms, ...). They are also the quickest way to look at every result at once:
+Catalogs are converted once into pandas tables (events, origins, picks, arrivals, focal mechanisms, ...), the quickest way to see every result:
 
 ```{python}
 import aseis.hypoinverse
@@ -65,18 +66,18 @@ origins = tables.origins.query("preferred").sort_values("time")
 origins[["event_id", "latitude", "longitude", "depth"]].head(3)
 ```
 
-Pass tables from one program to the next to avoid converting back and forth, and convert at the end with `from_tables(tables, "obspy")`. The [Workflow](workflow.qmd) page builds tables from your own DataFrames.
+Pass tables between programs, then `from_tables(tables, "obspy")` at the end. The [Workflow](workflow.qmd) builds them from your own DataFrames.
 
 ## Warnings
 
-Problems with single events or picks never stop a run. Each kind of problem gives one warning per call listing what was affected. All subclass `aseis.core.warnings.AseisWarning`, so `warnings.simplefilter("error", AseisWarning)` turns them into errors.
+Problems with single events or picks never stop a run: each kind gives one warning per call. All subclass `aseis.core.warnings.AseisWarning`, so `warnings.simplefilter("error", AseisWarning)` makes them errors.
 
 ## Threads and reproducibility
 
-The Rust code runs events, grid nodes and bootstrap samples in parallel on all CPUs; set `RAYON_NUM_THREADS` to use fewer. Results do not depend on the number of threads, and programs with random steps take a `seed`.
+Events, grid nodes and bootstrap samples run in parallel on all CPUs; `RAYON_NUM_THREADS` limits them. Results do not depend on the thread count, and programs with random steps take a `seed`.
 
 ## Example data
 
-`aseis.examples.load()` returns a small synthetic dataset: 12 events near 40°N 120°W at 16 stations, with exact first-arrival picks, P polarities from one mechanism (strike 30°, dip 60°, rake 90°) and starting origins a few km off. Its fields are `catalog`, `inventory`, `model`, `differential_times` and `truth` (the true locations, depth in km). Each call returns new objects, so they can be changed freely.
+`aseis.examples.load()`: 12 events near 40°N 120°W at 16 stations, exact first-arrival picks, P polarities from one mechanism (strike 30°, dip 60°, rake 90°), and starting origins a few km off. Fields: `catalog`, `inventory`, `model`, `differential_times`, `truth` (depth in km). Each call returns new objects.
 
 ## References

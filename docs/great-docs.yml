@@ -38,11 +38,11 @@ hero:
     light: assets/logo-hero-light.svg
     dark: assets/logo-hero-dark.svg
   logo_height: 96px
-  tagline: "Classic earthquake seismology programs, rewritten in Rust, driven from Python. Catalog in, catalog out."
+  tagline: "A complete earthquake seismology environment in Python. Catalog in, catalog out."
   badges: false
 
 announcement:
-  content: "**Experimental:** agent-driven ports, tested against the originals. Check results before relying on them."
+  content: "**Experimental:** tested against the original programs. Check results before relying on them."
   type: warning
   dismissable: true
 
@@ -55,8 +55,8 @@ quarto:
 user_guide:
   - section: Get started
     contents:
-      - basics.qmd
       - workflow.qmd
+      - basics.qmd
       - installation.qmd
   - section: Programs
     contents:

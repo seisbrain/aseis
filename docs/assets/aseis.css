@@ -94,3 +94,6 @@ body.quarto-dark :not(pre) > code { color: #d7dde3; }
 
 /* Figures from executed cells shrink to the column on phones */
 .cell-output-display img { max-width: 100%; height: auto; }
+
+/* A program card for a step that is not available yet: no link, no hover */
+.aseis-programs .aseis-coming { border-style: dashed; opacity: .65; box-shadow: none; transform: none; cursor: default; }
