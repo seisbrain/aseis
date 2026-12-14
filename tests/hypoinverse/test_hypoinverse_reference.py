@@ -190,13 +190,14 @@ def test_matches_reference(dataset, oracle, case, legacy):
                 assert "Hypoinverse remark: -" in [c.text for c in origin.comments]
 
 
-# Pick order. Hypoinverse reads each event's phases in file order, and
-# three of its rules depend on that order: the reference minute of the
-# six-minute window (the first pick), the trial station when the earliest
-# weighted P times tie (the last of them), and the channel whose elevation
-# a site's trial datum takes when distances tie (the first). The port
-# passes each event's picks in catalog order, so it follows the same order
-# the way the original does on the same file (codex review, 2026-12-14).
+# Pick order. Hypoinverse reads each event's phase cards (one per channel,
+# with its P and S) in file order, and two of its rules depend on that
+# order: the reference minute of the six-minute window (the first card's,
+# taken from its P if it has one) and the trial station when the earliest
+# weighted P times tie (the last of them). The port orders each event's
+# picks as the cards the reference wrapper writes (one per channel, in the
+# order the channels first appear in the catalog), so it follows the same
+# order the way the original does (codex reviews, 2026-12-14).
 
 
 @pytest.fixture(scope="module")
@@ -234,10 +235,11 @@ def located_both(cat, dataset, stations=None, **kw):
 
 
 @requires_reference("hyp2000")
-def test_reference_minute_is_the_first_picks(one_event):
-    # S000's picks 900 s late: listed last, the window anchored on the
-    # first pick leaves them out and the event is located; listed first,
-    # they anchor the window and every other pick is left out.
+def test_reference_minute_is_the_first_cards(one_event):
+    # S000's picks (P on HHZ, S on HHE: two cards) 900 s late: listed last,
+    # the window anchored on the first card leaves them out and the event
+    # is located; listed first, they anchor the window and every other
+    # pick is left out.
     results = []
     for late_first in (False, True):
         cat = one_event.catalog.copy()
@@ -280,42 +282,82 @@ def test_trial_station_is_the_last_of_equal_earliest_p(one_event):
 
 
 @requires_reference("hyp2000")
-def test_datum_channel_is_the_first_listed_of_a_site(one_event):
-    # Each site's HHZ at 300 m and HHE at 1300 m, at the same distance: the
-    # trial datum (which turns the catalog depth into the fixed model depth)
-    # takes the channel listed first, P on HHZ or S on HHE. (The final
-    # datum differs from the original's, which counts every channel:
-    # PORTING.md, "Depth datum is not rounded and counts sites once".)
+@pytest.mark.parametrize("late", [900.0, 1100.0])
+@pytest.mark.parametrize("s_first", [True, False], ids=["s_first", "p_first"])
+def test_reference_minute_is_the_p_of_the_first_card(one_event, late, s_first):
+    # S000's S on its P's channel, late: the card's minute is the P's, so
+    # listing the S first does not anchor the window on it. 900 s late the
+    # S stays on the P's card (and in the window); 1100 s late it does not
+    # fit the card's seconds and is a card of its own, out of the window.
+    cat = one_event.catalog.copy()
+    picks = cat[0].picks
+    (s,) = (
+        p for p in picks if p.waveform_id.station_code == "S000" and p.phase_hint == "S"
+    )
+    s.waveform_id.channel_code = "HHZ"
+    s.time += late
+    rest = [p for p in picks if p is not s]
+    cat[0].picks = [s, *rest] if s_first else [*rest, s]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ours = locate(
+            cat, one_event.inventory, one_event.model, use_catalog_trial=False
+        )
+        theirs = reference(
+            cat, one_event.inventory, one_event.model, use_catalog_trial=False
+        )
+    assert_close(solution(ours), solution(theirs), model_depth=False)
+    arrivals = [
+        {str(a.pick_id) for a in out[0].preferred_origin().arrivals}
+        for out in (ours, theirs)
+    ]
+    assert arrivals[0] == arrivals[1]
+    assert (str(s.resource_id) in arrivals[0]) == (late < 1000)
+    assert len(arrivals[0]) == len(picks) - (late > 1000)
+
+
+@requires_reference("hyp2000")
+def test_datum_matches_the_reference(one_event):
+    # The depth datum at the same location, computed by each program: the
+    # mean elevation of the five closest sites. One channel per site at
+    # distinct distances and elevations, so that ties play no part (at
+    # equal distance the port takes the first listed channel, the original
+    # what its heapsort leaves first: PORTING.md).
+    cat = one_event.catalog.copy()
+    for p in cat[0].picks:
+        p.waveform_id.channel_code = "HHZ"
     rows = [
         dict(
             network=net.code,
             station=sta.code,
             location="",
-            channel=cha.code,
+            channel="HHZ",
             latitude=sta.latitude,
             longitude=sta.longitude,
-            elevation=300.0 if cha.code == "HHZ" else 1300.0,
+            elevation=100.0 + 137.0 * i,
         )
         for net in one_event.inventory
-        for sta in net
-        for cha in sta
+        for i, sta in enumerate(net)
     ]
     stations = pd.DataFrame(rows)
-    depths = []
-    for s_first in (False, True):
-        cat = one_event.catalog.copy()
-        picks = cat[0].picks
-        if s_first:
-            cat[0].picks = [p for p in picks if p.phase_hint == "S"] + [
-                p for p in picks if p.phase_hint == "P"
-            ]
-        ours, theirs = located_both(cat, one_event, stations, both=dict(fix_depth=True))
-        assert_close(ours, theirs)
-        depths.append(ours[3].split(",")[0])
-    assert depths == [
-        "Hypoinverse model depth 14.62 km",
-        "Hypoinverse model depth 15.62 km",
-    ]
+    ours, theirs = located_both(
+        cat,
+        one_event,
+        stations,
+        both={},
+        port=dict(max_iterations=0),
+        ref=dict(commands=["CON 0 0.04 0.001"]),
+    )
+    assert_close(ours, theirs, model_depth=False)
+    datum = [float(x[3].split("depth datum ")[1].split()[0]) for x in (ours, theirs)]
+    dist = sorted(
+        (gps2dist_azimuth(ours[0], ours[1], r["latitude"], r["longitude"])[0], i)
+        for i, r in enumerate(rows)
+    )
+    assert dist[4][0] + 500.0 < dist[5][0]  # m: the five closest are clear
+    expected = sum(rows[i]["elevation"] for _, i in dist[:5]) / 5
+    assert abs(datum[0] - expected) <= 0.5, (datum, expected)
+    assert abs(datum[1] - expected) <= 0.5, (datum, expected)
 
 
 @requires_reference("hyp2000")

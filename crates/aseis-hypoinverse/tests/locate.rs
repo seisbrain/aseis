@@ -230,6 +230,16 @@ fn depth_datum() {
         out.depth_datum[0],
         base.depth_datum[0]
     );
+    // At equal distance the first listed channel is averaged (a stable
+    // sort; PORTING.md: the original's order of ties is SORT4's): listed
+    // first, the second channel's 5000 m counts.
+    let mut swapped = p2.clone();
+    swapped.station.swap(k - 1, k);
+    swapped.phase.swap(k - 1, k);
+    swapped.time.swap(k - 1, k);
+    swapped.code.swap(k - 1, k);
+    let first = locate(&c, &model, &st, &swapped.picks(), None).unwrap();
+    assert!(first.depth_datum[0] > base.depth_datum[0] + 500.0);
     // As separate sites both channels are averaged.
     let st = Stations {
         site: None,
@@ -481,9 +491,68 @@ fn invalid_data_fails_one_event() {
 }
 
 #[test]
+fn time_window_judges_phase_cards() {
+    // As on a Hypoinverse phase card, an S listed directly after the P of
+    // its station has the P's minute, within the card's seconds field
+    // (CARD_SECONDS); other picks are cards of their own.
+    let model = CrustModel::with_ratio(layered(), 1.73);
+    let net = network(12, 40.0);
+    let mut p = exact_picks(&model, &net, &[(38.52, -122.47, 7.0, T0); 4]);
+    let per = p.offsets[1] as usize;
+    // Picks 0 and 1 of each event are station 0's P and S.
+    assert_eq!((p.phase[0], p.phase[1], p.station[1]), (0, 1, 0));
+    p.time[1] += 500.0; // event 0: on the P's card, kept
+    p.time[per + 1] += 1200.0; // event 1: beyond the card, skipped
+    // Event 2: S listed first, its own card, anchors the window.
+    let e2 = 2 * per;
+    p.time[e2 + 1] += 500.0;
+    p.station.swap(e2, e2 + 1);
+    p.phase.swap(e2, e2 + 1);
+    p.time.swap(e2, e2 + 1);
+    p.code.swap(e2, e2 + 1);
+    let out = locate(&config(), &model, &net.stations(), &p.picks(), None).unwrap();
+    let skipped = |e: usize| -> Vec<usize> {
+        (e * per..(e + 1) * per)
+            .filter(|&i| out.pick_skipped[i])
+            .map(|i| i - e * per)
+            .collect()
+    };
+    assert!(skipped(0).is_empty());
+    assert_eq!(skipped(1), vec![1]);
+    assert_eq!(skipped(2), (1..per).collect::<Vec<_>>());
+    assert_eq!(out.status[2], Status::Insufficient as i64);
+    // An S before its P's minute: 30 s before is on the card, 100.5 s
+    // before is not. The reference minute (the trial origin time's) is 6
+    // after the P's, so only the card keeps the S.
+    let mut q = exact_picks(&model, &net, &[(38.52, -122.47, 7.0, T0); 2]);
+    let p_minute = (q.time[0] / 60.0).floor() * 60.0;
+    assert_eq!(p_minute, (q.time[per] / 60.0).floor() * 60.0);
+    q.time[1] = p_minute - 30.0;
+    q.time[per + 1] = p_minute - 100.5;
+    let nan = f64::NAN;
+    let t = TrialSet {
+        lat: vec![nan; 2],
+        lon: vec![nan; 2],
+        z: vec![nan; 2],
+        ot: vec![p_minute + 6.0 * 60.0 + 1.0; 2],
+        fix: vec![0; 2],
+    };
+    let out = locate(
+        &config(),
+        &model,
+        &net.stations(),
+        &q.picks(),
+        Some(&t.trials()),
+    )
+    .unwrap();
+    assert!(!out.pick_skipped[0] && !out.pick_skipped[1]);
+    assert!(!out.pick_skipped[per] && out.pick_skipped[per + 1]);
+}
+
+#[test]
 fn time_window_skips_picks() {
     // Picks more than 6 whole minutes from the reference minute (the trial
-    // origin time, else the event's first pick) are skipped, as hyphs.for
+    // origin time, else the event's first card) are skipped, as hyphs.for
     // skips phase cards "with wrong time"; the rest locate the event.
     let model = CrustModel::with_ratio(layered(), 1.73);
     let net = network(12, 40.0);

@@ -399,13 +399,15 @@ def locate(
 
     Parameters and models are checked before the catalog is read.
 
-    Each event's picks are used in the order the catalog lists them (for
-    event tables, table row order), as Hypoinverse reads a phase file, and
-    the result can depend on it: the six-minute window is anchored on the
-    first pick's minute, of equally early weighted P picks the trial
-    starts below the last, and a site's trial datum takes the first listed
-    of its channels at equal distance. The order of picks across events
-    does not matter.
+    Each event's picks are read as the phase cards of a Hypoinverse phase
+    file: one card per channel with its P and S (an S not within -99.99 to
+    999.99 s of its P's minute gets a card of its own), in the order the
+    channels first appear among the event's picks (for event tables, in
+    table row order). The result can depend on that order: the six-minute window is
+    anchored on the first card's minute (its P's, if it has one) and keeps
+    or skips whole cards, of equally early weighted P picks the trial
+    starts below the last, and at equal distance the depth datum takes the
+    first channel. The order of picks across events does not matter.
 
     Returns
     -------

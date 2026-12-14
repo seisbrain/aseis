@@ -627,7 +627,14 @@ def test_trial_datums_and_skipped_picks():
         _hyp.trial_datums(
             **data, p_model=model, **dict(trials, trial_latitude=np.zeros(1))
         )
-    # A pick 10 minutes late is skipped.
+    # Pick 5 is an S listed after the P of its station, on that P's phase
+    # card: 10 minutes late it keeps the card's minute and is used, 20
+    # minutes late it does not fit the card and is skipped.
+    assert data["pick_phase"][4:6].tolist() == [0, 1]
+    assert data["pick_station"][4] == data["pick_station"][5]
+    data["pick_time"][5] += 600.0
+    out = _hyp.locate(**data, p_model=model, **TIGHT)
+    assert not out["pick_skipped"].any()
     data["pick_time"][5] += 600.0
     out = _hyp.locate(**data, p_model=model, **TIGHT)
     assert np.flatnonzero(out["pick_skipped"]).tolist() == [5]
