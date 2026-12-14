@@ -293,7 +293,7 @@ def test_bandpass_at_nyquist_is_highpass():
         out = ours.filter("bandpass", freqmin=2.0, freqmax=50.0)
     with pytest.warns(UserWarning, match="Applying a high-pass instead"):
         ref.filter("bandpass", freqmin=2.0, freqmax=50.0)
-    assert_same(out, ref, 0.0)
+    assert_same(out, ref, 1e-11)
 
 
 @pytest.mark.parametrize(

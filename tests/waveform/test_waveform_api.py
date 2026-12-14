@@ -517,10 +517,14 @@ def test_masked_data_differentiate_and_integrate_run_obspy():
 def test_masked_array_without_masked_samples():
     tr = trace(50, 8)
     tr.data = np.ma.masked_array(tr.data)
+    # The reference tests' tolerances: numpy's libm and SIMD differ by
+    # platform, so the polynomial fit, the window and the filter design
+    # can differ from ours in the last bits off Linux.
+    rtol = {"linear": 1e-12, "polynomial": 1e-9, "taper": 1e-15, "filter": 1e-11}
     for name, args, kwargs in METHODS[:7]:
         out = getattr(from_obspy(tr), name)(*args, **kwargs)
         ref = getattr(tr.copy(), name)(*args, **kwargs)
-        assert_same(out, ref)
+        assert_same(out, ref, rtol.get(args[0] if name == "detrend" else name, 0.0))
 
 
 def test_empty_traces():
