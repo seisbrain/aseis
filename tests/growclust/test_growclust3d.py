@@ -244,25 +244,38 @@ def test_nonlinloc_grids_are_memory_mapped(tmp_path, data):
     assert flat.kind == "distance" and flat.projection is None
     # Grids in frames without an equivalent (as aseis.nonlinloc writes) are
     # refused, and the error names the workaround for 2-D grids, which
-    # works: their times depend only on the distance.
-    for transform in (
-        "TRANS AZIMUTHAL_EQUIDIST RefEllipsoid WGS-84 LatOrig 36 LongOrig -117 RotCW 0",
-        "TRANS SIMPLE LatOrig 36 LongOrig -117 RotCW 0",
+    # works: their times depend only on the distance. Each grid has its own
+    # file: a file that a live grid maps (``flat`` above) cannot be
+    # rewritten on Windows.
+    for k, transform in enumerate(
+        (
+            "TRANS AZIMUTHAL_EQUIDIST RefEllipsoid WGS-84 LatOrig 36 LongOrig -117 "
+            "RotCW 0",
+            "TRANS SIMPLE LatOrig 36 LongOrig -117 RotCW 0",
+        )
     ):
-        write_nll(stem2, np.ones((1, 5, 4), np.float32), "TIME2D", transform)
+        refused = tmp_path / f"refused{k}"
+        write_nll(refused, np.ones((1, 5, 4), np.float32), "TIME2D", transform)
         with pytest.raises(ValueError) as err:
-            read_nll_grid(stem2)
+            read_nll_grid(refused)
         message = str(err.value)
         assert 'kind="distance"' in message and "projection=" in message
         assert "3-D (TIME) grids in these frames cannot" in message
-    # The workaround: a TIME2D grid's values (here a homogeneous medium,
-    # as written to its .buf) wrapped as a distance grid without a
-    # projection, and relocate given the projection.
+        # The header is checked before mapping: the traceback (alive in
+        # ``err``, as sys.last_value would be) holds no map of the file.
+        frames = [entry.frame.f_locals for entry in err.traceback]
+        assert not any(isinstance(v, np.memmap) for f in frames for v in f.values()), (
+            frames
+        )
+    # The workaround: a TIME2D grid's values (here a homogeneous medium)
+    # wrapped as a distance grid without a projection, and relocate given
+    # the projection. The refused file can be rewritten while ``err`` is
+    # alive, since the failed read mapped nothing.
     dist, depth = np.arange(121) * 0.5, np.arange(41) * 0.5
     times = (np.hypot(dist[:, None], depth[None, :]) / VP)[np.newaxis]
-    write_nll(stem2, times, "TIME2D", "TRANS SIMPLE LatOrig 36 LongOrig -117 RotCW 0")
+    write_nll(refused, times, "TIME2D", transform)
     wrapped = TravelTimeGrid(
-        data=np.fromfile(f"{stem2}.buf", "<f4").reshape(times.shape),
+        data=np.fromfile(f"{refused}.buf", "<f4").reshape(times.shape),
         origin=(0.0, 0.0, 0.0),
         spacing=(0.5, 0.5, 0.5),
         kind="distance",

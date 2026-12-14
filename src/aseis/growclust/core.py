@@ -285,7 +285,13 @@ def read_nll_grid(path: str | os.PathLike) -> TravelTimeGrid:
     """
     Read a NonLinLoc travel-time grid (``TIME`` or ``TIME2D``; the
     ``.hdr`` and ``.buf`` pair, given by either name or the common stem).
-    The values are memory-mapped, not read into memory.
+    The values are memory-mapped, not read into memory: the ``.buf`` file
+    stays mapped while the grid's ``data`` (or anything made from it) is
+    alive. Do not overwrite or truncate the file in the meantime: Windows
+    refuses to (``OSError`` EINVAL), and on Linux and macOS reading a
+    truncated mapping crashes the process (SIGBUS). Drop the grid first,
+    or copy it with ``np.array(grid.data)``. The header is checked
+    before the file is mapped, so a refused grid leaves no mapping.
     """
     path = Path(path)
     stem = path.with_suffix("") if path.suffix in (".hdr", ".buf") else path
@@ -297,13 +303,17 @@ def read_nll_grid(path: str | os.PathLike) -> TravelTimeGrid:
     dtype = {"FLOAT": np.float32, "DOUBLE": np.float64}.get(head["data_type"].upper())
     if dtype is None:
         raise ValueError(f"{hdr}: unsupported data type {head['data_type']}")
+    # Before mapping: a refused transform must not leave the file mapped
+    # (an exception's traceback keeps the frame's locals alive, e.g. as
+    # sys.last_value in an interactive session).
+    projection = _projection_of(head["transform"])
     data = np.memmap(Path(f"{stem}.buf"), dtype=dtype, mode="r", shape=head["n"])
     return TravelTimeGrid(
         data=data,
         origin=head["origin"],
         spacing=head["spacing"],
         kind=kind,
-        projection=_projection_of(head["transform"]),
+        projection=projection,
     )
 
 
