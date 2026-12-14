@@ -16,7 +16,7 @@ aseis rewrites established seismology programs in Rust, exposes them to Python t
 - `crates/aseis-core`: shared Rust code (geometry, deterministic RNG).
 - `crates/aseis-<prog>`: the pure-Rust rewrite of one program. No Python types here.
 - `crates/aseis-py/src/<prog>.rs`: pyo3 bindings for one program, registered as `aseis._aseis.<prog>`. `common.rs` is the reference example of the binding pattern.
-- `src/aseis/<prog>/`: the ObsPy-level Python API (`Catalog` in, `Catalog` out) calling `aseis._aseis.<prog>`.
+- `src/aseis/<prog>/`: the ObsPy-level Python API (ObsPy or pydantic catalogs, event tables or arrays in; the same kind out) calling `aseis._aseis.<prog>`.
 - `src/aseis/core/`: shared Python helpers (pick tables, station lookup, velocity models, differential times).
 - `src/aseis/testing.py`: synthetic datasets with known truth (`make_synthetic_dataset`).
 - `src/aseis/reference/<prog>/`: wrappers that run the original compiled programs as subprocesses. They are the oracles for differential tests and stay working.

@@ -39,7 +39,7 @@ hero:
     light: assets/logo-hero-light.svg
     dark: assets/logo-hero-dark.svg
   logo_height: 96px
-  tagline: "A complete earthquake seismology environment in Python. Catalog in, catalog out."
+  tagline: "A complete earthquake seismology environment in Python."
   badges: false
 
 announcement:
