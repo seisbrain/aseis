@@ -25,7 +25,7 @@ use rayon::prelude::*;
 use crate::config::{Config, MAX_SLICES};
 use crate::error::{PyOctoError, Result};
 use crate::heap::StdHeap;
-use crate::model::{Phase, Station, VelocityModel};
+use crate::model::{Phase, PickSet, Station, VelocityModel};
 use crate::picks::{Counts, GroupCache, Grouper, Pick, Stations, bin_search};
 use crate::volume::{Volume, min_max_dist};
 
@@ -97,6 +97,8 @@ struct Locator {
     groups: Vec<Volume>,
     children: Vec<Volume>,
     bounds: Vec<usize>,
+    set: PickSet,
+    times: Vec<f64>,
     tts: Vec<f64>,
     arrivals: Vec<f64>,
 }
@@ -152,6 +154,97 @@ struct Search<'a> {
     location: &'a VelocityModel,
     stations: &'a [Station],
     root: Volume,
+    /// The first steps of every location search (None if too large).
+    steps: Option<Step>,
+}
+
+/// The bytes of travel times cached for the first location steps.
+const STEP_CACHE_BYTES: usize = 4 << 20;
+
+/// A step of the location search from a fixed box: the groups and boxes
+/// of its split, the travel times of the location model from each box
+/// to every station and phase (`2 * n_stations` per box), and the next
+/// steps from each group as far as they are cached. Every location
+/// search starts at the root, so its first steps visit the same boxes.
+struct Step {
+    groups: Vec<Volume>,
+    children: Vec<Volume>,
+    bounds: Vec<usize>,
+    times: Vec<f64>,
+    next: Vec<Step>,
+}
+
+impl Step {
+    /// The steps from `volume` down to `levels` levels, if the box is
+    /// split there.
+    fn build(
+        volume: &Volume,
+        levels: u32,
+        c: &Config,
+        model: &VelocityModel,
+        stations: &[Station],
+    ) -> Option<Step> {
+        if levels == 0 || volume.maxw_wo_time() < c.min_node_size_location {
+            return None;
+        }
+        let mut step = Step {
+            groups: Vec::new(),
+            children: Vec::new(),
+            bounds: Vec::new(),
+            times: Vec::new(),
+            next: Vec::new(),
+        };
+        volume.grouped_multisplit(
+            c.location_split_depth,
+            c.location_split_return,
+            c.min_node_size_location,
+            &mut step.groups,
+            &mut step.children,
+            &mut step.bounds,
+        );
+        for child in &step.children {
+            for s in 0..stations.len() {
+                for phase in [Phase::P, Phase::S] {
+                    step.times
+                        .push(model.travel_time(child, phase, s, stations));
+                }
+            }
+        }
+        let next: Vec<Option<Step>> = step
+            .groups
+            .iter()
+            .map(|g| Step::build(g, levels - 1, c, model, stations))
+            .collect();
+        if next.iter().all(Option::is_some) {
+            step.next = next.into_iter().flatten().collect();
+        }
+        Some(step)
+    }
+
+    /// The levels whose travel times fit in `bytes`: a level has the
+    /// groups of the one above, each split into as many boxes.
+    fn levels(c: &Config, n_stations: usize, bytes: usize) -> u32 {
+        let per_box = 2 * n_stations * std::mem::size_of::<f64>();
+        let children = 1usize << c.location_split_depth;
+        let groups = 1usize << (c.location_split_depth - c.location_split_return);
+        let (mut total, mut level_boxes, mut levels) = (0usize, children, 0u32);
+        loop {
+            let Some(size) = level_boxes.checked_mul(per_box) else {
+                return levels;
+            };
+            match total.checked_add(size) {
+                Some(t) if t <= bytes => {
+                    total = t;
+                    levels += 1;
+                }
+                _ => return levels,
+            }
+            let Some(b) = level_boxes.checked_mul(groups) else {
+                return levels;
+            };
+            level_boxes = b;
+        }
+    }
 }
 
 /// Associate `picks` recorded at `stations` into events with the
@@ -182,6 +275,13 @@ pub fn associate(
         location: &location,
         stations,
         root: config.root_volume(),
+        steps: Step::build(
+            &config.root_volume(),
+            Step::levels(&config, stations.len(), STEP_CACHE_BYTES),
+            &config,
+            &location,
+            stations,
+        ),
     };
     let per_slice: Vec<Vec<Event>> = slices
         .par_iter()
@@ -686,6 +786,8 @@ impl Search<'_> {
             return None;
         }
         let mut picks = Vec::new();
+        // the picks of the current location, in order
+        let mut located = node_picks.to_vec();
         for _ in 0..c.refinement_iterations {
             picks.clear();
             for &s in active {
@@ -708,10 +810,20 @@ impl Search<'_> {
             if !self.filtered_enough(&volume, &mut picks, active, all, stations, filter) {
                 return None;
             }
+            // Locating the same picks gives the same box, from which the
+            // same picks are matched: the remaining iterations change
+            // nothing (the original runs them).
+            if picks == located {
+                if volume.t.is_nan() {
+                    return None;
+                }
+                break;
+            }
             volume = self.locate(&picks, all, locator);
             if volume.t.is_nan() {
                 return None;
             }
+            located.clone_from(&picks);
         }
         let residuals = picks
             .iter()
@@ -744,11 +856,43 @@ impl Search<'_> {
     /// group, until the box is smaller than `min_node_size_location`.
     fn locate(&self, picks: &[u32], all: &[Pick], l: &mut Locator) -> Volume {
         let c = self.config;
+        l.set.fill(
+            self.location,
+            picks.iter().map(|&i| {
+                let p = &all[i as usize];
+                (p.station, p.phase)
+            }),
+            self.stations,
+        );
+        l.times.clear();
+        l.times.extend(picks.iter().map(|&i| all[i as usize].time));
         let mut volume = self.root;
+        let mut step = self.steps.as_ref();
+        let per_box = 2 * self.stations.len();
         loop {
             if volume.maxw_wo_time() < c.min_node_size_location {
-                self.edt_loss(&mut volume, picks, all, &mut l.tts, &mut l.arrivals);
+                self.edt_loss(&mut volume, l);
                 return volume;
+            }
+            if let Some(cached) = step {
+                let (mut best, mut best_loss) = (0, f64::INFINITY);
+                let mut start = 0;
+                for (g, &end) in cached.bounds.iter().enumerate() {
+                    for k in start..end {
+                        let mut child = cached.children[k];
+                        l.set
+                            .gather(&cached.times[k * per_box..(k + 1) * per_box], &mut l.tts);
+                        let loss = self.edt_of_times(&mut child, l);
+                        if loss < best_loss {
+                            best = g;
+                            best_loss = loss;
+                        }
+                    }
+                    start = end;
+                }
+                volume = cached.groups[best];
+                step = cached.next.get(best);
+                continue;
             }
             l.groups.clear();
             l.children.clear();
@@ -763,10 +907,11 @@ impl Search<'_> {
             );
             let (mut best, mut best_loss) = (0, f64::INFINITY);
             let mut start = 0;
-            for (g, &end) in l.bounds.iter().enumerate() {
+            for g in 0..l.bounds.len() {
+                let end = l.bounds[g];
                 for k in start..end {
                     let mut child = l.children[k];
-                    let loss = self.edt_loss(&mut child, picks, all, &mut l.tts, &mut l.arrivals);
+                    let loss = self.edt_loss(&mut child, l);
                     if loss < best_loss {
                         best = g;
                         best_loss = loss;
@@ -778,48 +923,74 @@ impl Search<'_> {
         }
     }
 
-    /// The EDT loss of `picks` for a source at the centre of `volume`
-    /// (`edt_loss`): the mean over pick pairs of the squared difference
-    /// between the predicted and the observed arrival-time differences
-    /// (or, with `exponential_edt`, minus the mean of the Gaussian of that
-    /// difference). Picks without a travel time are left out; sets the
-    /// origin time (mean observed minus predicted arrival). Infinite
-    /// without picks, NaN with one.
-    fn edt_loss(
-        &self,
-        volume: &mut Volume,
-        picks: &[u32],
-        all: &[Pick],
-        tts: &mut Vec<f64>,
-        arrivals: &mut Vec<f64>,
-    ) -> f64 {
+    /// The EDT loss of the picks of `l` (set by [`Search::locate`]) for a
+    /// source at the centre of `volume` (`edt_loss`): the mean over pick
+    /// pairs of the squared difference between the predicted and the
+    /// observed arrival-time differences (or, with `exponential_edt`,
+    /// minus the mean of the Gaussian of that difference). Picks without a
+    /// travel time are left out; sets the origin time (mean observed minus
+    /// predicted arrival). Infinite without picks, NaN with one.
+    fn edt_loss(&self, volume: &mut Volume, l: &mut Locator) -> f64 {
+        self.location
+            .travel_times(volume, &mut l.set, self.stations, &mut l.tts);
+        self.edt_of_times(volume, l)
+    }
+
+    /// [`Search::edt_loss`] with the travel times in `l.tts`.
+    fn edt_of_times(&self, volume: &mut Volume, l: &mut Locator) -> f64 {
         let c = self.config;
-        tts.clear();
-        arrivals.clear();
+        debug_assert_eq!(l.tts.len(), l.times.len());
+        if !c.exponential_edt && !c.legacy_pyocto {
+            // centred_edt in the same pass as the origin time: the same
+            // operations in the same order
+            let (mut n, mut origin_time, mut sum) = (0, 0.0, 0.0);
+            let mut t0 = 0.0;
+            for k in 0..l.tts.len() {
+                let tt = l.tts[k];
+                if tt.is_nan() {
+                    continue;
+                }
+                let time = l.times[k];
+                if n == 0 {
+                    t0 = time;
+                }
+                let d = tt - (time - t0);
+                l.tts[n] = d;
+                n += 1;
+                origin_time += time - tt;
+                sum += d;
+            }
+            l.tts.truncate(n);
+            volume.t = origin_time / n as f64;
+            if n == 0 {
+                return f64::INFINITY;
+            }
+            return centred_loss(&l.tts, sum);
+        }
+        // drop the picks without a travel time
+        l.arrivals.clear();
+        let mut n = 0;
         let mut origin_time = 0.0;
-        for &i in picks {
-            let p = &all[i as usize];
-            let tt = self
-                .location
-                .travel_time(volume, p.phase, p.station as usize, self.stations);
+        for k in 0..l.tts.len() {
+            let tt = l.tts[k];
             if tt.is_nan() {
                 continue;
             }
-            tts.push(tt);
-            arrivals.push(p.time);
-            origin_time += p.time - tt;
+            let time = l.times[k];
+            l.tts[n] = tt;
+            n += 1;
+            l.arrivals.push(time);
+            origin_time += time - tt;
         }
-        let n = arrivals.len();
+        l.tts.truncate(n);
         volume.t = origin_time / n as f64;
         if n == 0 {
             return f64::INFINITY;
         }
         if c.exponential_edt {
-            exponential_edt(tts, arrivals, c.edt_pick_std)
-        } else if c.legacy_pyocto {
-            pairwise_edt(tts, arrivals)
+            exponential_edt(&l.tts, &l.arrivals, c.edt_pick_std)
         } else {
-            centred_edt(tts, arrivals)
+            pairwise_edt(&l.tts, &l.arrivals)
         }
     }
 }
@@ -859,17 +1030,24 @@ fn pairwise_edt(tts: &[f64], arrivals: &[f64]) -> f64 {
 /// `(d_i - d_j)^2` is `n * sum (d_i - mean)^2` with
 /// `d_i = tt_i - (t_i - t_0)`; `t_i - t_0` is exact for the times of one
 /// slice (Sterbenz), so `d_i` keeps full precision. Overwrites `tts` with
-/// the `d_i`.
+/// the `d_i`. (`Search::edt_of_times` does the same in its pass over the
+/// picks.)
+#[cfg(test)]
 fn centred_edt(tts: &mut [f64], arrivals: &[f64]) -> f64 {
-    let n = tts.len();
     let t0 = arrivals[0];
-    let mut mean = 0.0;
+    let mut sum = 0.0;
     for (tt, t) in tts.iter_mut().zip(arrivals) {
         *tt -= t - t0;
-        mean += *tt;
+        sum += *tt;
     }
-    mean /= n as f64;
-    let ss: f64 = tts.iter().map(|d| (d - mean) * (d - mean)).sum();
+    centred_loss(tts, sum)
+}
+
+/// The loss of [`centred_edt`] from the `d_i` and their sum.
+fn centred_loss(d: &[f64], sum: f64) -> f64 {
+    let n = d.len();
+    let mean = sum / n as f64;
+    let ss: f64 = d.iter().map(|d| (d - mean) * (d - mean)).sum();
     (n as f64 * ss) / ((n * (n - 1)) / 2) as f64
 }
 
@@ -1072,6 +1250,7 @@ mod tests {
                 location: &model,
                 stations: &stations,
                 root: config.root_volume(),
+                steps: None,
             };
             let mut marks = Stations::new(n);
             let mut f = Filter {
@@ -1093,6 +1272,83 @@ mod tests {
             marks.clear();
             prop_assert_eq!(removed, got.len() < picks.len());
             prop_assert_eq!(got, expected);
+        }
+    }
+
+    #[test]
+    fn cached_steps_fit_the_budget() {
+        let c = Config::new((0.0, 100.0), (0.0, 100.0), (0.0, 30.0), 10.0);
+        // 64 boxes of 2 * 10 stations: 10 KiB, then 4 times more per level
+        let level = 64 * 20 * 8;
+        assert_eq!(Step::levels(&c, 10, level - 1), 0);
+        assert_eq!(Step::levels(&c, 10, level), 1);
+        assert_eq!(Step::levels(&c, 10, level * 5), 2);
+        assert!(Step::levels(&c, 10, usize::MAX) > 20);
+        assert_eq!(Step::levels(&c, usize::MAX / 8, usize::MAX), 0);
+        let none = VelocityModel::Homogeneous(crate::model::Homogeneous::new(6.0, 3.5, 1.0));
+        assert!(Step::build(&c.root_volume(), 0, &c, &none, &[]).is_none());
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(24))]
+
+        /// Locations with the first steps cached are those without, for
+        /// both models and loss forms.
+        #[test]
+        fn cached_steps_locate_the_same(
+            rows in prop::collection::vec((0.0..60.0f64, 0usize..9, any::<bool>()), 2..30),
+            levels in 1u32..4,
+            table in any::<bool>(),
+            legacy in any::<bool>(),
+        ) {
+            let stations: Vec<Station> = (0..9)
+                .map(|i| Station {
+                    x: f64::from(i % 3) * 30.0,
+                    y: f64::from(i / 3) * 30.0,
+                    z: -0.5,
+                    p_residual: 0.1,
+                    s_residual: -0.1,
+                })
+                .collect();
+            let all: Vec<Pick> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, &(t, s, p))| Pick {
+                    idx: i as u32,
+                    time: 100.0 + t,
+                    station: s as u32,
+                    phase: if p { Phase::P } else { Phase::S },
+                })
+                .collect();
+            let picks: Vec<u32> = (0..all.len() as u32).collect();
+            let mut config = Config::new((-10.0, 70.0), (-10.0, 70.0), (0.0, 30.0), 10.0);
+            config.legacy_pyocto = legacy;
+            let model = if table {
+                let t = crate::table::TravelTimeTable::homogeneous(6.0, 3.5, 1.0, 120, 40).unwrap();
+                VelocityModel::Table(crate::model::TableModel {
+                    location_cutoff_distance: 70.0,
+                    ..crate::model::TableModel::new(std::sync::Arc::new(t), 1.0)
+                })
+            } else {
+                VelocityModel::Homogeneous(crate::model::Homogeneous {
+                    location_cutoff_distance: 70.0,
+                    ..crate::model::Homogeneous::new(6.0, 3.5, 1.0)
+                })
+            };
+            let mut search = Search {
+                config: &config,
+                association: &model,
+                location: &model,
+                stations: &stations,
+                root: config.root_volume(),
+                steps: None,
+            };
+            let mut l = Locator::default();
+            let plain = search.locate(&picks, &all, &mut l);
+            search.steps = Step::build(&search.root, levels, &config, &model, &stations);
+            prop_assert!(search.steps.is_some());
+            let cached = search.locate(&picks, &all, &mut l);
+            prop_assert_eq!(format!("{plain:?}"), format!("{cached:?}"));
         }
     }
 

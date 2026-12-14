@@ -33,8 +33,38 @@ pub struct TravelTimeTable {
     s: Vec<f64>,
     /// Per distance column, the depth indices of local minima and maxima
     /// along depth (`precalculate_extrema`), for P and S.
-    minima: [Vec<Vec<u32>>; 2],
-    maxima: [Vec<Vec<u32>>; 2],
+    minima: [Columns; 2],
+    maxima: [Columns; 2],
+}
+
+/// Lists of depth indices per distance column, stored one after another.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Columns {
+    /// Where the list of each column starts in `k` (and the end).
+    start: Vec<u32>,
+    k: Vec<u32>,
+}
+
+impl Columns {
+    #[inline]
+    fn col(&self, i: usize) -> &[u32] {
+        &self.k[self.start[i] as usize..self.start[i + 1] as usize]
+    }
+}
+
+/// The node `floor(q)` below `q` and the weight `q - floor(q)` of the
+/// next, for `0 <= q < n - 1`, else None. `floor` by truncation:
+/// `floor(q) >= 0` and `< n - 1` hold exactly when `q` does; `+ 0.0` makes
+/// -0 into 0, whose weight is then the original's `-0 - floor(-0) = 0`.
+#[inline]
+fn cell(q: f64, n: usize) -> Option<(usize, f64)> {
+    let q = q + 0.0;
+    if q >= 0.0 && q < (n - 1) as f64 {
+        let i = q as usize;
+        Some((i, q - i as f64))
+    } else {
+        None
+    }
 }
 
 /// `min(max(ceil(q), 0), last)` for finite `q`, by truncation.
@@ -79,8 +109,8 @@ impl TravelTimeTable {
             delta,
             p,
             s,
-            minima: [Vec::new(), Vec::new()],
-            maxima: [Vec::new(), Vec::new()],
+            minima: Default::default(),
+            maxima: Default::default(),
         };
         table.precalculate_extrema();
         Ok(table)
@@ -205,17 +235,34 @@ impl TravelTimeTable {
     /// reached (`VelocityModel1D::travel_time(x, z, phase)`).
     #[inline]
     pub fn interpolate(&self, x: f64, z: f64, phase: Phase) -> f64 {
-        // floor(q) by truncation (q >= 0; floor(q) >= 0 and < n hold
-        // exactly when q >= 0 and < n); + 0.0 makes -0 into 0, whose floor
-        // gives the original's weights
-        let qx = x / self.delta + 0.0;
-        let qz = z / self.delta + 0.0;
-        if !(qx >= 0.0 && qx < (self.nx - 1) as f64 && qz >= 0.0 && qz < (self.nz - 1) as f64) {
-            return f64::NAN;
+        match (self.cell_x(x), self.cell_z(z)) {
+            (Some(cx), Some(cz)) => self.bilinear(cx, cz, phase),
+            _ => f64::NAN,
         }
-        let (ix, iz) = (qx as usize, qz as usize);
-        let ax = qx - ix as f64;
-        let az = qz - iz as f64;
+    }
+
+    /// The column of distance `x` (km) and the weight of the next one,
+    /// None outside the table (the last column is not reached).
+    #[inline]
+    pub(crate) fn cell_x(&self, x: f64) -> Option<(usize, f64)> {
+        cell(x / self.delta, self.nx)
+    }
+
+    /// [`TravelTimeTable::cell_x`] for depth `z` (km).
+    #[inline]
+    pub(crate) fn cell_z(&self, z: f64) -> Option<(usize, f64)> {
+        cell(z / self.delta, self.nz)
+    }
+
+    /// The bilinear interpolation in the cell of [`TravelTimeTable::cell_x`]
+    /// and [`TravelTimeTable::cell_z`].
+    #[inline]
+    pub(crate) fn bilinear(
+        &self,
+        (ix, ax): (usize, f64),
+        (iz, az): (usize, f64),
+        phase: Phase,
+    ) -> f64 {
         let t = self.times(phase);
         self.at(t, ix, iz) * (1.0 - ax) * (1.0 - az)
             + self.at(t, ix + 1, iz) * ax * (1.0 - az)
@@ -260,7 +307,7 @@ impl TravelTimeTable {
         if last < min_tt {
             min_tt = last;
         }
-        for &k in &self.minima[p][ix_min] {
+        for &k in self.minima[p].col(ix_min) {
             let depth = f64::from(k) * self.delta;
             if z_min <= depth && depth <= z_max {
                 let c = self.at(t, ix_min, k as usize);
@@ -274,7 +321,7 @@ impl TravelTimeTable {
         if max_tt < last {
             max_tt = last;
         }
-        for &k in &self.maxima[p][ix_max] {
+        for &k in self.maxima[p].col(ix_max) {
             let depth = f64::from(k) * self.delta;
             if z_min <= depth && depth <= z_max {
                 let c = self.at(t, ix_max, k as usize);
@@ -291,20 +338,24 @@ impl TravelTimeTable {
     fn precalculate_extrema(&mut self) {
         for p in 0..2 {
             let t = if p == 0 { &self.p } else { &self.s };
-            let mut minima = vec![Vec::new(); self.nx];
-            let mut maxima = vec![Vec::new(); self.nx];
+            let mut minima = Columns::default();
+            let mut maxima = Columns::default();
             for i in 0..self.nx {
+                minima.start.push(minima.k.len() as u32);
+                maxima.start.push(maxima.k.len() as u32);
                 let col = &t[i * self.nz..(i + 1) * self.nz];
                 for k in 1..self.nz - 1 {
                     let (a, c, b) = (col[k - 1], col[k], col[k + 1]);
                     if a <= c && b <= c {
-                        maxima[i].push(k as u32);
+                        maxima.k.push(k as u32);
                     }
                     if a >= c && b >= c {
-                        minima[i].push(k as u32);
+                        minima.k.push(k as u32);
                     }
                 }
             }
+            minima.start.push(minima.k.len() as u32);
+            maxima.start.push(maxima.k.len() as u32);
             self.minima[p] = minima;
             self.maxima[p] = maxima;
         }
@@ -515,8 +566,8 @@ mod tests {
         let col = [5.0, 4.0, 3.0, 4.0, 6.0, 5.0];
         let p: Vec<f64> = col.iter().chain(&col).copied().collect();
         let t = TravelTimeTable::from_times(2, 6, 1.0, p.clone(), p).unwrap();
-        assert_eq!(t.minima[0][0], vec![2]);
-        assert_eq!(t.maxima[0][1], vec![4]);
+        assert_eq!(t.minima[0].col(0), [2]);
+        assert_eq!(t.maxima[0].col(1), [4]);
         // a box over depths 1..5 sees both
         let v = Volume::new(0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0, 0.0);
         assert_eq!(t.extreme_times(&v, 0.0, 0.5, Phase::P), Some((3.0, 6.0)));

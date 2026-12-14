@@ -114,6 +114,65 @@ pub enum VelocityModel {
     StationTables(StationTables),
 }
 
+/// Picks to compute travel times for from many boxes (the location
+/// search), with what depends only on their stations computed once per
+/// box: their stations, each pick's station slot, phase and corrections.
+#[derive(Default)]
+pub(crate) struct PickSet {
+    /// The stations, in order of first pick.
+    stations: Vec<u32>,
+    /// Per station index, its slot in `stations` (`u32::MAX` if none).
+    slot_of: Vec<u32>,
+    /// Per pick: slot, phase, the elevation correction (table models)
+    /// and the station correction.
+    picks: Vec<(u32, Phase, f64, f64)>,
+    /// Per slot, scratch of one box: the distance or the table cell.
+    parts: Vec<(f64, Option<(usize, f64)>)>,
+}
+
+impl PickSet {
+    /// The set of the picks of `phases` at `pick_stations` (indices into
+    /// `stations`), for `model`.
+    pub(crate) fn fill(
+        &mut self,
+        model: &VelocityModel,
+        pick_stations: impl Iterator<Item = (u32, Phase)>,
+        stations: &[Station],
+    ) {
+        if self.slot_of.len() != stations.len() {
+            self.slot_of = vec![u32::MAX; stations.len()];
+        }
+        for &s in &self.stations {
+            self.slot_of[s as usize] = u32::MAX;
+        }
+        self.stations.clear();
+        self.picks.clear();
+        for (s, phase) in pick_stations {
+            let slot = &mut self.slot_of[s as usize];
+            if *slot == u32::MAX {
+                *slot = self.stations.len() as u32;
+                self.stations.push(s);
+            }
+            let st = &stations[s as usize];
+            let elevation = match model {
+                VelocityModel::Table(m) => m.lookup(st).elevation(phase),
+                _ => 0.0,
+            };
+            self.picks
+                .push((*slot, phase, elevation, st.residual(phase)));
+        }
+    }
+
+    /// The travel time of each pick from a row of travel times by station
+    /// and phase (`row[2 * station + phase]`), into `out`.
+    pub(crate) fn gather(&self, row: &[f64], out: &mut Vec<f64>) {
+        out.clear();
+        out.extend(self.picks.iter().map(|&(slot, phase, _, _)| {
+            row[2 * self.stations[slot as usize] as usize + phase as usize]
+        }));
+    }
+}
+
 /// The original's cutoff when none is given (km).
 pub(crate) const NO_CUTOFF: f64 = 1e9;
 
@@ -235,17 +294,19 @@ struct TableLookup<'a> {
     tolerance: f64,
     association_cutoff_distance: f64,
     location_cutoff_distance: f64,
-    /// The station's elevation correction (s) per phase.
-    elevation_p: f64,
-    elevation_s: f64,
+    /// The elevation correction (s) of each phase is `-depth / velocity`
+    /// (computed when needed).
+    depth: f64,
+    surface_p_velocity: f64,
+    surface_s_velocity: f64,
 }
 
 impl TableLookup<'_> {
     #[inline]
     fn elevation(&self, phase: Phase) -> f64 {
         match phase {
-            Phase::P => self.elevation_p,
-            Phase::S => self.elevation_s,
+            Phase::P => -self.depth / self.surface_p_velocity,
+            Phase::S => -self.depth / self.surface_s_velocity,
         }
     }
 
@@ -335,8 +396,9 @@ impl TableModel {
             tolerance: self.tolerance,
             association_cutoff_distance: self.association_cutoff_distance,
             location_cutoff_distance: self.location_cutoff_distance,
-            elevation_p: -st.z / self.surface_p_velocity,
-            elevation_s: -st.z / self.surface_s_velocity,
+            depth: st.z,
+            surface_p_velocity: self.surface_p_velocity,
+            surface_s_velocity: self.surface_s_velocity,
         }
     }
 }
@@ -366,8 +428,9 @@ impl StationTables {
             tolerance: self.tolerance,
             association_cutoff_distance: self.association_cutoff_distance,
             location_cutoff_distance: NO_CUTOFF,
-            elevation_p: -0.0 / 1e10,
-            elevation_s: -0.0 / 1e10,
+            depth: 0.0,
+            surface_p_velocity: 1e10,
+            surface_s_velocity: 1e10,
         };
         (lookup, shifted)
     }
@@ -451,6 +514,70 @@ impl VelocityModel {
             Self::StationTables(m) => {
                 let (lookup, shifted) = m.lookup(i, v, st);
                 lookup.travel_time(&shifted, phase, st.x, st.y, st.residual(phase))
+            }
+        }
+    }
+
+    /// [`VelocityModel::travel_time`] of each pick of `set` from the
+    /// centre of `v`, into `out` (the same values, computed once per
+    /// station where they do not depend on the phase).
+    pub(crate) fn travel_times(
+        &self,
+        v: &Volume,
+        set: &mut PickSet,
+        stations: &[Station],
+        out: &mut Vec<f64>,
+    ) {
+        out.clear();
+        match self {
+            Self::Homogeneous(m) => {
+                set.parts.clear();
+                for &s in &set.stations {
+                    let st = &stations[s as usize];
+                    let dx = v.x - st.x;
+                    let dy = v.y - st.y;
+                    let dz = v.z - st.z;
+                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                    set.parts.push((dist, None));
+                }
+                for &(slot, phase, _, residual) in &set.picks {
+                    let dist = set.parts[slot as usize].0;
+                    out.push(if dist > m.location_cutoff_distance {
+                        f64::NAN
+                    } else {
+                        dist / m.velocity(phase) + residual
+                    });
+                }
+            }
+            Self::Table(m) => {
+                let cz = m.table.cell_z(v.z);
+                set.parts.clear();
+                for &s in &set.stations {
+                    let st = &stations[s as usize];
+                    let dx = v.x - st.x;
+                    let dy = v.y - st.y;
+                    let x = (dx * dx + dy * dy).sqrt();
+                    let cx = if x > m.location_cutoff_distance {
+                        None
+                    } else {
+                        m.table.cell_x(x)
+                    };
+                    set.parts.push((x, cx));
+                }
+                for &(slot, phase, elevation, residual) in &set.picks {
+                    out.push(match (set.parts[slot as usize].1, cz) {
+                        (Some(cx), Some(cz)) => {
+                            m.table.bilinear(cx, cz, phase) + elevation + residual
+                        }
+                        _ => f64::NAN,
+                    });
+                }
+            }
+            Self::StationTables(_) => {
+                for &(slot, phase, _, _) in &set.picks {
+                    let s = set.stations[slot as usize] as usize;
+                    out.push(self.travel_time(v, phase, s, stations));
+                }
             }
         }
     }
