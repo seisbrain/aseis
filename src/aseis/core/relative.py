@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -91,13 +92,51 @@ def check_differential_times(
                 "NaN where unknown",
             )
         dt = dt.assign(cc=np.nan)
-    out = dt[DT_ALL_COLUMNS].copy()
+    # (No copy: pandas copies a column on write, and only three change.)
+    out = dt[DT_ALL_COLUMNS]
     out["event_id_1"] = id_strings(out["event_id_1"])
     out["event_id_2"] = id_strings(out["event_id_2"])
-    out["phase"] = select.phase_kind(out["phase"])
-    if (out["phase"] == "").any():
+    codes, kinds = select.phase_kind_codes(out["phase"])
+    if (kinds == "")[codes].any():
         raise ValueError("differential time phases must be P or S")
+    out["phase"] = pd.array(kinds, dtype="str").take(codes)
     return out
+
+
+class DtEvents(NamedTuple):
+    """The events of the rows of a differential time table (:func:`dt_events`)."""
+
+    #: Position of each row's ``event_id_1`` in the event ids, -1 if unknown.
+    event_1: np.ndarray
+    #: Position of each row's ``event_id_2`` in the event ids, -1 if unknown.
+    event_2: np.ndarray
+    #: Whether both events of the row are known.
+    known: np.ndarray
+    #: The distinct unknown event ids, sorted.
+    unknown: list
+
+
+def dt_events(dt: pd.DataFrame, event_ids) -> DtEvents:
+    """
+    The position (int64) of each row's ``event_id_1`` and ``event_id_2`` in
+    ``event_ids`` (unique; e.g. a program's event table), vectorized: each
+    distinct id is looked up once, with one ``pd.Index.get_indexer``.
+    Unknown ids are not an error here: they give -1, rows with one are
+    ``~known``, and ``unknown`` names them, for the program to leave those
+    rows out with its own warning (as GrowClust and HypoDD do). Ids are
+    compared as text, as :func:`check_differential_times` gives them.
+    """
+    events = pd.Index(event_ids)
+    if not events.is_unique:
+        raise ValueError("event ids must be unique")
+    codes_1, ids_1 = pd.factorize(dt["event_id_1"], use_na_sentinel=False)
+    codes_2, ids_2 = pd.factorize(dt["event_id_2"], use_na_sentinel=False)
+    ids = pd.Index(ids_1).append(pd.Index(ids_2))
+    found = events.get_indexer(ids).astype(np.int64)
+    event_1 = found[: len(ids_1)][codes_1]
+    event_2 = found[len(ids_1) :][codes_2]
+    unknown = sorted({str(i) for i in ids[found < 0]})
+    return DtEvents(event_1, event_2, (event_1 >= 0) & (event_2 >= 0), unknown)
 
 
 def _located(t) -> pd.DataFrame:
@@ -107,10 +146,59 @@ def _located(t) -> pd.DataFrame:
     return origins[ok & origins["longitude"].notna()]
 
 
-def _pick_weights(time_weight) -> np.ndarray:
-    """A pick's weight: its arrival's ``time_weight`` where finite, else 1.0."""
-    w = np.asarray(time_weight, dtype=np.float64)
-    return np.where(np.isfinite(w), w, 1.0)
+def dt_table(picks: pd.DataFrame, travel_times, pick_1, pick_2, weight=None):
+    """
+    A differential time table (:data:`DT_ALL_COLUMNS`) of pairs of picks:
+    row ``i`` pairs pick ``pick_1[i]`` with pick ``pick_2[i]`` (positions in
+    ``picks``, which has ``event_id``, ``network``, ``station`` and
+    ``phase``, e.g. from :func:`aseis.core.select.phase_picks`), at the
+    same station and phase. ``dt`` is ``travel_times[pick_1] -
+    travel_times[pick_2]`` (seconds, one travel time per pick); ``weight``
+    is given per row, or by default the mean of the two picks'
+    :func:`aseis.core.select.pick_weights` (from ``time_weight``); ``cc``
+    is NaN. The table that :func:`catalog_differential_times` returns,
+    for programs with their own pair selection (e.g. HypoDD's ph2dt).
+    """
+    # (Empty lists are float arrays: no positions.)
+    p1, p2 = (
+        np.asarray(p) if len(p) else np.zeros(0, np.int64) for p in (pick_1, pick_2)
+    )
+    travel = np.asarray(travel_times, dtype=np.float64)
+    if p1.ndim != 1 or p1.shape != p2.shape:
+        raise ValueError("pick_1 and pick_2 must be 1-D and of the same length")
+    if len(travel) != len(picks):
+        raise ValueError("travel_times must have one value per pick")
+    if len(p1) and (
+        p1.dtype.kind not in "iu"
+        or p2.dtype.kind not in "iu"
+        or min(p1.min(), p2.min()) < 0
+        or max(p1.max(), p2.max()) >= len(picks)
+    ):
+        raise ValueError("pick_1 and pick_2 must be positions in picks")
+    columns = {
+        c: picks[c].to_numpy(dtype=object) for c in ("network", "station", "phase")
+    }
+    for c, values in columns.items():
+        if (values[p1] != values[p2]).any():
+            raise ValueError(f"paired picks must have the same {c}")
+    if weight is None:
+        w = select.pick_weights(picks["time_weight"])
+        weight = 0.5 * (w[p1] + w[p2])
+    weight = np.asarray(weight, dtype=np.float64)
+    if weight.shape != p1.shape:
+        raise ValueError("weight must have one value per pair")
+    ids = picks["event_id"].to_numpy(dtype=object)
+    return pd.DataFrame(
+        {
+            "event_id_1": ids[p1],
+            "event_id_2": ids[p2],
+            **{c: values[p1] for c, values in columns.items()},
+            "dt": travel[p1] - travel[p2],
+            "weight": weight,
+            "cc": np.full(len(p1), np.nan),
+        },
+        columns=DT_ALL_COLUMNS,
+    )
 
 
 def catalog_differential_times(
@@ -146,6 +234,7 @@ def catalog_differential_times(
         return empty
     picks = select.phase_picks(t)
     picks = picks[isin(picks["event_id"], set(origins.index))]
+    picks = picks.reset_index(drop=True)
     travel = select.relative_seconds(picks, origins)
     obs = pd.DataFrame(
         {
@@ -154,7 +243,7 @@ def catalog_differential_times(
             "station": picks["station"].to_numpy(dtype=object),
             "phase": picks["phase"].to_numpy(dtype=object),
             "travel": travel,
-            "weight": _pick_weights(picks["time_weight"]),
+            "row": np.arange(len(picks)),
         }
     )
     obs = obs[np.isfinite(obs["travel"])]
@@ -174,20 +263,7 @@ def catalog_differential_times(
     links = links[counts >= min_links].sort_values(
         ["event", "event_2", "network", "station", "phase"]
     )
-    ids = origins.index.to_numpy(dtype=object)
-    return pd.DataFrame(
-        {
-            "event_id_1": ids[links["event"].to_numpy()],
-            "event_id_2": ids[links["event_2"].to_numpy()],
-            "network": links["network"].to_numpy(),
-            "station": links["station"].to_numpy(),
-            "phase": links["phase"].to_numpy(),
-            "dt": (links["travel"] - links["travel_2"]).to_numpy(),
-            "weight": 0.5 * (links["weight"] + links["weight_2"]).to_numpy(),
-            "cc": np.full(len(links), np.nan),
-        },
-        columns=DT_ALL_COLUMNS,
-    )
+    return dt_table(picks, travel, links["row"].to_numpy(), links["row_2"].to_numpy())
 
 
 def event_numbers(catalog) -> dict[str, int]:
@@ -226,8 +302,11 @@ def max_station_distance(catalog, coords: dict) -> float:
 __all__ = [
     "DT_ALL_COLUMNS",
     "DT_COLUMNS",
+    "DtEvents",
     "catalog_differential_times",
     "check_differential_times",
+    "dt_events",
+    "dt_table",
     "event_numbers",
     "growclust_rxcor",
     "max_station_distance",

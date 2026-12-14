@@ -370,7 +370,9 @@ KINDS = {
 }
 
 
-def read_events(events: list, brief: bool = False) -> dict[str, dict]:
+def read_events(
+    events: list, brief: bool = False, read_picks: bool = True
+) -> dict[str, dict]:
     """
     Columns of every table of a list of ObsPy or pydantic events. A table's
     ``OUT_OF_RANGE`` entry, when present, maps time columns to the rows
@@ -378,15 +380,19 @@ def read_events(events: list, brief: bool = False) -> dict[str, dict]:
     the arrivals' ``ORIGIN_ROW`` entry is the origins row of each arrival.
     With ``brief``, pick columns that :func:`aseis.core.events.pick_table`
     does not use are left blank (an internal shortcut: the ids, and so the
-    checks of :func:`aseis.core.tables.to_tables`, are complete).
+    checks of :func:`aseis.core.tables.to_tables`, are complete). Without
+    ``read_picks``, the picks, arrivals and amplitudes are left unread
+    (empty columns).
     """
     keys = event_keys(events)
+    # (The pick tables of no events: empty columns of the right kinds.)
+    phases, phase_keys = (events, keys) if read_picks else ([], [])
     return {
         "events": _event_columns(events, keys),
         "origins": _origin_columns(events, keys),
-        "picks": _pick_columns(events, keys, brief),
-        "arrivals": _arrival_columns(events, keys),
-        "amplitudes": _amplitude_columns(events, keys),
+        "picks": _pick_columns(phases, phase_keys, brief),
+        "arrivals": _arrival_columns(phases, phase_keys),
+        "amplitudes": _amplitude_columns(phases, phase_keys),
         "focal_mechanisms": _focal_mechanism_columns(events, keys),
         "magnitudes": _magnitude_columns(events, keys),
     }
@@ -574,29 +580,46 @@ def _arrival_columns(events, keys) -> dict:
                 rids.extend(child_ids(arrivals, oid, "arrival"))
                 rows.extend([row] * len(arrivals))
             row += 1
+    # (All fields in one pass over the arrivals.)
+    v = dict(zip(_ARRIVAL_ATTRS, _fields(objs, *_ARRIVAL_ATTRS), strict=True))
     out = {
         ORIGIN_ROW: np.array(rows, dtype=np.int64),
         "event_id": ids,
         "origin_id": origin_ids,
         "resource_id": rids,
-        "pick_id": _rids(_get(objs, "pick_id")),
-        "phase": _texts(_get(objs, "phase")),
+        "pick_id": _rids(v["pick_id"]),
+        "phase": _texts(v["phase"]),
     }
     for name in ("time_correction", "azimuth", "distance", "takeoff_angle"):
-        out[name] = _floats(_get(objs, name))
-    out.update(_errors(objs, "takeoff_angle_errors", "takeoff_angle_"))
-    for name in (
-        "time_residual",
-        "horizontal_slowness_residual",
-        "backazimuth_residual",
-        "time_weight",
-        "horizontal_slowness_weight",
-        "backazimuth_weight",
-    ):
-        out[name] = _floats(_get(objs, name))
-    out["earth_model_id"] = _rids(_get(objs, "earth_model_id"))
-    _creation(objs, out)
+        out[name] = _floats(v[name])
+    out.update(_errors(objs, "", "takeoff_angle_", v["takeoff_angle_errors"]))
+    for name in _ARRIVAL_FLOATS:
+        out[name] = _floats(v[name])
+    out["earth_model_id"] = _rids(v["earth_model_id"])
+    _creation(objs, out, v["creation_info"])
     return out
+
+
+_ARRIVAL_FLOATS = (
+    "time_residual",
+    "horizontal_slowness_residual",
+    "backazimuth_residual",
+    "time_weight",
+    "horizontal_slowness_weight",
+    "backazimuth_weight",
+)
+_ARRIVAL_ATTRS = (
+    "pick_id",
+    "phase",
+    "time_correction",
+    "azimuth",
+    "distance",
+    "takeoff_angle",
+    "takeoff_angle_errors",
+    *_ARRIVAL_FLOATS,
+    "earth_model_id",
+    "creation_info",
+)
 
 
 def _amplitude_columns(events, keys) -> dict:
@@ -1162,16 +1185,29 @@ def with_ids(event, key: str, k, inplace: bool, given: set | None = None) -> dic
     return out
 
 
-def keeps_id_when_copied(event) -> bool:
+def lacks_ids(event) -> bool:
     """
-    Whether :func:`with_ids` copies an object of ``event`` that has a
-    resource id (an origin with an id whose arrivals lack one), so that
-    references to that id must be bound to the copy in the output.
+    Whether an object of ``event`` (or an arrival of its origins) has no
+    resource id, so that :func:`with_ids` gives it one: by copying it
+    (or, for arrivals, the origin holding them, which keeps its id), so
+    that references to the objects of the event may need binding to the
+    copies.
     """
+    d = event.__dict__
+    for attr in _ID_LISTS:
+        for o in d[attr]:
+            rid = o.__dict__.get("resource_id")
+            if rid is None or not rid.id:
+                return True
     return any(
-        _rid(o.resource_id) and not all(_rid(a.resource_id) for a in o.arrivals)
-        for o in event.origins
+        not _rid(a.__dict__.get("resource_id"))
+        for o in d["origins"]
+        for a in o.__dict__["arrivals"]
     )
+
+
+#: The event lists whose objects have ids of the tables.
+_ID_LISTS = tuple(attr for attr in KINDS if attr != "arrivals")
 
 
 @contextmanager
@@ -1813,8 +1849,8 @@ __all__ = [
     "content_digest",
     "convert_events",
     "generated_id",
-    "keeps_id_when_copied",
     "kit",
+    "lacks_ids",
     "own_lists",
     "paused_gc",
     "read_events",

@@ -481,21 +481,30 @@ def _finish(
     frames = dict(frames)
     origins, picks = frames["origins"], frames["picks"]
     arrivals = frames["arrivals"]
-    if len(arrivals) and (keep["origins"] is not None or keep["picks"] is not None):
-        orphan = np.zeros(len(arrivals), dtype=bool)
+    if len(arrivals):
+        kept_origins = _all(keep["origins"], len(origins))
+        orphan = np.zeros(len(arrivals), dtype=bool)  # of an origin left out
         if keep["origins"] is not None:
             if arrival_origins is not None:
-                orphan |= ~keep["origins"][arrival_origins]
+                orphan = ~kept_origins[arrival_origins]
             else:  # an arrival belongs to the kept origin of its id, if any
-                orphan |= isin(
+                orphan = isin(
                     keys(arrivals, "event_id", "origin_id"),
-                    _lost_ids(origins, keep["origins"]),
+                    _lost_ids(origins, kept_origins),
                 )
+        # (Before arrivals of picks left out go: their origin counts too.)
+        known = set(keys(origins[kept_origins], "event_id", "resource_id"))
+        alien = ~orphan & ~isin(keys(arrivals, "event_id", "origin_id"), known)
+        if alien.any():
+            reasons["arrivals of an origin that is not the event's"] = arrivals.loc[
+                alien, "event_id"
+            ].tolist()
         if keep["picks"] is not None:  # (a repeat's id stays, with the first)
             orphan |= isin(
                 keys(arrivals, "event_id", "pick_id"), _lost_ids(picks, keep["picks"])
             )
-        keep["arrivals"] = ~orphan
+        if orphan.any():
+            keep["arrivals"] = ~orphan
     if keep["origins"] is not None:
         # A preferred origin left out (need_origin=False) leaves none.
         events = frames["events"]
@@ -511,14 +520,6 @@ def _finish(
         name: df if keep[name] is None else df[keep[name]].reset_index(drop=True)
         for name, df in frames.items()
     }
-    arrivals = frames["arrivals"]
-    if len(arrivals):
-        known = set(keys(frames["origins"], "event_id", "resource_id"))
-        alien = ~isin(keys(arrivals, "event_id", "origin_id"), known)
-        if alien.any():
-            reasons["arrivals of an origin that is not the event's"] = arrivals.loc[
-                alien, "event_id"
-            ].tolist()
     gone = set().union(*reasons.values())
     # (Events left out are named once, as left out.)
     repeats = [text for e, text in repeats if e not in gone]
@@ -687,7 +688,11 @@ def events_of(obj) -> list:
     return [obj] if single else list(obj.events)
 
 
-def to_tables(obj, *, need_origin: bool = True) -> EventTables:
+#: The tables that ``to_tables(..., read_picks=False)`` leaves empty.
+PICK_TABLES = ("picks", "arrivals", "amplitudes")
+
+
+def to_tables(obj, *, need_origin: bool = True, read_picks: bool = True) -> EventTables:
     """
     Event tables of ``obj``: :class:`EventTables` (returned as is), a mapping
     of table names to DataFrames (normalized; e.g. ``{"events":
@@ -709,8 +714,17 @@ def to_tables(obj, *, need_origin: bool = True) -> EventTables:
     never reads it (e.g. one that locates from the picks alone) passes
     False: that origin is left out like any other (with a
     ``TimeOutOfRangeWarning``), the event is kept, and its preferred origin
-    id is cleared if it named that origin. An :class:`EventTables` input is
-    returned as is either way.
+    id is cleared if it named that origin.
+
+    ``read_picks=False`` is for programs that read no picks (e.g. ones
+    that take their data from differential time tables): the tables of
+    :data:`PICK_TABLES` are left empty, unread (and so unchecked), which
+    saves most of the time on catalogs with picks. Everything else is read
+    and checked as usual, and the partial tables work with
+    :func:`output_results` (the source's picks stay in an object output)
+    and :func:`from_tables` (events without picks).
+
+    An :class:`EventTables` input is returned as is whatever the options.
     """
     kind = object_kind(obj)
     if kind == "tables":
@@ -719,14 +733,19 @@ def to_tables(obj, *, need_origin: bool = True) -> EventTables:
         unknown = sorted(set(obj) - set(TABLES))
         if unknown:
             raise TypeError(f"unknown tables {unknown}; known: {list(TABLES)}")
-        return EventTables._trusted(_normalize(dict(obj), need_origin))
-    return _read(obj, need_origin=need_origin)
+        frames = dict(obj)
+        if not read_picks:
+            frames = {n: df for n, df in frames.items() if n not in PICK_TABLES}
+        return EventTables._trusted(_normalize(frames, need_origin))
+    return _read(obj, need_origin=need_origin, read_picks=read_picks)
 
 
-def _read(obj, brief: bool = False, need_origin: bool = True) -> EventTables:
+def _read(
+    obj, brief: bool = False, need_origin: bool = True, read_picks: bool = True
+) -> EventTables:
     """:func:`to_tables` of objects (``brief``: see ``_objects.read_events``)."""
     with _objects.paused_gc():  # many lists over a large heap of objects
-        columns = _objects.read_events(events_of(obj), brief)
+        columns = _objects.read_events(events_of(obj), brief, read_picks)
         bad = {n: cols.pop(_objects.OUT_OF_RANGE, {}) for n, cols in columns.items()}
         arrival_origins = columns["arrivals"].pop(_objects.ORIGIN_ROW)
         frames = {n: _frame(cols, n) for n, cols in columns.items()}
@@ -1068,25 +1087,29 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
         )
         for name, column in PREFERRED.items()
     }
-    # Copies of objects that keep their id (origins whose arrivals get ids)
-    # need the output's references bound to them; the caller's references,
-    # in every event (objects may be shared), are bound first.
-    relinking = (
-        output == "obspy"
-        and not inplace
-        and any(
-            _objects.keeps_id_when_copied(e)
-            for e, key in zip(events, event_keys, strict=True)
-            if key in affected
-        )
-    )
+    # Objects without an id get copies carrying their ids of the tables
+    # (also an origin whose arrivals lack one, which keeps its id; and, in
+    # place, an object shared with an event handled before): references
+    # to them are bound to the copies, and the caller's references, in
+    # every event (objects may be shared), are bound first.
+    lacking = [_objects.lacks_ids(e) for e in events]  # (before any is given)
+    relinking = output == "obspy" and any(lacking)
     if relinking:
         for event in events:
             _pin_references(event)
+    # (In place, references are rebound on the caller's objects, except on
+    # objects shared between events, which are copied.)
+    shared = _shared_objects(events) if relinking and inplace else None
     out_events = []
     given = set()  # objects given an id in place (see _objects.with_ids)
-    for event, key in zip(events, event_keys, strict=True):
-        if key not in affected:
+    for event, key, lacks in zip(events, event_keys, lacking, strict=True):
+        # (Every event, with results or not, carries the ids of its tables.)
+        updates = (
+            _objects.with_ids(event, key, k, inplace, given)
+            if lacks or key in affected
+            else {}
+        )
+        if key not in affected and not updates:
             # (A copy with lists of its own, unless the input is the output.)
             out_events.append(
                 event
@@ -1094,12 +1117,11 @@ def _attach_objects(source, combined: EventTables, results, output: str, inplace
                 else _objects.updated(event, _objects.own_lists(event), False)
             )
             continue
+        if relinking:
+            _relink(event, updates, shared)
         added = {
             n: by_event[key] for n, by_event in children.items() if key in by_event
         }
-        updates = _objects.with_ids(event, key, k, inplace, given)
-        if relinking and _objects.keeps_id_when_copied(event):
-            _relink(event, updates)
         for n, v in added.items():
             updates[n] = updates.get(n, list(getattr(event, n))) + v
         if key in notes:
@@ -1182,20 +1204,32 @@ def _plan(cls, _outer: tuple = ()) -> tuple:
     return plan
 
 
-def _walk_references(obj, bind) -> None:
-    """``bind(rid, event list)`` for every reference within ``obj``."""
-    refs, nested, containers = _plan(type(obj))
+def _parts(obj):
+    """
+    ``(attribute, index, object)`` for each object nested in an ObsPy
+    ``obj`` that may hold references (``index`` None for a nested
+    attribute, else the position in a container): the one traversal that
+    walking, sharing and relinking all follow (see :func:`_plan`).
+    """
+    _, nested, containers = _plan(type(obj))
     d = obj.__dict__
-    for name in refs:
-        bind(d.get(name), _REFERENCE_TARGETS[name])
     for name in nested:
         value = d.get(name)
         if value is not None:
-            _walk_references(value, bind)
+            yield name, None, value
     for name in containers:
-        for value in d.get(name) or ():
+        for i, value in enumerate(d.get(name) or ()):
             if hasattr(value, "_properties"):
-                _walk_references(value, bind)
+                yield name, i, value
+
+
+def _walk_references(obj, bind) -> None:
+    """``bind(rid, event list)`` for every reference within ``obj``."""
+    d = obj.__dict__
+    for name in _plan(type(obj))[0]:
+        bind(d.get(name), _REFERENCE_TARGETS[name])
+    for _, _, part in _parts(obj):
+        _walk_references(part, bind)
 
 
 def _event_references(event, visit) -> None:
@@ -1239,56 +1273,91 @@ _RELINK_ORDER = (
 )
 
 
-def _relinked(obj, copies: dict):
+def _relinked(obj, lookup: dict, shared: set | None):
     """
-    ``obj``, or a shallow copy of it (with copies of the nested objects on
-    the way) whose references to the ids of ``copies`` (event list name to
-    {id: object}) are new resource ids bound to those objects.
+    ``obj`` with its references to ids of ``lookup`` (event list name to
+    {id: object}) that resolve to another object replaced by new resource
+    ids bound to the object of ``lookup``: on ``obj`` itself (and its
+    nested objects) when ``shared`` (in place) does not hold its ``id()``,
+    else on a shallow copy (with copies of the nested objects on the way).
     """
-    refs, nested, containers = _plan(type(obj))
+    if shared is not None and id(obj) in shared:
+        shared = None  # (its nested objects are shared too: copies)
     d = obj.__dict__
     changes = {}
-    for name in refs:
+    for name in _plan(type(obj))[0]:
         rid = d.get(name)
-        target = None if rid is None else copies[_REFERENCE_TARGETS[name]].get(rid.id)
-        if target is not None:
+        target = None if rid is None else lookup[_REFERENCE_TARGETS[name]].get(rid.id)
+        if target is not None and rid.get_referred_object() is not target:
             changes[name] = _ev.ResourceIdentifier(rid.id)
             changes[name].set_referred_object(target, warn=False)
-    for name in nested:
-        value = d.get(name)
-        if value is not None:
-            new = _relinked(value, copies)
-            if new is not value:
-                changes[name] = new
-    for name in containers:
-        values = d.get(name) or []
-        new = [_relinked(v, copies) if hasattr(v, "_properties") else v for v in values]
-        if any(a is not b for a, b in zip(new, values, strict=True)):
+    for name, i, part in _parts(obj):
+        new = _relinked(part, lookup, shared)
+        if new is part:
+            continue
+        if i is None:
             changes[name] = new
-    return _objects.updated(obj, changes, False) if changes else obj
+        else:
+            if name not in changes:
+                changes[name] = list(d[name])
+            changes[name][i] = new
+    if not changes:
+        return obj
+    return _objects.updated(obj, changes, shared is not None)
 
 
-def _relink(event, updates: dict) -> None:
+def _shared_objects(events) -> set:
+    """
+    The ``id()`` of the objects reachable (at any depth, by :func:`_parts`)
+    from the lists of more than one event.
+    """
+    seen, shared = set(), set()
+    for event in events:
+        mine = set()
+
+        def reach(obj, mine=mine):
+            if id(obj) not in mine:
+                mine.add(id(obj))
+                for _, _, part in _parts(obj):
+                    reach(part)
+
+        for attr in _RELINK_ORDER:
+            for obj in getattr(event, attr):
+                reach(obj)
+        shared |= seen & mine
+        seen |= mine
+    return shared
+
+
+def _relink(event, updates: dict, shared: set | None = None) -> None:
     """
     Make the output's references name the output's objects: where
     ``updates`` (from :func:`aseis.core._objects.with_ids`) replace objects
-    of the caller's ObsPy ``event`` that have an id by copies, every
-    object referring to such a copy (a magnitude to its origin, a focal
-    mechanism to its triggering origin, ...) is copied in turn with a
-    reference bound to the copy, list by list, so the caller's objects
-    keep their own references.
+    of the caller's ObsPy ``event`` by copies, every reference to an id of
+    the event's objects that resolves to another object than the first
+    with that id in the output (the one the tables keep) is bound to that
+    object, list by list. Without ``shared``, on copies of the objects
+    holding them, so the caller's objects keep their own references; with
+    it (in place), on the caller's objects themselves, except those that
+    ``shared`` names (held by other events too), which are copied.
     """
-    copies = {name: {} for name in _RELINK_ORDER}
-    for attr in _RELINK_ORDER:
-        old = getattr(event, attr)
-        current = updates.get(attr, old)
-        new = [_relinked(o, copies) for o in current]
-        if any(a is not b for a, b in zip(new, current, strict=True)):
-            updates[attr] = new
-        originals = {id(o) for o in old}
-        copies[attr] = _first_by_id(
-            o for o in new if id(o) not in originals and o.resource_id is not None
+    if not any(
+        any(
+            a is not b for a, b in zip(updates[attr], getattr(event, attr), strict=True)
         )
+        for attr in _RELINK_ORDER
+        if attr in updates
+    ):
+        return  # (nothing copied: the references stand)
+    lookup = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # (ObsPy's "object no longer exists")
+        for attr in _RELINK_ORDER:
+            current = updates.get(attr, getattr(event, attr))
+            new = [_relinked(o, lookup, shared) for o in current]
+            if any(a is not b for a, b in zip(new, current, strict=True)):
+                updates[attr] = new
+            lookup[attr] = _first_by_id(o for o in new if o.resource_id is not None)
 
 
 def _first_by_id(objs) -> dict:
@@ -1390,6 +1459,7 @@ def stream_ids(events) -> np.ndarray:
 __all__ = [
     "ESSENTIAL_TIMES",
     "OUTPUTS",
+    "PICK_TABLES",
     "EventTables",
     "attach",
     "check_output",
