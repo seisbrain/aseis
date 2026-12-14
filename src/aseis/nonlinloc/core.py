@@ -38,7 +38,7 @@ DEFAULTS = Defaults(
         "grid_spacing": 0.5,
         # node spacing (km) of the search grid
         "search_spacing": 1.0,
-        # horizontal margin (km) around the stations and epicentres
+        # horizontal margin (km) around the stations
         "margin": 30.0,
         # bottom of the grids and search grid (km below sea level)
         "max_depth": 40.0,
@@ -194,25 +194,24 @@ def travel_time_grids(
     Two solvers compute the times (``solver``), neither reproducing
     Grid2Time's numbers exactly:
 
-    * ``"fmm"`` (default): an independent fast-marching eikonal solver.
-      2D grids are solved on the station's plane alone (Grid2Time solves
-      a slab of two planes), and second-order differences are not taken
-      across velocity interfaces, where the time has a kink. Against exact
-      solutions on 0.5 km grids it is the more accurate solver on most
-      gradient and layered models; it is early where a head wave overtakes
-      the direct wave (up to 0.048 s at a 1:5 contrast, Grid2Time 0.047 s
-      late) and in steep gradients (velocity rising by 0.3 and 1 km/s per
-      km from 1 and 1.5 km/s, over 5% per cell).
-      On layered test models it differs from Grid2Time by at most 0.7%
-      (2D) and 1.2% (3D) of the travel time, 1.4% with a low-velocity
-      zone.
-    * ``"plfd"``: Podvin-Lecomte finite differences, Grid2Time's method,
-      6-8 times as fast as ``"fmm"`` in 3D and 2.5-3 times in 2D. It is
-      never less accurate than Grid2Time on the test models, but late by
-      up to 0.049 s on gradient models and 0.042 s with the source 0.25 km
-      above a 1:5 contrast, where fast marching errs by up to 0.027 and
-      0.025 s. It differs from Grid2Time by at most 1.0% of the travel
-      time (mean 0.1%).
+    * ``"plfd"`` (default): Podvin-Lecomte finite differences, Grid2Time's
+      method, 6-8 times as fast as ``"fmm"`` in 3D and 2.5-3 times in 2D.
+      It differs from Grid2Time by at most 1.0% of the travel time (mean
+      0.1%) and is never less accurate than Grid2Time on the test models,
+      but late by up to 0.049 s on gradient models and 0.042 s with the
+      source 0.25 km above a 1:5 contrast, where fast marching errs by up
+      to 0.027 and 0.025 s.
+    * ``"fmm"``: an independent fast-marching eikonal solver. 2D grids are
+      solved on the station's plane alone (Grid2Time solves a slab of two
+      planes), and second-order differences are not taken across velocity
+      interfaces, where the time has a kink. Against exact solutions on
+      0.5 km grids it is the more accurate solver on most gradient and
+      layered models; it is early where a head wave overtakes the direct
+      wave (up to 0.048 s at a 1:5 contrast, Grid2Time 0.047 s late) and
+      in steep gradients (velocity rising by 0.3 and 1 km/s per km from 1
+      and 1.5 km/s, over 5% per cell). On layered test models it differs
+      from Grid2Time by at most 0.7% (2D) and 1.2% (3D) of the travel
+      time, 1.4% with a low-velocity zone.
 
     To reproduce NLLoc numbers, compute the grids with NonLinLoc's
     Grid2Time and read them with :func:`read_grid`.
@@ -269,8 +268,8 @@ def travel_time_grids(
         ``"plfd"``; at least one station runs). Finished grids are not
         counted; see ``directory``.
     solver
-        ``"fmm"`` (fast marching) or ``"plfd"`` (Podvin-Lecomte); see
-        above.
+        ``"plfd"`` (Podvin-Lecomte, the default) or ``"fmm"`` (fast
+        marching); see above.
 
     Returns
     -------
@@ -323,11 +322,10 @@ def travel_time_grids(
     if mode == "2D":
         if max_distance is None:
             # from each station to the corners of the stations' box plus
-            # margin: the default search grid of locate without epicentres
-            # (its nodes rounded outward to the search spacing)
-            m = margin + DEFAULTS["search_spacing"]
-            cx = np.array([x.min() - m, x.max() + m])
-            cy = np.array([y.min() - m, y.max() + m])
+            # margin, which holds locate's automatic search grid for any
+            # search spacing
+            cx = np.array([x.min() - margin, x.max() + margin])
+            cy = np.array([y.min() - margin, y.max() + margin])
             max_distance = float(
                 np.hypot(
                     x[:, None, None] - cx[None, :, None],
@@ -561,7 +559,7 @@ def locate_arrays(
     legacy_nonlinloc
         Reproduce the original's defects: minimum-misfit grid-search node,
         station counts and distances, non-orthogonal QuakeML ellipsoid
-        rotation, Vp/Vs estimate, unnormalized oct-tree ``prob_max`` (see
+        rotation, Vp/Vs estimate, NLLoc's ``prob_max`` (see
         the crate's ``PORTING.md``).
 
     Returns
@@ -569,11 +567,11 @@ def locate_arrays(
     A dict of numpy columns. Per event: ``status`` (:data:`STATUS`),
     ``reason`` (:data:`REASONS`), ``failure_index`` (offending pick or
     -1), ``hypocenter`` (n, 3: x, y, z km), ``origin_time``, ``latitude``,
-    ``longitude`` (NaN without ``projection``), ``prob_max`` (the pdf
-    normalized to unit integral, km^-3, at the maximum-likelihood point:
-    the grid search's value there, the oct-tree's largest leaf value; with
-    ``legacy_nonlinloc`` the oct-tree gives NLLoc's unnormalized
-    ``Pmax``), ``misfit``, ``misfit_max``, ``rms``,
+    ``longitude`` (NaN without ``projection``), ``prob_max`` (the
+    maximum of the pdf normalized to unit integral, km^-3, that of
+    ``keep_pdf``; with ``legacy_nonlinloc`` NLLoc's ``Pmax``, the pdf
+    re-evaluated at the hypocenter, unnormalized by the oct-tree),
+    ``misfit``, ``misfit_max``, ``rms``,
     ``used_phase_count``, ``associated_phase_count``,
     ``used_station_count``, ``azimuthal_gap``, ``secondary_azimuthal_gap``,
     ``minimum_distance``/``maximum_distance``/``median_distance`` (km),

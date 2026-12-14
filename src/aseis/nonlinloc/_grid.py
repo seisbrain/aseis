@@ -324,45 +324,70 @@ class Grid:
     def write(self, path) -> Path:
         """
         Write ``<root>.hdr`` and ``<root>.buf`` (little-endian float32 or
-        float64 as the data). Returns the root path. Each file is written
-        to a temporary file and renamed over the old one, so a grid read
-        from ``root`` (memory-mapped) can be written back to it, and grids
-        that still map the old files keep their values (on Windows,
-        replacing a mapped file needs POSIX rename semantics: NTFS,
-        Windows 10 1607 or later). An
-        attached angle grid is not written; write it to its own root
-        (NonLinLoc uses ``<root>.time`` and ``<root>.angle``).
+        float64 as the data). Returns the root path. An attached angle grid
+        is not written; write it to its own root (NonLinLoc uses
+        ``<root>.time`` and ``<root>.angle``).
+
+        The two files are replaced as a pair: both are written to
+        temporary files first, then the old files are moved aside and the
+        new ones put in place; if any step fails, the old pair is restored
+        (and an error raised), so a failed write never leaves a header of
+        one grid with the values of another. Grids that memory-map the old
+        files (e.g. the grid being written, read from ``root``) keep their
+        values (on Windows this needs POSIX rename semantics: NTFS,
+        Windows 10 1607 or later). Not guarded: a crash between the
+        renames, which can leave the old files under temporary names, and
+        concurrent writers to the same root (in threads or processes),
+        whose files can mix; serialize writes to one root.
         """
         root = _root(path)
         data = np.ascontiguousarray(self.data, dtype=self.data.dtype.newbyteorder("<"))
-        _replace(root.with_name(root.name + ".buf"), data.tofile)
-        _replace(root.with_name(root.name + ".hdr"), self.header().encode())
+        _replace_files(
+            [
+                (root.with_name(root.name + ".buf"), data.tofile),
+                (root.with_name(root.name + ".hdr"), self.header().encode()),
+            ]
+        )
         return root
 
 
 _TMP_COUNT = itertools.count()
 
 
+def _temporary(path: Path, tag: str) -> Path:
+    """A new name next to ``path``, unique in this process and call."""
+    return path.with_name(f"{path.name}.{tag}{os.getpid()}-{next(_TMP_COUNT)}")
+
+
 def _replace(path: Path, content) -> None:
+    """:func:`_replace_files` of one file."""
+    _replace_files([(path, content)])
+
+
+def _replace_files(files) -> None:
     """
-    Write bytes, or call ``content(file)``, to a temporary file, then rename
-    it over ``path``. The rename is Rust's: on Windows ``os.replace`` cannot
-    replace a memory-mapped file (e.g. that of the grid being written),
-    whereas Rust falls back to a rename with POSIX semantics that can, and
-    the maps of the old file stay valid, as on Linux and macOS.
+    Replace the files of ``(path, content)`` pairs as a group: write bytes,
+    or call ``content(file)``, to a temporary file per path, then let Rust
+    put them in place (``_aseis.nonlinloc.replace_files``: the old files
+    are moved aside and deleted once the new ones are in, or put back on a
+    failure). Rust's renames replace memory-mapped files on Windows too,
+    where ``os.replace`` cannot, and maps of the old files stay valid.
     """
-    # unique per call, so writers in two threads never share a temporary file
-    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}-{next(_TMP_COUNT)}")
+    temps = []
     try:
-        with open(tmp, "wb") as f:
-            if isinstance(content, bytes):
-                f.write(content)
-            else:
-                content(f)
-        _nll.rename(str(tmp), str(path))
+        for path, content in files:
+            temps.append(_temporary(path, "tmp"))
+            with open(temps[-1], "wb") as f:
+                if isinstance(content, bytes):
+                    f.write(content)
+                else:
+                    content(f)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        for tmp in temps:
+            tmp.unlink(missing_ok=True)
         raise
+    pairs = [(str(p), str(t)) for (p, _), t in zip(files, temps, strict=True)]
+    _nll.replace_files(pairs)
 
 
 def _points(*values) -> list[np.ndarray]:

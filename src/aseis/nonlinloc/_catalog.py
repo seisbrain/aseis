@@ -74,13 +74,23 @@ def _renamed_keywords(func):
 
 
 def _search_grid(xy_points, z_top, max_depth, margin, spacing):
-    xs, ys = xy_points
-    x0 = math.floor((min(xs) - margin) / spacing) * spacing
-    y0 = math.floor((min(ys) - margin) / spacing) * spacing
-    nx = math.ceil((max(xs) + margin - x0) / spacing) + 1
-    ny = math.ceil((max(ys) + margin - y0) / spacing) + 1
+    """
+    The automatic search grid: horizontally, nodes from the stations' box
+    minus ``margin`` (as the reference wrapper's LOCGRID) and inside the
+    box plus ``margin``, so any grid covering that box (as those of
+    ``travel_time_grids`` with the same ``margin``) covers it whatever the
+    spacing; vertically, from ``z_top`` down to ``max_depth``.
+    """
+    origin, shape = [], []
+    for v in xy_points:
+        lo, hi = min(v) - margin, max(v) + margin
+        n = math.floor((hi - lo) / spacing) + 1
+        if n > 1 and lo + (n - 1) * spacing > hi:  # rounded past hi
+            n -= 1
+        origin.append(lo)
+        shape.append(n)
     nz = math.ceil((max_depth - z_top) / spacing - 1e-9) + 1
-    return [nx, ny, nz], [x0, y0, z_top], [spacing] * 3
+    return [*shape, nz], [*origin, z_top], [spacing] * 3
 
 
 def _positive(name: str, value) -> float:
@@ -269,7 +279,8 @@ def locate(
     grids, default solver; see :func:`travel_time_grids` for how its
     times compare with NonLinLoc's). Each event's P and S picks are
     located by oct-tree search on a grid covering all ``stations`` plus
-    ``margin`` km, down to ``max_depth`` km. The search grid, projection
+    ``margin`` km (its nodes within ``margin`` of the stations' box), down
+    to ``max_depth`` km. The search grid, projection
     and depths depend only on the stations and parameters, so an event
     gets the same location alone or with others (events outside the grid
     end on its boundary and are rejected). Parameters that are None take
@@ -304,13 +315,13 @@ def locate(
         shallowest grid. With ``grids`` the automatic search grid also
         starts no higher than the grids; its horizontal extent is not
         reduced, so the grids must reach it (as those of
-        :func:`travel_time_grids` with the same ``margin`` do); picks of
-        smaller grids are dropped as ``grid_too_small`` with a
-        :class:`PickSkippedWarning`.
+        :func:`travel_time_grids` with the same ``margin`` do, for any
+        ``search_spacing``); picks of smaller grids are dropped as
+        ``grid_too_small`` with a :class:`PickSkippedWarning`.
     pick_uncertainty
         Error (s) of picks without a time uncertainty.
     solver
-        Solver of computed travel-time grids, ``"fmm"`` or ``"plfd"`` (see
+        Solver of computed travel-time grids, ``"plfd"`` or ``"fmm"`` (see
         :func:`travel_time_grids`).
     search, octree, num_scatter, method, sigma_time, correlation_length, \
 gau2, min_phases, max_phases, min_s_phases, max_station_distance, \

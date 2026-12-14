@@ -168,8 +168,8 @@ impl<T> OneOrMany<T> {
 /// that failed. With ``directory`` each grid is written as it finishes, to
 /// ``<directory>/<prefix>.<phase>.<station>.time`` (and ``.angle``) with the
 /// header line ``transform``, and the dict holds that ``root`` instead of
-/// arrays. ``solver`` is ``"fmm"`` (fast marching, the default) or
-/// ``"plfd"`` (Podvin-Lecomte finite differences, the original's method).
+/// arrays. ``solver`` is ``"plfd"`` (Podvin-Lecomte finite differences,
+/// the original's method; the default) or ``"fmm"`` (fast marching).
 #[pyfunction]
 #[pyo3(signature = (
     model, origin, spacing, station, station_xyz, *, phase, mode=None, angles=None,
@@ -920,14 +920,21 @@ fn map_grid<'py>(
     }
 }
 
-/// Rename the file ``src`` over ``dst`` (Rust's ``std::fs::rename``). On
-/// Windows, where ``os.replace`` cannot replace a file that is open or
-/// memory-mapped, this falls back to a rename with POSIX semantics (NTFS,
-/// Windows 10 1607 or later), which replaces it; maps of the old file stay
-/// valid, as on Linux and macOS.
+/// Put written temporary files in place as a group: ``files`` holds
+/// ``(path, temporary)`` pairs; the old files are moved aside, the
+/// temporaries renamed over the paths and the old files deleted, and on a
+/// failure the old files are put back and the temporaries removed
+/// (``aseis_nonlinloc::io::replace_files``). Renames and deletes are
+/// Rust's: on Windows, where ``os.replace`` cannot replace a file that is
+/// open or memory-mapped, they fall back to POSIX semantics (NTFS,
+/// Windows 10 1607 or later); maps of the old files stay valid, as on
+/// Linux and macOS.
 #[pyfunction]
-fn rename(py: Python<'_>, src: std::path::PathBuf, dst: std::path::PathBuf) -> PyResult<()> {
-    Ok(py.detach(|| std::fs::rename(&src, &dst))?)
+fn replace_files(
+    py: Python<'_>,
+    files: Vec<(std::path::PathBuf, std::path::PathBuf)>,
+) -> PyResult<()> {
+    Ok(py.detach(|| aseis_nonlinloc::io::replace_files(&files))?)
 }
 
 /// Parse a grid header (``.hdr`` text) into a dict: ``shape``, ``origin``,
@@ -1530,7 +1537,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(locate, m)?)?;
     m.add_function(wrap_pyfunction!(parse_grid_header, m)?)?;
     m.add_function(wrap_pyfunction!(map_grid, m)?)?;
-    m.add_function(wrap_pyfunction!(rename, m)?)?;
+    m.add_function(wrap_pyfunction!(replace_files, m)?)?;
     m.add_class::<MappedBuffer>()?;
     m.add_function(wrap_pyfunction!(format_grid_header, m)?)?;
     m.add_function(wrap_pyfunction!(parse_scatter, m)?)?;

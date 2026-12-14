@@ -16,19 +16,19 @@ ex = examples.load()
 located = nll.locate(ex.catalog, ex.inventory, ex.model)
 origin = located[0].preferred_origin()
 origin.latitude, origin.longitude, origin.depth
-# (40.00275608108454, -120.0006560824295, 8393.164062499998)
+# (40.002666451646036, -120.00065823296904, 8409.1796875)
 ```
 
 Grids take most of the time. Compute them once with `travel_time_grids` (one grid per station and phase) and reuse them:
 
 ```python
-grids = nll.travel_time_grids(ex.inventory, ex.model, solver="plfd")
+grids = nll.travel_time_grids(ex.inventory, ex.model)
 len(grids)
 # 32
 located = nll.locate(ex.catalog, ex.inventory, grids=grids)
 ```
 
-Two solvers compute the travel times, and neither reproduces Grid2Time's numbers exactly. `"fmm"` is an independent fast-marching solver [@sethian1996] with the source singularity factored out [@fomel2009; @treister2016]. `"plfd"` uses the Podvin-Lecomte finite differences of Grid2Time [@podvin1991]. The default solver, `"fmm"`, is still under review. To reproduce NLLoc's numbers, compute grids with NonLinLoc's Grid2Time and load them with `read_grid`.
+Two solvers compute the travel times, and neither reproduces Grid2Time's numbers exactly. The default, `"plfd"`, uses the Podvin-Lecomte finite differences of Grid2Time [@podvin1991]: it is closer to Grid2Time (within 1.0% of the travel time on the test models) and 6-8 times as fast in 3D. `"fmm"` is an independent fast-marching solver [@sethian1996] with the source singularity factored out [@fomel2009; @treister2016], more accurate against exact solutions on most test models. To reproduce NLLoc's numbers, compute grids with NonLinLoc's Grid2Time and load them with `read_grid`.
 
 ## Configuration
 
@@ -44,10 +44,10 @@ A `None` option takes its value from `aseis.nonlinloc.DEFAULTS`. Distances are i
 | `search_grid` | covers all stations | `LOCGRID` | `(shape, origin, spacing)` of the search grid in km. |
 | `grid_spacing` | 0.5 | `VGGRID` `dx` | Node spacing of computed grids (km). |
 | `search_spacing` | 1.0 | `LOCGRID` `dx` | Node spacing of the automatic search grid (km). |
-| `margin` | 30.0 | `LOCGRID` extent | Horizontal margin of the automatic search grid around the stations (km). |
+| `margin` | 30.0 | `LOCGRID` extent | Horizontal margin of the automatic search grid around the stations (km); its nodes stay within it. |
 | `max_depth` | 40.0, or the bottom of the shallowest of `grids` | `LOCGRID` `z_num` | Bottom of the automatic search grid (km). |
 | `pick_uncertainty` | 0.05 | `NLLOC_OBS` `ErrMag` | Error of picks without a time uncertainty (s). |
-| `solver` | `"fmm"` | `GT_PLFD` for `"plfd"` | Solver of computed grids: `"fmm"` or `"plfd"`. |
+| `solver` | `"plfd"` | `GT_PLFD` for `"plfd"` | Solver of computed grids: `"plfd"` or `"fmm"`. |
 | `search` | `"octree"` | `LOCSEARCH OCT`/`GRID` | Oct-tree sampling or exhaustive grid search. |
 | `octree` | `(10, 10, 5, 0.01, 20000, True)` | `LOCSEARCH OCT` | Initial cells in x, y and z, minimum cell side (km), maximum number of cells, and whether to stop at the minimum cell size. |
 | `num_scatter` | 1000 | `LOCSEARCH` `num_scatter` | Number of pdf samples behind the expectation, covariance and ellipsoid; the oct-tree returns at most this many. |
@@ -87,7 +87,7 @@ A `None` option takes its value from `aseis.nonlinloc.DEFAULTS`. Distances are i
 | `labels` | all stations | `GTSRCE` | Compute grids only for these `NET_STA_LOC` labels; the grids are still sized from all stations. |
 | `directory` | None | `GTFILES` | Write each grid there as it finishes, and return the grids memory-mapped. |
 | `max_memory` | 2147483648 | none | Working memory for the stations computed at once (bytes). |
-| `solver` | `"fmm"` | `GT_PLFD` for `"plfd"` | `"fmm"` (fast marching) or `"plfd"` (Podvin-Lecomte). |
+| `solver` | `"plfd"` | `GT_PLFD` for `"plfd"` | `"plfd"` (Podvin-Lecomte) or `"fmm"` (fast marching). |
 
 ## Results
 
@@ -100,11 +100,11 @@ A `None` option takes its value from `aseis.nonlinloc.DEFAULTS`. Distances are i
 
 ## Differences from the original
 
-- Neither travel-time solver gives Grid2Time's numbers exactly. On the test models, they differ from it by at most 1.4% (`"fmm"`) and 1.0% (`"plfd"`) of the travel time.
+- Neither travel-time solver gives Grid2Time's numbers exactly. On the test models, they differ from it by at most 1.0% (`"plfd"`) and 1.4% (`"fmm"`) of the travel time.
 - Each event draws from its own random stream, derived from `seed` and the event's resource id. Results therefore do not depend on the thread count or on the other events in the call, and the samples differ from the original's in their random draws only.
 - Missing values are NaN instead of the original's sentinels, and failures are reported per event and per station instead of stopping the run.
 - The fixed array limits are gone, and several undefined or looping cases are fixed.
-- `legacy_nonlinloc=True` restores five original behaviors: the minimum-misfit grid-search node, the station counts and distances, the QuakeML ellipsoid rotation, the Vp/Vs estimate, and the unnormalized oct-tree `prob_max`.
+- `legacy_nonlinloc=True` restores five original behaviors: the minimum-misfit grid-search node, the station counts and distances, the QuakeML ellipsoid rotation, the Vp/Vs estimate, and the original `prob_max` (unnormalized for the oct-tree; re-evaluated at the hypocenter for the grid search).
 - For the full list, see [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-nonlinloc/PORTING.md).
 
 ## References

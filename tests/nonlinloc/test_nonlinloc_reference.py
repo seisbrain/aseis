@@ -55,36 +55,36 @@ def hyp_files(wd: Path) -> list[Path]:
 #: and the latitude/longitude errors (relative, largest and mean |log|).
 MEASURED = {
     "fmm": dict(
-        epicentre=0.0292,
-        depth=32.0,
-        time=0.0111,
-        gap=0.0316,
-        min_distance=3e-4,
-        rms=0.0066,
-        axes=0.0608,
-        depth_error=0.0463,
-        covariance=0.148,
-        axis=3.20,
-        azimuth=6.63,
-        rotation=6.17,
-        errors=0.090,
-        errors_mean=0.0344,
+        epicentre=0.032,
+        depth=32.1,
+        time=0.0121,
+        gap=0.0488,
+        min_distance=1.8e-4,
+        rms=0.0061,
+        axes=0.0605,
+        depth_error=0.0528,
+        covariance=0.0823,
+        axis=4.78,
+        azimuth=2.58,
+        rotation=2.69,
+        errors=0.0511,
+        errors_mean=0.0265,
     ),
     "plfd": dict(
-        epicentre=0.0276,
-        depth=16.0,
-        time=0.0039,
-        gap=0.0287,
-        min_distance=1e-4,
-        rms=0.0013,
-        axes=0.0416,
-        depth_error=0.0429,
-        covariance=0.102,
+        epicentre=0.020,
+        depth=16.1,
+        time=0.00251,
+        gap=0.0244,
+        min_distance=1.32e-4,
+        rms=8.57e-4,
+        axes=0.0438,
+        depth_error=0.0421,
+        covariance=0.127,
         axis=4.32,
-        azimuth=6.97,
-        rotation=2.00,
-        errors=0.0545,
-        errors_mean=0.0267,
+        azimuth=3.87,
+        rotation=7.66,
+        errors=0.0586,
+        errors_mean=0.0238,
     ),
 }
 
@@ -139,8 +139,8 @@ def test_catalog_locations_match(run, located):
     about ``|dC| / (a^2 - b^2)`` (Davis-Kahan), so the azimuth difference
     is compared normalized by the eigenvalue gap, times ``r^2 - 1`` for the
     axis ratio ``r`` (the smaller of the two ellipses'), and at most
-    :data:`MAX_TURN` (:func:`_allowed_turn`). Measured 1.2-23 deg raw at
-    ratios 1.10-1.34."""
+    :data:`MAX_TURN` (:func:`_allowed_turn`). Measured 0.5-6.5 deg raw at
+    ratios 1.10-1.33."""
     _, ref, _ = run
     solver, new, _ = located
     for a, b in zip(ref, new, strict=True):
