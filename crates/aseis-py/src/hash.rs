@@ -20,7 +20,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rayon::prelude::*;
 
-use crate::common::{Addresses, Columns, MAX_ROWS, count, detach, same_len, value_error, view};
+use crate::common::{Addresses, Columns, MAX_ROWS, count, detach, rows_checked, value_error, view};
 
 /// HASH's takeoff angle (from the upward vertical) as QuakeML's (from the
 /// downward vertical), and back: the conversion is its own inverse.
@@ -125,12 +125,7 @@ impl PyTakeoffTable {
         depth: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>)> {
         let (x, z) = (view(&distance, "distance")?, view(&depth, "depth")?);
-        // With an input in memory the output is no larger than it; only
-        // inputs that are all broadcast (zero stride) can ask for any number
-        // of lookups.
-        let broadcast = x.strides()[0] == 0 && z.strides()[0] == 0;
-        let max = if broadcast { MAX_ROWS } else { usize::MAX };
-        let n = same_len(&[("distance", x.len()), ("depth", z.len())], max)?;
+        let n = rows_checked(&[("distance", &x), ("depth", &z)], MAX_ROWS)?;
         let table = &self.0;
         let (angle, kind): (Vec<f64>, Vec<i64>) = detach(py, || {
             (0..n)

@@ -300,11 +300,13 @@ def focal_mechanisms(
     HASH, a :class:`DepthClampedWarning`. Each kind is one warning per call
     listing the event ids; all subclass :class:`HashWarning`, and the
     skipped and clamped kinds also the shared kinds of
-    :mod:`aseis.core.warnings`. Events that
-    :func:`aseis.core.tables.to_tables` cannot read (for example, a pick
-    resource id repeated within an event, or a time out of range) are left
-    out with the shared :class:`aseis.core.warnings.EventSkippedWarning`,
-    which is not a :class:`HashWarning`. Depths above the model's surface
+    :mod:`aseis.core.warnings`. Rows that
+    :func:`aseis.core.tables.to_tables` leaves out (all but the first of
+    objects repeating a resource id within an event, times out of range)
+    are reported with the shared
+    :class:`aseis.core.warnings.DuplicateWarning` and
+    :class:`aseis.core.warnings.TimeOutOfRangeWarning`, which are not
+    :class:`HashWarning`. Depths above the model's surface
     are clamped to it without a warning.
 
     Parameters
@@ -339,9 +341,10 @@ def focal_mechanisms(
     inplace
         Add the mechanisms to the events of ``catalog`` (of the output's
         kind) and return it. Otherwise (default) ``catalog`` is not
-        changed; an object output of the input's kind shares every
-        unchanged object with ``catalog`` (events without a new mechanism,
-        and the picks and origins of the others), so a full copy of the
+        changed. Results share unchanged objects with the input; deepcopy
+        to edit them: an object output of the input's kind has a shallow
+        copy of every event, with its own lists, holding the same picks,
+        origins and other objects as ``catalog``, so a full copy of the
         catalog is avoided.
 
     Each event draws its random numbers from a stream derived from its

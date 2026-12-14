@@ -12,12 +12,13 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-from obspy.geodetics import degrees2kilometers, gps2dist_azimuth
+from obspy.geodetics import degrees2kilometers
 
 from aseis._aseis import common
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.checks import require_columns
+from aseis.core.geo import gps2dist_azimuth
 from aseis.core.select import (
     join_stations,
     phase_picks,
@@ -183,15 +184,12 @@ def _station_rays(events: pd.DataFrame, rows: pd.DataFrame, stations) -> pd.Data
     lon0 = events["longitude"].to_numpy()[ev]
     lat = joined["latitude"].to_numpy()[found]
     lon = joined["longitude"].to_numpy()[found]
-    rays = [
-        gps2dist_azimuth(a, b, c, d)
-        for a, b, c, d in zip(lat0, lon0, lat, lon, strict=True)
-    ]
+    distance, azimuth, _ = gps2dist_azimuth(lat0, lon0, lat, lon)
     return rows.assign(
-        azimuth=[r[1] for r in rays],
+        azimuth=azimuth,
         takeoff=np.nan,
         takeoff_sigma=0.0,
-        distance=[r[0] / 1000.0 for r in rays],
+        distance=distance / 1000.0,
     )
 
 

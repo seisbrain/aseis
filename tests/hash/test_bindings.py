@@ -19,7 +19,11 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from aseis.hash import DEFAULTS, TakeoffTable, focal_mechanisms_from_arrays
-from aseis.testing import double_couple_tensor, radiation
+from aseis.testing import (
+    assert_runs_on_aseis_pool,
+    double_couple_tensor,
+    radiation,
+)
 
 LAYERS = (
     np.array([0.0, 4.0, 4.0, 15.0, 15.0, 200.0]),
@@ -526,6 +530,33 @@ tab = h.focal_mechanisms(**ev, tables=[t], depth=np.full(12, 9.0),
                          depth_sigma=np.full(12, 3.0), n_trials=8, seed=2)
 sys.stdout.buffer.write(pickle.dumps((out, tab, {{"angles": t.angles}})))
 """
+
+
+POOL_CODE = {
+    # The catalog API with tables: TakeoffTable, the geodesic and the engine.
+    "focal_mechanisms": (
+        "import warnings\n"
+        "warnings.simplefilter('ignore')\n"
+        "from aseis.testing import make_synthetic_dataset\n"
+        "import aseis.hash as h\n"
+        "d = make_synthetic_dataset(n_events=3, n_stations=16)\n"
+        "h.focal_mechanisms(d.catalog, d.inventory, d.model, n_trials=4)\n"
+    ),
+    "TakeoffTable": (
+        "import numpy as np\n"
+        "from aseis._aseis import hash as h\n"
+        "t = h.TakeoffTable(np.array([0.0, 30.0]), np.array([5.0, 7.0]),"
+        " n_rays=500, max_depth=20.0)\n"
+        "t.takeoff(np.linspace(0, 100, 1000), np.full(1000, 5.0))\n"
+    ),
+}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="thread census needs Linux")
+@pytest.mark.parametrize("entry", sorted(POOL_CODE))
+def test_runs_on_the_aseis_pool(entry):
+    """The rayon work runs on aseis's pool, not rayon's global one."""
+    assert_runs_on_aseis_pool(POOL_CODE[entry], threads=3)
 
 
 def test_thread_count_does_not_change_results():

@@ -22,6 +22,7 @@ from obspy import Catalog
 from obspy.core.event import Event, Origin
 from obspy.geodetics import gps2dist_azimuth
 
+from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.stations import channel_table
 from aseis.core.tables import EventTables, stream_id, to_tables
@@ -425,19 +426,20 @@ def test_events_without_a_resource_id_get_their_own_streams(dataset):
     assert mechanisms(focal_mechanisms(cat[1:], *args, n_trials=6)) == full[1:]
 
 
-def test_repeated_pick_ids_skip_the_event(dataset):
+def test_repeated_pick_ids_keep_the_first(dataset):
     """
-    :func:`aseis.core.tables.to_tables` leaves out an event that repeats a
-    pick resource id, with the shared skip warning.
+    :func:`aseis.core.tables.to_tables` keeps the first of picks that repeat
+    a resource id, with the shared duplicate warning, so the event gets the
+    mechanism it has without the repeat.
     """
+    args = (dataset.inventory, dataset.model)
+    want = mechanisms(focal_mechanisms(dataset.catalog[:2], *args, n_trials=6))
     cat = dataset.catalog.copy()[:2]
     cat[0].picks.append(cat[0].picks[0].copy())
-    with pytest.warns(
-        aw.EventSkippedWarning, match=r"repeated within the event \(picks\)"
-    ) as rec:
-        out = focal_mechanisms(cat, dataset.inventory, dataset.model, n_trials=6)
+    with pytest.warns(aw.DuplicateWarning, match="repeat a resource id") as rec:
+        out = focal_mechanisms(cat, *args, n_trials=6)
     assert not any(issubclass(w.category, HashWarning) for w in rec)
-    assert not out[0].focal_mechanisms and out[1].focal_mechanisms
+    assert all(want) and mechanisms(out) == want
 
 
 def test_results_do_not_depend_on_other_events(dataset):
@@ -467,7 +469,7 @@ def test_input_and_output_kinds(dataset):
     kw = dict(n_trials=4, seed=2)
     want = mechanisms(focal_mechanisms(dataset.catalog, *args, **kw))
     assert all(want)
-    pyd = sc.Catalog.model_validate(dataset.catalog)
+    pyd = T.convert(dataset.catalog, "pydantic")
     out = focal_mechanisms(pyd, *args, **kw)
     assert isinstance(out, sc.Catalog) and out is not pyd
     assert mechanisms(out) == want
@@ -680,17 +682,21 @@ def test_input_catalog_is_unchanged_and_shared(dataset):
     assert out is not cat and len(out) == len(cat)
     assert all(not e.focal_mechanisms for e in cat)
     assert all(e.preferred_focal_mechanism_id is None for e in cat)
-    for old, new in zip(cat[:3], out[:3], strict=True):
-        assert new is not old and new.focal_mechanisms
-        assert new.picks is old.picks and new.origins is old.origins
+    # Each output event is a shallow copy with its own lists, sharing the
+    # unchanged objects (picks, origins) with the input.
+    for old, new in zip(cat, out, strict=True):
+        assert new is not old
+        assert new.picks is not old.picks and new.origins is not old.origins
+        assert all(a is b for a, b in zip(new.picks, old.picks, strict=True))
+        assert all(a is b for a, b in zip(new.origins, old.origins, strict=True))
+    for new in out[:3]:
         assert new.preferred_focal_mechanism() is new.focal_mechanisms[0]
-    # An event without a mechanism is not copied.
-    assert out[3] is cat[3]
-    # Nothing to solve: a new catalog of the same events.
+    assert not out[3].focal_mechanisms
+    # Nothing to solve: a new catalog of copies of the same events.
     with pytest.warns(EventSkippedWarning):
         empty = focal_mechanisms(cat[3:], dataset.inventory, dataset.model)
     assert empty is not cat and empty.events is not cat.events
-    assert empty[0] is cat[3]
+    assert empty[0] is not cat[3] and empty[0].resource_id == cat[3].resource_id
 
 
 def test_inplace_changes_the_catalog(dataset):
