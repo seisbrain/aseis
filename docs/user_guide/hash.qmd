@@ -1,0 +1,322 @@
+---
+title: "HASH"
+---
+
+## Overview
+
+HASH computes double-couple focal mechanisms of small earthquakes from P-wave first-motion polarities and, optionally, S/P amplitude ratios [@hardebeck2002; @hardebeck2003]. It does not fit a single best mechanism to one set of rays. It repeats a grid search over many trials, each with rays perturbed within their uncertainty (another source depth, another velocity model, or perturbed azimuths and takeoff angles), and keeps every mechanism that fits the polarities within an allowed number of errors. The preferred mechanism is the average of that set of acceptable mechanisms, and the spread of the set gives its uncertainty and its quality grade (A to D). If the acceptable mechanisms form more than one cluster, the others are returned as further solutions.
+
+`aseis.hash` is a Rust rewrite of HASH v1.2 by Jeanne L. Hardebeck and Peter M. Shearer [@hardebeck2008hash]. It ports the grid searches (FOCALMC, FOCALAMP_MC), the misfit and gap routines, the probability and averaging routines (MECH_PROB, MECH_AVG, MECH_ROT) and the takeoff angle tables (MK_TABLE, GET_TTS). It also ports the per-event logic of the example drivers: hash_driver1 (given rays), hash_driver2 (rays traced in 1D velocity models) and hash_driver3 (S/P ratios). The drivers' file formats, station lists, polarity reversal and station correction files are replaced by ObsPy catalogs and inventories. HASH is a US Government public domain work, and so is the original code vendored in `vendor/hash`.
+
+The main entry point is `aseis.hash.focal_mechanisms` (catalog in, catalog out). `aseis.hash.focal_mechanisms_from_arrays` runs the same engine on plain arrays, and `aseis.hash.takeoff_table` builds the takeoff angle tables HASH traces in a 1D model.
+
+## Quick start
+
+Make a synthetic catalog whose events all share one mechanism (strike 30°, dip 60°, rake 90°), and compute their focal mechanisms by tracing rays in the dataset's velocity model:
+
+```python
+import aseis.hash
+from aseis.testing import make_synthetic_dataset
+
+data = make_synthetic_dataset(n_events=4, n_stations=32, mechanism=(30.0, 60.0, 90.0))
+cat = aseis.hash.focal_mechanisms(data.catalog, data.inventory, data.model)
+
+fm = cat[0].preferred_focal_mechanism()
+for plane in (fm.nodal_planes.nodal_plane_1, fm.nodal_planes.nodal_plane_2):
+    print(f"{plane.strike:.0f} {plane.dip:.0f} {plane.rake:.0f}")
+print(fm.comments[0].text)
+```
+
+```
+208 31 86
+33 59 92
+HASH quality A; probability 1.00; fault plane uncertainty 12 deg; auxiliary plane uncertainty 15 deg; takeoff gap 19 deg; acceptable mechanisms 172; solution 1 of 1
+```
+
+The second nodal plane is within a few degrees of the true mechanism. First motions cannot tell the fault plane from the auxiliary plane, so either may match.
+
+The input catalog is not changed (see [output and inplace](intro.qmd#output-and-inplace)). In the returned catalog each event whose mechanism was found has:
+
+- one ObsPy `FocalMechanism` per solution. Solution 1, the most likely, is the event's preferred focal mechanism; further solutions (multiples) are appended after it.
+- `nodal_planes.nodal_plane_1`: the solution's strike, dip and rake (degrees); `nodal_plane_2`: its auxiliary plane; `preferred_plane` is 1.
+- `azimuthal_gap` (degrees), `station_polarity_count` (polarities used, S/P ratios not counted), `misfit` (weighted fraction of misfit polarities, 0 to 1) and `station_distribution_ratio` (0 to 1).
+- `triggering_origin_id`: the origin whose location was used, `method_id` `smi:local/aseis/method/hash` and `creation_info.author` `aseis/hash`.
+- a comment with the values QuakeML has no field for: the quality grade, the probability, the fault and auxiliary plane uncertainties, the takeoff angle gap, the number of acceptable mechanisms, the solution's number, and, with S/P ratios, their number and mean misfit.
+
+The set of acceptable mechanisms itself is not stored in the catalog; `focal_mechanisms_from_arrays` returns it.
+
+With `output="tables"` the result is a set of [event tables](intro.qmd#event-tables) whose `focal_mechanisms` table has one row per solution:
+
+```python
+tables = aseis.hash.focal_mechanisms(data.catalog, data.inventory, data.model, output="tables")
+fms = tables.focal_mechanisms
+print(fms[["strike_1", "dip_1", "rake_1", "misfit", "station_polarity_count", "preferred"]].round(2).to_string())
+```
+
+```
+   strike_1  dip_1  rake_1  misfit  station_polarity_count  preferred
+0    208.47  31.31   85.93    0.00                    32.0       True
+1    200.42  36.62   79.95    0.02                    32.0       True
+2    228.13  39.20  106.91    0.05                    32.0       True
+3    223.69  31.96  103.78    0.02                    32.0       True
+```
+
+The table's `comments` column holds the comment texts, and `event_id`, `triggering_origin_id` and `strike_2`, `dip_2`, `rake_2` (the auxiliary plane) link and complete the rows.
+
+### Rays from a location program
+
+Without velocity models, HASH uses the azimuth and takeoff angle that a location program wrote into each pick's arrival (hash_driver1). Here the synthetic catalog is first located with Hypoinverse, whose arrivals carry those angles; the example also sets the options most often changed: the number of trials, the grid spacing, the ray uncertainties and the seed.
+
+```python
+import aseis.hypoinverse
+
+located = aseis.hypoinverse.locate(data.catalog, data.inventory, data.model)
+cat = aseis.hash.focal_mechanisms(
+    located,
+    n_trials=50,              # Monte-Carlo trials of the rays
+    grid_spacing=3,           # degrees between trial mechanisms
+    azimuth_uncertainty=2,    # degrees, standard deviation
+    takeoff_uncertainty=3,    # degrees, for arrivals without their own
+    seed=7,
+)
+print(cat[0].preferred_focal_mechanism().comments[0].text)
+```
+
+```
+HASH quality A; probability 0.99; fault plane uncertainty 15 deg; auxiliary plane uncertainty 21 deg; takeoff gap 25 deg; acceptable mechanisms 1624; solution 1 of 1
+```
+
+Stations are not needed in this mode: the rays come from the arrivals.
+
+### S/P amplitude ratios
+
+S/P ratios are passed as a table with one row per event and station. Here they are computed, without noise, from the true mechanism:
+
+```python
+import pandas as pd
+from obspy.geodetics import gps2dist_azimuth
+from aseis.core.traveltime import first_arrival
+from aseis.testing import double_couple_tensor, radiation
+
+tensor = double_couple_tensor(30.0, 60.0, 90.0)
+rows = []
+for event, truth in zip(data.catalog, data.truth.itertuples()):
+    for sta in data.inventory[0]:
+        dist, az, _ = gps2dist_azimuth(truth.latitude, truth.longitude, sta.latitude, sta.longitude)
+        _, takeoff = first_arrival(data.model, truth.depth_km, dist / 1000.0)
+        p, s = radiation(tensor, az, takeoff)
+        if abs(p) > 0.05 and s > 0.05:
+            rows.append((str(event.resource_id), "XX", sta.code, s / abs(p)))
+ratios = pd.DataFrame(rows, columns=["event_id", "network", "station", "sp_ratio"])
+
+cat = aseis.hash.focal_mechanisms(data.catalog, data.inventory, data.model, sp_ratios=ratios)
+print(cat[0].preferred_focal_mechanism().comments[0].text)
+```
+
+```
+HASH quality A; probability 1.00; fault plane uncertainty 10 deg; auxiliary plane uncertainty 10 deg; takeoff gap 19 deg; acceptable mechanisms 69; solution 1 of 1; S/P ratios 28, misfit 0.66
+```
+
+With S/P ratios only impulsive polarities are used, as in hash_driver3.
+
+## Inputs
+
+`focal_mechanisms(catalog, stations=None, velocity_models=None, *, sp_ratios=None, ...)`
+
+`catalog`
+: An ObsPy or obsplus pydantic `Catalog` or `Event`, or event tables (see [catalogs in, catalogs out](intro.qmd#catalogs-in-catalogs-out)). Of each event HASH uses:
+
+  - the reference origin (the preferred one, else the last): its latitude, longitude and depth (m below sea level), and its `depth_errors.uncertainty` (m) when rays are traced in velocity models. Events whose reference origin lacks a latitude, longitude or depth (None or NaN) are skipped with a warning.
+  - P picks (phase hint starting with P or p, such as `P`, `Pg` or `pP`; a pick without a phase hint takes the phase of the reference origin's arrival that uses it) whose `polarity` is `positive` or `negative`. Picks that are `undecidable` or have no polarity are not used.
+  - each pick's `onset`: `impulsive` picks get full weight; all others, including picks without an onset, count as emergent and get half the weight. With S/P ratios only impulsive picks are used, so set the onset of picks you trust.
+  - without velocity models, the reference origin's arrival for each P pick: `azimuth` (degrees), `takeoff_angle` (degrees from the downward vertical, as QuakeML), `takeoff_angle_errors.uncertainty` (degrees) and `distance` (degrees, converted to km). A pick without such an arrival takes the ray of another P arrival at the same station of the event, and is not used if there is none. A missing distance counts as 0 km, so `max_distance` does not drop it.
+
+  The station polarity reversal file of the HASH drivers has no counterpart: correct reversed polarities in the catalog first.
+
+`stations`
+: An ObsPy `Inventory` or a station or channel DataFrame (see [stations](intro.qmd#stations)). Needed with `velocity_models` and ignored without them. Coordinates are looked up by the pick's channel, else the station's first channel; picks at stations that are not found are left out without a warning.
+
+`velocity_models`
+: One `aseis.core.velocity.VelocityModel` or a sequence of them (see [velocity models](intro.qmd#velocity-models)), with depths in km below sea level. Their P velocities are used. When given, a takeoff angle table is built for each model (`takeoff_table`), the distance and azimuth to each station are computed on the WGS84 ellipsoid, and takeoff angles are read from the tables at each trial's source depth (hash_driver2). The first trial uses the first model at the catalog depth; later trials cycle through the models while the depth is perturbed by the origin's depth uncertainty. Several models express the uncertainty of the velocity structure, as in the HASH examples. The model's first depth is the surface where the rays arrive. Sources above it are clamped to it; events deeper than `max_depth` are skipped.
+
+`sp_ratios`
+: Optional DataFrame of S/P amplitude ratios with columns `event_id` (the event's resource id, or its id in event tables), `network`, `station` and `sp_ratio` (linear, not log10). Ratios must already be corrected for station effects (HASH's station correction file has no counterpart here) and filtered for signal to noise (HASH's `ratmin`). Ratios that are not positive, or at stations without a ray (no station coordinates, or with given rays no P arrival at the station), are left out without a warning. Giving `sp_ratios` switches HASH to its polarity and S/P mode (hash_driver3, FOCALAMP_MC).
+
+## Configuration
+
+Every option defaults to `None`, which takes the value in `aseis.hash.DEFAULTS` (shown in the Default column); `DEFAULTS` is read-only, and `DEFAULTS.copy()` gives an editable dict. Options are checked before the catalog is read, and invalid values raise `ValueError`.
+
+The "Original parameter" column names the HASH v1.2 variable the option sets: the values the example drivers read from their control file (`npolmin`, `max_agap`, ...), the per-pick and per-event uncertainties of their input files (`sazi`, `sthe`, `sez`), and the compile-time constants of `param.inc` and `vel.inc`.
+
+### Data selection and acceptance
+
+| Option | Default | Original parameter | Meaning |
+|---|---|---|---|
+| `min_observations` | 8 | `npolmin` | Minimum number of usable observations: polarities, plus S/P ratios when `sp_ratios` is given. Fewer give quality F. |
+| `max_azimuthal_gap` | 90 | `max_agap` | Largest allowed azimuthal gap of the observations (degrees). A larger gap gives quality E. |
+| `max_takeoff_gap` | 60 | `max_pgap` | Largest allowed takeoff angle gap of the observations (degrees). A larger gap gives quality E. |
+| `max_distance` | 120 | `delmax` | Observations at stations farther than this epicentral distance (km) are not used. With velocity models, a value above 300 km also extends the takeoff tables to it. |
+
+### Grid search and uncertainty
+
+| Option | Default | Original parameter | Meaning |
+|---|---|---|---|
+| `grid_spacing` | 5 | `dang` | Spacing of the grid of trial mechanisms (degrees, at least 1). Finer grids cost time and memory: 1 degree is about 3.7 million orientations. |
+| `n_trials` | 30 | `nmc` | Number of Monte-Carlo trials of the rays (at least 1). The first trial uses the unperturbed rays (or depth), so 1 gives a deterministic, unperturbed result. |
+| `bad_fraction` | 0.1 | `badfrac` | Assumed fraction of wrong polarities (0 to 1). A mechanism is acceptable when its misfit polarities are at most max(round(n × `bad_fraction`), 2), or, if more, the best fit's misfits plus max(round(n × `bad_fraction` / 2), 2), for n polarities. |
+| `sp_noise` | 0.3 | `qbadfac` | Assumed noise of the log10 S/P ratios (0.3 is a factor of 2). Sets the allowed S/P misfit the same way as `bad_fraction`: max(n × `sp_noise`, 2), or the best fit plus max(n × `sp_noise` / 2, 2), for n ratios. Used only with `sp_ratios`. |
+| `max_mechanisms` | 500 | `nmax0` (`param.inc`) | Largest number of acceptable mechanisms used to find the preferred solutions; a random subset of this size is used when there are more. |
+| `cutoff_angle` | 45 | `cangle` | Rotation angle (degrees) within which an acceptable mechanism counts as close to a solution. A solution's probability is the fraction of acceptable mechanisms within this angle of it. |
+| `min_multiple_probability` | 0.1 | `prob_max` | Smallest probability of a further solution (multiple) to be returned. Up to five solutions per event. |
+
+### Ray uncertainties
+
+| Option | Default | Original parameter | Meaning |
+|---|---|---|---|
+| `azimuth_uncertainty` | 5 | `sazi` | Standard deviation (degrees) of the azimuth perturbations without velocity models. |
+| `takeoff_uncertainty` | 10 | `sthe` | Standard deviation (degrees) of the takeoff angle perturbations without velocity models, for arrivals whose `takeoff_angle_errors.uncertainty` is missing or 0. An arrival's own uncertainty takes precedence. |
+| `depth_uncertainty` | None (1 km) | `sez` | Standard deviation (km) of the source depth perturbations with velocity models, for origins whose `depth_errors.uncertainty` is missing or 0; the origin's own uncertainty (m) takes precedence. `None`, 0 or a negative value means 1 km, as in HASH. Not in `DEFAULTS`. |
+| `max_depth` | 100 | `dep2` (`vel.inc`) | Deepest source depth (km below sea level) of the takeoff tables built from `velocity_models`; deeper events are skipped. The tables otherwise use the defaults of `takeoff_table`. |
+
+### Reproducibility and compatibility
+
+| Option | Default | Original parameter | Meaning |
+|---|---|---|---|
+| `seed` | 0 | none (RAN_NORM's fixed global stream) | Seed of the random ray perturbations and subset draws (a non-negative integer). See [Performance and reproducibility](#performance-and-reproducibility). |
+| `legacy_hash_v12` | False | none | Reproduce HASH v1.2's whole-degree gaps, its misfit and station distribution ratio weights and its truncated probability rotation, which the rewrite fixes (see [Differences from the original](#differences-from-the-original)). Set it to compare with HASH v1.2 catalogs. |
+
+### Output
+
+| Option | Default | Original parameter | Meaning |
+|---|---|---|---|
+| `output` | None | none | `"obspy"`, `"pydantic"` or `"tables"`; `None` returns the kind of `catalog`. See [output and inplace](intro.qmd#output-and-inplace). |
+| `inplace` | False | none | Add the mechanisms to the events of `catalog` (of the output's kind) and return it, instead of returning a new catalog. |
+
+The HASH driver's `maxout` (how many acceptable mechanisms to write) has no counterpart in `focal_mechanisms`, which stores none; it is the `max_output` option of `focal_mechanisms_from_arrays`. `focal_mechanisms` accepts no renamed or removed keywords.
+
+### Arrays and takeoff tables
+
+`focal_mechanisms_from_arrays(azimuth, distance, polarity, impulsive, offsets, ...)` takes the observations of many events as flat arrays: event `i` owns rows `offsets[i]:offsets[i + 1]`, `azimuth` is in degrees clockwise from north, `distance` in km, `polarity` +1 (up), -1 (down) or 0 for an S/P ratio whose log10 value is in `sp_ratio`, and `impulsive` marks impulsive onsets. Rays come either from `takeoff` (degrees from the downward vertical) with per-observation `azimuth_sigma` and `takeoff_sigma` (degrees), or from `tables` (a sequence of `TakeoffTable`) with per-event `depth` (km below sea level) and `depth_sigma` (km). `stream` gives each event's random stream (default: its index). It has the options of the tables above that are not catalog specific (`min_observations` to `legacy_hash_v12`), plus:
+
+| Option | Default | Original parameter | Meaning |
+|---|---|---|---|
+| `max_output` | 500 | `maxout` | Largest number of acceptable mechanisms returned per event (a random subset when there are more). |
+| `use_sp_ratios` | False | `use_amp` of the aseis driver (hash_driver3) | Use S/P ratios with the polarities; only impulsive polarities are used then. `focal_mechanisms` sets it when `sp_ratios` is given. |
+
+```python
+import numpy as np
+
+rng = np.random.default_rng(0)
+n = 30
+azimuth = rng.uniform(0, 360, n)
+takeoff = rng.uniform(95, 170, n)   # degrees from the downward vertical
+polarity = np.array([1 if radiation(tensor, a, t)[0] > 0 else -1 for a, t in zip(azimuth, takeoff)])
+out = aseis.hash.focal_mechanisms_from_arrays(
+    azimuth,
+    np.full(n, 20.0),          # distance, km
+    polarity,
+    np.ones(n, dtype=bool),    # impulsive
+    np.array([0, n]),          # offsets: one event
+    takeoff=takeoff,
+    azimuth_sigma=np.full(n, 2.0),
+    takeoff_sigma=np.full(n, 3.0),
+)
+print(out["quality"], out["strike"].round(), out["dip"].round(), out["rake"].round())
+```
+
+```
+['A'] [214.] [29.] [88.]
+```
+
+`takeoff_table(model, *, max_depth, max_distance, depth_step, distance_step, n_rays)` traces P rays through a layered model as HASH's MK_TABLE does (velocity varying exponentially within each layer) and returns a `TakeoffTable`. Source depths run from the model's first depth to `max_depth` and distances from 0 to `max_distance`:
+
+| Option | Default | Original parameter | Meaning |
+|---|---|---|---|
+| `max_depth` | 100 | `dep2` | Deepest source depth of the table (km below sea level). |
+| `max_distance` | 300 | `del2` | Largest epicentral distance of the table (km). |
+| `depth_step` | 2 | `dep3` | Depth spacing (km). |
+| `distance_step` | 2 | `del3` | Distance spacing (km). |
+| `n_rays` | 9000 | `nump` | Number of rays traced. |
+
+The defaults are the `table_*` entries of `DEFAULTS`. The table's `depths` (km), `distances` (km) and `angles` (degrees from the downward vertical, shape distances × depths, NaN where no ray arrives) are arrays, and `takeoff(distance, depth)` interpolates as HASH's GET_TTS, returning the angles (NaN where there is none) and how each was found (0 none, 1 interpolated, 2 extrapolated):
+
+```python
+table = aseis.hash.takeoff_table(data.model, max_depth=40.0, max_distance=150.0)
+angle, how = table.takeoff(np.array([5.0, 50.0, 140.0]), np.array([10.0, 10.0, 10.0]))
+print(table.angles.shape, angle.round(1), how)
+```
+
+```
+(76, 21) [151.6  97.7  65.4] [1 1 1]
+```
+
+## Results
+
+### Quality grades
+
+Each solution gets a grade from its probability, the mean of its fault and auxiliary plane uncertainties (RMS angle of the acceptable mechanisms from the solution, degrees), and, for polarities only, its misfit fraction and station distribution ratio. The grade is the first whose limits all hold:
+
+| Grade | Probability | Mean plane uncertainty | Misfit (polarities only) | Station distribution ratio (polarities only) |
+|---|---|---|---|---|
+| A | > 0.8 | ≤ 25° | ≤ 0.15 | ≥ 0.5 |
+| B | > 0.6 | ≤ 35° | ≤ 0.2 | ≥ 0.4 |
+| C | > 0.5 | ≤ 45° | ≤ 0.3 | ≥ 0.3 |
+| D | otherwise | | | |
+
+With S/P ratios only the probability and plane uncertainty limits apply (hash_driver3). These are the grades of the HASH example drivers; because of the misfit fix described below they are on average better than HASH v1.2's unless `legacy_hash_v12=True`.
+
+The misfit fraction weighs each polarity by the square root of its predicted P amplitude (emergent ones by a further half), so polarities near a nodal plane count little. The station distribution ratio is the mean of those weights: low values mean the stations lie near the nodal planes. The S/P misfit is the mean absolute log10 difference between observed and predicted ratios.
+
+### Failures
+
+An event without a mechanism gets no focal mechanism in the catalog and is listed in a `MechanismFailedWarning`. Its grade is E or F; `focal_mechanisms_from_arrays` returns a `failure` code, explained in `aseis.hash.FAILURES`:
+
+| Code | Grade | Meaning |
+|---|---|---|
+| 0 | A to D | A mechanism was found. |
+| 1 | F | Too few observations (`min_observations`). |
+| 2 | E | Azimuthal or takeoff angle gap too large. |
+| 3 | F | No acceptable mechanism. |
+| 4 | F | Invalid observation, source depth or depth uncertainty (for example an infinite uncertainty); `invalid_observation` gives the offending observation, or -1 for the depth. Other events are not affected. |
+
+### Columns of `focal_mechanisms_from_arrays`
+
+The result is a dict of numpy arrays in four groups:
+
+- per event: `failure`, `quality` (the preferred solution's grade, or E or F), `n_polarities`, `n_sp_ratios`, `azimuthal_gap` and `takeoff_gap` (degrees), `n_acceptable` (acceptable mechanisms over all trials), `n_depth_above_table` and `n_depth_below_table` (trials whose perturbed depth was clamped to the table), `invalid_observation`.
+- per solution, with `solution_event` giving the event: `strike`, `dip`, `rake`, `fault_plane_uncertainty`, `aux_plane_uncertainty` (degrees), `probability`, `misfit_fraction`, `sp_misfit`, `station_distribution_ratio`, `solution_quality`. The first solution of each event is the preferred one.
+- per acceptable mechanism, with `acceptable_event`: `acceptable_strike`, `acceptable_dip`, `acceptable_rake` (at most `max_output` per event).
+- per used observation, with `used_event`: `used_observation` (row in the input arrays), `used_azimuth`, `used_takeoff` (first-trial ray, degrees from the downward vertical).
+
+### Warnings
+
+`focal_mechanisms` emits at most one warning of each kind per call, listing the event ids and the reason (see [warnings](intro.qmd#warnings)). All are subclasses of `aseis.hash.HashWarning`:
+
+| Warning | Meaning |
+|---|---|
+| `EventSkippedWarning` | The event was not processed: no origin, an origin without latitude, longitude or depth, or (with velocity models) a source deeper than the takeoff tables (`max_depth`). Also a subclass of `aseis.core.warnings.EventSkippedWarning`. |
+| `MechanismFailedWarning` | HASH found no mechanism (grade E or F, with the reason). |
+| `DepthClampedWarning` | Some perturbed trial depths fell below the takeoff tables and were clamped to the deepest table depth, as HASH does; the message gives the number of trials. Also a subclass of `aseis.core.warnings.DepthClampedWarning`. |
+
+Trial depths above the model surface are clamped silently, since that is routine for shallow events. Rows that the shared catalog reader leaves out (a repeated pick resource id within an event, times out of range) are reported with `aseis.core.warnings.DuplicateWarning` and `TimeOutOfRangeWarning`, which are not `HashWarning`s.
+
+## Differences from the original
+
+The rewrite matches HASH v1.2 except where `crates/aseis-hash/PORTING.md` records a deliberate difference. Those a user can notice:
+
+- **Bug fixes that change grades (reverted by `legacy_hash_v12=True`).** HASH v1.2 computes the misfit fraction, station distribution ratio and S/P misfit with amplitude weights of an unrelated mechanism (it converts strike, dip and rake to radians twice). It truncates azimuthal and takeoff gaps to whole degrees, so a 90.7° gap passes a 90° limit. And it truncates the largest rotation in MECH_PROB to whole degrees, which affects outlier removal. The rewrite fixes all three: misfits are smaller and grades better on average, a few probabilities are slightly lower, and some preferred mechanisms move by up to 2°. With `legacy_hash_v12=True` it reproduces HASH v1.2's values.
+- **Other fixes.** An S/P ratio of exactly 1 (log10 of 0) is used; HASH v1.2 silently ignores it. A horizontal nodal plane with a downward normal gets the correct slip (HASH's FPCOOR reverses it). The rotation angle between mechanisms is computed in closed form, which avoids an ill-conditioned case in MECH_ROT. Nodal values of the S/P amplitude table are exact. Arc cosines and divisions by zero are guarded, so no NaN reaches the results.
+- **Random numbers.** HASH draws all perturbations from one global generator, so an event's result depends on the events before it. The rewrite gives each event its own stream, so results differ from HASH's by Monte-Carlo noise only (checked statistically against the original), and an event's result does not depend on the rest of the catalog.
+- **No fixed limits.** HASH's compile-time limits on picks per event, trials, acceptable mechanisms, grid spacing, table size and number of velocity models are gone; memory bounds return a `ValueError` instead. `grid_spacing` may go down to 1° (HASH's limit depends on how it was compiled), and `n_acceptable` is the full count rather than at most 500.
+- **Takeoff tables.** The table grid and ray count are options, and nodes that no ray reaches are NaN instead of 0. Depths are absolute (km below sea level), so a model whose surface is above or below sea level needs no shifting of event depths.
+- **Validation.** Invalid parameters and velocity models raise `ValueError` for the whole call. Bad values in one event's data fail that event only (code 4), where HASH would produce NaN results or read out of bounds.
+- **Reporting.** Gaps are reported for events that fail for too few observations, and clamped trial depths are counted (`DepthClampedWarning`) instead of passing silently.
+- **Angles.** Takeoff angles in and out are measured from the downward vertical, as in QuakeML and the rest of aseis; HASH measures them from the upward vertical.
+
+The scoring rules HASH chose are kept: the 1° S/P amplitude lookup table with its rounding, GET_TTS interpolation and extrapolation, the misfit limits of the drivers, and the grade thresholds. The original program remains available as `aseis.reference.hash.focal_mechanisms`, which takes the same catalog and options (within HASH's compiled limits) and needs the reference binaries.
+
+## Performance and reproducibility
+
+Events are processed in parallel with rayon, and building a takeoff table traces its rays in parallel too. Each event's random numbers come from its own stream, derived from `seed` and the event's resource id (`stream` in `focal_mechanisms_from_arrays`, by default the event's index), never from a shared generator. Results are therefore bit-identical for any number of threads, and an event's mechanism does not change when the catalog is subset or reordered. On x86-64 the grid search is also built for AVX2 with FMA and chosen at run time; both builds give bit-identical results, `aseis.hash.kernel()` names the one in use, and the environment variable `ASEIS_HASH_KERNEL` (`auto`, `baseline` or `avx2`) overrides the choice. See [threads and reproducibility](intro.qmd#threads-and-reproducibility).
+
+## References
