@@ -1417,6 +1417,20 @@ fn event_status(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(d)
 }
 
+/// Descriptions of the per-cluster status codes of :func:`relocate`.
+fn cluster_status(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    use aseis_hypodd::relocate::cluster_status::{FAILED, NOT_SELECTED, RELOCATED};
+    let d = PyDict::new(py);
+    for (code, name) in [
+        (RELOCATED, "relocated"),
+        (NOT_SELECTED, "not selected (cluster)"),
+        (FAILED, "failed (see its message)"),
+    ] {
+        d.set_item(code, name)?;
+    }
+    Ok(d)
+}
+
 /// Descriptions of the per-event status codes of :func:`ph2dt`.
 fn ph2dt_status(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let d = PyDict::new(py);
@@ -1464,5 +1478,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_BROADCAST_RAYS", MAX_ROWS)?;
     m.add("EVENT_STATUS", event_status(m.py())?)?;
     m.add("PH2DT_STATUS", ph2dt_status(m.py())?)?;
+    m.add("CLUSTER_STATUS", cluster_status(m.py())?)?;
     Ok(())
 }
