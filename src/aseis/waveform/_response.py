@@ -1,0 +1,290 @@
+"""``remove_response`` and ``remove_sensitivity`` of many traces: the
+lookup of each trace's response, the polynomial paths (in Python, as
+ObsPy) and the calls into :mod:`aseis._aseis.response`."""
+
+from __future__ import annotations
+
+import copy
+import math
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+import obspy
+from obspy.core.inventory import PolynomialResponseStage, Response
+
+from aseis._aseis import response as _rs
+from aseis.inventory._compile import Unrecognised, compile_responses, resolve, warn
+from aseis.waveform import _core
+
+_EVALRESP_KWARGS = frozenset(
+    ("start_stage", "end_stage", "hide_sensitivity_mismatch_warning")
+)
+_OUTPUTS = ("DISP", "VEL", "ACC", "DEF")
+
+
+def _real(data: np.ndarray) -> bool:
+    return not isinstance(data, np.ma.MaskedArray) and data.dtype.kind in "biuf"
+
+
+def _stage(v: Any, name: str) -> int | None:
+    """A stage number as an int (``None`` passes); ``Unrecognised`` for a
+    non-integer number, which ObsPy's code compares as it is."""
+    if v is None:
+        return None
+    if isinstance(v, bool) or not _core._number(v):
+        raise TypeError(f"{name} must be an int or None, not {type(v).__name__}")
+    if not _core._int_like(v):
+        raise Unrecognised
+    return int(v)
+
+
+def _check(output, water_level, pre_filt, taper, taper_fraction, kwargs):
+    """The validated parameters (``ValueError``/``TypeError`` before any
+    trace is touched; ``Unrecognised`` for values ObsPy's code handles)."""
+    unknown = sorted(set(kwargs) - _EVALRESP_KWARGS)
+    if unknown:
+        raise TypeError(
+            f"remove_response() got an unexpected keyword argument {unknown[0]!r}"
+        )
+    if not isinstance(output, str) or output.upper() not in _OUTPUTS:
+        raise ValueError(
+            f"requested output is {output!r} but must be one of 'DISP', 'VEL', "
+            "'ACC' or 'DEF'"
+        )
+    if water_level is not None:
+        if isinstance(water_level, bool) or not _core._number(water_level):
+            raise Unrecognised
+        water_level = float(water_level)
+        if not math.isfinite(water_level):
+            raise ValueError(f"water_level must be finite or None, not {water_level}")
+    if pre_filt is not None and len(pre_filt):
+        try:
+            limits = [float(f) for f in pre_filt]
+        except (TypeError, ValueError):
+            raise Unrecognised from None
+        if len(limits) != 4 or not (
+            all(math.isfinite(f) for f in limits)
+            and limits[0] < limits[1] <= limits[2] < limits[3]
+        ):
+            raise ValueError(
+                "pre_filt must be four finite frequencies f1 < f2 <= f3 < f4, "
+                f"not {tuple(pre_filt)}"
+            )
+        pre_filt = limits
+    else:
+        pre_filt = None
+    if taper:
+        if isinstance(taper_fraction, bool) or not _core._number(taper_fraction):
+            raise Unrecognised
+        if not 0.0 <= float(taper_fraction) <= 1.0:
+            raise ValueError(
+                f"taper_fraction must be between 0 and 1, not {taper_fraction}"
+            )
+    return (
+        output.upper(),
+        water_level,
+        pre_filt,
+        float(taper_fraction) if taper else 0.0,
+        _stage(kwargs.get("start_stage"), "start_stage"),
+        _stage(kwargs.get("end_stage"), "end_stage"),
+        bool(kwargs.get("hide_sensitivity_mismatch_warning", False)),
+    )
+
+
+def _sensitivity(r: Response, tr_id: str) -> float:
+    """The overall sensitivity ObsPy divides by; for a polynomial first
+    stage without one, recalculated on a copy (ObsPy stores it in the
+    user's response)."""
+    if (
+        r.response_stages
+        and isinstance(r.response_stages[0], PolynomialResponseStage)
+        and not r.instrument_sensitivity
+    ):
+        r = copy.copy(r)
+        r.recalculate_overall_sensitivity()
+    if r.instrument_sensitivity is None or r.instrument_sensitivity.value is None:
+        raise ValueError(f"{tr_id}: the response has no instrument sensitivity")
+    return float(r.instrument_sensitivity.value)
+
+
+def _polynomial(r: Response, tr: obspy.Trace, no_gain: list[str]):
+    """ObsPy's polynomial paths as a function of the data, or ``None``
+    for the frequency-domain path."""
+    if not r.response_stages:
+        if r.instrument_polynomial:
+            coefficients = r.instrument_polynomial.coefficients
+            return lambda data: np.poly1d(coefficients[::-1])(data)
+        raise ValueError(f"{tr.id}: the response has no stages")
+    first = r.response_stages[0]
+    if not isinstance(first, PolynomialResponseStage):
+        return None
+    if len(r.response_stages) == 1:
+        if first.stage_gain is None:
+            no_gain.append(tr.id)
+            gain = 1
+        else:
+            gain = first.stage_gain
+    else:
+        gain = _sensitivity(r, tr.id)
+    coefficients = first.coefficients
+
+    def apply(data):
+        data = data / gain
+        if len(coefficients) >= 1 and coefficients[0] != 0:
+            data = data + coefficients[0]
+        return data
+
+    return apply
+
+
+def _attach(tr, data, inplace: bool, info: str):
+    target = tr if inplace else _core._derive(tr, data)
+    if inplace:
+        tr.data = data
+    target._internal_add_processing_info(info)
+    return target
+
+
+def remove_response(
+    traces: Sequence[obspy.Trace],
+    inplace: bool,
+    inventory,
+    output,
+    water_level,
+    pre_filt,
+    zero_mean,
+    taper,
+    taper_fraction,
+    plot,
+    fig,
+    kwargs: dict,
+) -> list | None:
+    """``Trace.remove_response`` of every trace (see the module docs), or
+    ``None`` for ObsPy's code."""
+    traces = list(traces)
+    if not all(_real(tr.data) for tr in traces):
+        return None
+    try:
+        (output_, wl, limits, fraction, start, end, hide) = _check(
+            output, water_level, pre_filt, taper, taper_fraction, kwargs
+        )
+        responses, which, several = resolve(traces, inventory)
+    except Unrecognised:
+        return None
+    info = _core._processing_info(
+        "remove_response",
+        inventory,
+        output,
+        water_level,
+        pre_filt,
+        zero_mean,
+        taper,
+        taper_fraction,
+        plot,
+        fig,
+        **kwargs,
+    )
+    # Everything that can fail is checked before any data changes.
+    no_gain: list[str] = []
+    special = {}
+    for i, tr in enumerate(traces):
+        f = _polynomial(responses[which[i]], tr, no_gain)
+        if f is not None:
+            special[i] = f
+    rest = [i for i in range(len(traces)) if i not in special]
+    outs: list = list(traces)
+    if rest:
+        used = sorted({which[i] for i in rest})
+        position = {k: j for j, k in enumerate(used)}
+        names = [traces[i].id for i in rest]
+        arrays = []
+        for i in rest:
+            data = traces[i].data
+            if data.dtype not in _core._KERNEL_DTYPES:
+                data = data.astype(np.float64)
+            arrays.append(data)
+        res = _rs.remove_response_arrays(
+            arrays,
+            compile_responses([responses[k] for k in used]),
+            np.array([position[which[i]] for i in rest], dtype=np.int64),
+            np.array([float(traces[i].stats.delta) for i in rest], dtype=np.float64),
+            output=output_,
+            water_level=wl,
+            pre_filt=limits,
+            zero_mean=bool(zero_mean),
+            taper=bool(taper),
+            taper_fraction=fraction,
+            start_stage=start,
+            end_stage=end,
+            names=names,
+            inplace=inplace,
+            _debug_input_addresses=_core._debug_addresses is not None,
+        )
+        if _core._debug_addresses is not None:
+            _core._debug_addresses.extend(res["_input_addresses"])
+        for k, i in enumerate(rest):
+            tr = traces[i]
+            arr = res["arrays"][k]
+            if arr is None:
+                # Processed in place.
+                tr._internal_add_processing_info(info)
+            else:
+                outs[i] = _attach(tr, arr, inplace, info)
+        warn("list", [n for n, x in zip(names, res["list_extrapolated"]) if x], 5)
+        warn("polynomial", [n for n, x in zip(names, res["polynomial_offset"]) if x], 5)
+        if not hide:
+            warn(
+                "mismatch",
+                [n for n, x in zip(names, res["sensitivity_mismatch"]) if x],
+                5,
+            )
+    for i, f in special.items():
+        outs[i] = _attach(traces[i], f(traces[i].data), inplace, info)
+    warn("several", several, 5)
+    warn("gain", no_gain, 5)
+    return outs
+
+
+def remove_sensitivity(
+    traces: Sequence[obspy.Trace], inplace: bool, inventory
+) -> list | None:
+    """``Trace.remove_sensitivity`` of every trace, or ``None`` for
+    ObsPy's code."""
+    traces = list(traces)
+    if not all(
+        _real(tr.data)
+        and (tr.data.dtype in _core._KERNEL_DTYPES or tr.data.dtype.kind in "biu")
+        for tr in traces
+    ):
+        return None
+    try:
+        responses, which, several = resolve(traces, inventory)
+    except Unrecognised:
+        return None
+    divisors = np.array(
+        [_sensitivity(responses[which[i]], tr.id) for i, tr in enumerate(traces)],
+        dtype=np.float64,
+    )
+    info = _core._processing_info("remove_sensitivity", inventory)
+    arrays = [
+        tr.data if tr.data.dtype in _core._KERNEL_DTYPES else tr.data.astype(np.float64)
+        for tr in traces
+    ]
+    res = _rs.divide_arrays(
+        arrays,
+        divisors,
+        inplace=inplace,
+        _debug_input_addresses=_core._debug_addresses is not None,
+    )
+    if _core._debug_addresses is not None:
+        _core._debug_addresses.extend(res["_input_addresses"])
+    outs = []
+    for tr, arr in zip(traces, res["arrays"], strict=True):
+        if arr is None:
+            tr._internal_add_processing_info(info)
+            outs.append(tr)
+        else:
+            outs.append(_attach(tr, arr, inplace, info))
+    warn("several", several, 5)
+    return outs
