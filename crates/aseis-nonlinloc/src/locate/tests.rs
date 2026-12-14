@@ -999,4 +999,8 @@ fn location_pins_catch_changes() {
     assert!(changed("scatter2", &|v| v[400] *= 1.0 + 1e-6));
     assert!(changed("scatter3", &|v| v.reverse()));
     assert!(changed("residual", &|v| v.swap(0, 1)));
+    // +-1e-6 on two values the former sampled pins skipped
+    assert!(changed("scatter0", &|v| {
+        crate::testutil::nudge_two_unsampled(v)
+    }));
 }

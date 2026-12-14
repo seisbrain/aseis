@@ -823,11 +823,16 @@ mod tests {
         assert!(changed(&|t| assert!(
             crate::testutil::cancelling_double_swap(t)
         )));
+        // +-1e-6 on two values the former sampled pins skipped
+        assert!(changed(&|t| crate::testutil::nudge_two_unsampled(t)));
         assert!(!base.caught_prefix(case, &grid_tol));
         assert!(crate::testutil::cancelling_double_swap(
             base.column_mut("quality0")
         ));
         assert!(base.caught_prefix(case, &grid_tol));
+        let mut dips = golden(&grids);
+        crate::testutil::nudge_two_unsampled(dips.column_mut("dip0"));
+        assert!(dips.caught_prefix(case, &grid_tol));
     }
 
     /// Several phases in one call give the grids of one call per phase, in
