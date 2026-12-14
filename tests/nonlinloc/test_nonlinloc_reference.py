@@ -4,8 +4,8 @@ locations, travel-time grids and every file the original programs write
 (grids, control file, observations, hyp and scatter files), read and
 written back by :mod:`aseis.nonlinloc`.
 
-The rewrite's travel times come from both of its solvers (fast marching,
-the default, and Podvin-Lecomte); the original's from Grid2Time
+The rewrite's travel times come from both of its solvers (Podvin-Lecomte,
+the default, and fast marching); the original's from Grid2Time
 (Podvin-Lecomte). Caps are the measured values per solver plus a stated
 margin; events are excused from a check only by a per-event cause.
 """
@@ -46,7 +46,9 @@ def hyp_files(wd: Path) -> list[Path]:
     return files
 
 
-#: Measured differences from the original per solver (all six events):
+#: Measured differences from the original per solver (all six events, on
+#: the original's projection and search grid; with Podvin-Lecomte, the
+#: original's method, the maximum-likelihood points coincide to 0.06 m):
 #: epicentre (km), depth (m), origin time (s), azimuthal gap (deg),
 #: minimum distance (deg), RMS (s); ellipsoid axes, depth error and the
 #: horizontal covariance (relative); major-axis direction (deg); the
@@ -55,36 +57,36 @@ def hyp_files(wd: Path) -> list[Path]:
 #: and the latitude/longitude errors (relative, largest and mean |log|).
 MEASURED = {
     "fmm": dict(
-        epicentre=0.032,
+        epicentre=0.026,
         depth=32.1,
-        time=0.0121,
-        gap=0.0488,
-        min_distance=1.8e-4,
-        rms=0.0061,
-        axes=0.0605,
-        depth_error=0.0528,
-        covariance=0.0823,
-        axis=4.78,
-        azimuth=2.58,
-        rotation=2.69,
-        errors=0.0511,
-        errors_mean=0.0265,
+        time=0.0112,
+        gap=0.0519,
+        min_distance=2.19e-4,
+        rms=0.00647,
+        axes=0.0457,
+        depth_error=0.0458,
+        covariance=0.124,
+        axis=6.93,
+        azimuth=5.62,
+        rotation=2.56,
+        errors=0.0596,
+        errors_mean=0.0298,
     ),
     "plfd": dict(
-        epicentre=0.020,
+        epicentre=5.67e-5,
         depth=16.1,
-        time=0.00251,
-        gap=0.0244,
-        min_distance=1.32e-4,
-        rms=8.57e-4,
-        axes=0.0438,
-        depth_error=0.0421,
-        covariance=0.127,
-        axis=4.32,
-        azimuth=3.87,
-        rotation=7.66,
-        errors=0.0586,
-        errors_mean=0.0238,
+        time=0.00355,
+        gap=1.15e-4,
+        min_distance=4.12e-7,
+        rms=0.00123,
+        axes=0.0473,
+        depth_error=0.0549,
+        covariance=0.0686,
+        axis=3.98,
+        azimuth=5.53,
+        rotation=2.35,
+        errors=0.0381,
+        errors_mean=0.0228,
     ),
 }
 
@@ -118,12 +120,20 @@ def cap(solver: str, name: str) -> float:
 @pytest.fixture(scope="module", params=["fmm", "plfd"])
 def located(run, request):
     """The rewrite's locations with its own grids of each solver, and with
-    ``legacy_nonlinloc``."""
-    ds, _, _ = run
+    ``legacy_nonlinloc``, on the original's search: the projection
+    (``TRANS``) and search grid (``LOCGRID``) of the reference run's control
+    file, so both sample the same volume from the same initial cells."""
+    ds, _, wd = run
     solver = request.param
-    new = nll.locate(ds.catalog, ds.inventory, ds.model, solver=solver)
+    inputs = nll.control_inputs(wd / "nll_P.in")
+    same = dict(
+        projection=inputs["projection"],
+        search_grid=inputs["locate"]["search_grid"],
+        solver=solver,
+    )
+    new = nll.locate(ds.catalog, ds.inventory, ds.model, **same)
     legacy = nll.locate(
-        ds.catalog, ds.inventory, ds.model, legacy_nonlinloc=True, solver=solver
+        ds.catalog, ds.inventory, ds.model, legacy_nonlinloc=True, **same
     )
     return solver, new, legacy
 
@@ -139,8 +149,8 @@ def test_catalog_locations_match(run, located):
     about ``|dC| / (a^2 - b^2)`` (Davis-Kahan), so the azimuth difference
     is compared normalized by the eigenvalue gap, times ``r^2 - 1`` for the
     axis ratio ``r`` (the smaller of the two ellipses'), and at most
-    :data:`MAX_TURN` (:func:`_allowed_turn`). Measured 0.5-6.5 deg raw at
-    ratios 1.10-1.33."""
+    :data:`MAX_TURN` (:func:`_allowed_turn`). Measured 0.8-10.7 deg raw at
+    ratios 1.11-1.33."""
     _, ref, _ = run
     solver, new, _ = located
     for a, b in zip(ref, new, strict=True):
