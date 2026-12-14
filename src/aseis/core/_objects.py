@@ -1162,16 +1162,29 @@ def with_ids(event, key: str, k, inplace: bool, given: set | None = None) -> dic
     return out
 
 
-def keeps_id_when_copied(event) -> bool:
+def lacks_ids(event) -> bool:
     """
-    Whether :func:`with_ids` copies an object of ``event`` that has a
-    resource id (an origin with an id whose arrivals lack one), so that
-    references to that id must be bound to the copy in the output.
+    Whether an object of ``event`` (or an arrival of its origins) has no
+    resource id, so that :func:`with_ids` gives it one: by copying it
+    (or, for arrivals, the origin holding them, which keeps its id), so
+    that references to the objects of the event may need binding to the
+    copies.
     """
+    d = event.__dict__
+    for attr in _ID_LISTS:
+        for o in d[attr]:
+            rid = o.__dict__.get("resource_id")
+            if rid is None or not rid.id:
+                return True
     return any(
-        _rid(o.resource_id) and not all(_rid(a.resource_id) for a in o.arrivals)
-        for o in event.origins
+        not _rid(a.__dict__.get("resource_id"))
+        for o in d["origins"]
+        for a in o.__dict__["arrivals"]
     )
+
+
+#: The event lists whose objects have ids of the tables.
+_ID_LISTS = tuple(attr for attr in KINDS if attr != "arrivals")
 
 
 @contextmanager
@@ -1813,8 +1826,8 @@ __all__ = [
     "content_digest",
     "convert_events",
     "generated_id",
-    "keeps_id_when_copied",
     "kit",
+    "lacks_ids",
     "own_lists",
     "paused_gc",
     "read_events",
