@@ -1,0 +1,80 @@
+---
+title: "Waveforms"
+---
+
+`aseis.Trace` and `aseis.Stream` are ObsPy's `Trace` and `Stream` [@beyreuther2010; @krischer2015] with their common processing methods in Rust. A stream's traces are processed in parallel.
+
+::: {.callout-important}
+## Methods return new objects
+
+ObsPy's processing methods change the trace in place. aseis's return a new `Trace` or `Stream` and leave the input, its stats and its processing history unchanged. Pass `inplace=True` to change the input instead; float64 data is then processed in its own memory, without a copy.
+
+```python
+st = st.filter("bandpass", freqmin=1, freqmax=10)   # aseis
+st.filter("bandpass", freqmin=1, freqmax=10, inplace=True)  # or, like ObsPy
+```
+:::
+
+**Original:** ObsPy 1.5.2 (LGPL-3.0) and the SciPy [@virtanen2020] filters and windows it calls (BSD-3-Clause) · **In Rust:** `detrend`, `taper`, Butterworth `filter`, `differentiate`, `integrate`, `normalize`, `trim`, `slice`, `Stream.merge` · [Differences](#differences-from-obspy)
+
+## Example
+
+```{python}
+import aseis
+
+st = aseis.read()  # obspy.read, as an aseis Stream (the example data)
+out = (
+    st.detrend("linear")
+    .taper(0.05)
+    .filter("bandpass", freqmin=1.0, freqmax=10.0, zerophase=True)
+)
+print(type(out).__name__, type(out[0]).__name__)
+print(out[0].stats.processing[-1])
+print("input unchanged:", st[0].stats.get("processing") is None)
+```
+
+`aseis.Trace` and `aseis.Stream` are subclasses, so ObsPy functions, plotting, writing and the methods aseis does not override work as before. Convert either way without copying data:
+
+```{python}
+import obspy
+from aseis.waveform import from_obspy, to_obspy
+
+plain = obspy.read()
+st = from_obspy(plain)          # shares the data arrays
+back = to_obspy(st)             # plain ObsPy objects, same arrays
+print(st[0].data is plain[0].data, back[0].data is plain[0].data)
+```
+
+## Methods
+
+Each takes ObsPy's arguments plus `inplace=False` and `legacy_obspy=False`. The result's `stats.processing` entry is ObsPy's.
+
+| Method | In Rust | Runs ObsPy's code |
+|---|---|---|
+| `detrend` | `simple`, `linear`/`constant`/`demean` with `bp`, `polynomial` | `spline`; masked arrays |
+| `taper` | `hann`, `hamming`, `blackman`, `blackmanharris`, `nuttall`, `flattop`, `barthann`, `bartlett`, `bohman`, `boxcar`, `parzen`, `triang`, `kaiser`, `gaussian`, `general_gaussian`, `cosine`; `sym`, `side`, `max_length` | `chebwin`, `dpss`, others |
+| `filter` | Butterworth `bandpass`, `bandstop`, `lowpass`, `highpass`, `corners`, `zerophase` | Chebyshev, FIR, other `ftype` |
+| `differentiate`, `integrate` | `gradient`, `cumtrapz` | `spline`; masked arrays |
+| `normalize` | `norm`, `Stream.normalize(global_max)` | |
+| `trim`, `slice` | all options | |
+| `Stream.merge` | methods -1, 0, 1; fills `None`, number, `latest`, `interpolate`; `interpolation_samples`; `misalignment_threshold`; masked traces | other fills |
+
+float64, float32, int64, int32 and int16 data are processed in Rust; other dtypes run ObsPy's code. Where ObsPy's code runs, it runs on a copy unless `inplace=True`. ObsPy's own code calling these methods (for example `resample`, `decimate`, `Stream.cutout`) gets `inplace=True`, as it expects.
+
+## Speed
+
+SPEED_TABLE
+
+## Differences from ObsPy
+
+- Methods return new objects (above). Empty traces come back as empty traces where ObsPy returns `None`.
+- `detrend("simple")` of a single sample gives 0, not NaN.
+- `integrate` of integer data accumulates in float64; ObsPy's int32 sums wrap around.
+- `filter` raises `ValueError` for non-finite frequencies, a zero sampling rate or more than 1000 corners, and returns an empty trace unchanged.
+- `Stream.merge` rejects an invalid `method` or `interpolation_samples` before merging, and puts merged traces first in a fixed order (ObsPy's order depends on reused object ids).
+- A stream method checks all traces before changing any.
+- `detrend("polynomial")` is numerically more accurate than `np.polyfit`; filters agree with ObsPy to about 1e-13.
+
+`legacy_obspy=True` runs ObsPy's own code and reproduces it exactly. The full list, with tests and tolerances, is in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-waveform/PORTING.md).
+
+## References

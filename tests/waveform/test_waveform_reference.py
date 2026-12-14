@@ -674,6 +674,15 @@ def test_merge_incompatible_raises_like_obspy():
     c = obspy.Trace(np.ones(5, dtype=np.int32))
     with pytest.raises(Exception, match="differing data types"):
         Stream([obspy.Trace(np.ones(5)), c]).merge()
+    # method -1 (clean-up only) runs ObsPy's code: no check there.
+    for st in (obspy.Stream([a, b]), obspy.Stream([obspy.Trace(np.ones(5)), c])):
+        try:
+            ref = st.copy().merge(method=-1)
+        except Exception as exc:
+            with pytest.raises(type(exc)):
+                from_obspy(st).merge(method=-1)
+        else:
+            assert_same(from_obspy(st).merge(method=-1), ref)
 
 
 def test_merge_unsupported_dtype_uses_obspy():

@@ -648,7 +648,12 @@ def _merge(st: obspy.Stream, method, fill_value, interpolation_samples, kwargs):
     traces = [tr for tr in st.traces if tr.stats.npts]
     if not traces:
         return []
-    obspy.Stream._merge_checks(obspy.Stream(traces=traces))
+    try:
+        obspy.Stream._merge_checks(obspy.Stream(traces=traces))
+    except Exception:
+        if int(method) == -1:
+            return None  # ObsPy's clean-up alone does not check
+        raise
     if any(tr.data.dtype not in _KERNEL_DTYPES for tr in traces):
         return None
     if isinstance(fill_value, str) and fill_value in ("latest", "interpolate"):
