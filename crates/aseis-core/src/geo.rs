@@ -1,4 +1,5 @@
-//! Flat-earth distances and angle wrapping shared by the program rewrites.
+//! Flat-earth distances, angle wrapping and WGS84 geodesics shared by the
+//! program rewrites.
 //!
 //! The expressions are the ones the ports use, operation for operation, so
 //! that switching to these functions leaves results bit-identical. Each
@@ -123,10 +124,70 @@ pub fn mean_longitude(lon: impl IntoIterator<Item = f64>) -> f64 {
     wrap_dlon(first + sum / n)
 }
 
+/// Distance (m), azimuth and back azimuth (degrees) between two points
+/// (latitude and longitude in degrees) on the WGS84 ellipsoid, by Karney's
+/// geodesic algorithm (GeographicLib, through ``geographiclib-rs``), which
+/// converges for every pair, nearly antipodal ones too. The values are
+/// those of ``obspy.geodetics.gps2dist_azimuth`` (with GeographicLib):
+/// the azimuth from the first point to the second clockwise from north in
+/// [0, 360), and the back azimuth, from the second point to the first, as
+/// the azimuth at the second point plus 180, in [0, 360]. NaN for all
+/// three when a coordinate is not finite or a latitude lies outside
+/// [-90, 90].
+pub fn wgs84_inverse(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> (f64, f64, f64) {
+    use geographiclib_rs::{Geodesic, InverseGeodesic};
+    let ok = |lat: f64, lon: f64| lat.abs() <= 90.0 && lon.is_finite();
+    if !(ok(lat1, lon1) && ok(lat2, lon2)) {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    let (s12, azi1, azi2, _a12): (f64, f64, f64, f64) =
+        Geodesic::wgs84().inverse(lat1, lon1, lat2, lon2);
+    let azimuth = if azi1 < 0.0 { azi1 + 360.0 } else { azi1 };
+    (s12, azimuth, azi2 + 180.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn wgs84_inverse_known_values() {
+        // The WGS84 meridian quadrant.
+        let (s, az, back) = wgs84_inverse(0.0, 0.0, 90.0, 0.0);
+        assert!((s - 10_001_965.729_312_1).abs() < 1e-6, "{s}");
+        assert_eq!((az, back), (0.0, 180.0));
+        // Due west along the equator, and its back azimuth.
+        let (s, az, back) = wgs84_inverse(0.0, 10.0, 0.0, 9.0);
+        assert!((s - 111_319.490_793_273_6).abs() < 1e-6, "{s}");
+        assert!((az - 270.0).abs() < 1e-12 && (back - 90.0).abs() < 1e-12);
+        // Nearly antipodal points converge.
+        let (s, ..) = wgs84_inverse(0.5, 0.0, -0.5, 179.5);
+        assert!(s.is_finite() && s > 19_900_000.0);
+        assert_eq!(wgs84_inverse(1.0, 2.0, 1.0, 2.0).0, 0.0);
+        for bad in [(91.0, 0.0), (f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+            let (d, a, b) = wgs84_inverse(bad.0, bad.1, 0.0, 0.0);
+            assert!(d.is_nan() && a.is_nan() && b.is_nan());
+            let (d, ..) = wgs84_inverse(0.0, 0.0, bad.0, bad.1);
+            assert!(d.is_nan());
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn wgs84_inverse_ranges(
+            lat1 in -90.0f64..=90.0, lon1 in -540.0f64..540.0,
+            lat2 in -90.0f64..=90.0, lon2 in -540.0f64..540.0,
+        ) {
+            let (s, az, back) = wgs84_inverse(lat1, lon1, lat2, lon2);
+            prop_assert!((0.0..=20_004_000.0).contains(&s));
+            prop_assert!((0.0..360.0).contains(&az), "{az}");
+            prop_assert!((0.0..=360.0).contains(&back), "{back}");
+            // Symmetric distance.
+            let (back, ..) = wgs84_inverse(lat2, lon2, lat1, lon1);
+            prop_assert!((s - back).abs() <= 1e-8 * s.max(1.0));
+        }
+    }
 
     /// The ports' original expressions.
     mod original {

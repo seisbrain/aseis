@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import itertools
+import re
 import typing
 import warnings
 
@@ -880,13 +881,18 @@ class TestMappingInput:
 
     def test_duplicate_ids(self):
         picks = pd.DataFrame(
-            {"event_id": ["e", "e", "f"], "resource_id": ["p", "p", "p"]}
+            {
+                "event_id": ["e", "e", "f"],
+                "resource_id": ["p", "p", "p"],
+                "station": ["A", "B", "C"],
+            }
         )
         with pytest.warns(
-            aw.EventSkippedWarning, match=r"repeated within the event \(picks\)\): e$"
+            aw.DuplicateWarning, match=r"^1 object.*: picks p \(event e\)$"
         ):
             t = T.to_tables({"picks": picks})
-        assert t.picks["event_id"].tolist() == ["f"]
+        assert t.picks["event_id"].tolist() == ["e", "f"]
+        assert t.picks["station"].tolist() == ["A", "C"]  # the first is kept
         with pytest.raises(ValueError, match="repeated event ids"):
             T.to_tables({"events": pd.DataFrame({"event_id": ["e", "e"]})})
         # Across events an id may repeat (picks shared by events).
@@ -902,6 +908,21 @@ class TestMappingInput:
         with pytest.warns(aw.EventSkippedWarning, match="not the event's"):
             t = T.to_tables({"origins": full_tables.origins, "arrivals": arrivals})
         assert e0 not in set(t.origins["event_id"]) and len(t.arrivals)
+
+    def test_repeated_origin_in_frames(self):
+        """The first origin of an id is kept, and its id's arrivals with it."""
+        origins = pd.DataFrame(
+            {"event_id": ["e", "e"], "resource_id": ["o", "o"], "time": [0.0, 1.0]}
+        )
+        arrivals = pd.DataFrame(
+            {"event_id": ["e"], "origin_id": ["o"], "pick_id": ["p"]}
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", aw.EventSkippedWarning)
+            with pytest.warns(aw.DuplicateWarning, match=r"origins o \(event e\)"):
+                t = T.to_tables({"origins": origins, "arrivals": arrivals})
+        assert t.origins["time"].tolist() == [pd.Timestamp(0)]
+        assert len(t.arrivals) == 1
 
     def test_comments_and_bools(self):
         events = pd.DataFrame(
@@ -1066,10 +1087,11 @@ class TestResults:
         assert (
             out.events[0].preferred_origin_id.id == results["origins"]["resource_id"][0]
         )
-        # Only events with results are copied.
+        # Events without results are shallow copies: their objects shared.
         partial = {k: v.iloc[:1] for k, v in results.items() if k != "magnitudes"}
         out = T.output_results(source, full_tables, partial)
-        assert out.events[1] is source.events[1]
+        assert out.events[1] is not source.events[1]
+        assert out.events[1].origins[0] is source.events[1].origins[0]
 
     def test_output_results_inplace(self, full_tables):
         source = T.from_tables(full_tables)
@@ -1408,13 +1430,17 @@ class TestRepeatedIds:
         out = T.output_results(event, t, _one_origin(t), output="obspy")
         assert len(out.origins) == 4
 
-    def test_ambiguous_ids_skip_the_event(self, full):
+    def test_repeated_ids_keep_the_first(self, full):
         cat = copy.deepcopy(full)
         bad = cat.events[0]
         bad.picks.append(bad.picks[0])
-        with pytest.warns(aw.EventSkippedWarning, match=bad.resource_id.id):
+        with pytest.warns(aw.DuplicateWarning, match=re.escape(bad.resource_id.id)):
             t = T.to_tables(cat)
-        assert t.events["event_id"].tolist() == [e.resource_id.id for e in cat[1:]]
+        assert t.events["event_id"].tolist() == [e.resource_id.id for e in cat]
+        mine = t.picks[t.picks["event_id"] == bad.resource_id.id]
+        assert mine["resource_id"].tolist() == [
+            p.resource_id.id for p in bad.picks[:-1]
+        ]
 
     def test_ambiguous_shared_origin(self):
         origins = pd.DataFrame(
@@ -1462,7 +1488,8 @@ class TestResultFields:
         if output != "tables":
             ids = [c.resource_id.id for c in out.events[1].comments]
             assert len(set(ids)) == len(ids)
-            assert out.events[0] is source.events[0]
+            assert out.events[0] is not source.events[0]
+            assert out.events[0].comments[0] is source.events[0].comments[0]
 
     def test_confidence_levels(self, full_tables):
         results = _one_origin(
@@ -1538,14 +1565,13 @@ class TestTimeRange:
         assert pd.isna(t.events["creation_time"].iloc[0])
         assert len(t.origins) == 1
 
-    @pytest.mark.parametrize("table", ["origins", "picks"])
-    def test_far_essential_time_skips_event(self, table):
+    def test_far_reference_origin_time_skips_event(self):
         far = UTCDateTime(2500, 1, 1)
         events = [
             ev.Event(
                 resource_id=ev.ResourceIdentifier(f"smi:e/{i}"),
-                origins=[ev.Origin(time=far if table == "origins" and i else T0)],
-                picks=[ev.Pick(time=far if table == "picks" and i else T0)],
+                origins=[ev.Origin(time=far if i else T0)],
+                picks=[ev.Pick(time=T0)],
             )
             for i in range(3)
         ]
@@ -1555,6 +1581,45 @@ class TestTimeRange:
         assert t.events["event_id"].tolist() == ["smi:e/0"]
         assert len(t.origins) == len(t.picks) == 1
 
+    @pytest.mark.parametrize("preferred", [False, True])
+    def test_far_other_origin_time_drops_the_origin(self, preferred):
+        """Only the origin that is not the reference one (with its arrivals)."""
+        far = UTCDateTime(2500, 1, 1)
+        pick = ev.Pick(time=T0)
+        old = ev.Origin(time=far, arrivals=[ev.Arrival(pick_id=pick.resource_id)])
+        good = ev.Origin(time=T0, arrivals=[ev.Arrival(pick_id=pick.resource_id)])
+        # The reference origin: the preferred one, else the last.
+        order = [good, old] if preferred else [old, good]
+        event = ev.Event(picks=[pick], origins=order)
+        if preferred:
+            event.preferred_origin_id = good.resource_id
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", aw.EventSkippedWarning)
+            with pytest.warns(
+                aw.TimeOutOfRangeWarning, match=re.escape(old.resource_id.id)
+            ):
+                t = T.to_tables(event)
+        assert t.origins["resource_id"].tolist() == [good.resource_id.id]
+        assert t.arrivals["origin_id"].tolist() == [good.resource_id.id]
+        assert len(t.picks) == 1
+
+    def test_far_pick_time_drops_the_pick(self):
+        far = UTCDateTime(2500, 1, 1)
+        picks = [ev.Pick(time=far if i == 1 else T0) for i in range(3)]
+        event = ev.Event(origins=[ev.Origin(time=T0)], picks=picks)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", aw.EventSkippedWarning)
+            with pytest.warns(
+                aw.TimeOutOfRangeWarning, match=re.escape(picks[1].resource_id.id)
+            ) as w:
+                t = T.to_tables(event)
+        assert len(w) == 1 and w[0].filename == __file__
+        assert t.picks["resource_id"].tolist() == [
+            picks[0].resource_id.id,
+            picks[2].resource_id.id,
+        ]
+        assert len(t.events) == len(t.origins) == 1
+
     def test_far_time_in_frames(self):
         picks = pd.DataFrame(
             {
@@ -1562,10 +1627,11 @@ class TestTimeRange:
                 "time": np.array(["2024-01-01", "2500-01-01"], dtype="datetime64[us]"),
             }
         )
-        with pytest.warns(aw.EventSkippedWarning, match="b") as w:
+        with pytest.warns(aw.TimeOutOfRangeWarning, match=r"picks .* \(event b\)") as w:
             t = T.to_tables({"picks": picks})
         assert w[0].filename == __file__
-        assert t.events["event_id"].tolist() == ["a"]
+        assert t.events["event_id"].tolist() == ["a", "b"]
+        assert t.picks["event_id"].tolist() == ["a"]
         for value in ["2500-01-01T00:00:00", pd.Timestamp("2500-01-01").as_unit("us")]:
             frame = pd.DataFrame({"event_id": ["a"], "creation_time": [value]})
             with pytest.warns(aw.TimeOutOfRangeWarning):
@@ -2023,21 +2089,93 @@ class TestPlanCache:
             sys.setswitchinterval(switch)
 
 
+class TestOutputLists:
+    """
+    An output (``inplace=False``) shares objects with the input but no
+    list: appending to any of its lists never reaches the input.
+    """
+
+    @staticmethod
+    def _lists(obj) -> dict:
+        return {k: v for k, v in obj.__dict__.items() if type(v) is list}
+
+    @pytest.mark.parametrize("kind", ["obspy", "pydantic"])
+    @pytest.mark.parametrize("changed", [False, True])
+    def test_no_list_shared(self, full, kind, changed):
+        source = full if kind == "obspy" else T.from_tables(T.to_tables(full))
+        source.comments = [_objects.kit(kind).new("Comment", text="a catalog note")]
+        t = T.to_tables(source)
+        results = _results(t) if changed else {}
+        before = T.to_tables(source)
+        out = T.output_results(source, t, results)
+        assert type(out) is type(source) and out is not source
+        assert len(out.events) == len(source.events) > 1
+        catalog_lists = self._lists(out)
+        assert {"events", "comments"} <= set(catalog_lists)
+        for name, values in catalog_lists.items():
+            assert values is not getattr(source, name), name
+        for mine, theirs in zip(out.events, source.events, strict=True):
+            assert mine is not theirs
+            lists = self._lists(mine)
+            assert {"picks", "origins", "magnitudes", "amplitudes", "comments"} <= set(
+                lists
+            )
+            for name, values in lists.items():
+                assert values is not getattr(theirs, name), name
+            # The elements stay shared (no copy).
+            assert all(a is b for a, b in zip(mine.picks, theirs.picks, strict=True))
+        # Appending to every output list leaves the input as it was.
+        for event in out.events:
+            for values in self._lists(event).values():
+                values.append(values[0] if values else None)
+        out.events.append(out.events[0])
+        out.comments.append(None)
+        assert_tables_equal(T.to_tables(source), before)
+
+    @pytest.mark.parametrize("kind", ["obspy", "pydantic"])
+    def test_single_event(self, full, kind):
+        source = full if kind == "obspy" else T.from_tables(T.to_tables(full))
+        event = source.events[0]
+        out = T.output_results(event, T.to_tables(event), {})
+        assert out is not event and out.picks is not event.picks
+        assert out.picks == event.picks
+
+    @pytest.mark.parametrize("kind", ["obspy", "pydantic"])
+    def test_inplace_is_the_input(self, full, kind):
+        source = full if kind == "obspy" else T.from_tables(T.to_tables(full))
+        picks = source.events[0].picks
+        out = T.output_results(source, T.to_tables(source), {}, inplace=True)
+        assert out is source and out.events[0].picks is picks
+
+    def test_obspy_copy_ids_bind_to_the_copy(self, full):
+        out = T.output_results(full, T.to_tables(full), {})
+        assert out.events[0].resource_id is not full.events[0].resource_id
+        assert out.events[0].resource_id.get_referred_object() is out.events[0]
+
+
 class TestRepeatedObjects:
     @pytest.mark.parametrize(
         "table", ["origins", "picks", "focal_mechanisms", "magnitudes"]
     )
-    def test_repeated_object_skips_its_event_only(self, full, table):
+    def test_repeated_object_keeps_the_first(self, full, table):
         cat = copy.deepcopy(full)
         bad = cat.events[1]
         objs = getattr(bad, table)
-        objs.append(objs[0])
-        with pytest.warns(aw.EventSkippedWarning, match=rf"repeated.*{table}"):
-            t = T.to_tables(cat)
-        assert t.events["event_id"].tolist() == [
-            cat.events[0].resource_id.id,
-            cat.events[2].resource_id.id,
-        ]
+        before = len(T.to_tables(cat).__dict__[table])
+        twin = copy.copy(objs[0])  # the same id, another object
+        objs.append(twin)
+        rid = re.escape(objs[0].resource_id.id)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", aw.EventSkippedWarning)
+            with pytest.warns(aw.DuplicateWarning, match=rf"{table} {rid} \(event"):
+                t = T.to_tables(cat)
+        assert t.events["event_id"].tolist() == [e.resource_id.id for e in cat]
+        assert len(getattr(t, table)) == before
+        if table == "origins":
+            # The repeat's arrivals leave with it.
+            arrivals = t.arrivals[t.arrivals["event_id"] == bad.resource_id.id]
+            n = sum(len(o.arrivals) for o in objs[:-1])
+            assert len(arrivals) == n
 
 
 class TestEventStreams:
@@ -2120,7 +2258,7 @@ class TestEventStreams:
             assert T.stream_ids(back.events).tolist() == [first[0]] * 2
         named_a = a.copy()
         named_a.resource_id = ev.ResourceIdentifier("smi:tmp")
-        pyd = sc.Event.model_validate(named_a)
+        pyd = T.convert(named_a, "pydantic")
         pyd.__dict__["resource_id"] = None  # (obsplus requires one)
         assert T.stream_ids(T.to_tables(pyd).events)[0] == first[0]
 
