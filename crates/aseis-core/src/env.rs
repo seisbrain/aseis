@@ -6,7 +6,7 @@
 //! * off: unset, empty, `0`, `false`, `no`, `off`;
 //! * on: `1`, `true`, `yes`, `on`;
 //!
-//! case-insensitive, ignoring surrounding whitespace. Any other value is an
+//! case-insensitive, ignoring surrounding ASCII whitespace. Any other value is an
 //! error, so a misspelled switch cannot silently pass or skip a test.
 
 /// Whether `value`, the value of the switch `name` (`None` when unset), is
@@ -15,7 +15,7 @@ pub fn parse_flag(name: &str, value: Option<&str>) -> Result<bool, String> {
     let Some(v) = value else {
         return Ok(false);
     };
-    match v.trim().to_ascii_lowercase().as_str() {
+    match v.trim_ascii().to_ascii_lowercase().as_str() {
         "" | "0" | "false" | "no" | "off" => Ok(false),
         "1" | "true" | "yes" | "on" => Ok(true),
         _ => Err(format!(
@@ -68,7 +68,7 @@ mod tests {
         ] {
             assert_eq!(parse_flag("X", value), Ok(on), "{value:?}");
         }
-        for value in ["2", "y", "enabled", "-1", "0.0"] {
+        for value in ["2", "y", "enabled", "-1", "0.0", "\x1cyes", "\u{a0}1"] {
             let e = parse_flag("ASEIS_X", Some(value)).unwrap_err();
             assert!(e.starts_with(&format!("ASEIS_X={value:?}")), "{e}");
         }

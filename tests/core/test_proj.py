@@ -16,6 +16,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from aseis.core.proj import Projection, as_projection
+from aseis.testing import assert_runs_on_aseis_pool
 
 NLL_TRANS = [
     "NONE",
@@ -265,6 +266,19 @@ def test_thread_count_does_not_change_results(threads):
         return digest
 
     assert run(threads) == run(1)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="thread census needs Linux")
+def test_projection_runs_on_aseis_pool():
+    """The projection itself (nothing asks for the pool first) runs on
+    aseis's pool, not rayon's global one."""
+    assert_runs_on_aseis_pool(
+        "import numpy as np\n"
+        "from aseis.core.proj import Projection\n"
+        "p = Projection.from_trans('LAMBERT WGS-84 35 -118 33.5 36.5 -15')\n"
+        "p.to_xy(np.linspace(30, 40, 10001), np.linspace(-125, -110, 10001))\n",
+        threads=3,
+    )
 
 
 finite = st.floats(allow_nan=True, allow_infinity=True)

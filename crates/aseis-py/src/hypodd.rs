@@ -865,7 +865,9 @@ fn codes(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<String>> {
 /// ``longitude`` and ``elevation`` (m).
 #[pyfunction]
 fn parse_stations<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
-    let s = io::parse_stations(text).map_err(value_error)?;
+    let s = py
+        .detach(|| io::parse_stations(text))
+        .map_err(value_error)?;
     let out = Columns::new(py);
     out.put("latitude", s.lat)?
         .put("longitude", s.lon)?
@@ -876,10 +878,16 @@ fn parse_stations<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDic
 
 /// Write station.dat from the station ``codes`` and ``stations`` columns.
 #[pyfunction]
-fn format_stations(codes_: &Bound<'_, PyAny>, stations: &Bound<'_, PyDict>) -> PyResult<String> {
+fn format_stations(
+    py: Python<'_>,
+    codes_: &Bound<'_, PyAny>,
+    stations: &Bound<'_, PyDict>,
+) -> PyResult<String> {
     let c = codes(codes_, "codes")?;
     let s = stations_cols(stations)?;
-    io::format_stations(&c, stations_ref(&s)?).map_err(value_error)
+    let s = stations_ref(&s)?;
+    py.detach(|| io::format_stations(&c, s))
+        .map_err(value_error)
 }
 
 /// Read phase.dat with the station ``codes`` (picks at other stations are
@@ -929,14 +937,16 @@ fn format_phase(
 /// Read event.dat: dict of event columns.
 #[pyfunction]
 fn parse_events<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
-    events_dict(py, io::parse_events(text).map_err(value_error)?)
+    let e = py.detach(|| io::parse_events(text)).map_err(value_error)?;
+    events_dict(py, e)
 }
 
 /// Write event.dat from ``events``.
 #[pyfunction]
-fn format_events(events: &Bound<'_, PyDict>) -> PyResult<String> {
+fn format_events(py: Python<'_>, events: &Bound<'_, PyDict>) -> PyResult<String> {
     let e = events_cols(events)?;
-    io::format_events(events_ref(&e)?).map_err(value_error)
+    let e = events_ref(&e)?;
+    py.detach(|| io::format_events(e)).map_err(value_error)
 }
 
 fn skips<'py>(py: Python<'py>, s: io::DtSkips) -> PyResult<Bound<'py, PyDict>> {
@@ -1260,19 +1270,30 @@ fn event_columns<'a>(c: &'a InputTable<'_>) -> PyResult<EventColumns<'a>> {
 /// Write hypoDD.reloc from ``results`` (``relocate()['events']``) and the
 /// input ``events``.
 #[pyfunction]
-fn format_reloc(results: &Bound<'_, PyDict>, events: &Bound<'_, PyDict>) -> PyResult<String> {
+fn format_reloc(
+    py: Python<'_>,
+    results: &Bound<'_, PyDict>,
+    events: &Bound<'_, PyDict>,
+) -> PyResult<String> {
     let r = InputTable::new("results", results, RESULT_F, RESULT_I)?;
     let e = events_cols(events)?;
-    output::format_reloc(&event_columns(&r)?, events_ref(&e)?).map_err(value_error)
+    let (r, e) = (event_columns(&r)?, events_ref(&e)?);
+    py.detach(|| output::format_reloc(&r, e))
+        .map_err(value_error)
 }
 
 /// Write hypoDD.loc from ``results`` (``relocate()['events']``) and the
 /// input ``events``.
 #[pyfunction]
-fn format_loc(results: &Bound<'_, PyDict>, events: &Bound<'_, PyDict>) -> PyResult<String> {
+fn format_loc(
+    py: Python<'_>,
+    results: &Bound<'_, PyDict>,
+    events: &Bound<'_, PyDict>,
+) -> PyResult<String> {
     let r = InputTable::new("results", results, RESULT_F, RESULT_I)?;
     let e = events_cols(events)?;
-    output::format_loc(&event_columns(&r)?, events_ref(&e)?).map_err(value_error)
+    let (r, e) = (event_columns(&r)?, events_ref(&e)?);
+    py.detach(|| output::format_loc(&r, e)).map_err(value_error)
 }
 
 const RES_F: &[&str] = &["dt", "weight_apriori", "residual", "weight", "separation"];
@@ -1312,6 +1333,7 @@ const STA_I: &[&str] = &["station", "n_cc_p", "n_cc_s", "n_ct_p", "n_ct_s", "clu
 /// station ``codes`` and the ``stations`` columns.
 #[pyfunction]
 fn format_sta(
+    py: Python<'_>,
     residuals: &Bound<'_, PyDict>,
     codes_: &Bound<'_, PyAny>,
     stations: &Bound<'_, PyDict>,
@@ -1329,14 +1351,18 @@ fn format_sta(
         rms_ct: t.f(1)?,
     };
     let s = stations_cols(stations)?;
-    output::format_sta(&cols, &c, stations_ref(&s)?).map_err(value_error)
+    let s = stations_ref(&s)?;
+    py.detach(|| output::format_sta(&cols, &c, s))
+        .map_err(value_error)
 }
 
 /// Read hypoDD.reloc or hypoDD.loc: dict of columns (time in s since
 /// 1970, offsets and errors in m, RMS in s; NaN when not written).
 #[pyfunction]
 fn parse_reloc<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
-    let t = output::parse_reloc(text).map_err(value_error)?;
+    let t = py
+        .detach(|| output::parse_reloc(text))
+        .map_err(value_error)?;
     Ok(columns!(py, t;
         "id" => id, "latitude" => lat, "longitude" => lon, "depth" => depth, "x" => x,
         "y" => y, "z" => z, "x_error" => ex, "y_error" => ey, "z_error" => ez,
@@ -1364,7 +1390,7 @@ fn parse_res<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
 /// Read hypoDD.sta: dict of columns (``station`` a pyarrow large_string array).
 #[pyfunction]
 fn parse_sta<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
-    let t = output::parse_sta(text).map_err(value_error)?;
+    let t = py.detach(|| output::parse_sta(text)).map_err(value_error)?;
     let out = columns!(py, t;
         "latitude" => lat, "longitude" => lon, "n_cc_p" => n_cc_p, "n_cc_s" => n_cc_s,
         "n_ct_p" => n_ct_p, "n_ct_s" => n_ct_s, "rms_cc" => rms_cc, "rms_ct" => rms_ct,

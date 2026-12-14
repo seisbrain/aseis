@@ -19,10 +19,10 @@ def env_flag(name: str) -> bool:
     ``ASEIS_SLOW_TESTS``, ...) is on. One rule for every switch, the same
     as ``aseis_core::env::flag`` in Rust: off when unset, empty, ``0``,
     ``false``, ``no`` or ``off``; on for ``1``, ``true``, ``yes`` or ``on``
-    (case-insensitive, surrounding whitespace ignored); any other value
+    (case-insensitive, surrounding ASCII whitespace ignored); any other value
     raises ``ValueError``, so a misspelled switch cannot silently skip.
     """
-    value = os.environ.get(name, "").strip().lower()
+    value = os.environ.get(name, "").strip(" \t\n\x0c\r").lower()
     if value in _OFF:
         return False
     if value in _ON:
@@ -45,9 +45,10 @@ def requires_reference(*programs: str):
     fails at collection instead, so a CI job that is meant to compare
     against the originals cannot pass vacuously.
     """
+    required = require_reference()  # (read first: a bad value always fails)
     have = set(available_programs())
     missing = [p for p in programs if p not in have]
-    if missing and require_reference():
+    if missing and required:
         raise RuntimeError(
             "ASEIS_REQUIRE_REFERENCE is set but reference programs are "
             f"missing: {missing}"

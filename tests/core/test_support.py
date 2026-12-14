@@ -690,7 +690,9 @@ def test_env_flag_rule(monkeypatch, value, on):
     assert env_flag("ASEIS_TEST_SWITCH") is on
 
 
-@pytest.mark.parametrize("value", ["2", "y", "enabled", "-1", "0.0"])
+@pytest.mark.parametrize(
+    "value", ["2", "y", "enabled", "-1", "0.0", "\x1cyes", "\u00a01"]
+)
 def test_env_flag_rejects_other_values(monkeypatch, value):
     monkeypatch.setenv("ASEIS_TEST_SWITCH", value)
     with pytest.raises(ValueError, match="ASEIS_TEST_SWITCH="):

@@ -691,7 +691,9 @@ fn strings<'py>(
 /// pyarrow ``large_string``.
 #[pyfunction]
 fn read_stations<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
-    let recs = formats::read_stations(text).map_err(value_error)?;
+    let recs = py
+        .detach(|| formats::read_stations(text))
+        .map_err(value_error)?;
     let out = PyDict::new(py);
     out.set_item(
         "station",
@@ -776,7 +778,9 @@ fn write_stations(
 /// ``large_string``.
 #[pyfunction]
 fn read_delays<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
-    let recs = formats::read_delays(text).map_err(value_error)?;
+    let recs = py
+        .detach(|| formats::read_delays(text))
+        .map_err(value_error)?;
     let out = PyDict::new(py);
     out.set_item(
         "station",
@@ -1148,7 +1152,7 @@ fn text_column(obj: &Bound<'_, PyAny>, name: &str, n: usize) -> PyResult<Vec<Str
 /// remarks, weight codes and fix codes), as a phase file for locating;
 /// the other columns must be present but are not written.
 #[pyfunction]
-fn write_archive(columns: &Bound<'_, PyDict>) -> PyResult<String> {
+fn write_archive(py: Python<'_>, columns: &Bound<'_, PyDict>) -> PyResult<String> {
     let c = ArchiveColumns { d: columns };
     let ne = c.count("header_crust_model", MAX_EVENTS)?;
     let n = c.f64("header_minute", ne)?;
@@ -1297,7 +1301,8 @@ fn write_archive(columns: &Bound<'_, PyDict>) -> PyResult<String> {
             azimuth: azimuth[i],
         });
     }
-    formats::write_archive(&events).map_err(value_error)
+    py.detach(|| formats::write_archive(&events))
+        .map_err(value_error)
 }
 
 /// Station, pick and trial arrays for :func:`locate` from the texts of a

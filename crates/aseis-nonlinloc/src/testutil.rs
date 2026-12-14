@@ -49,7 +49,9 @@ fn printing() -> bool {
 /// True when digests are asserted (`ASEIS_GOLDEN_EXACT` on, on
 /// [`GOLDEN_PLATFORM`]).
 fn exact() -> bool {
-    GOLDEN_PLATFORM && flag("ASEIS_GOLDEN_EXACT")
+    // read first, so a bad value fails on every platform
+    let on = flag("ASEIS_GOLDEN_EXACT");
+    GOLDEN_PLATFORM && on
 }
 
 /// FNV-1a, a fixed hash with no dependency.

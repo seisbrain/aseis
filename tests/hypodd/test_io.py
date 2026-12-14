@@ -35,7 +35,7 @@ def examples() -> Path | None:
         candidates.append(Path(os.environ["ASEIS_HYPODD_EXAMPLES"]))
     if os.environ.get("ASEIS_BIN_DIR"):
         candidates.append(
-            Path(os.environ["ASEIS_BIN_DIR"]).parents[1]
+            Path(os.environ["ASEIS_BIN_DIR"]).resolve().parents[1]
             / "cmake/_deps/hypodd_upstream-src/examples"
         )
     for c in candidates:

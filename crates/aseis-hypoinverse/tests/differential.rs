@@ -102,7 +102,7 @@ fn check_truth(case: &Case, run: &synth::CaseRun, limits: &Limits) {
 fn check(case: &Case, limits: &Limits) {
     let run = case.run();
     if let Ok(e) = std::env::var("DIFF_DEBUG_EVENT") {
-        let legacy = std::env::var("DIFF_DEBUG_LEGACY").is_ok();
+        let legacy = aseis_core::env::flag("DIFF_DEBUG_LEGACY");
         synth::debug_event(&run, legacy, e.parse::<usize>().unwrap() - 1);
     }
     if run.oracle.is_some() {
