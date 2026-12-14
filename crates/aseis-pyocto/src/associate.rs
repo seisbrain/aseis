@@ -101,6 +101,35 @@ struct Locator {
     arrivals: Vec<f64>,
 }
 
+/// Arrival times `(t0, t1)` of the picks a box contains, `t0 < t < t1`.
+type Window = (f64, f64);
+
+/// Scratch space of a node split: the arrival-time windows of both
+/// halves per station and phase, computed once per split (`stamp`).
+struct Windows {
+    stamp: u32,
+    entries: Vec<(u32, Window, Window)>,
+}
+
+impl Windows {
+    fn new(n_stations: usize) -> Self {
+        Self {
+            stamp: 0,
+            entries: vec![(0, (0.0, 0.0), (0.0, 0.0)); 2 * n_stations],
+        }
+    }
+
+    /// A stamp no entry has.
+    fn next(&mut self) -> u32 {
+        if self.stamp == u32::MAX {
+            self.entries.iter_mut().for_each(|e| e.0 = 0);
+            self.stamp = 0;
+        }
+        self.stamp += 1;
+        self.stamp
+    }
+}
+
 /// Scratch space of the distance criterion.
 struct Filter {
     heap: StdHeap<Distance>,
@@ -110,6 +139,10 @@ struct Filter {
     /// met.
     kept: Vec<u32>,
     pending: Vec<u32>,
+    /// Distances and stations of the stations with picks, and how many
+    /// stations without picks fall before each of them.
+    near: Vec<(f64, u32)>,
+    before: Vec<u32>,
 }
 
 /// One search: the settings, models and stations shared by the slices.
@@ -311,8 +344,11 @@ impl Search<'_> {
             keep: vec![false; n_stations],
             kept: Vec::new(),
             pending: Vec::new(),
+            near: Vec::new(),
+            before: Vec::new(),
         };
         let mut locator = Locator::default();
+        let mut windows = Windows::new(n_stations);
         let mut events = Vec::new();
 
         let by_picks = |a: &Node, b: &Node| a.picks.len() < b.picks.len();
@@ -364,28 +400,13 @@ impl Search<'_> {
             // Node::split2 and push_nodes: the child with more picks is
             // queued last, so taken first from the depth-first deque.
             let [a, b] = node.volume.split_space_time();
-            let inside = |v: &Volume| -> Vec<u32> {
-                node.picks
-                    .iter()
-                    .copied()
-                    .filter(|&i| {
-                        let p = &all[i as usize];
-                        self.association.contains(
-                            v,
-                            p.time,
-                            p.phase,
-                            p.station as usize,
-                            self.stations,
-                        )
-                    })
-                    .collect()
-            };
+            let b_picks = self.split_picks(&a, &b, &mut node.picks, all, &mut windows);
             let a = Node {
-                picks: inside(&a),
+                picks: node.picks,
                 volume: a,
             };
             let b = Node {
-                picks: inside(&b),
+                picks: b_picks,
                 volume: b,
             };
             let children = if a.picks.len() > b.picks.len() {
@@ -406,6 +427,48 @@ impl Search<'_> {
             }
         }
         events
+    }
+
+    /// The halves `a` and `b` of a node split (`Node::split2`): keeps in
+    /// `picks` those that `a` contains ([`VelocityModel::contains`] of the
+    /// association model) and returns those that `b` contains, both in
+    /// the node's order. Each half's window is computed once per station
+    /// and phase, and once for both halves when they differ in time only.
+    fn split_picks(
+        &self,
+        a: &Volume,
+        b: &Volume,
+        picks: &mut Vec<u32>,
+        all: &[Pick],
+        w: &mut Windows,
+    ) -> Vec<u32> {
+        let same_space =
+            a.x == b.x && a.y == b.y && a.z == b.z && a.wx == b.wx && a.wy == b.wy && a.wz == b.wz;
+        let stamp = w.next();
+        let model = self.association;
+        let mut in_b = Vec::with_capacity(picks.len());
+        picks.retain(|&i| {
+            let p = &all[i as usize];
+            let (s, phase) = (p.station as usize, p.phase);
+            let e = &mut w.entries[2 * s + phase as usize];
+            if e.0 != stamp {
+                let reach_a = model.reach(a, phase, s, self.stations);
+                let reach_b = if same_space {
+                    reach_a
+                } else {
+                    model.reach(b, phase, s, self.stations)
+                };
+                e.1 = model.window(a, reach_a, phase, s, self.stations);
+                e.2 = model.window(b, reach_b, phase, s, self.stations);
+                e.0 = stamp;
+            }
+            let ((a0, a1), (b0, b1)) = (e.1, e.2);
+            if b0 < p.time && p.time < b1 {
+                in_b.push(i);
+            }
+            a0 < p.time && p.time < a1
+        });
+        in_b
     }
 
     /// Applies the distance criterion to `picks` and tells whether enough
@@ -444,11 +507,17 @@ impl Search<'_> {
     /// of `picks` (marked in `stations`) are at least that fraction of
     /// all. Returns whether picks were removed.
     ///
-    /// The stations are taken from the heap only until the fraction can no
-    /// longer recover (with `k` stations of `picks`, after `n` stations it
-    /// is at most `k / (n + 1)` further out, and rounded division keeps
-    /// that order), so the stations kept are those up to the last place
-    /// the fraction was met, as with the original's full pass.
+    /// The original takes the stations from a priority queue. The
+    /// stations kept are those with picks up to the last place where the
+    /// fraction is met, which is after the `k`-th nearest station with
+    /// picks for the largest `k` with `k / (k + c_k) >= fraction`, `c_k`
+    /// being the number of stations without picks nearer than it. This
+    /// needs only the order of the stations with picks and a count of
+    /// the others before each: the order of ties among stations with
+    /// picks, or among the others, cannot change it (the fraction rises
+    /// along a run of stations with picks). A station without picks at the
+    /// same distance as one with picks is a tie whose order matters; then
+    /// the queue is used ([`Search::filter_distance_queue`]).
     fn filter_distance(
         &self,
         volume: &Volume,
@@ -462,11 +531,84 @@ impl Search<'_> {
         if fraction == 0.0 {
             return false;
         }
-        let k = stations.n_marked() as f64;
+        let k = stations.n_marked();
         // (the original's last step has this fraction and keeps all)
-        if k / active.len() as f64 >= fraction {
+        if k as f64 / active.len() as f64 >= fraction {
             return false;
         }
+        f.near.clear();
+        for &s in stations.marked() {
+            let st = &self.stations[s as usize];
+            let (x0, _) = min_max_dist(volume.x, volume.wx, st.x);
+            let (y0, _) = min_max_dist(volume.y, volume.wy, st.y);
+            f.near.push(((x0 * x0 + y0 * y0).sqrt(), s));
+        }
+        // (distances are finite)
+        f.near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let farthest = f.near[k - 1].0;
+        f.before.clear();
+        f.before.resize(k + 1, 0);
+        for &s in active {
+            if stations.has(s) {
+                continue;
+            }
+            let st = &self.stations[s as usize];
+            let (_, x1) = min_max_dist(volume.x, volume.wx, st.x);
+            let (_, y1) = min_max_dist(volume.y, volume.wy, st.y);
+            // The distance is at least x1 and y1 (sqrt(x * x) is x
+            // without underflow): beyond every station with picks.
+            if (x1 > farthest && x1 >= 1e-150) || (y1 > farthest && y1 >= 1e-150) {
+                continue;
+            }
+            let d = (x1 * x1 + y1 * y1).sqrt();
+            let mut at = 0;
+            let mut tie = false;
+            for n in &f.near {
+                at += usize::from(n.0 < d);
+                tie |= n.0 == d;
+            }
+            if tie {
+                return self.filter_distance_queue(volume, picks, active, all, stations, f);
+            }
+            f.before[at] += 1;
+        }
+        // the largest number of stations with picks to keep
+        let (mut keep, mut nearer) = (0, 0u32);
+        for n in 1..=k {
+            nearer += f.before[n - 1];
+            if n as f64 / (n as f64 + f64::from(nearer)) >= fraction {
+                keep = n;
+            }
+        }
+        if keep == k {
+            return false;
+        }
+        for &(_, s) in &f.near[..keep] {
+            f.keep[s as usize] = true;
+        }
+        picks.retain(|&i| f.keep[all[i as usize].station as usize]);
+        for &(_, s) in &f.near[..keep] {
+            f.keep[s as usize] = false;
+        }
+        true
+    }
+
+    /// [`Search::filter_distance`] with the original's priority queue,
+    /// for ties between stations with and without picks. The stations
+    /// are taken only until the fraction can no longer recover (with `k`
+    /// stations of `picks`, after `n` stations it is at most `k / (n + 1)`
+    /// further out, and rounded division keeps that order).
+    fn filter_distance_queue(
+        &self,
+        volume: &Volume,
+        picks: &mut Vec<u32>,
+        active: &[u32],
+        all: &[Pick],
+        stations: &Stations,
+        f: &mut Filter,
+    ) -> bool {
+        let fraction = self.config.min_pick_fraction;
+        let k = stations.n_marked() as f64;
         // std::priority_queue ordered by ascending distance.
         let nearer = |a: &Distance, b: &Distance| a.dist > b.dist;
         f.heap.clear();
@@ -814,6 +956,143 @@ mod tests {
             let pairwise = pairwise_edt(&tts, &arrivals);
             let centred = centred_edt(&mut tts.clone(), &arrivals);
             prop_assert!((pairwise - centred).abs() <= 1e-9 * (1.0 + pairwise), "{pairwise} {centred}");
+        }
+    }
+
+    /// PyOcto 0.2.2's `filter_distance_criterion` as written: all stations
+    /// through the priority queue, deleting and restoring as it goes.
+    /// Returns the picks kept.
+    fn original_filter(
+        stations: &[Station],
+        volume: &Volume,
+        picks: &[u32],
+        all: &[Pick],
+        active: &[u32],
+        fraction: f64,
+    ) -> Vec<u32> {
+        let mut node_stations: Vec<u32> = picks.iter().map(|&i| all[i as usize].station).collect();
+        node_stations.sort_unstable();
+        node_stations.dedup();
+        if node_stations.len() as f64 / active.len() as f64 > fraction {
+            return picks.to_vec();
+        }
+        let nearer = |a: &Distance, b: &Distance| a.dist > b.dist;
+        let mut heap = StdHeap::new();
+        for &s in active {
+            let st = &stations[s as usize];
+            let (x0, x1) = min_max_dist(volume.x, volume.wx, st.x);
+            let (y0, y1) = min_max_dist(volume.y, volume.wy, st.y);
+            let has_pick = node_stations.binary_search(&s).is_ok();
+            let dist = if has_pick {
+                (x0 * x0 + y0 * y0).sqrt()
+            } else {
+                (x1 * x1 + y1 * y1).sqrt()
+            };
+            heap.push(
+                Distance {
+                    station: s,
+                    dist,
+                    has_pick,
+                },
+                nearer,
+            );
+        }
+        let mut delete = vec![false; stations.len()];
+        let mut deleted = Vec::new();
+        let (mut with_picks, mut total) = (0.0f64, 0.0f64);
+        while let Some(e) = heap.pop(nearer) {
+            total += 1.0;
+            if e.has_pick {
+                with_picks += 1.0;
+                if with_picks / total < fraction && !delete[e.station as usize] {
+                    delete[e.station as usize] = true;
+                    deleted.push(e.station);
+                }
+            }
+            if with_picks / total >= fraction {
+                deleted.iter().for_each(|&s| delete[s as usize] = false);
+                deleted.clear();
+            }
+        }
+        picks
+            .iter()
+            .copied()
+            .filter(|&i| !delete[all[i as usize].station as usize])
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(400))]
+
+        /// The distance criterion keeps the same picks as the original's
+        /// pass through all stations, with and without ties (stations on
+        /// a 2 km grid, boxes on a 1 km grid), on both of its paths.
+        #[test]
+        fn distance_criterion_is_the_originals(
+            coords in prop::collection::vec((0u8..12, 0u8..12), 2..40),
+            picked in prop::collection::vec((0usize..40, any::<bool>()), 1..40),
+            (x, y, wx, wy) in (0u8..24, 0u8..24, 0u8..12, 0u8..12),
+            fraction in prop_oneof![Just(0.25), Just(0.5), 0.05..0.95f64],
+            queue in any::<bool>(),
+        ) {
+            let stations: Vec<Station> = coords
+                .iter()
+                .map(|&(a, b)| Station {
+                    x: 2.0 * f64::from(a),
+                    y: 2.0 * f64::from(b),
+                    z: 0.0,
+                    p_residual: 0.0,
+                    s_residual: 0.0,
+                })
+                .collect();
+            let n = stations.len();
+            let all: Vec<Pick> = picked
+                .iter()
+                .enumerate()
+                .map(|(i, &(s, p))| Pick {
+                    idx: i as u32,
+                    time: i as f64,
+                    station: (s % n) as u32,
+                    phase: if p { Phase::P } else { Phase::S },
+                })
+                .collect();
+            // every station is active: picks of the slice at all of them
+            let active: Vec<u32> = (0..n as u32).collect();
+            let picks: Vec<u32> = (0..all.len() as u32).collect();
+            let volume = Volume::new(
+                f64::from(x), f64::from(y), 5.0, 0.0,
+                f64::from(wx), f64::from(wy), 10.0, 10.0,
+            );
+            let mut config = Config::new((0.0, 30.0), (0.0, 30.0), (0.0, 10.0), 10.0);
+            config.min_pick_fraction = fraction;
+            let model = VelocityModel::Homogeneous(crate::model::Homogeneous::new(6.0, 3.5, 1.0));
+            let search = Search {
+                config: &config,
+                association: &model,
+                location: &model,
+                stations: &stations,
+                root: config.root_volume(),
+            };
+            let mut marks = Stations::new(n);
+            let mut f = Filter {
+                heap: StdHeap::new(),
+                keep: vec![false; n],
+                kept: Vec::new(),
+                pending: Vec::new(),
+                near: Vec::new(),
+                before: Vec::new(),
+            };
+            let expected = original_filter(&stations, &volume, &picks, &all, &active, fraction);
+            let mut got = picks.clone();
+            marks.mark_count(&got, &all);
+            let removed = if queue {
+                search.filter_distance_queue(&volume, &mut got, &active, &all, &marks, &mut f)
+            } else {
+                search.filter_distance(&volume, &mut got, &active, &all, &marks, &mut f)
+            };
+            marks.clear();
+            prop_assert_eq!(removed, got.len() < picks.len());
+            prop_assert_eq!(got, expected);
         }
     }
 

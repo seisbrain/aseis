@@ -461,7 +461,11 @@ fn the_output_is_pinned() {
         tolerance: 1.0,
         association_cutoff_distance: 1e9,
     });
-    type Case<'a> = (&'a VelocityModel, &'a VelocityModel, Box<dyn Fn(&mut Config)>);
+    type Case<'a> = (
+        &'a VelocityModel,
+        &'a VelocityModel,
+        Box<dyn Fn(&mut Config)>,
+    );
     let cases: Vec<Case> = vec![
         (&hom, &hom, Box::new(|_| {})),
         (&hom, &hom, Box::new(|c| c.legacy_pyocto = true)),
@@ -473,11 +477,19 @@ fn the_output_is_pinned() {
         (&per_station, &per_station, Box::new(|_| {})),
         (&hom, &hom, Box::new(|c| c.min_pick_fraction = 0.25)),
         (&hom, &hom, Box::new(|c| c.refinement_iterations = 6)),
-        (&hom, &hom, Box::new(|c| c.queue_memory_protection_dfs_size = 3)),
-        (&hom, &hom, Box::new(|c| {
-            c.location_split_depth = 5;
-            c.location_split_return = 2;
-        })),
+        (
+            &hom,
+            &hom,
+            Box::new(|c| c.queue_memory_protection_dfs_size = 3),
+        ),
+        (
+            &hom,
+            &hom,
+            Box::new(|c| {
+                c.location_split_depth = 5;
+                c.location_split_return = 2;
+            }),
+        ),
     ];
     let outs: Vec<Association> = cases
         .iter()

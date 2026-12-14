@@ -37,6 +37,17 @@ pub struct TravelTimeTable {
     maxima: [Vec<Vec<u32>>; 2],
 }
 
+/// `min(max(ceil(q), 0), last)` for finite `q`, by truncation.
+#[inline]
+fn ceil_below(q: f64, last: usize) -> usize {
+    if q >= last as f64 {
+        return last;
+    }
+    // (`as` takes negative values to 0; 0 <= t < last here)
+    let t = q as usize;
+    t + usize::from((t as f64) < q)
+}
+
 fn phase_index(phase: Phase) -> usize {
     match phase {
         Phase::P => 0,
@@ -194,14 +205,17 @@ impl TravelTimeTable {
     /// reached (`VelocityModel1D::travel_time(x, z, phase)`).
     #[inline]
     pub fn interpolate(&self, x: f64, z: f64, phase: Phase) -> f64 {
-        let fx = (x / self.delta).floor();
-        let fz = (z / self.delta).floor();
-        if !(fx >= 0.0 && fx < (self.nx - 1) as f64 && fz >= 0.0 && fz < (self.nz - 1) as f64) {
+        // floor(q) by truncation (q >= 0; floor(q) >= 0 and < n hold
+        // exactly when q >= 0 and < n); + 0.0 makes -0 into 0, whose floor
+        // gives the original's weights
+        let qx = x / self.delta + 0.0;
+        let qz = z / self.delta + 0.0;
+        if !(qx >= 0.0 && qx < (self.nx - 1) as f64 && qz >= 0.0 && qz < (self.nz - 1) as f64) {
             return f64::NAN;
         }
-        let (ix, iz) = (fx as usize, fz as usize);
-        let ax = x / self.delta - fx;
-        let az = z / self.delta - fz;
+        let (ix, iz) = (qx as usize, qz as usize);
+        let ax = qx - ix as f64;
+        let az = qz - iz as f64;
         let t = self.times(phase);
         self.at(t, ix, iz) * (1.0 - ax) * (1.0 - az)
             + self.at(t, ix + 1, iz) * ax * (1.0 - az)
@@ -221,21 +235,24 @@ impl TravelTimeTable {
         max_dist: f64,
         phase: Phase,
     ) -> Option<(f64, f64)> {
-        let nx = self.nx as f64;
-        let nz = self.nz as f64;
-        let fx_min = (min_dist / self.delta).floor();
-        if fx_min >= nx {
+        // floor and ceil of non-negative quotients by truncation:
+        // `min(ceil(q), n - 1)` is n - 1 for q >= n - 1 and `ceil(q)`
+        // below it (no overflow); `max(floor(q), 0)` is 0 for q <= 0
+        let (nx, nz) = (self.nx, self.nz);
+        let qx_min = min_dist / self.delta;
+        if qx_min >= nx as f64 {
             return None;
         }
-        let fx_max = (max_dist / self.delta).ceil().min(nx - 1.0);
+        let ix_min = qx_min as usize;
+        let ix_max = ceil_below(max_dist / self.delta, nx - 1);
         let (z_min, z_max) = (v.z_min(), v.z_max());
-        let fz_min = (z_min / self.delta).floor().max(0.0);
-        if fz_min >= nz {
+        let qz_min = z_min / self.delta;
+        if qz_min >= nz as f64 {
             return None;
         }
-        let fz_max = (z_max / self.delta).ceil().max(0.0).min(nz - 1.0);
-        let (ix_min, ix_max) = (fx_min as usize, fx_max as usize);
-        let (iz_min, iz_max) = (fz_min as usize, fz_max as usize);
+        // (`as` takes negative values to 0)
+        let iz_min = qz_min as usize;
+        let iz_max = ceil_below(z_max / self.delta, nz - 1);
         let p = phase_index(phase);
         let t = self.times(phase);
         let mut min_tt = self.at(t, ix_min, iz_min);
@@ -381,11 +398,97 @@ fn check_shape(nx: usize, nz: usize, delta: f64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("aseis-pyocto-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
+    }
+
+    /// PyOcto's `floor`/`ceil` forms of `interpolate`'s indices and
+    /// weights and of `extreme_times`' index ranges.
+    fn floor_interpolate(t: &TravelTimeTable, x: f64, z: f64, phase: Phase) -> f64 {
+        let fx = (x / t.delta).floor();
+        let fz = (z / t.delta).floor();
+        if !(fx >= 0.0 && fx < (t.nx - 1) as f64 && fz >= 0.0 && fz < (t.nz - 1) as f64) {
+            return f64::NAN;
+        }
+        let (ix, iz) = (fx as usize, fz as usize);
+        let ax = x / t.delta - fx;
+        let az = z / t.delta - fz;
+        let tt = t.times(phase);
+        t.at(tt, ix, iz) * (1.0 - ax) * (1.0 - az)
+            + t.at(tt, ix + 1, iz) * ax * (1.0 - az)
+            + t.at(tt, ix, iz + 1) * (1.0 - ax) * az
+            + t.at(tt, ix + 1, iz + 1) * ax * az
+    }
+
+    fn floor_ranges(
+        t: &TravelTimeTable,
+        z_min: f64,
+        z_max: f64,
+        min_dist: f64,
+        max_dist: f64,
+    ) -> Option<[usize; 4]> {
+        let (nx, nz) = (t.nx as f64, t.nz as f64);
+        let fx_min = (min_dist / t.delta).floor();
+        if fx_min >= nx {
+            return None;
+        }
+        let fx_max = (max_dist / t.delta).ceil().min(nx - 1.0);
+        let fz_min = (z_min / t.delta).floor().max(0.0);
+        if fz_min >= nz {
+            return None;
+        }
+        let fz_max = (z_max / t.delta).ceil().max(0.0).min(nz - 1.0);
+        Some([fx_min, fx_max, fz_min, fz_max].map(|f| f as usize))
+    }
+
+    /// Values on and near the nodes, negative zero, below zero and beyond
+    /// the table.
+    fn edge_value() -> impl Strategy<Value = f64> {
+        prop_oneof![
+            (-3i32..30).prop_map(f64::from),
+            (-3i32..30, -2i32..3).prop_map(|(k, u)| {
+                let v = f64::from(k) * 0.5;
+                // a few ulps off the node
+                f64::from_bits((v.to_bits() as i64 + i64::from(u)) as u64)
+            }),
+            Just(-0.0),
+            Just(1e-300),
+            -5.0..20.0f64,
+            Just(1e12),
+        ]
+    }
+
+    proptest! {
+        /// Truncation gives `floor` and `ceil`'s results bit for bit.
+        #[test]
+        fn truncation_is_floor_and_ceil(
+            x in edge_value(), z in edge_value(), a in edge_value(), b in edge_value(),
+            half in any::<bool>(),
+        ) {
+            let delta = if half { 0.5 } else { 0.3 };
+            let t = TravelTimeTable::homogeneous(5.0, 3.0, delta, 23, 17).unwrap();
+            for phase in [Phase::P, Phase::S] {
+                let (new, old) = (t.interpolate(x, z, phase), floor_interpolate(&t, x, z, phase));
+                prop_assert!(new.to_bits() == old.to_bits() || (new.is_nan() && old.is_nan()));
+            }
+            let (min_dist, max_dist) = (a.abs().min(b.abs()), a.abs().max(b.abs()));
+            let (z_min, z_max) = (z.min(x), z.max(x));
+            let v = Volume::new(0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0);
+            let v = Volume { z: (z_min + z_max) / 2.0, wz: z_max - z_min, ..v };
+            let old = floor_ranges(&t, v.z_min(), v.z_max(), min_dist, max_dist);
+            let new = t.extreme_times(&v, min_dist, max_dist, Phase::P);
+            prop_assert_eq!(old.is_none(), new.is_none());
+            if let Some([x0, x1, z0, z1]) = old {
+                prop_assert_eq!(x0 as f64, (min_dist / delta).floor());
+                prop_assert_eq!(ceil_below(max_dist / delta, t.nx - 1), x1);
+                prop_assert_eq!((v.z_min() / delta) as usize, z0);
+                prop_assert_eq!(ceil_below(v.z_max() / delta, t.nz - 1), z1);
+            }
+        }
     }
 
     #[test]

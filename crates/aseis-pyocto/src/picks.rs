@@ -92,6 +92,11 @@ impl Stations {
         self.marks[s as usize] != 0
     }
 
+    /// The stations marked, in order of first mark.
+    pub(crate) fn marked(&self) -> &[u32] {
+        &self.touched
+    }
+
     /// The number of stations marked.
     pub(crate) fn n_marked(&self) -> usize {
         self.touched.len()

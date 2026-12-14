@@ -171,8 +171,11 @@ impl Homogeneous {
         }
     }
 
-    /// `VelocityModel0D::contains`.
-    fn contains(&self, v: &Volume, time: f64, phase: Phase, st: &Station) -> bool {
+    /// The travel-time terms of `VelocityModel0D::contains` that depend
+    /// on the box's space only (from its nearest and farthest points),
+    /// or None beyond the association cutoff.
+    #[inline]
+    fn reach(&self, v: &Volume, phase: Phase, st: &Station) -> Option<(f64, f64)> {
         let (x0, x1) = min_max_dist(v.x, v.wx, st.x);
         let (y0, y1) = min_max_dist(v.y, v.wy, st.y);
         let (z0, z1) = min_max_dist(v.z, v.wz, st.z);
@@ -181,17 +184,24 @@ impl Homogeneous {
         // (finite inputs cannot give NaN distances; the original's check
         // of max_dist and the centroid distance for NaN is not needed)
         if min_dist > self.association_cutoff_distance {
-            return false;
+            return None;
         }
         // std::min(max_dist, cutoff)
         if self.association_cutoff_distance < max_dist {
             max_dist = self.association_cutoff_distance;
         }
         let velocity = self.velocity(phase);
+        Some((min_dist / velocity, max_dist / velocity))
+    }
+
+    /// The arrival-time window of `VelocityModel0D::contains`, from
+    /// [`Homogeneous::reach`] (the original's sums, in its order).
+    #[inline]
+    fn window(&self, v: &Volume, (lo, hi): (f64, f64), phase: Phase, st: &Station) -> (f64, f64) {
         let residual = st.residual(phase);
-        let t0 = v.t - v.wt / 2.0 + residual - self.tolerance + min_dist / velocity;
-        let t1 = v.t + v.wt / 2.0 + residual + self.tolerance + max_dist / velocity;
-        t0 < time && time < t1
+        let t0 = v.t - v.wt / 2.0 + residual - self.tolerance + lo;
+        let t1 = v.t + v.wt / 2.0 + residual + self.tolerance + hi;
+        (t0, t1)
     }
 
     /// `VelocityModel0D::travel_time`.
@@ -252,37 +262,42 @@ impl TableLookup<'_> {
         self.table.interpolate(x, v.z, phase) + self.elevation(phase) + residual
     }
 
-    /// `VelocityModel1D::contains` with the station at (`sx`, `sy`).
-    fn contains(
-        &self,
-        v: &Volume,
-        time: f64,
-        phase: Phase,
-        sx: f64,
-        sy: f64,
-        residual: f64,
-    ) -> bool {
+    /// The extreme travel times of `VelocityModel1D::contains` from box
+    /// `v` to the station at (`sx`, `sy`), which depend on the box's space
+    /// only; None if the box cannot reach it.
+    #[inline]
+    fn reach(&self, v: &Volume, phase: Phase, sx: f64, sy: f64) -> Option<(f64, f64)> {
         let (x0, x1) = min_max_dist(v.x, v.wx, sx);
         let (y0, y1) = min_max_dist(v.y, v.wy, sy);
         let min_dist = (x0 * x0 + y0 * y0).sqrt();
         let mut max_dist = (x1 * x1 + y1 * y1).sqrt();
         if min_dist > self.association_cutoff_distance {
-            return false;
+            return None;
         }
         if self.association_cutoff_distance < max_dist {
             max_dist = self.association_cutoff_distance;
         }
         // Boxes entirely above the datum cannot be reached.
         if v.z_max() < 0.0 {
-            return false;
+            return None;
         }
-        let Some((min_tt, max_tt)) = self.table.extreme_times(v, min_dist, max_dist, phase) else {
-            return false;
-        };
+        self.table.extreme_times(v, min_dist, max_dist, phase)
+    }
+
+    /// The arrival-time window of `VelocityModel1D::contains`, from
+    /// [`TableLookup::reach`].
+    #[inline]
+    fn window(
+        &self,
+        v: &Volume,
+        (min_tt, max_tt): (f64, f64),
+        phase: Phase,
+        residual: f64,
+    ) -> (f64, f64) {
         let elevation = self.elevation(phase);
         let t0 = v.t_min() + min_tt + elevation + residual - self.tolerance;
         let t1 = v.t_max() + max_tt + elevation + residual + self.tolerance;
-        t0 < time && time < t1
+        (t0, t1)
     }
 }
 
@@ -370,15 +385,54 @@ impl VelocityModel {
         i: usize,
         stations: &[Station],
     ) -> bool {
+        let (t0, t1) = self.window(v, self.reach(v, phase, i, stations), phase, i, stations);
+        t0 < time && time < t1
+    }
+
+    /// The part of [`VelocityModel::contains`] that depends on the box's
+    /// space only (the same for boxes that differ in time).
+    #[inline]
+    pub(crate) fn reach(
+        &self,
+        v: &Volume,
+        phase: Phase,
+        i: usize,
+        stations: &[Station],
+    ) -> Option<(f64, f64)> {
         let st = &stations[i];
         match self {
-            Self::Homogeneous(m) => m.contains(v, time, phase, st),
-            Self::Table(m) => m
-                .lookup(st)
-                .contains(v, time, phase, st.x, st.y, st.residual(phase)),
+            Self::Homogeneous(m) => m.reach(v, phase, st),
+            Self::Table(m) => m.lookup(st).reach(v, phase, st.x, st.y),
             Self::StationTables(m) => {
                 let (lookup, shifted) = m.lookup(i, v, st);
-                lookup.contains(&shifted, time, phase, st.x, st.y, st.residual(phase))
+                lookup.reach(&shifted, phase, st.x, st.y)
+            }
+        }
+    }
+
+    /// The arrival times `(t0, t1)` of the picks of `phase` at station
+    /// `i` that box `v` contains, `t0 < time < t1`, from
+    /// [`VelocityModel::reach`]; an empty window when it is None.
+    #[inline]
+    pub(crate) fn window(
+        &self,
+        v: &Volume,
+        reach: Option<(f64, f64)>,
+        phase: Phase,
+        i: usize,
+        stations: &[Station],
+    ) -> (f64, f64) {
+        let Some(reach) = reach else {
+            return (f64::INFINITY, f64::NEG_INFINITY);
+        };
+        let st = &stations[i];
+        match self {
+            Self::Homogeneous(m) => m.window(v, reach, phase, st),
+            Self::Table(m) => m.lookup(st).window(v, reach, phase, st.residual(phase)),
+            // (the shift is in depth: the times of the box are its own)
+            Self::StationTables(m) => {
+                let (lookup, _) = m.lookup(i, v, st);
+                lookup.window(v, reach, phase, st.residual(phase))
             }
         }
     }
