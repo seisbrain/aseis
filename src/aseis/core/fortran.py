@@ -12,7 +12,7 @@ def implied(value: float | None, width: int, decimals: int) -> str:
     """
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return " " * width
-    text = str(int(round(value * 10**decimals)))
+    text = str(round(value * 10**decimals))
     if len(text) > width:
         raise ValueError(f"{value} does not fit in {width} columns")
     return text.rjust(width)

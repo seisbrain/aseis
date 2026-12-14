@@ -16,6 +16,7 @@ from aseis.core.programs import ProgramError, run_program
 from aseis.core.relative import (
     check_differential_times,
     event_numbers,
+    growclust_rxcor,
     max_station_distance,
     station_codes,
 )
@@ -31,10 +32,31 @@ MAX_DISTANCE_NODES = 501
 MAX_BOOTSTRAP = 100
 
 CATALOG_COLUMNS = [
-    "year", "month", "day", "hour", "minute", "second", "evid", "latitude",
-    "longitude", "depth", "magnitude", "qid", "cluster", "n_branch", "n_pairs",
-    "n_diff_p", "n_diff_s", "rms_p", "rms_s", "eh", "ez", "et", "latitude_cat",
-    "longitude_cat", "depth_cat",
+    "year",
+    "month",
+    "day",
+    "hour",
+    "minute",
+    "second",
+    "evid",
+    "latitude",
+    "longitude",
+    "depth",
+    "magnitude",
+    "qid",
+    "cluster",
+    "n_branch",
+    "n_pairs",
+    "n_diff_p",
+    "n_diff_s",
+    "rms_p",
+    "rms_s",
+    "eh",
+    "ez",
+    "et",
+    "latitude_cat",
+    "longitude_cat",
+    "depth_cat",
 ]
 
 
@@ -45,7 +67,9 @@ def read_catalog(path) -> pd.DataFrame:
 
 
 def _magnitude(event) -> float:
-    mag = event.preferred_magnitude() or (event.magnitudes[0] if event.magnitudes else None)
+    mag = event.preferred_magnitude() or (
+        event.magnitudes[0] if event.magnitudes else None
+    )
     return mag.mag if mag is not None and mag.mag is not None else 0.0
 
 
@@ -58,14 +82,18 @@ def write_inputs(
 ) -> tuple[dict[str, int], float, float]:
     """
     Write the event list, station list, cross-correlation data and velocity
-    model. Returns the event numbers by resource id, and the maximum event
-    depth and station distance (km) used to size the travel-time tables.
+    model. Returns the event numbers by event id (as
+    :func:`aseis.core.relative.event_numbers` gives them), and the maximum
+    event depth and station distance (km) used to size the travel-time
+    tables.
     """
     numbers = event_numbers(catalog)
-    dt = check_differential_times(differential_times)
+    dt = check_differential_times(differential_times, reads_cc=True)
     stas = station_table(stations)
     used = set(zip(dt["network"], dt["station"], strict=True))
-    stas = stas[[(n, s) in used for n, s in zip(stas["network"], stas["station"], strict=True)]]
+    stas = stas[
+        [(n, s) in used for n, s in zip(stas["network"], stas["station"], strict=True)]
+    ]
     missing = used - set(zip(stas["network"], stas["station"], strict=True))
     if missing:
         warnings.warn(
@@ -73,13 +101,16 @@ def write_inputs(
             f"times are dropped: {sorted(missing)[:10]}",
             stacklevel=3,
         )
-        keep = [(n, s) not in missing for n, s in zip(dt["network"], dt["station"], strict=True)]
+        keep = [
+            (n, s) not in missing
+            for n, s in zip(dt["network"], dt["station"], strict=True)
+        ]
         dt = dt[keep]
     codes = station_codes(zip(stas["network"], stas["station"], strict=True), 5)
 
     depths = []
     with open(os.path.join(workdir, "evlist.txt"), "w") as fh:
-        for event in catalog:
+        for event, number in zip(catalog, numbers.values(), strict=True):
             origin = reference_origin(event)
             if origin is None or origin.latitude is None or origin.time is None:
                 continue
@@ -90,26 +121,34 @@ def write_inputs(
             fh.write(
                 f"{t.year} {t.month} {t.day} {t.hour} {t.minute} {sec:.4f} "
                 f"{origin.latitude:.6f} {origin.longitude:.6f} {depth:.4f} "
-                f"{_magnitude(event):.2f} 0.0 0.0 0.0 {numbers[str(event.resource_id)]}\n"
+                f"{_magnitude(event):.2f} 0.0 0.0 0.0 "
+                f"{number}\n"
             )
     coords = {}
     with open(os.path.join(workdir, "stlist.txt"), "w") as fh:
         for row in stas.itertuples(index=False):
             code = codes[(row.network, row.station)]
             coords[code] = (row.latitude, row.longitude)
-            fh.write(f"{code} {row.latitude:.6f} {row.longitude:.6f} {row.elevation:.1f}\n")
+            fh.write(
+                f"{code} {row.latitude:.6f} {row.longitude:.6f} {row.elevation:.1f}\n"
+            )
 
     dt = dt[dt["event_id_1"].isin(numbers) & dt["event_id_2"].isin(numbers)]
+    # GrowClust's rxcor (which min_cc selects on) is the correlation
+    # coefficient: cc, or 1.0 where unknown (growclust_rxcor), never weight.
+    dt = dt.assign(rxcor=growclust_rxcor(dt))
     with open(os.path.join(workdir, "xcordata.txt"), "w") as fh:
         for (e1, e2), group in dt.groupby(["event_id_1", "event_id_2"], sort=False):
             fh.write(f"# {numbers[e1]} {numbers[e2]} 0.0\n")
             for row in group.itertuples(index=False):
                 fh.write(
                     f"{codes[(row.network, row.station)]} {row.dt:.5f} "
-                    f"{row.weight:.4f} {row.phase}\n"
+                    f"{row.rxcor:.4f} {row.phase}\n"
                 )
 
-    bottom = max(max(depths, default=10.0) * 2 + 20.0, float(velocity_model.depth[-1]) + 10.0)
+    bottom = max(
+        max(depths, default=10.0) * 2 + 20.0, float(velocity_model.depth[-1]) + 10.0
+    )
     depth, vp = velocity_model.nodes(bottom, "P")
     _, vs = velocity_model.nodes(bottom, "S")
     with open(os.path.join(workdir, "vzmodel.txt"), "w") as fh:
@@ -140,17 +179,25 @@ def control_file(
     ddel = max(1.0, math.ceil(del1 / (MAX_DISTANCE_NODES - 1) * 10) / 10)
     lines = [
         "* aseis GrowClust run",
-        "1", "evlist.txt",
-        "2", "stlist.txt",
-        "1 12", "xcordata.txt",
-        "vzmodel.txt", "vzfine.txt", "tt.pg", "tt.sg",
+        "1",
+        "evlist.txt",
+        "2",
+        "stlist.txt",
+        "1 12",
+        "xcordata.txt",
+        "vzmodel.txt",
+        "vzfine.txt",
+        "tt.pg",
+        "tt.sg",
         f"{vp_vs} {min_ray_parameter}",
         f"0.0 {dep1} {ddep}",
         f"0.0 {del1} {ddel}",
         f"{min_cc} {max_station_distance_km} {max_rms}",
         f"{min_pair_cc} {min_cc_keep} {min_good} {1 if p_only else 0}",
         f"{n_bootstrap} 1",
-        "out.growclust_cat", "out.growclust_clust", "out.growclust_log",
+        "out.growclust_cat",
+        "out.growclust_clust",
+        "out.growclust_log",
         "out.growclust_boot",
     ]
     return "\n".join(lines) + "\n"
@@ -188,9 +235,11 @@ def relocate(
         station elevation during relocation, so the top of the velocity model
         is placed at that datum.
     differential_times
-        Table with columns event_id_1, event_id_2 (event resource ids),
-        network, station, phase (P/S), dt (travel time 1 minus travel time 2,
-        s) and weight (the cross-correlation coefficient). See
+        Table with columns event_id_1, event_id_2 (event ids as
+        :func:`aseis.core.relative.event_numbers` names them), network,
+        station, phase (P/S), dt (travel time 1 minus travel time 2, s),
+        weight, and optionally cc, the cross-correlation coefficient that
+        GrowClust reads as rxcor (1.0 where missing or NaN). See
         :func:`aseis.core.relative.catalog_differential_times`.
     velocity_model
         Layered model used to compute travel-time tables.
@@ -227,7 +276,7 @@ def relocate(
         raise ValueError(f"n_bootstrap must be between 0 and {MAX_BOOTSTRAP}")
     catalog = catalog.copy()
     with working_directory(workdir) as wd:
-        numbers, max_depth, max_distance = write_inputs(
+        _, max_depth, max_distance = write_inputs(
             wd, catalog, stations, differential_times, velocity_model
         )
         vp_vs = float(velocity_model.vp_vs.mean())
@@ -271,8 +320,9 @@ def _add_origins(catalog: Catalog, result: pd.DataFrame, n_bootstrap: int) -> No
             continue
         if row.n_branch <= 1:
             continue  # not relocated
-        time = UTCDateTime(int(row.year), int(row.month), int(row.day), int(row.hour),
-                           int(row.minute)) + float(row.second)
+        time = UTCDateTime(
+            int(row.year), int(row.month), int(row.day), int(row.hour), int(row.minute)
+        ) + float(row.second)
         origin = make_origin(
             PROGRAM,
             time=time,
