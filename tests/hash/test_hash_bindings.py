@@ -520,7 +520,7 @@ import pickle, sys
 import numpy as np
 from aseis._aseis import hash as h
 sys.path.insert(0, {here!r})
-from test_bindings import LAYERS, SMALL_GRID, events
+from test_hash_bindings import LAYERS, SMALL_GRID, events
 ev = events(n_events=12, n_obs=20, seed=3)
 out = h.focal_mechanisms(**ev, n_trials=12, seed=9, max_mechanisms=40)
 t = h.TakeoffTable(*LAYERS, **SMALL_GRID)
@@ -585,7 +585,7 @@ import hashlib, json, sys
 import numpy as np
 from aseis._aseis import hash as h
 sys.path.insert(0, {here!r})
-from test_bindings import events
+from test_hash_bindings import events
 try:
     name = h.kernel()
 except ValueError as e:

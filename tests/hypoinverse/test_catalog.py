@@ -91,7 +91,7 @@ def test_output_kinds_agree(dataset):
 def test_tables_with_events_interleaved(dataset):
     # Each event's picks go to the engine in the order the event lists them
     # (as Hypoinverse reads a phase file; within an event the order matters,
-    # see tests/hypoinverse/test_reference.py). Tables may interleave the
+    # see tests/hypoinverse/test_hypoinverse_reference.py). Tables may interleave the
     # picks of several events: any interleaving that keeps each event's own
     # order gives the same results, bit for bit.
     tables = T.to_tables(dataset.catalog)
@@ -389,7 +389,7 @@ def test_crust_model_catalog(dataset):
 
 
 def test_nan_station_latitude_is_missing_and_inf_is_an_error(dataset):
-    from test_api import station_table
+    from test_hypoinverse_api import station_table
 
     cat = dataset.catalog[:1]
     stations = station_table(dataset, lambda k: 0.0)
