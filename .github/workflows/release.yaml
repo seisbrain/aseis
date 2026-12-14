@@ -16,10 +16,6 @@
 #      required reviewer and a deployment rule allowing only `v*` tags.
 #   3. Set the version in pyproject.toml, then push a tag `v<that version>`.
 #      The publish job waits for an approval in the `pypi` environment.
-#
-# RELEASE BLOCKER: do not publish until the NonLinLoc `plfd` question is
-# settled. That solver is modelled on Podvin's Time_3d, and clearance from
-# its author is pending (crates/aseis-nonlinloc/PORTING.md).
 
 name: release
 
