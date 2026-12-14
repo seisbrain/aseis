@@ -60,7 +60,18 @@ class MissingStationWarning(HashWarning, aw.MissingStationWarning):
 
 
 class RatioSkippedWarning(HashWarning):
-    """S/P ratios that are not positive numbers, left out."""
+    """
+    S/P ratios left out: not positive numbers, or of no event in the
+    catalog (one warning for each).
+    """
+
+
+class MissingRayWarning(HashWarning):
+    """
+    Polarities and S/P ratios left out (without velocity models) because
+    no arrival of their event's reference origin gives a ray at their
+    station.
+    """
 
 
 def warn(category: type[HashWarning], what: str, items, **kw) -> None:
@@ -261,12 +272,17 @@ def _station_ray(rows: pd.DataFrame, by_station: pd.DataFrame) -> pd.DataFrame:
     return rows[key].merge(by_station[key + RAY], how="left", on=key)[RAY]
 
 
-def _sp_rows(events: pd.DataFrame, sp_ratios: pd.DataFrame) -> pd.DataFrame:
+def _sp_rows(
+    events: pd.DataFrame, sp_ratios: pd.DataFrame, catalog_events: pd.DataFrame
+) -> pd.DataFrame:
     """
     The usable (positive) S/P ratios of the events as observation rows
     without a ray, in table order. A ratio belongs to the events whose
     event id or own resource id (``source_id``: an event and its copy in
-    one catalog share it) is its ``event_id``.
+    one catalog share it) is its ``event_id``. Ratios that are not positive
+    numbers, and ratios of no event of ``catalog_events`` (the events
+    table, skipped events included), are left out with a
+    :class:`RatioSkippedWarning` each.
     """
     ratio = pd.to_numeric(sp_ratios["sp_ratio"], errors="coerce")
     ok = (ratio > 0).to_numpy()
@@ -286,9 +302,30 @@ def _sp_rows(events: pd.DataFrame, sp_ratios: pd.DataFrame) -> pd.DataFrame:
         ],
         noun="S/P ratio(s)",
     )
+    key = sp_ratios["event_id"].astype(str).to_numpy(dtype=object)
+    known = np.concatenate(
+        [
+            catalog_events["event_id"].to_numpy(dtype=object),
+            catalog_events["source_id"].to_numpy(dtype=object),
+        ]
+    )
+    unknown = ok & ~pd.Index(key).isin(known[known != ""])
+    stray = sp_ratios[unknown]
+    warn(
+        RatioSkippedWarning,
+        "of no event in the catalog left out",
+        [
+            f"{e} {n}.{s}"
+            for e, n, s in zip(
+                stray["event_id"], stray["network"], stray["station"], strict=True
+            )
+        ],
+        noun="S/P ratio(s)",
+        count=int(unknown.sum()),
+    )
     sp = pd.DataFrame(
         {
-            "key": sp_ratios["event_id"].astype(str).to_numpy(dtype=object)[ok],
+            "key": key[ok],
             "network": sp_ratios["network"].astype(str).to_numpy(dtype=object)[ok],
             "station": sp_ratios["station"].astype(str).to_numpy(dtype=object)[ok],
             "log_sp": np.log10(ratio.to_numpy(dtype=np.float64)[ok]),
@@ -335,9 +372,11 @@ def collect(
     ``takeoff_uncertainty``, and distance, 0 when missing); a pick without
     a usable arrival takes the ray of another P arrival at the same station
     (the first in pick order, whatever its polarity), and is left out if
-    there is none. S/P ratios (``sp_ratios``: event_id, network, station,
+    there is none (one :class:`MissingRayWarning` for all such polarities
+    and S/P ratios). S/P ratios (``sp_ratios``: event_id, network, station,
     sp_ratio) take the station's ray the same way; ratios that are not
-    positive numbers are left out with one :class:`RatioSkippedWarning`.
+    positive numbers, and ratios of no event in the catalog, are left out
+    with one :class:`RatioSkippedWarning` for each kind.
     """
     tables = T.to_tables(catalog)
     events, skipped = _events(tables, bottom)
@@ -351,7 +390,7 @@ def collect(
         log_sp=0.0,
         pick_id=picks["resource_id"].to_numpy(dtype=object),
     )
-    sp = _sp_rows(events, sp_ratios) if sp_ratios is not None else None
+    sp = None if sp_ratios is None else _sp_rows(events, sp_ratios, tables.events)
     if use_tables:
         pol, lost = _station_rays(events, picks[polarity != 0], stations)
         if sp is not None:
@@ -369,10 +408,26 @@ def collect(
         station = _station_ray(rays, by_station)
         for c in RAY:
             rays[c] = np.where(usable, rays[c].to_numpy(), station[c].to_numpy())
-        pol = rays[(polarity != 0) & rays["azimuth"].notna().to_numpy()]
+        has_ray = rays["azimuth"].notna().to_numpy()
+        pol = rays[(polarity != 0) & has_ray]
+        rayless = [rays[(polarity != 0) & ~has_ray]]
         if sp is not None:
             sp = sp.assign(**_station_ray(sp, by_station))
+            rayless.append(sp[sp["azimuth"].isna()])
             sp = sp[sp["azimuth"].notna()]
+        ids = events["event_id"].to_numpy(dtype=object)
+        lost = [
+            f"{ids[e]} {n}.{s}"
+            for r in rayless
+            for e, n, s in zip(r["event"], r["network"], r["station"], strict=True)
+        ]
+        warn(
+            MissingRayWarning,
+            "without an arrival ray at their station left out",
+            lost,
+            noun="observation(s)",
+            count=len(lost),
+        )
     parts = [pol.assign(_kind=0)]
     if sp is not None:
         parts.append(sp.assign(_kind=1))
