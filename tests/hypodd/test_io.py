@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
-from hypodd_helpers import synthetic_arrays
+from hypodd_helpers import OTC, file_arrays, synthetic_arrays, write_hypodd_files
 from obspy import UTCDateTime
 
 import aseis.hypodd as hypodd
@@ -382,3 +383,88 @@ def test_writer_and_reader_errors(tmp_path):
     )
     io.write_dt_cc(tmp_path / "cc", dt)
     assert (tmp_path / "cc").read_text().startswith("#")
+
+
+#: hypoDD.inp parameters of the read_inputs tests: SVD, and links of 4
+#: observations, as the small synthetic catalog needs.
+INP = dict(solver="svd", min_obs_ct=4, min_obs_cc=4)
+
+
+def test_read_inputs_relocates_as_relocate_arrays(tmp_path):
+    """relocate_df on read_inputs gives what relocate_arrays gives on the
+    file contents: the names, units, origin time corrections and hypoDD.inp
+    parameters all carry over. File names are read from the directory of
+    hypoDD.inp, not the working directory."""
+    write_hypodd_files(tmp_path, **INP)
+    with pytest.warns(hypodd.DataDroppedWarning, match=r"OTC -999\) dropped"):
+        inputs = io.read_inputs(tmp_path / "hypoDD.inp")
+    out = hypodd.relocate_df(**inputs)
+    expected = hypodd.relocate_arrays(**file_arrays(tmp_path))["events"]
+    assert out["relocated"].all() and (expected["status"] == 0).all()
+    assert list(out["event_id"].astype(int)) == list(range(1, len(out) + 1))
+    for column in ("latitude", "longitude"):
+        np.testing.assert_allclose(out[column], expected[column], rtol=0, atol=1e-9)
+    np.testing.assert_allclose(out["depth"], expected["depth"] * 1000, atol=1e-6)
+    for column in ("n_cc_p", "n_cc_s", "n_ct_p", "n_ct_s"):
+        np.testing.assert_array_equal(out[column], expected[column])
+    assert out["n_cc_p"].sum() > 0 and out["n_ct_p"].sum() > 0
+
+
+def test_read_inputs_by_data_selection(tmp_path):
+    """IDAT selects the tables; a cross-correlation time is DT - OTC, and
+    those of unknown OTC are dropped (with a warning) whatever the data."""
+    write_hypodd_files(tmp_path, data="ct", **INP)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ct = io.read_inputs(tmp_path / "hypoDD.inp")
+    assert ct["use_catalog"] and "cross_dt" not in ct and ct["solver"] == "svd"
+    assert set(ct["stations"]["network"]) == {""}
+    catalog_dt = ct["catalog_dt"]
+    np.testing.assert_allclose(
+        catalog_dt["dt"],
+        catalog_dt["travel_time_1"] - catalog_dt["travel_time_2"],
+    )
+    write_hypodd_files(tmp_path, data="cc", **INP)
+    with pytest.warns(hypodd.DataDroppedWarning, match="time\\(s\\) of"):
+        cc = io.read_inputs(tmp_path / "hypoDD.inp")
+    assert not cc["use_catalog"] and "catalog_dt" not in cc
+    events, stations = (
+        io.read_events(tmp_path / "event.dat"),
+        io.read_stations(tmp_path / "station.dat"),
+    )
+    raw = io.read_dt_cc(tmp_path / "dt.cc", events, stations)
+    known = raw["origin_time_correction"].notna().to_numpy()
+    assert 0 < known.sum() < len(raw) and np.isnan(OTC).any()
+    np.testing.assert_allclose(
+        cc["cross_dt"]["dt"],
+        (raw["dt"] - raw["origin_time_correction"])[known],
+    )
+    # The same as relocate_arrays on the files, unknown OTCs included.
+    out = hypodd.relocate_df(**cc)
+    arrays = file_arrays(tmp_path)
+    del arrays["catalog_dt"]
+    expected = hypodd.relocate_arrays(**arrays)["events"]
+    assert out["relocated"].all()
+    np.testing.assert_allclose(out["latitude"], expected["latitude"], atol=1e-9)
+    np.testing.assert_array_equal(out["n_cc_p"], expected["n_cc_p"])
+
+
+def test_read_inputs_errors(tmp_path):
+    """A cluster or event selection, which relocate_df does not take, and a
+    data file hypoDD.inp does not name are ValueErrors."""
+    write_hypodd_files(tmp_path, data="ct", cluster=1, **INP)
+    with pytest.raises(ValueError, match=r"cluster \(CID\) or events \(ID\)"):
+        io.read_inputs(tmp_path / "hypoDD.inp")
+    write_hypodd_files(tmp_path, data="ct", event_ids=[1, 2], **INP)
+    with pytest.raises(ValueError, match="relocate_arrays"):
+        io.read_inputs(tmp_path / "hypoDD.inp")
+    io.write_hypodd_inp(
+        tmp_path / "hypoDD.inp",
+        {"events": "event.dat", "stations": "station.dat"},
+        [0.0],
+        [5.0],
+        [3.0],
+        data="cc",
+    )
+    with pytest.raises(ValueError, match="names no dt_cc file"):
+        io.read_inputs(tmp_path / "hypoDD.inp")
