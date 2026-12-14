@@ -112,8 +112,10 @@ def test_trigger_onset_matches_obspy(seed, on, off, max_length, delete_long):
     got = ours[["index", "end_index"]].to_numpy()
     np.testing.assert_array_equal(got, np.asarray(theirs).reshape(-1, 2))
     assert len(got) or delete_long
+    # Not exact: on aarch64 the compiler fuses ObsPy's C multiply-adds, so
+    # its characteristic function can differ from ours in the last bit.
     for (a, b), s in zip(got, ours["strength"], strict=True):
-        assert s == cf[a : b + 1].max()
+        assert s == pytest.approx(cf[a : b + 1].max(), rel=1e-12, abs=0)
 
 
 @pytest.mark.parametrize("seed", range(3))
