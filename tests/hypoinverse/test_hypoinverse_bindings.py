@@ -16,6 +16,7 @@ import pyarrow as pa
 import pytest
 from aseis._aseis import common
 from aseis._aseis import hypoinverse as _hyp
+from conftest import env_flag
 from hypoinverse_helpers import EVENTS, TIGHT, exact_picks, layered
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
@@ -144,7 +145,7 @@ def test_real_arrays_are_not_limited():
 
 
 @pytest.mark.skipif(
-    os.environ.get("ASEIS_SLOW_TESTS", "") in ("", "0"),
+    not env_flag("ASEIS_SLOW_TESTS"),
     reason="needs 0.8 GB; set ASEIS_SLOW_TESTS=1",
 )
 def test_real_arrays_beyond_max_rows_are_accepted():

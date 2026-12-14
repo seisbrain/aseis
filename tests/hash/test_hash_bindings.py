@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 from aseis._aseis import common
 from aseis._aseis import hash as _hash
+from conftest import env_flag
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -227,8 +228,8 @@ def test_validation(table):
 
 
 def slow_tests() -> bool:
-    """``ASEIS_SLOW_TESTS`` is on: set, not empty, not "0"."""
-    return os.environ.get("ASEIS_SLOW_TESTS", "") not in ("", "0")
+    """``ASEIS_SLOW_TESTS`` is on (``conftest.env_flag``)."""
+    return env_flag("ASEIS_SLOW_TESTS")
 
 
 @pytest.mark.skipif(

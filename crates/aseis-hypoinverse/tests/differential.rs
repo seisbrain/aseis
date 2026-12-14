@@ -67,7 +67,7 @@ const LARGE: usize = 10_000;
 /// exists for the comparison. A missing oracle then skips the case, or
 /// fails it with `ASEIS_REQUIRE_REFERENCE` ([`common::oracle_binary`]).
 fn run_large(name: &str) -> bool {
-    if !common::required(std::env::var("ASEIS_SLOW_TESTS").ok().as_deref()) {
+    if !aseis_core::env::flag("ASEIS_SLOW_TESTS") {
         eprintln!("skipping {name}: set ASEIS_SLOW_TESTS=1 to run it");
         return false;
     }

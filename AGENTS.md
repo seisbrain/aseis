@@ -74,6 +74,8 @@ cargo +nightly fuzz run --fuzz-dir fuzz/<prog> <target> -- -max_total_time=300
 
 Optional test switches: `ASEIS_GOLDEN_EXACT=1` asserts exact golden digests (Linux x86_64 only), `ASEIS_SLOW_TESTS=1` runs the slow tests.
 
+Every on/off switch (`ASEIS_REQUIRE_REFERENCE`, `ASEIS_SLOW_TESTS`, `ASEIS_GOLDEN_EXACT`, `ASEIS_GOLDEN_PRINT`, ...) follows one rule, in Rust (`aseis_core::env::flag`) and Python (`tests/conftest.py::env_flag`): off when unset, empty, `0`, `false`, `no` or `off`; on for `1`, `true`, `yes` or `on` (case-insensitive); any other value fails the run. Read switches only through these helpers. A reference test skips when its oracle is missing and fails instead when `ASEIS_REQUIRE_REFERENCE` is on.
+
 Tests must hold on Linux, macOS and Windows against an installed wheel (`.github/workflows/release.yaml` runs them with `src/` removed): no fixed CPU-time bounds (compare best-of-N ratios), skip POSIX-only checks (`resource`, `/proc`, fork) elsewhere, and never rely on hypothesis's example sequence for statistics (hypothesis mixes in constants from local modules).
 
 Documentation: `docs/` (great-docs; needs Quarto 1.9.18 or newer). Build with `great-docs build`; `.github/workflows/docs.yaml` publishes it to GitHub Pages from main. Releases: push a `v<version>` tag matching `pyproject.toml`; `release.yaml` builds the wheels and publishes to PyPI through the `pypi` environment.

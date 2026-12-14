@@ -22,7 +22,7 @@
 //! `ASEIS_GOLDEN_EXACT=1` on x86-64 Linux. A change meant to alter results
 //! rewrites the fixtures with `ASEIS_GOLDEN_PRINT` on (the tests then
 //! write instead of checking), stating why the results moved. An
-//! environment flag is on when it is set and neither empty nor "0".
+//! environment flag is on by the rule of [`aseis_core::env::flag`].
 //!
 //! Fixtures are text, one line per column, floats as shortest round-trip
 //! decimals (of `f32` when every value of the column is one, as the grids'
@@ -39,14 +39,7 @@ use flate2::read::GzDecoder;
 /// The platform whose math library recorded the digests.
 pub(crate) const GOLDEN_PLATFORM: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
 
-/// True when the environment variable `name` is set and neither empty nor
-/// "0".
-fn flag(name: &str) -> bool {
-    !matches!(
-        std::env::var(name).ok().as_deref(),
-        None | Some("") | Some("0")
-    )
-}
+use aseis_core::env::flag;
 
 /// True when the golden values are written instead of checked.
 fn printing() -> bool {
