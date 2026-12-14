@@ -666,3 +666,65 @@ def test_station_label():
     assert G.station_label("XX", "S01") == "XX_S01_--"
     assert G.station_label("XX", "S01", "00") == "XX_S01_00"
     assert G.station_label("XX", "S01") == nll.station_label("XX", "S01", "")
+
+
+arrays = st.builds(
+    lambda shape, dtype, fill: np.full(shape, fill, dtype=dtype),
+    st.tuples(*(st.integers(0, 3),) * 3),
+    st.sampled_from([np.float32, np.float64, np.int64]),
+    st.floats(allow_nan=True, allow_infinity=True, width=32),
+)
+triples = st.lists(st.floats(), min_size=2, max_size=4)
+points = st.lists(st.floats(), max_size=4).map(np.array)
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    data=arrays,
+    origin=triples,
+    spacing=triples,
+    source=triples,
+    x=points,
+    mode=st.sampled_from(["2D", "3D", "4D"]),
+    with_angles=st.booleans(),
+)
+def test_bindings_never_crash(data, origin, spacing, source, x, mode, with_angles):
+    """Raw bindings: any shapes, NaN, infinities and empty inputs give a
+    result or ValueError."""
+    calls = [
+        lambda: _common.grid_interpolate(data, origin, spacing, x, x, x),
+        lambda: _common.grid_contains(list(data.shape), origin, spacing, x, x, x),
+        lambda: _common.grid_travel_times(
+            data, origin, spacing, source, x, x, x, mode=mode,
+            angles=data.astype(np.float32) if with_angles else None,
+        ),
+        lambda: _common.format_grid_header(
+            list(data.shape), origin, spacing, "TIME", source=("A", *source[:3])
+        ),
+        lambda: _common.pack_angles(data, data, data.astype(np.int64)),
+        lambda: _common.unpack_angles(data),
+    ]  # fmt: skip
+    for call in calls:
+        with contextlib.suppress(ValueError):
+            call()
+
+
+@settings(max_examples=300, deadline=None)
+@given(text=st.text(max_size=200))
+def test_header_text_never_crashes(text):
+    try:
+        h = _common.parse_grid_header(text)
+    except ValueError:
+        return
+    again = _common.format_grid_header(
+        list(h["shape"]),
+        list(h["origin"]),
+        list(h["spacing"]),
+        h["grid_type"],
+        float_type=h["float_type"],
+        source=h["source"],
+        projection=h["projection"]
+        if h["projection"] and h["projection"].transform
+        else None,
+    )
+    assert _common.parse_grid_header(again)["shape"] == h["shape"]
