@@ -148,6 +148,40 @@ def test_missing_grids_and_projection_checks(data):
         relocate(data["catalog"], data["stations"], data["dts"], grids=mixed)
     with pytest.raises(ValueError, match="need a projection"):
         relocate_arrays(*([np.zeros(0)] * 13), grids=[])
+    # min_ray_parameter shapes the tables of a velocity model only: with
+    # grids it is refused (before: silently ignored), in both APIs and
+    # before any work, also when the grids map is empty.
+    from aseis.growclust import events_table, relocate_tables
+
+    only = r"\['min_ray_parameter'\] apply only to the travel-time tables"
+    for grid_map in (data["grids"], {}):
+        with pytest.raises(ValueError, match=only):
+            relocate(
+                data["catalog"],
+                data["stations"],
+                data["dts"],
+                grids=grid_map,
+                min_ray_parameter=0.1,
+            )
+    with pytest.raises(ValueError, match=only):
+        relocate_tables(
+            events_table(data["catalog"]),
+            data["stations"],
+            data["dts"],
+            grids=data["grids"],
+            min_ray_parameter=0.1,
+        )
+    # With a velocity model it applies, with or without a projection.
+    model = VelocityModel(depth=[0.0], vp=[VP], vs=[VP / VPVS])
+    for proj in (None, data["projection"]):
+        relocate(
+            data["catalog"],
+            data["stations"],
+            data["dts"],
+            model,
+            projection=proj,
+            min_ray_parameter=0.1,
+        )
 
 
 def write_nll(stem, data, kind, transform):
@@ -208,6 +242,46 @@ def test_nonlinloc_grids_are_memory_mapped(tmp_path, data):
     write_nll(stem2, np.ones((1, 5, 4), np.float32), "TIME2D", "TRANS NONE")
     flat = read_nll_grid(stem2)
     assert flat.kind == "distance" and flat.projection is None
+    # Grids in frames without an equivalent (as aseis.nonlinloc writes) are
+    # refused, and the error names the workaround for 2-D grids, which
+    # works: their times depend only on the distance.
+    for transform in (
+        "TRANS AZIMUTHAL_EQUIDIST RefEllipsoid WGS-84 LatOrig 36 LongOrig -117 RotCW 0",
+        "TRANS SIMPLE LatOrig 36 LongOrig -117 RotCW 0",
+    ):
+        write_nll(stem2, np.ones((1, 5, 4), np.float32), "TIME2D", transform)
+        with pytest.raises(ValueError) as err:
+            read_nll_grid(stem2)
+        message = str(err.value)
+        assert 'kind="distance"' in message and "projection=" in message
+        assert "3-D (TIME) grids in these frames cannot" in message
+    # The workaround: a TIME2D grid's values (here a homogeneous medium,
+    # as written to its .buf) wrapped as a distance grid without a
+    # projection, and relocate given the projection.
+    dist, depth = np.arange(121) * 0.5, np.arange(41) * 0.5
+    times = (np.hypot(dist[:, None], depth[None, :]) / VP)[np.newaxis]
+    write_nll(stem2, times, "TIME2D", "TRANS SIMPLE LatOrig 36 LongOrig -117 RotCW 0")
+    wrapped = TravelTimeGrid(
+        data=np.fromfile(f"{stem2}.buf", "<f4").reshape(times.shape),
+        origin=(0.0, 0.0, 0.0),
+        spacing=(0.5, 0.5, 0.5),
+        kind="distance",
+    )
+    assert wrapped.projection is None
+    _, res = relocate(
+        data["catalog"],
+        data["stations"],
+        data["dts"],
+        grids={key: wrapped for key in data["grids"] if key[1] == "P"},
+        projection=data["projection"],
+        vpvs_factor=VPVS,
+        return_results=True,
+    )
+    assert res["summary"]["n_relocated"] >= 6
+    # A transform with an equivalent names no workaround.
+    with pytest.raises(ValueError) as err:
+        Projection.from_nll("GLOBAL", "WGS-84", 0, 0)
+    assert "TIME2D" not in str(err.value)
     for kind, dtype in (("VELOCITY", "FLOAT"), ("TIME", "SHORT")):
         (tmp_path / "bad.hdr").write_text(f"1 1 1 0 0 0 1 1 1 {kind} {dtype}\n")
         with pytest.raises(ValueError, match=r"travel-time grid|data type"):

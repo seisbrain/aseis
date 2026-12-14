@@ -300,7 +300,16 @@ impl PyProjection {
                 }
                 _ => "has no GrowClust3D equivalent",
             };
-            bad("projection", format!("{projection:?} {why}"))
+            let workaround = if matches!(projection, "AZIMUTHAL_EQUIDIST" | "SIMPLE" | "SDC") {
+                ". A 2-D (TIME2D) grid, whose times depend only on the distance from \
+                 the station, can still be used: wrap its values as \
+                 TravelTimeGrid(data, origin, spacing, kind=\"distance\") without a \
+                 projection and give relocate an explicit projection=. 3-D (TIME) \
+                 grids in these frames cannot"
+            } else {
+                ""
+            };
+            bad("projection", format!("{projection:?} {why}{workaround}"))
         })?;
         let ell = Ellipsoid::name_from_nll(ellipsoid).ok_or_else(|| {
             bad(

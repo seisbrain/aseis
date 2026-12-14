@@ -67,7 +67,7 @@ _KEYWORDS = (
     "tdifmax",
     "seed",  # iseed
     "samp_type",  # 1 = resample each pair, 2 = resample all at once
-    "vpvs_factor",  # S = P x factor for a station's missing grid
+    "vpvs_factor",  # Vp/Vs: S ray-parameter cut, a station's missing grid
     "maxlink",  # GrowClust3D only
     "nbeststa",  # GrowClust3D only
     "torgdifmax",  # GrowClust3D only
@@ -77,9 +77,13 @@ _KEYWORDS = (
 #: Defaults of the keyword arguments of :func:`relocate_tables` (and of
 #: :func:`aseis.growclust.relocate`), from the Rust crate (read-only;
 #: ``dict(DEFAULTS)`` is an editable copy). None given as a keyword means
-#: the default. ``vpvs_factor`` converts a station's only grid to its
-#: missing phase (S = P x factor); it has no effect with a velocity model,
-#: whose Vs is always given.
+#: the default. ``vpvs_factor`` is a Vp/Vs ratio used in two places. With a
+#: velocity model it scales the S ray-parameter cut of the travel-time
+#: tables (``min_ray_parameter`` x factor for S, GrowClust's
+#: ``rayparam_min`` rule), and None means the model's mean Vp/Vs, not the
+#: value here; it has no other effect there, since the model's Vs is always
+#: given. With grids it converts a station's only grid to its missing phase
+#: (S = P x factor, P = S / factor), and None means the value here.
 DEFAULTS = Defaults({k: _growclust.DEFAULTS[_RUST_NAMES.get(k, k)] for k in _KEYWORDS})
 
 #: Former or original parameter names and the keyword that replaces each.
@@ -91,9 +95,14 @@ _REPLACED = {
     "iponly": "p_only",
     **{rust: flat for flat, rust in _RUST_NAMES.items()},
 }
-#: Keywords that only GrowClust3D uses, and the table-only keyword.
+#: Keywords that only GrowClust3D uses, and the keyword that only the
+#: travel-time tables of a velocity model use.
 _THREE_D_ONLY = ("maxlink", "nbeststa", "torgdifmax", "shallow")
 _TABLE_ONLY = ("min_ray_parameter",)
+
+#: The differential-time columns GrowClust needs: the shared ones without
+#: ``weight``, which it does not read (a missing one is added as NaN).
+_DT_REQUIRED = tuple(c for c in DT_COLUMNS if c != "weight")
 
 #: Columns of the result table of :func:`relocate_tables`, after
 #: ``event_id``, in the obsplus events schema where one exists.
@@ -298,17 +307,34 @@ def read_nll_grid(path: str | os.PathLike) -> TravelTimeGrid:
     )
 
 
-def model_nodes(velocity_model: VelocityModel, max_depth_km: float):
+def model_nodes(
+    velocity_model: VelocityModel, max_depth_km: float, datum_km: float = 0.0
+):
     """
-    Depth (km below the model top), Vp and Vs points of a layered model as
-    GrowClust reads them (interfaces as repeated depths), extended below
-    ``max_depth_km`` as the reference wrapper does. The model's first depth
-    is discarded: depths are counted from it, and the datum places it.
+    Depth, Vp and Vs points of a layered model as GrowClust reads them
+    (interfaces as repeated depths), extended below ``max_depth_km`` (km
+    below sea level) as the reference wrapper does.
+
+    The model's depths are km below sea level, as everywhere in aseis.
+    GrowClust measures its model's depths from the datum, the top of its
+    model, where its stations are: ``datum_km`` (km above sea level, e.g.
+    the mean station elevation). The returned depths are therefore km
+    below the datum (model depth + ``datum_km``), starting at 0. A model
+    whose top is below the datum has its top layer extended up to it; the
+    part of a model above the datum is cut off.
     """
     bottom = max(max_depth_km * 2 + 20.0, float(velocity_model.depth[-1]) + 10.0)
-    depth, vp = velocity_model.nodes(bottom, "P")
-    _, vs = velocity_model.nodes(bottom, "S")
-    return depth - velocity_model.depth[0], vp, vs
+    top = -float(datum_km)
+    # The layer at the datum and those below it, the first from the datum.
+    first = max(int(np.searchsorted(velocity_model.depth, top, side="right")) - 1, 0)
+    model = VelocityModel(
+        depth=np.r_[top, velocity_model.depth[first + 1 :]],
+        vp=velocity_model.vp[first:],
+        vs=velocity_model.vs[first:],
+    )
+    depth, vp = model.nodes(bottom, "P")
+    _, vs = model.nodes(bottom, "S")
+    return depth - top, vp, vs
 
 
 def table_grid(max_depth_km: float, max_distance_km: float) -> dict[str, float]:
@@ -334,18 +360,23 @@ def travel_time_tables(
     max_depth_km: float,
     max_distance_km: float,
     *,
+    datum_km: float = 0.0,
     min_ray_parameter: float | None = None,
     **params,
 ) -> TravelTimeTables:
     """
-    P and S travel-time tables of a layered model for sources down to
-    ``max_depth_km`` (km below the model top; the model's own first depth
-    is discarded, see :func:`model_nodes`) and stations out to
-    ``max_distance_km`` (see :func:`table_grid`). ``min_ray_parameter`` (s/km)
-    is GrowClust's ``rayparam_min``. ``params`` override the grid or other
-    table parameters of the Rust binding.
+    P and S travel-time tables of a layered model (depths in km below sea
+    level) for sources down to ``max_depth_km`` (km below sea level) and
+    stations out to ``max_distance_km`` (see :func:`table_grid`). The
+    tables' depths are km below ``datum_km`` (km above sea level; the
+    ``datum`` to give the relocation with them), where the stations are:
+    see :func:`model_nodes`. ``min_ray_parameter`` (s/km) is GrowClust's
+    ``rayparam_min``, the P cut; the S cut is ``min_ray_parameter`` x
+    ``vpvs_factor``, which defaults here to the model's mean Vp/Vs.
+    ``params`` override the grid or other table parameters of the Rust
+    binding.
     """
-    depth, vp, vs = model_nodes(velocity_model, max_depth_km)
+    depth, vp, vs = model_nodes(velocity_model, max_depth_km, datum_km)
     kwargs = {
         **table_grid(max_depth_km, max_distance_km),
         "vpvs_factor": float(velocity_model.vp_vs.mean()),
@@ -381,8 +412,10 @@ def relocate_arrays(
     Relocate events given as arrays (the Rust binding with array checks).
 
     Events: origin ``time`` (float s), ``latitude``, ``longitude``
-    (degrees) and ``depth`` (km below sea level; a ``datum`` moves only the
-    top of the velocity model, never the depths given or returned).
+    (degrees) and ``depth`` (km below sea level; a ``datum``, km above sea
+    level, places the top of the tables, whose depths are counted from it,
+    never the depths given or returned: build the tables with the same
+    ``datum_km``, :func:`travel_time_tables`).
     Stations: latitude, longitude (degrees) and elevation (m). Differential
     times, one row per observation: 0-based ``event1``, ``event2`` and
     ``station`` indices, ``phase`` (1 = P, 2 = S), ``dt`` (t1 - t2, s) and
@@ -458,9 +491,11 @@ def relocate_arrays(
     )
 
 
-def _config(options: Mapping, three_d: bool) -> dict:
+def _config(options: Mapping, three_d: bool, grids: bool = False) -> dict:
     """Rust parameters of the keyword arguments (None skipped), checked by
-    the binding on empty inputs so that a bad value fails before any work."""
+    the binding on empty inputs so that a bad value fails before any work.
+    ``three_d``: GrowClust3D (a projection or grids); ``grids``: travel-time
+    grids, which the table-only keywords cannot apply to."""
     unknown = set(options) - set(DEFAULTS)
     replaced = sorted(unknown & set(_REPLACED))
     if replaced:
@@ -474,6 +509,11 @@ def _config(options: Mapping, three_d: bool) -> dict:
         raise ValueError(
             f"{sorted(set(given) & set(_THREE_D_ONLY))} apply only to GrowClust3D "
             "(give a projection or grids)"
+        )
+    if grids and set(given) & set(_TABLE_ONLY):
+        raise ValueError(
+            f"{sorted(set(given) & set(_TABLE_ONLY))} apply only to the travel-time "
+            "tables of a velocity_model, not to grids"
         )
     config = {
         _RUST_NAMES.get(k, k): v for k, v in given.items() if k not in _TABLE_ONLY
@@ -641,7 +681,9 @@ def _inputs(
     size events x stations.
     """
     require_columns(events, ("event_id", "time", "latitude", "longitude"), "events")
-    require_columns(dts, DT_COLUMNS, "differential times")
+    require_columns(dts, _DT_REQUIRED, "differential times")
+    if "weight" not in dts.columns:
+        dts = dts.assign(weight=np.nan)  # (the shared checks need it)
     _check_cc(dts)
     inferred = _kind_missing(dts)
     dts = check_differential_times(dts)
@@ -829,6 +871,15 @@ def _max_station_distance(arrays: dict) -> float:
     return 2 * _MAX_CURVATURE_RADIUS_KM * math.asin(min(math.sqrt(chord2) / 2, 1.0))
 
 
+def _mean_elevation_km(arrays: dict) -> float:
+    """Mean elevation (km) of the stations that the differential times use,
+    0 for none (the rule of the binding's ``datum="stations"``)."""
+    used = np.unique(arrays["station"])
+    if not len(used):
+        return 0.0
+    return float(arrays["station_elevation"][used].mean()) / 1000.0
+
+
 def relocate_tables(
     events: pd.DataFrame,
     stations: StationsLike,
@@ -888,15 +939,18 @@ def relocate_tables(
         (:func:`aseis.core.stations.channel_table`; columns ``network``,
         ``station``, ``latitude``, ``longitude`` and ``elevation`` in m);
         the first channel (row) of a network and station is used. With a
-        velocity model and no projection, the top of the model
-        (whatever its first depth) is placed at the mean elevation of the
-        stations that the differential times use; event depths stay below
-        sea level. Stations without finite coordinates count as missing,
-        with a :class:`MissingStationWarning`.
+        velocity model and no projection, GrowClust puts every station at
+        its datum, the mean elevation of the stations that the
+        differential times use (``results["datum_km"]``), as the original
+        does with station elevations (station list format 2); with a
+        projection (GrowClust3D) the stations are at sea level. Event
+        depths stay below sea level either way. Stations without finite
+        coordinates count as missing, with a
+        :class:`MissingStationWarning`.
     differential_times
         Columns ``event_id_1``, ``event_id_2``, ``network``, ``station``,
         ``phase`` (P/S), ``dt`` (travel time 1 minus travel time 2, s),
-        ``weight`` (not used), ``cc``, the cross-correlation coefficient
+        optionally ``weight`` (not used), ``cc``, the cross-correlation coefficient
         that GrowClust reads as rxcor (``min_cc``, ``min_pair_cc`` and
         ``min_cc_keep`` select on it), in [-1, 1] or NaN where none was
         measured, and optionally ``kind`` (:data:`aseis.core.relative.DT_KINDS`;
@@ -921,15 +975,21 @@ def relocate_tables(
         those larger than ``tdifmax`` in magnitude with a
         :class:`DifferentialTimeWarning`.
     velocity_model
-        Layered model used to compute travel-time tables. Give either this
-        or ``grids``.
+        Layered model used to compute travel-time tables, depths in km
+        below sea level as everywhere in aseis. Its top layer is extended
+        up to the stations' datum (sea level with a projection) if it
+        starts below it, and the part above the datum is cut off (see
+        :func:`model_nodes`). A model in the original's own convention
+        (depths below the mean station elevation h, km) is this model with
+        h subtracted from every depth. Give either this or ``grids``.
     grids
         Mapping of ``("NET.STA", "P" or "S")`` to travel-time grids
         (:class:`TravelTimeGrid`, the result of :func:`read_nll_grid`, or
         any object :func:`as_travel_time_grid` accepts), in the projected
         frame of ``projection``, depths in km below sea level. A station
         with only one phase uses it scaled by ``vpvs_factor`` (default
-        1.732) for the other.
+        1.732) for the other. ``min_ray_parameter`` does not apply to grids
+        (a ValueError).
     projection
         :class:`Projection` of the GrowClust3D frame. With a velocity model
         it selects GrowClust3D (depths below sea level, no datum); with
@@ -939,7 +999,11 @@ def relocate_tables(
         which also names the GrowClust parameter of each. ``maxlink``,
         ``nbeststa``, ``torgdifmax`` and ``shallow`` (``"flat"``,
         ``"reflect"``, ``"linear"`` or ``"throw"``) apply only to
-        GrowClust3D.
+        GrowClust3D, ``min_ray_parameter`` (s/km, the P ray-parameter cut
+        of the tables) only to a velocity model. ``vpvs_factor`` with a
+        velocity model scales the S cut (``min_ray_parameter`` x factor;
+        None: the model's mean Vp/Vs), with grids a station's only grid
+        to its missing phase (None: 1.732).
     return_results
         Also return the binding's result dict (see :func:`relocate_arrays`;
         depths in km) with ``catalog_index`` (the ``events`` row of each
@@ -979,7 +1043,7 @@ def relocate_tables(
     if (velocity_model is None) == (grids is None):
         raise ValueError("give either a velocity_model or grids")
     three_d = grids is not None or projection is not None
-    config = _config(options, three_d)
+    config = _config(options, three_d, grids is not None)
     _check_sizes(
         len(events),
         len(stations) if isinstance(stations, pd.DataFrame) else None,
@@ -1012,15 +1076,21 @@ def relocate_tables(
     else:
         max_depth = float(arrays["depth"].max()) if len(rows) else 10.0
         table_kw = {} if vpvs_factor is None else {"vpvs_factor": vpvs_factor}
+        # GrowClust's datum (its stations and model top) is the mean
+        # elevation of the stations used, as its station format 2; given
+        # explicitly so that the tables and the relocation share it.
+        # GrowClust3D has none (its depths are below sea level).
+        datum = 0.0 if projection is not None else _mean_elevation_km(arrays)
         tables = travel_time_tables(
             velocity_model,
             max_depth,
             _max_station_distance(arrays),
+            datum_km=datum,
             min_ray_parameter=min_ray_parameter,
             **table_kw,
         )
         if projection is None:
-            config["datum"] = "stations"
+            config["datum"] = datum
         timings["tables"] = _time.perf_counter() - tic
         tic = _time.perf_counter()
         results = relocate_arrays(

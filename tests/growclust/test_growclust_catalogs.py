@@ -293,6 +293,26 @@ def test_correlations(dataset, dts, clean):
     assert run(dataset.catalog, dataset, empty)[0] == [None] * len(dataset.catalog)
 
 
+def test_weight_column_is_optional(dataset, dts, clean):
+    """GrowClust does not read ``weight``, so a table without it (e.g. a
+    hand-built cross-correlation table) is relocated as with it, in the
+    catalog and the table API (before: a ValueError naming the missing
+    column). The other shared columns stay required."""
+    bare = dts.drop(columns="weight")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert run(dataset.catalog, dataset, bare)[0] == clean[0]
+        events = events_table(dataset.catalog)
+        args = (events, dataset.inventory)
+        np.testing.assert_array_equal(
+            relocate_tables(*args, bare, dataset.model, **SHIFTS)["depth"],
+            relocate_tables(*args, dts, dataset.model, **SHIFTS)["depth"],
+        )
+    assert "weight" not in bare.columns  # (not added to the caller's table)
+    with pytest.raises(ValueError, match="phase"):
+        run(dataset.catalog, dataset, bare.drop(columns="phase"))
+
+
 @pytest.mark.parametrize("min_cc_keep", [None, 0.7])
 def test_min_cc_keep_cuts_correlations_as_given(dataset, dts, min_cc_keep):
     """``min_cc_keep`` (rmincut) cuts a differential time whose ``cc`` is
