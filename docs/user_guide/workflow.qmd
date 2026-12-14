@@ -18,7 +18,7 @@ Picks are one DataFrame, one row per pick:
 | `location`, `channel` | Optional: SEED codes. |
 | `polarity`, `onset` | For HASH: `positive`/`negative` and `impulsive`/`emergent`. |
 
-Stations are another DataFrame with `network`, `station`, `latitude`, `longitude` and `elevation` (m). Events need only an `event_id`; with no starting origin, Hypoinverse starts below the station with the earliest P.
+Stations are another DataFrame with `network`, `station`, `latitude`, `longitude` and `elevation` (m). Events need only an `event_id`; with no starting origin, Hypoinverse starts below the station with the earliest P. The velocity model is an `aseis.VelocityModel` ([Velocity models](basics.qmd#velocity-models)).
 
 ```{python}
 #| echo: false
@@ -29,7 +29,6 @@ from aseis import examples
 from aseis.core import station_table, to_tables
 
 ex = examples.load()
-model = ex.model
 picks = to_tables(ex.catalog).picks[
     ["event_id", "network", "station", "phase_hint", "time", "polarity", "onset"]
 ].copy()
@@ -39,9 +38,13 @@ stations = station_table(ex.inventory)
 
 ```{python}
 import pandas as pd
+from aseis import VelocityModel
 
 events = pd.DataFrame({"event_id": picks["event_id"].unique()})
 tables = {"events": events, "picks": picks}
+model = VelocityModel.from_vp_vs_ratio(
+    depth=[0.0, 4.0, 15.0, 30.0], vp=[5.0, 6.0, 6.6, 8.0], vp_vs=1.75
+)
 picks.head(3)
 ```
 

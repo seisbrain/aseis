@@ -17,6 +17,8 @@ _ROLE = re.compile(rf":(?:py:)?(?P<role>{_ROLES}):`(?P<target>[^`]+)`")
 
 def _code_span(match: re.Match[str]) -> str:
     target = match.group("target")
+    if target.startswith("~"):  # Sphinx's "show the last name" marker
+        target = "~" + target
     if match.group("role") in ("func", "meth") and not target.endswith("()"):
         target += "()"
     return f"`{target}`"
