@@ -13,16 +13,22 @@ import aseis.hypodd
 ex = examples.load()
 relocated = aseis.hypodd.relocate(ex.catalog, ex.inventory, ex.model)
 origin = relocated[0].preferred_origin()
-origin.depth, origin.depth_errors.uncertainty  # (8707.845015203433, 6.60831561821081), m
-origin.comments[0].text  # 'HypoDD cluster 1; 0 P and 0 S cross-correlation, 125 P and 109 S catalog differential times; rms ct 0.0051 s'
+origin.depth, origin.depth_errors.uncertainty  # (8707.8, 6.6) m
+origin.comments[0].text
+# 'HypoDD cluster 1; 0 P and 0 S cross-correlation, 125 P and 109 S
+#  catalog differential times; rms ct 0.0051 s'
 ```
 
 `relocate` runs ph2dt on the catalog's P and S picks, then hypoDD. To choose the pairs yourself, or to reuse them across runs, make the catalog differential times first and pass them as `catalog_dt`:
 
 ```python
-dt = aseis.hypodd.catalog_differential_times(ex.catalog, ex.inventory, max_separation=8.0, max_observations=30)
+dt = aseis.hypodd.catalog_differential_times(
+    ex.catalog, ex.inventory, max_separation=8.0, max_observations=30
+)
 len(dt)  # 1049
-relocated = aseis.hypodd.relocate(ex.catalog, ex.inventory, ex.model, catalog_dt=dt)
+relocated = aseis.hypodd.relocate(
+    ex.catalog, ex.inventory, ex.model, catalog_dt=dt
+)
 ```
 
 Only first-arrival picks count as P or S (P, Pg, Pn, Pb, P* and the same for S); each pick weighs the `time_weight` of its arrival at the reference origin, else 1, and a negative weight flags a pick that ph2dt always keeps. Depths are measured from the top of the velocity model, and stations below it are moved onto it. See the [API reference](../reference/index.qmd) for `relocate_df` (one table of results), the array functions and the `aseis.hypodd.io` readers and writers of the HypoDD files.

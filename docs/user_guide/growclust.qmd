@@ -11,9 +11,12 @@ import aseis.growclust
 from aseis import examples
 
 ex = examples.load()
-relocated = aseis.growclust.relocate(ex.catalog, ex.inventory, ex.differential_times, ex.model)
+relocated = aseis.growclust.relocate(
+    ex.catalog, ex.inventory, ex.differential_times, ex.model
+)
 relocated[0].preferred_origin().comments[0].text
-# 'GrowClust cluster 1 with 9 events; 5 pairs, 80 P and 80 S differential times; rms P 0.040 s, rms S 0.071 s'
+# 'GrowClust cluster 1 with 9 events; 5 pairs, 80 P and 80 S differential
+#  times; rms P 0.040 s, rms S 0.071 s'
 ```
 
 The differential-time table has columns `event_id_1`, `event_id_2`, `network`, `station`, `phase` (a P or S first arrival such as `P`, `Pg` or `Sn`), `dt` (travel time 1 minus travel time 2, s) and `cc` (the correlation coefficient, NaN where none was measured). An optional `kind` column marks each row as a catalog time (`"ct"`) or a cross-correlation time (`"cc"`). A catalog time without a `cc` counts as fully correlated. A cross-correlation time with `cc` NaN is a failed correlation and is left out. `aseis.growclust.catalog_differential_times(catalog)` builds catalog times from the picks; concatenate them with your cross-correlation times to use both. Velocity-model depths are km below sea level, and GrowClust places its stations and the top of its travel-time tables at the mean elevation of the stations used (sea level with a projection).

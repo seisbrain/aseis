@@ -13,7 +13,8 @@ import aseis.hypoinverse
 ex = examples.load()
 located = aseis.hypoinverse.locate(ex.catalog, ex.inventory, ex.model)
 origin = located[0].preferred_origin()
-origin.latitude, origin.longitude, origin.depth  # (40.00274, -120.00060, 8384.6 m)
+origin.latitude, origin.longitude, origin.depth
+# (40.00274, -120.00060, 8384.6)  degrees, degrees, m
 origin.quality.standard_error                    # RMS residual: 0.00035 s
 ```
 
