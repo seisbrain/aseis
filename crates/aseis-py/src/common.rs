@@ -18,8 +18,10 @@
 //!   [`Addresses::view`], [`Addresses::numeric`] or [`Addresses::strings`],
 //!   and [`Addresses::attach`] the dict of data addresses to the result.
 //! * Sizes: [`count`] for non-negative counts, [`limit`] and
-//!   [`same_len`] before allocating per row, [`offsets`] for event
-//!   offsets. They wrap ``aseis_core::limits``.
+//!   [`same_len`] before allocating per row, [`rows_checked`] for the rows
+//!   of element-wise functions (limited to [`MAX_ROWS`] only when every
+//!   input is broadcast, 0-d or one row), [`offsets`] for event offsets.
+//!   They wrap ``aseis_core::limits``.
 //! * Outputs: [`Columns`] moves owned ``Vec``/``Array`` values into numpy
 //!   (``into_pyarray``, no copy) and text into pyarrow ``large_string``
 //!   arrays (built once in Rust, exported without a copy;
@@ -28,7 +30,8 @@
 //!   ``ValueError``.
 //! * Parallel work: release the GIL with [`detach`], not ``py.detach``,
 //!   so rayon runs on aseis's own pool, which shrinks instead of panicking
-//!   when threads cannot be started.
+//!   when threads cannot be started. Prove it in the program's Python
+//!   tests with ``aseis.testing.assert_runs_on_aseis_pool`` (Linux).
 //! * Tests: ``aseis._aseis.common._testing`` holds the private test windows
 //!   onto these helpers and onto ``aseis_core::time``; no program uses it.
 
@@ -44,7 +47,7 @@ use arrow_buffer::{ArrowNativeType, ScalarBuffer};
 use arrow_data::ffi::FFI_ArrowArray;
 use arrow_schema::DataType;
 use arrow_schema::ffi::FFI_ArrowSchema;
-use aseis_core::{geom, limits, time};
+use aseis_core::{geo, geom, limits, time};
 use ndarray::{ArrayView, ArrayView1, Dimension, Ix1};
 use numpy::ndarray::{Array as NdArray, Array2};
 use numpy::{
@@ -58,7 +61,7 @@ use rayon::prelude::*;
 
 /// Rows of the element-wise functions of this module (outputs are
 /// allocated per row, and a broadcast input takes no memory).
-pub(crate) const MAX_ROWS: usize = 1 << 25;
+pub const MAX_ROWS: usize = 1 << 25;
 
 /// Release the GIL and run `f` on aseis's rayon pool.
 ///
@@ -88,9 +91,7 @@ where
 fn pool() -> PyResult<&'static rayon::ThreadPool> {
     type Slot = Option<(u32, &'static rayon::ThreadPool)>;
     static POOL: std::sync::Mutex<Slot> = std::sync::Mutex::new(None);
-    let mut slot = POOL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut slot = lock(&POOL);
     let pid = std::process::id();
     if let Some((owner, pool)) = *slot
         && owner == pid
@@ -122,19 +123,83 @@ fn wanted_threads() -> usize {
 }
 
 /// A pool of `wanted` threads, or of half as many each time spawning fails.
+///
+/// Two races make this fail on a loaded machine unless handled (both seen
+/// under an address-space limit):
+///
+/// * A worker allocates as it starts (rayon's job queues), and Rust aborts
+///   the process when an allocation fails. If workers start late, the
+///   spawns after them may already have used the last address space. So
+///   each worker is spawned only once the one before it has started.
+/// * When a thread cannot be spawned, rayon stops the workers it already
+///   started, but they exit in their own time, and their stacks keep the
+///   address space (or thread count) that ran out until then. So every
+///   thread of a failed attempt is joined before the next, smaller attempt.
 fn build_pool(wanted: usize) -> Result<rayon::ThreadPool, String> {
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+    use std::time::Duration;
     let mut n = wanted.max(1);
     loop {
-        match rayon::ThreadPoolBuilder::new()
+        let threads = Arc::new(Mutex::new(Vec::new()));
+        let started = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let (handles, ready, report) = (
+            Arc::clone(&threads),
+            Arc::clone(&started),
+            Arc::clone(&started),
+        );
+        let built = rayon::ThreadPoolBuilder::new()
             .num_threads(n)
             .thread_name(|i| format!("aseis-{i}"))
-            .build()
-        {
+            .start_handler(move |_| {
+                let (count, signal) = &*report;
+                *lock(count) += 1;
+                signal.notify_all();
+            })
+            .spawn_handler(move |thread| {
+                let mut b = std::thread::Builder::new();
+                if let Some(name) = thread.name() {
+                    b = b.name(name.to_owned());
+                }
+                if let Some(size) = thread.stack_size() {
+                    b = b.stack_size(size);
+                }
+                let before = lock(&handles).len();
+                let handle = b.spawn(|| thread.run())?;
+                let (count, signal) = &*ready;
+                let mut count = lock(count);
+                // (A worker that died starting never reports.)
+                while *count <= before && !handle.is_finished() {
+                    count = signal
+                        .wait_timeout(count, Duration::from_millis(10))
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                }
+                drop(count);
+                lock(&handles).push(handle);
+                Ok(())
+            })
+            .build();
+        // The pool's own threads are detached (their handles dropped).
+        let threads = std::mem::take(&mut *lock(&threads));
+        match built {
             Ok(pool) => return Ok(pool),
-            Err(_) if n > 1 => n /= 2,
-            Err(e) => return Err(format!("cannot start a worker thread: {e}")),
+            Err(e) => {
+                for handle in threads {
+                    // (A stopped worker returns; a panic in it is rayon's.)
+                    let _ = handle.join();
+                }
+                if n == 1 {
+                    return Err(format!("cannot start a worker thread: {e}"));
+                }
+                n /= 2;
+            }
         }
     }
+}
+
+/// The value of `m`, also if another thread panicked while holding it.
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// ``ValueError`` with the message of `e`.
@@ -645,6 +710,47 @@ pub(crate) fn same_len(arrays: &[(&str, usize)], max: usize) -> PyResult<usize> 
     limit("the number of rows", n, max)
 }
 
+/// An input array as [`rows_checked`] sees it.
+pub trait Rows {
+    /// The number of rows (the length of the first axis); None for 0-d.
+    fn n_rows(&self) -> Option<usize>;
+    /// Whether the rows take memory of their own: more than one row and a
+    /// first-axis stride that is not 0 (``np.broadcast_to`` gives 0).
+    fn stores_rows(&self) -> bool;
+}
+
+impl<T, D: Dimension> Rows for ArrayView<'_, T, D> {
+    fn n_rows(&self) -> Option<usize> {
+        (self.ndim() > 0).then(|| self.len_of(ndarray::Axis(0)))
+    }
+
+    fn stores_rows(&self) -> bool {
+        self.ndim() > 0 && self.len_of(ndarray::Axis(0)) > 1 && self.strides()[0] != 0
+    }
+}
+
+/// The common number of rows of `arrays` (given as ``(name, view)``) for
+/// an element-wise function, limited to `max` only when no input holds
+/// its rows in memory: every input is 0-d, has one row, or is broadcast
+/// (a first-axis stride of 0, as ``np.broadcast_to`` makes), so that it
+/// can claim any length without memory behind it. An input that stores
+/// its rows already bounds the per-row outputs, so the rows are then not
+/// limited. 0-d inputs are scalars and take no part in the length check;
+/// every other input must have the common length (one row is not
+/// broadcast: the caller indexes every input by row). ``ValueError``
+/// names the first input of another length, or the limit.
+pub fn rows_checked(arrays: &[(&str, &dyn Rows)], max: usize) -> PyResult<usize> {
+    let lens: Vec<(&str, usize)> = arrays
+        .iter()
+        .filter_map(|(name, a)| a.n_rows().map(|n| (*name, n)))
+        .collect();
+    let n = same_len(&lens, usize::MAX)?;
+    if arrays.iter().any(|(_, a)| a.stores_rows()) {
+        return Ok(n);
+    }
+    limit("the number of rows of broadcast inputs", n, max)
+}
+
 /// Number of events of `offsets` over `n_rows` rows, at most
 /// `max_events` (``aseis_core::limits::check_offsets``).
 pub(crate) fn offsets(
@@ -861,6 +967,47 @@ fn auxiliary_plane<'py>(
     let (a, (b, c)): (Vec<f64>, (Vec<f64>, Vec<f64>)) =
         out.into_iter().map(|(a, b, c)| (a, (b, c))).unzip();
     Ok((a.into_pyarray(py), b.into_pyarray(py), c.into_pyarray(py)))
+}
+
+/// Distances (m), azimuths and back azimuths (degrees) on the WGS84
+/// ellipsoid between points 1 and 2 (latitude and longitude in degrees;
+/// ``aseis_core::geo::wgs84_inverse``, Karney's algorithm) as
+/// ``obspy.geodetics.gps2dist_azimuth`` gives them; NaN where a coordinate
+/// is not finite or a latitude is outside [-90, 90]. The four arrays have
+/// one length (broadcast ones, with a zero stride, are read in place and
+/// limited to ``MAX_ROWS`` rows).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn wgs84_inverse<'py>(
+    py: Python<'py>,
+    lat1: PyReadonlyArray1<'py, f64>,
+    lon1: PyReadonlyArray1<'py, f64>,
+    lat2: PyReadonlyArray1<'py, f64>,
+    lon2: PyReadonlyArray1<'py, f64>,
+) -> PyResult<(
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+)> {
+    let (a, b) = (view(&lat1, "lat1")?, view(&lon1, "lon1")?);
+    let (c, d) = (view(&lat2, "lat2")?, view(&lon2, "lon2")?);
+    let n = rows_checked(
+        &[("lat1", &a), ("lon1", &b), ("lat2", &c), ("lon2", &d)],
+        MAX_ROWS,
+    )?;
+    let out: Vec<(f64, f64, f64)> = detach(py, || {
+        (0..n)
+            .into_par_iter()
+            .map(|i| geo::wgs84_inverse(a[i], b[i], c[i], d[i]))
+            .collect()
+    })?;
+    let (s, (az, back)): (Vec<f64>, (Vec<f64>, Vec<f64>)) =
+        out.into_iter().map(|(s, a, b)| (s, (a, b))).unzip();
+    Ok((
+        s.into_pyarray(py),
+        az.into_pyarray(py),
+        back.into_pyarray(py),
+    ))
 }
 
 /// Data address of the first element of a borrowed float64, int64 or bool
@@ -1083,10 +1230,35 @@ mod testing {
         Ok(out)
     }
 
+    /// Private test window onto [`rows_checked`]: the rows of float64
+    /// arrays of any dimension, limited to `max` as it limits them.
+    #[pyfunction]
+    fn _rows_checked(arrays: Vec<PyReadonlyArrayDyn<'_, f64>>, max: usize) -> PyResult<usize> {
+        let views = arrays
+            .iter()
+            .map(|a| view(a, "array"))
+            .collect::<PyResult<Vec<_>>>()?;
+        let names: Vec<String> = (0..views.len()).map(|i| format!("a{i}")).collect();
+        let inputs: Vec<(&str, &dyn Rows)> = names
+            .iter()
+            .zip(&views)
+            .map(|(name, v)| (name.as_str(), v as &dyn Rows))
+            .collect();
+        rows_checked(&inputs, max)
+    }
+
     /// Number of threads in aseis's rayon pool, building it if needed.
     #[pyfunction]
     fn _pool_threads() -> PyResult<usize> {
         Ok(super::pool()?.current_num_threads())
+    }
+
+    /// The sum of ``0..n`` computed on rayon's global pool (``py.detach``,
+    /// not [`detach`]): what a binding must not do, for the tests of
+    /// ``aseis.testing.assert_runs_on_aseis_pool``.
+    #[pyfunction]
+    fn _sum_on_global_pool(py: Python<'_>, n: u64) -> u64 {
+        py.detach(|| (0..n).into_par_iter().sum())
     }
 
     pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -1096,6 +1268,8 @@ mod testing {
         m.add_function(wrap_pyfunction!(_factorize_strings, m)?)?;
         m.add_function(wrap_pyfunction!(_helpers_selftest, m)?)?;
         m.add_function(wrap_pyfunction!(_pool_threads, m)?)?;
+        m.add_function(wrap_pyfunction!(_rows_checked, m)?)?;
+        m.add_function(wrap_pyfunction!(_sum_on_global_pool, m)?)?;
         Ok(())
     }
 }
@@ -1103,6 +1277,7 @@ mod testing {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sdr_to_vectors, m)?)?;
     m.add_function(wrap_pyfunction!(auxiliary_plane, m)?)?;
+    m.add_function(wrap_pyfunction!(wgs84_inverse, m)?)?;
     m.add_function(wrap_pyfunction!(_data_address, m)?)?;
     m.add("MAX_ROWS", MAX_ROWS)?;
     let py = m.py();

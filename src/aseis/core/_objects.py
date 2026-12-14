@@ -373,7 +373,8 @@ def read_events(events: list, brief: bool = False) -> dict[str, dict]:
     """
     Columns of every table of a list of ObsPy or pydantic events. A table's
     ``OUT_OF_RANGE`` entry, when present, maps time columns to the rows
-    whose times lie outside the ``datetime64[ns]`` range (stored as NaT).
+    whose times lie outside the ``datetime64[ns]`` range (stored as NaT);
+    the arrivals' ``ORIGIN_ROW`` entry is the origins row of each arrival.
     With ``brief``, pick columns that :func:`aseis.core.events.pick_table`
     does not use are left blank (an internal shortcut: the ids, and so the
     checks of :func:`aseis.core.tables.to_tables`, are complete).
@@ -550,10 +551,17 @@ def _blank(kind: str, n: int):
     return np.fromiter(((),) * n, dtype=object, count=n)
 
 
+#: Key of the reader's arrival columns that holds the origins-table row of
+#: each arrival's origin (origin ids may repeat within an event).
+ORIGIN_ROW = "__origin_row__"
+
+
 def _arrival_columns(events, keys) -> dict:
-    objs, ids, origin_ids, rids = [], [], [], []
+    objs, ids, origin_ids, rids, rows = [], [], [], [], []
+    row = 0  # of the origin in the origins table
     for e, eid in zip(events, keys, strict=True):
         if not any(o.arrivals for o in e.origins):
+            row += len(e.origins)
             continue
         # The origins' ids as the origins table holds them.
         for o, oid in zip(e.origins, child_ids(e.origins, eid, "origin"), strict=True):
@@ -563,7 +571,10 @@ def _arrival_columns(events, keys) -> dict:
                 ids.extend([eid] * len(arrivals))
                 origin_ids.extend([oid] * len(arrivals))
                 rids.extend(child_ids(arrivals, oid, "arrival"))
+                rows.extend([row] * len(arrivals))
+            row += 1
     out = {
+        ORIGIN_ROW: np.array(rows, dtype=np.int64),
         "event_id": ids,
         "origin_id": origin_ids,
         "resource_id": rids,
@@ -1076,6 +1087,19 @@ def updated(obj, updates: dict, inplace: bool):
     if rid is not None:
         rid.set_referred_object(target, warn=False)
     return target
+
+
+def own_lists(obj, updates: dict | None = None) -> dict[str, list]:
+    """
+    ``updates`` plus a copy of every other list attribute of ``obj`` (an
+    ObsPy or pydantic event or catalog: picks, origins, comments, events,
+    ...), so that a shallow copy made with them (:func:`updated`) shares
+    the elements with ``obj`` but none of its lists.
+    """
+    updates = {} if updates is None else updates
+    out = {k: list(v) for k, v in obj.__dict__.items() if type(v) is list}
+    out.update(updates)
+    return out
 
 
 def with_ids(event, key: str, k, inplace: bool) -> dict[str, list]:
@@ -1769,6 +1793,7 @@ __all__ = [
     "generated_id",
     "keeps_id_when_copied",
     "kit",
+    "own_lists",
     "paused_gc",
     "read_events",
     "updated",

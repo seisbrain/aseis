@@ -90,7 +90,7 @@ def pick_table(catalog, phases=("P", "S")) -> pd.DataFrame:
             "time": to_utcdatetimes(picks["time"].to_numpy()),
             "polarity": _none(picks["polarity"].tolist()),
             "onset": _none(picks["onset"].tolist()),
-            "uncertainty": picks["uncertainty"].to_numpy(dtype=np.float64),
+            "uncertainty": picks["derived_uncertainty"].to_numpy(dtype=np.float64),
             "time_weight": picks["time_weight"].to_numpy(dtype=np.float64),
         },
         columns=PICK_COLUMNS,

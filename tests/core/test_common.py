@@ -18,7 +18,11 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
-from aseis.testing import assert_strings_moved
+from aseis.testing import (
+    assert_runs_on_aseis_pool,
+    assert_strings_moved,
+    thread_census,
+)
 
 
 def test_inputs_are_not_copied():
@@ -93,8 +97,10 @@ def test_fuzz_never_crashes(x):
 
 
 POOL_PROBE = """
-import sys
-limit = int(sys.argv[1])
+import os, sys
+limit, one_cpu = int(sys.argv[1]), sys.argv[2] == "1"
+if one_cpu:
+    os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
 if limit:
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
@@ -104,11 +110,15 @@ from aseis._aseis.common import _testing
 n = _testing._pool_threads()
 z = np.zeros(1000)
 normal, slip = common.sdr_to_vectors(z, np.full(1000, 45.0), z)
-print(n, normal.shape[0])
+out = [n, normal.shape[0]]
+if one_cpu:
+    from aseis.testing import thread_census
+    out.append(thread_census()["aseis"])
+print(*out)
 """
 
 
-def _pool_probe(threads, limit, **extra):
+def _pool_probe(threads, limit, one_cpu=False, **extra):
     env = {
         **os.environ,
         "RUST_MIN_STACK": str(2**21),  # rayon's stacks follow it
@@ -118,7 +128,7 @@ def _pool_probe(threads, limit, **extra):
         **extra,
     }
     proc = subprocess.run(
-        [sys.executable, "-c", POOL_PROBE, str(limit)],
+        [sys.executable, "-c", POOL_PROBE, str(limit), "1" if one_cpu else "0"],
         capture_output=True,
         text=True,
         env=env,
@@ -170,10 +180,20 @@ class TestPool:
         """
         512 threads need more address space than 1.5 GiB allows (rayon
         reserves a stack per thread), so the pool halves until it fits.
+
+        On one CPU (as on a loaded machine) a worker starts only after the
+        spawns that follow it, so its first allocations met an address
+        space the later stacks had used up (Rust aborts), and the stopped
+        workers of a failed attempt still held their stacks when the next
+        attempt started. The pool waits for each worker to start, and joins
+        a failed attempt's workers first: 256 fit, every time, and the
+        process holds the pool's threads only. (The probe uses about 570 MiB
+        before its pool, so 256 stacks of 2 MiB fit and 512 do not; leftover
+        stacks made it shrink to 128 or less.)
         """
-        threads, rows = _pool_probe(512, 3 * 2**29)
-        assert 1 <= threads < 512
-        assert rows == 1000
+        for _ in range(3):
+            threads, rows, named = _pool_probe(512, 3 * 2**29, one_cpu=True)
+            assert threads == 256 and rows == 1000 and named == 256
 
 
 class TestTimes:
@@ -679,3 +699,86 @@ class TestArrowSlices:
         out = testing._factorize_strings(s)
         assert out["codes"].tolist() == [-1, 0, 1]
         assert out["uniques"].to_pylist() == ["c", "b"]
+
+
+class TestRowsChecked:
+    """The row limit applies only when no input holds its rows in memory."""
+
+    def test_broadcast_inputs_are_limited(self):
+        big = np.broadcast_to(np.float64(1.0), (10,))
+        assert big.strides == (0,)
+        with pytest.raises(ValueError, match="rows of broadcast inputs is 10"):
+            testing._rows_checked([big, big], 9)
+        assert testing._rows_checked([big, big], 10) == 10
+        # One real input bounds the outputs: no limit.
+        assert testing._rows_checked([big, np.zeros(10)], 0) == 10
+
+    def test_zero_d_and_one_row(self):
+        scalar = np.array(2.0)
+        one = np.zeros(1)
+        # 0-d: a scalar, outside the length check, and no memory per row.
+        assert testing._rows_checked([scalar, np.zeros(5)], 0) == 5
+        with pytest.raises(ValueError, match="limit 4"):
+            testing._rows_checked([scalar, np.broadcast_to(1.0, (5,))], 4)
+        assert testing._rows_checked([scalar], 1) == 0  # (no input has rows)
+        # One row (any stride) holds no rows: the limit applies.
+        assert one.strides == (8,)
+        with pytest.raises(ValueError, match="limit 0"):
+            testing._rows_checked([one, one], 0)
+        assert testing._rows_checked([one, np.broadcast_to(1.0, (1,))], 1) == 1
+        # One row is not broadcast to the others' length.
+        with pytest.raises(ValueError, match="a1 has 3 elements but a0 has 1"):
+            testing._rows_checked([one, np.zeros(3)], 10)
+
+    def test_two_d_rows(self):
+        rows = np.broadcast_to(np.arange(3.0), (6, 3))  # one real row, repeated
+        assert testing._rows_checked([rows], 6) == 6
+        with pytest.raises(ValueError, match="limit 5"):
+            testing._rows_checked([rows], 5)
+        assert testing._rows_checked([np.zeros((6, 3))], 0) == 6
+
+
+class TestWgs84:
+    def test_outputs_moved_and_inputs_read_in_place(self):
+        lat = np.array([40.0, 0.0])
+        s, az, baz = common.wgs84_inverse(lat, lat, lat + 1.0, lat)
+        for arr in (s, az, baz):
+            assert arr.flags.owndata is False and arr.base is not None
+        # Broadcast inputs take no memory: limited to MAX_ROWS rows.
+        huge = np.broadcast_to(np.float64(0.0), (common.MAX_ROWS + 1,))
+        with pytest.raises(ValueError, match="broadcast inputs"):
+            common.wgs84_inverse(huge, huge, huge, huge)
+        with pytest.raises(ValueError, match="lon2 has 1 elements"):
+            common.wgs84_inverse(lat, lat, lat, lat[:1])
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="/proc/self/task is Linux's")
+class TestThreadCensus:
+    def test_census(self):
+        census = thread_census()
+        assert set(census) == {"aseis", "unnamed", "named"}
+        testing._pool_threads()
+        assert thread_census()["aseis"] >= 1
+
+    def test_aseis_pool_passes(self):
+        code = (
+            "import numpy as np\n"
+            "from aseis._aseis import common\n"
+            "z = np.zeros(1000)\n"
+            "common.sdr_to_vectors(z, z + 45.0, z)\n"
+        )
+        assert assert_runs_on_aseis_pool(code, threads=3)["aseis"] == 3
+
+    def test_global_pool_is_caught(self):
+        code = (
+            "from aseis._aseis.common import _testing\n"
+            "assert _testing._sum_on_global_pool(10_000) == 49_995_000\n"
+        )
+        with pytest.raises(AssertionError, match="unnamed thread"):
+            assert_runs_on_aseis_pool(code, threads=3)
+
+    def test_no_parallel_work_is_caught(self):
+        with pytest.raises(AssertionError, match="0 aseis pool threads"):
+            assert_runs_on_aseis_pool("pass", threads=2)
+        with pytest.raises(AssertionError, match="ZeroDivisionError"):
+            assert_runs_on_aseis_pool("1 / 0")

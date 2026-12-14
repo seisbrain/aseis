@@ -65,6 +65,25 @@ def polarity_codes(polarity) -> np.ndarray:
     return values.map(POLARITY_CODES).fillna(0).to_numpy(dtype=np.int8)
 
 
+def derived_uncertainty(uncertainty, lower, upper) -> np.ndarray:
+    """
+    One time uncertainty per pick from its QuantityError fields (float64
+    arrays, NaN where missing): ``uncertainty`` where it is not NaN, else
+    the mean of ``lower`` and ``upper`` when both are given, else the one
+    that is given, else NaN. Infinite values are kept (an infinite side
+    gives an infinite mean).
+    """
+    unc = np.asarray(uncertainty, dtype=np.float64)
+    lo = np.asarray(lower, dtype=np.float64)
+    hi = np.asarray(upper, dtype=np.float64)
+    has_lo, has_hi = ~np.isnan(lo), ~np.isnan(hi)
+    with np.errstate(invalid="ignore"):  # (inf and -inf: NaN, no warning)
+        # Halves first: the sum of two large finite values would overflow.
+        mean = 0.5 * lo + 0.5 * hi
+    side = np.where(has_lo & has_hi, mean, np.where(has_lo, lo, hi))
+    return np.where(np.isnan(unc), side, unc)
+
+
 def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataFrame:
     """
     The picks of the given phases, with a ``phase`` column (P or S, by
@@ -72,10 +91,14 @@ def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataF
     arrival of its event's reference origin (:func:`preferred_origins`)
     that uses it, written into its ``phase_hint``; with ``arrivals`` that
     arrival's ``time_weight`` and ``arrival_id`` are joined too (NaN and
-    "" without one). Picks without a station code are dropped. Where
-    ``uncertainty`` is missing, it is the mean of ``lower_uncertainty`` and
-    ``upper_uncertainty`` (a missing one counting as 0) when either is
-    given.
+    "" without one). Picks without a station code are dropped.
+
+    The time errors are those of the picks table, as given
+    (``uncertainty``, ``lower_uncertainty``, ``upper_uncertainty``, NaN
+    where missing), for a program that keeps its own rule; the column
+    ``derived_uncertainty`` holds one value per pick by the shared rule
+    (:func:`derived_uncertainty`: the uncertainty, else the mean of both
+    bounds, else the one bound given, else NaN; infinity kept).
     """
     picks = tables.picks
     hint = picks["phase_hint"].to_numpy(dtype=object)
@@ -105,13 +128,11 @@ def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataF
     kind = phase_kind(hint)
     keep = np.isin(kind, list(phases)) & (picks["station"].to_numpy(dtype=object) != "")
     out = picks[keep].copy()
-    unc = out["uncertainty"].to_numpy(dtype=np.float64)
-    lo = out["lower_uncertainty"].to_numpy(dtype=np.float64)
-    hi = out["upper_uncertainty"].to_numpy(dtype=np.float64)
-    fill = np.isnan(unc) & ~(np.isnan(lo) & np.isnan(hi))
-    if fill.any():
-        mean = 0.5 * (np.nan_to_num(lo) + np.nan_to_num(hi))
-        out["uncertainty"] = np.where(fill, mean, unc)
+    out["derived_uncertainty"] = derived_uncertainty(
+        out["uncertainty"].to_numpy(dtype=np.float64),
+        out["lower_uncertainty"].to_numpy(dtype=np.float64),
+        out["upper_uncertainty"].to_numpy(dtype=np.float64),
+    )
     out["phase_hint"] = pd.array(hint[keep].astype(str), dtype="str")
     out["phase"] = pd.array(kind[keep].astype(str), dtype="str")
     if arrivals:
@@ -146,7 +167,9 @@ def join_stations(
     m): by channel, else by station (its first channel), so a station-level
     inventory serves picks of any channel. ``how="inner"`` drops rows
     without coordinates (see :func:`missing_stations` to warn about them),
-    ``"left"`` keeps them with NaN.
+    ``"left"`` keeps them with NaN. ``stations`` may be a channel table
+    (:func:`aseis.core.stations.channel_table`), used as is: build it once
+    for several joins.
     """
     if how not in ("inner", "left"):
         raise ValueError(f"how must be 'inner' or 'left', not {how!r}")
@@ -178,6 +201,7 @@ def missing_stations(rows: pd.DataFrame, stations: StationsLike) -> list[str]:
 
 __all__ = [
     "POLARITY_CODES",
+    "derived_uncertainty",
     "join_stations",
     "missing_stations",
     "phase_kind",

@@ -5,8 +5,10 @@ and result objects, differential times, velocity models, travel times.
 
 from __future__ import annotations
 
+import copy
 import itertools
 import math
+import re
 import time
 import warnings
 
@@ -323,7 +325,8 @@ class TestPickTableGuarantees:
         # -1, also with repeated event ids and an event left out.
         cat = synthetic.catalog.copy()
         bad = cat.events[1]
-        bad.picks.append(bad.picks[0])  # a repeated id: the event is left out
+        # A reference origin time out of range: the event is left out.
+        bad.origins[0].time = UTCDateTime(2500, 1, 1)
         doubled = cat + cat.copy()
         with pytest.warns(aw.EventSkippedWarning):
             table = events.pick_table(doubled)
@@ -335,6 +338,16 @@ class TestPickTableGuarantees:
             assert rows["pick_id"].tolist() == [
                 p for p in ids if p in set(rows["pick_id"])
             ]
+
+    def test_repeated_pick_keeps_the_event(self, synthetic):
+        cat = synthetic.catalog.copy()
+        bad = cat.events[1]
+        bad.picks.append(copy.deepcopy(bad.picks[0]))  # the same id again
+        with pytest.warns(aw.DuplicateWarning, match=re.escape(bad.resource_id.id)):
+            table = events.pick_table(cat)
+        assert set(table["event_index"]) == set(range(len(cat)))
+        rows = table[table["event_index"] == 1]
+        assert rows["pick_id"].tolist() == [p.resource_id.id for p in bad.picks[:-1]]
 
     def test_copied_origin_uses_preferred_arrivals(self):
         # A relocated origin made with Origin.copy() repeats every arrival id
