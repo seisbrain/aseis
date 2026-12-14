@@ -306,23 +306,24 @@ def test_reference_argument_errors(noisy, monkeypatch, tmp_path):
 
 def _oracle_dt_frame(path, catalog, inventory, model):
     """The oracle's dt.ct as a ``catalog_dt`` DataFrame (dt = TT1 - TT2, as
-    printed: to 1 ms)."""
-    # Imported here, as only this gated test uses the private reader.
-    from aseis.hypodd._catalog import collect, event_frame
+    printed: to 1 ms), mapped back as the reference wrapper numbered the
+    events and coded the stations (not by the port's reading)."""
+    from aseis.core.relative import event_numbers, station_codes
 
-    inputs = collect(event_frame(catalog), inventory, model)
-    events = pd.DataFrame({"id": inputs.events["id"]})
-    d = io.read_dt_ct(path, events, pd.DataFrame({"code": inputs.codes}))
-    row = pd.Index(inputs.events["id"])
-    ids = np.asarray(inputs.event_ids, dtype=object)
-    keys = np.asarray(inputs.station_keys, dtype=object).reshape(-1, 2)
-    station = pd.Index(inputs.codes).get_indexer(d["station"])
+    numbers = event_numbers(catalog)
+    stations = station_table(inventory)
+    keys = list(zip(stations["network"], stations["station"], strict=True))
+    codes = station_codes(keys, 7)
+    by_code = {codes[k]: k for k in keys}
+    events = pd.DataFrame({"id": list(numbers.values())})
+    d = io.read_dt_ct(path, events, pd.DataFrame({"code": list(by_code)}))
+    by_number = {v: k for k, v in numbers.items()}
     return pd.DataFrame(
         {
-            "event_id_1": ids[row.get_indexer(d["id_1"])],
-            "event_id_2": ids[row.get_indexer(d["id_2"])],
-            "network": keys[station, 0],
-            "station": keys[station, 1],
+            "event_id_1": d["id_1"].map(by_number),
+            "event_id_2": d["id_2"].map(by_number),
+            "network": [by_code[c][0] for c in d["station"]],
+            "station": [by_code[c][1] for c in d["station"]],
             "phase": d["phase"],
             "dt": d["travel_time_1"] - d["travel_time_2"],
             "weight": d["weight"],
@@ -411,3 +412,60 @@ def test_500_events_match_the_reference(tmp_path):
         assert h.max() < caps[0] and np.abs(z).max() < caps[1], (name, h.max(), z)
     _, moved_z = apart(own, same)
     assert np.abs(moved_z).max() > 5.0
+
+
+class TestNumbering:
+    """The wrapper numbers events by position, keyed as the tables name
+    events (``x#2`` for a repeated id, a content id without one), in
+    event.dat, phase.dat, dt.cc and back from hypoDD.reloc. (The wrapper of
+    this program; it replaces the ``write_inputs`` of the core branch's.)"""
+
+    @staticmethod
+    def _written(path):
+        event = [int(line.split()[-1]) for line in (path / "event.dat").open()]
+        phase = [
+            int(line.split()[-1])
+            for line in (path / "phase.dat").open()
+            if line[0] == "#"
+        ]
+        pairs = {
+            tuple(int(x) for x in line.split()[1:3])
+            for line in (path / "dt.cc").open()
+            if line[0] == "#"
+        }
+        return event, phase, pairs
+
+    def _check(self, cat, inventory, model, path):
+        from aseis.core.relative import catalog_differential_times, event_numbers
+
+        dt = catalog_differential_times(cat, max_separation_km=100.0)
+        out = reference.relocate(
+            cat,
+            inventory,
+            model,
+            cross_dt=dt,
+            workdir=path,
+            min_obs_cc=4,
+            **SMALL,
+        )
+        numbers = event_numbers(cat)
+        n = len(cat)
+        assert list(numbers.values()) == list(range(1, n + 1))
+        event, phase, pairs = self._written(path)
+        assert event == phase == list(range(1, n + 1))
+        assert {x for pair in pairs for x in pair} == set(event)
+        assert len(pairs) == len(dt[["event_id_1", "event_id_2"]].drop_duplicates())
+        # Every event got its relocated origin back.
+        assert all(len(e.origins) == 2 for e in out)
+        return numbers
+
+    def test_repeated_ids(self, noisy, tmp_path):
+        cat = noisy.catalog[:6] + noisy.catalog[:1].copy()
+        numbers = self._check(cat, noisy.inventory, noisy.model, tmp_path)
+        assert list(numbers)[6] == f"{cat[0].resource_id.id}#2"
+
+    def test_event_without_id(self, noisy, tmp_path):
+        cat = noisy.catalog.copy()
+        cat.events[1].resource_id = None
+        numbers = self._check(cat, noisy.inventory, noisy.model, tmp_path)
+        assert list(numbers)[1].startswith("smi:local/aseis/event/")

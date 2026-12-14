@@ -10,8 +10,10 @@ import sys
 from collections import Counter
 
 import numpy as np
+import pyarrow as pa
 import pytest
 from aseis._aseis import hypodd as _hypodd
+from aseis._aseis.common import _data_address
 from hypodd_helpers import synthetic_arrays
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
@@ -19,6 +21,7 @@ from hypothesis import strategies as st
 import aseis.hypodd as hypodd
 from aseis.core.velocity import VelocityModel
 from aseis.hypodd._catalog import model_columns
+from aseis.testing import assert_runs_on_aseis_pool
 
 PH2DT = dict(min_links=2, min_observations=4, max_distance=200.0)
 MODEL = VelocityModel([0.0, 4.0, 15.0], [5.0, 6.0, 6.6], [2.9, 3.5, 3.8])
@@ -41,10 +44,13 @@ def catalog_dt(arrays):
 
 def assert_moved(table: dict):
     """Result arrays are moved from Rust (not copied): numpy does not own
-    their data. (Text columns are built as numpy str arrays.)"""
+    their data. Text columns are pyarrow large_string arrays (written once
+    into Arrow buffers)."""
     for key, a in table.items():
-        if isinstance(a, np.ndarray) and a.dtype.kind != "U":
+        if isinstance(a, np.ndarray):
             assert a.flags.owndata is False and a.base is not None, key
+        else:
+            assert a.type == pa.large_string(), key
 
 
 def test_ph2dt_borrows_inputs_and_moves_outputs(arrays):
@@ -55,7 +61,7 @@ def test_ph2dt_borrows_inputs_and_moves_outputs(arrays):
     n = 0
     for table, cols in tables.items():
         for key, a in cols.items():
-            assert seen[f"{table}['{key}']"] == _hypodd._data_address(a), (table, key)
+            assert seen[f"{table}['{key}']"] == _data_address(a), (table, key)
             n += 1
     assert len(seen) == n == 17
     for key in ("dt", "outliers"):
@@ -95,7 +101,7 @@ def test_relocate_borrows_inputs_and_moves_outputs(arrays):
         ("cross_dt", cc),
     ):
         for key, a in cols.items():
-            assert seen[f"{table}['{key}']"] == _hypodd._data_address(a), (table, key)
+            assert seen[f"{table}['{key}']"] == _data_address(a), (table, key)
             n += 1
     assert len(seen) == n == 26
     for key in ("events", "clusters", "stations", "residuals", "iterations"):
@@ -111,9 +117,7 @@ def test_relocate_borrows_inputs_and_moves_outputs(arrays):
         min_obs_ct=4,
         _debug_input_addresses=True,
     )
-    assert out["_input_addresses"]["events['time']"] == _hypodd._data_address(
-        strided["time"]
-    )
+    assert out["_input_addresses"]["events['time']"] == _data_address(strided["time"])
 
 
 def test_input_validation(arrays):
@@ -164,12 +168,12 @@ def test_input_validation(arrays):
         reloc(ev, st_, np.array([0.0, 0.0]), np.ones(2), np.ones(2), catalog_dt=ct)
     with pytest.raises(ValueError, match="needs the column"):
         reloc(ev, st_, top, vp, vs, cross_dt={"dt": np.zeros(1)})
-    with pytest.raises(ValueError, match="same length"):
+    with pytest.raises(ValueError, match="source_x has 1 elements but phase has 2"):
         _hypodd.travel_times(
             top, vp, vs, np.zeros(2, dtype=np.int64), *[np.zeros(1)] * 6
         )
-    with pytest.raises(ValueError, match="1-D float64 or int64"):
-        _hypodd._data_address(np.zeros(2, dtype=np.float32))
+    with pytest.raises(ValueError, match="numpy array of float64, int64 or bool"):
+        _data_address(np.zeros(2, dtype=np.float32))
 
 
 def test_invalid_values_fail_single_events(arrays):
@@ -504,10 +508,20 @@ def test_broadcast_tables_are_bounded():
             _hypodd.relocate(evs, stations, top, vp, vs, **data)
     with pytest.raises(ValueError, match="event_ids has"):
         _hypodd.relocate(events, stations, top, vp, vs, cross_dt=cc, event_ids=i)
-    with pytest.raises(ValueError, match="rays exceed"):
+    # travel_times is limited only when every input is broadcast (stored
+    # inputs bound its outputs); the wrapper passes broadcast inputs on
+    # without copying them (2**32 rays would take 32 GiB each).
+    broadcast = "rows of broadcast inputs is 4294967296, more than the limit"
+    with pytest.raises(ValueError, match=broadcast):
         hypodd.travel_times(MODEL, "P", f, 0.0, 1.0, 0.0, 0.0, 0.0)
-    with pytest.raises(ValueError, match="rays exceed"):
+    with pytest.raises(ValueError, match=broadcast):
         _hypodd.travel_times(top, vp, vs, i, f, f, f, f, f, f)
+    many = np.broadcast_to(np.zeros(1), 2**25 + 1)
+    with pytest.raises(ValueError, match="more than the limit 33554432"):
+        hypodd.travel_times(MODEL, "P", many, 0.0, 1.0, 0.0, 0.0, 0.0)
+    stored = np.linspace(0.0, 10.0, 7)
+    r = hypodd.travel_times(MODEL, "P", 0.0, 0.0, 1.0, stored, 0.0, 0.0)
+    assert len(r["time"]) == 7
 
 
 @settings(max_examples=100, deadline=None)
@@ -536,12 +550,12 @@ SCRIPT = """
 import pickle, sys
 sys.path.insert(0, {here!r})
 import numpy as np
-from aseis.hypodd._catalog import catalog_picks, collect, event_frame, pick_frame
+from aseis.hypodd._catalog import catalog_picks, collect
 from aseis.testing import make_synthetic_dataset
 import aseis.hypodd as hypodd
 d = make_synthetic_dataset(n_events=16, pick_noise=0.01, seed=5)
-inputs = collect(event_frame(d.catalog), d.inventory, d.model)
-picks, _, _ = catalog_picks(pick_frame(d.catalog, None), inputs, 0.05)
+inputs = collect(d.catalog, d.inventory, d.model)
+picks, _ = catalog_picks(inputs)
 p = hypodd.ph2dt(inputs.events, inputs.stations, picks, min_links=2,
                  min_observations=4, max_distance=200.0)
 ct = {{k: v for k, v in p["dt"].items() if k not in ("pick_1", "pick_2")}}
@@ -551,8 +565,56 @@ for solver in ("svd", "lsqr"):
                                min_obs_ct=4, solver=solver, lsqr_errors=True)
     out.append(r["events"])
 out.append(p["dt"])
+out.append({{"dt.ct": np.array([hypodd.io._hypodd.format_dt_ct(
+    ct, inputs.events["id"], inputs.codes)])}})
 sys.stdout.buffer.write(pickle.dumps(out))
 """
+
+#: Inputs of the pool census: twelve events and their picks.
+_POOL_SETUP = (
+    "import warnings\n"
+    "warnings.simplefilter('ignore')\n"
+    "import numpy as np\n"
+    "from aseis.testing import make_synthetic_dataset\n"
+    "import aseis.hypodd as h\n"
+    "from aseis.hypodd._catalog import catalog_picks, collect\n"
+    "d = make_synthetic_dataset(n_events=12, pick_noise=0.01, seed=3)\n"
+    "i = collect(d.catalog, d.inventory, d.model)\n"
+    "p, _ = catalog_picks(i)\n"
+)
+_POOL_DT = (
+    "dt = h.ph2dt(i.events, i.stations, p, min_links=2, min_observations=4)['dt']\n"
+    "ct = {k: v for k, v in dt.items() if k not in ('pick_1', 'pick_2')}\n"
+)
+
+#: One call of each binding entry point that runs rayon work.
+POOL_CODE = {
+    "ph2dt": _POOL_SETUP
+    + "h.ph2dt(i.events, i.stations, p, min_links=2, min_observations=4)\n",
+    "relocate_arrays": _POOL_SETUP
+    + _POOL_DT
+    + "h.relocate_arrays(i.events, i.stations, d.model, catalog_dt=ct,"
+    " min_obs_ct=4, solver='lsqr')\n",
+    "travel_times": "import numpy as np\n"
+    "from aseis.core.velocity import VelocityModel\n"
+    "import aseis.hypodd as h\n"
+    "m = VelocityModel([0.0, 5.0], [5.0, 8.0], [3.0, 4.6])\n"
+    "h.travel_times(m, 'P', 0.0, 0.0, 2.0, np.linspace(0, 50, 1000), 0.0, 0.0)\n",
+    "format_dt_ct": _POOL_SETUP
+    + _POOL_DT
+    + "h.io._hypodd.format_dt_ct(ct, i.events['id'], i.codes)\n",
+    # The catalog API: ph2dt and hypoDD.
+    "relocate": _POOL_SETUP + "h.relocate(d.catalog, d.inventory, d.model, min_links=2,"
+    " min_observations=4, min_obs_ct=4, max_distance=200.0, solver='lsqr')\n",
+}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="thread census needs Linux")
+@pytest.mark.parametrize("entry", sorted(POOL_CODE))
+def test_runs_on_the_aseis_pool(entry):
+    """The rayon work of every parallel entry point runs on aseis's pool,
+    not rayon's global one."""
+    assert_runs_on_aseis_pool(POOL_CODE[entry], threads=3)
 
 
 def test_thread_count_does_not_change_results():
@@ -571,5 +633,6 @@ def test_thread_count_does_not_change_results():
         assert one.keys() == four.keys()
         for key in one:
             np.testing.assert_array_equal(one[key], four[key], err_msg=key)
+    assert results[0][3]["dt.ct"][0] == results[1][3]["dt.ct"][0]
     assert (results[0][0]["status"] == 0).sum() == 16
     assert len(results[0][2]["weight"]) > 1000

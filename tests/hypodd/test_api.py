@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from hypodd_helpers import SMALL, exact_dataset, relative
-from obspy import UTCDateTime
+from obspy import Catalog, UTCDateTime
 from obspy.core.event import Event, Origin
 
 import aseis.hypodd as hypodd
@@ -28,6 +28,8 @@ def dataset():
 PLAIN = [[10, -9, -9, -9, -9, 1.0, 0.5, -9, -9, 0]]
 #: The same with light LSQR damping.
 DAMPED = [[10, -9, -9, -9, -9, 1.0, 0.5, -9, -9, 1]]
+#: ph2dt parameters for the small catalogs.
+PH = dict(min_links=2, min_observations=4, max_distance=200.0)
 
 
 def test_relocation_recovers_relative_locations(dataset):
@@ -172,16 +174,31 @@ def test_given_catalog_and_cross_correlation_times(dataset):
     [("differential_times", "catalog_dt"), ("cross_correlation", "cross_dt")],
 )
 def test_renamed_keywords_are_errors(dataset, old, new):
-    from aseis.reference import hypodd as reference
-
     args = (dataset.catalog, dataset.inventory, dataset.model)
-    for function in (hypodd.relocate, hypodd.relocate_df, reference.relocate):
+    for function in (hypodd.relocate, hypodd.relocate_df):
         with pytest.raises(TypeError, match=f"'{old}', which is now '{new}'"):
             function(*args, **{old: pd.DataFrame()})
     with pytest.raises(TypeError, match="unexpected keyword argument 'nope'"):
         hypodd.relocate(*args, nope=1)
-    with pytest.raises(TypeError, match="picks of the catalog"):
-        hypodd.relocate(*args, picks=pd.DataFrame())
+
+
+@pytest.mark.parametrize(
+    ("function", "keyword", "match"),
+    [
+        ("relocate", "picks", "picks in the catalog's tables"),
+        ("relocate_df", "picks", "picks in the catalog's tables"),
+        ("catalog_differential_times", "picks", "picks in the catalog's tables"),
+        ("relocate", "reference_uncertainty", "time_weight of their arrival"),
+        ("catalog_differential_times", "reference_uncertainty", "time_weight"),
+        ("catalog_differential_times", "solver", "unexpected keyword"),
+    ],
+)
+def test_removed_keywords_are_errors(dataset, function, keyword, match):
+    """The picks of a table input come with its tables, and pick weights
+    follow the shared rule (no reference uncertainty); both are named."""
+    args = (dataset.catalog, dataset.inventory, dataset.model)
+    with pytest.raises(TypeError, match=match):
+        getattr(hypodd, function)(*args, **{keyword: 0.1})
 
 
 def test_model_datum(dataset):
@@ -268,9 +285,10 @@ def test_warnings_point_at_the_caller(dataset):
     assert {w.filename for w in record} == {__file__}
 
 
-def test_phase_and_uncertainty_fallbacks(dataset):
-    """Picks without a phase hint take their arrival's phase, and picks
-    without an uncertainty the mean of the lower and upper ones."""
+def test_phase_and_weight_fallbacks(dataset):
+    """Picks without a phase hint take their arrival's phase; a pick
+    weighs the time_weight of its arrival, else 1, whatever its time
+    uncertainty (the shared rule of aseis.core.relative)."""
     from obspy.core.event import Arrival, QuantityError
 
     kw = dict(min_links=2, min_observations=4, max_distance=200.0)
@@ -293,15 +311,33 @@ def test_phase_and_uncertainty_fallbacks(dataset):
     lost = hypodd.catalog_differential_times(catalog, dataset.inventory, m, **kw)
     event_id = str(event.resource_id)
     assert event_id not in set(lost["event_id_1"]) | set(lost["event_id_2"])
-    # Asymmetric uncertainties: 0.5 s gives the weight (0.05 / 0.5)^2.
+    # Uncertainties do not weigh (they did before the shared rule: 0.5 s
+    # gave (0.05 / 0.5)^2).
     catalog = dataset.catalog.copy()
     for pick in catalog[0].picks:
         pick.time_errors = QuantityError(lower_uncertainty=0.4, upper_uncertainty=0.6)
+    pd.testing.assert_frame_equal(
+        hypodd.catalog_differential_times(catalog, dataset.inventory, m, **kw), base
+    )
+    # Arrival weights do: a row weighs the mean of its two picks', with 1
+    # for a pick without a finite one.
+    origin = catalog[0].preferred_origin()
+    weights = [0.5, None, 0.25]
+    weight = {}
+    for k, pick in enumerate(catalog[0].picks):
+        w = weights[k % 3]
+        origin.arrivals.append(Arrival(pick_id=pick.resource_id, time_weight=w))
+        weight[str(pick.resource_id)] = 1.0 if w is None else w
     dt = hypodd.catalog_differential_times(catalog, dataset.inventory, m, **kw)
+    expected = [
+        (weight.get(a, 1.0) + weight.get(b, 1.0)) / 2
+        for a, b in zip(dt["pick_id_1"], dt["pick_id_2"], strict=True)
+    ]
     involved = (dt["event_id_1"] == event_id) | (dt["event_id_2"] == event_id)
-    assert involved.any()
-    np.testing.assert_allclose(dt["weight"][involved], 0.5 * (1.0 + 0.01))
-    np.testing.assert_allclose(dt["weight"][~involved], 1.0)
+    assert involved.any() and len(dt) == len(base)
+    assert set(np.round(dt["weight"][involved], 6)) == {0.75, 1.0, 0.625}
+    np.testing.assert_array_equal(dt["weight"], expected)
+    np.testing.assert_array_equal(dt["weight"][~involved], 1.0)
 
 
 def test_station_level_inventories(dataset):
@@ -327,8 +363,11 @@ def test_errors_reach_the_catalog(dataset):
     )
     table = obsplus.events_to_df(out)
     assert frame["horizontal_uncertainty"].gt(0).all()
-    for col in ("horizontal_uncertainty", "vertical_uncertainty"):
-        np.testing.assert_allclose(table[col], frame[col])
+    for col, mine in (
+        ("horizontal_uncertainty", "horizontal_uncertainty"),
+        ("vertical_uncertainty", "depth_uncertainty"),
+    ):
+        np.testing.assert_allclose(table[col], frame[mine])
     origin = out[0].preferred_origin()
     assert origin.origin_uncertainty.confidence_level == 95.0
     assert origin.depth_errors.confidence_level == 95.0
@@ -336,19 +375,25 @@ def test_errors_reach_the_catalog(dataset):
 
 
 def test_svd_limits(dataset, monkeypatch):
+    from aseis.core.params import Defaults
+    from aseis.hypodd import core
+
+    def defaults(**kw):
+        monkeypatch.setattr(core, "DEFAULTS", Defaults({**core.DEFAULTS, **kw}))
+
     # solver=None takes SVD (with errors) up to auto_svd_events, else LSQR.
-    monkeypatch.setitem(hypodd.DEFAULTS, "auto_svd_events", 11)
+    defaults(auto_svd_events=11)
     frame = hypodd.relocate_df(
         dataset.catalog, dataset.inventory, dataset.model, **SMALL
     )
     assert frame["horizontal_uncertainty"].isna().all()
-    monkeypatch.setitem(hypodd.DEFAULTS, "auto_svd_events", 12)
+    defaults(auto_svd_events=12)
     frame = hypodd.relocate_df(
         dataset.catalog, dataset.inventory, dataset.model, **SMALL
     )
     assert frame["horizontal_uncertainty"].notna().all()
     # An explicit SVD above max_svd_events is an error.
-    monkeypatch.setitem(hypodd.DEFAULTS, "max_svd_events", 11)
+    defaults(max_svd_events=11)
     with pytest.raises(ValueError, match="takes at most 11 events"):
         hypodd.relocate(
             dataset.catalog, dataset.inventory, dataset.model, solver="svd", **SMALL
@@ -358,9 +403,9 @@ def test_svd_limits(dataset, monkeypatch):
 def test_dt_is_the_data(dataset):
     """Edits to ``dt`` count (and contradict the travel time columns), and
     tables with repeated index labels are read by position."""
-    import obsplus
+    from aseis.core.tables import to_tables
 
-    events = obsplus.events_to_df(dataset.catalog)
+    events = to_tables(dataset.catalog)
     dt = hypodd.catalog_differential_times(
         dataset.catalog,
         dataset.inventory,
@@ -494,17 +539,19 @@ def test_defaults_and_status_tables():
 
 
 def test_tables_in_and_out(dataset):
-    """obsplus tables replace the Catalog and the Inventory, and
-    relocate_df gives the same origins as relocate."""
+    """Event tables and station tables replace the Catalog and the
+    Inventory; relocate_df gives the same origins as relocate, and
+    output="tables" the same rows."""
     import obsplus
 
-    events = obsplus.events_to_df(dataset.catalog)
-    picks = obsplus.picks_to_df(dataset.catalog)
+    from aseis.core.tables import EventTables, to_tables
+
+    tables = to_tables(dataset.catalog)
     stations = obsplus.stations_to_df(dataset.inventory)
     kw = dict(iterations=PLAIN, **SMALL)
-    frame = hypodd.relocate_df(events, stations, dataset.model, picks=picks, **kw)
+    frame = hypodd.relocate_df(tables, stations, dataset.model, **kw)
     assert tuple(frame.columns) == hypodd.ORIGIN_COLUMNS
-    assert list(frame["event_id"]) == list(events["event_id"])
+    assert list(frame["event_id"]) == list(tables.events["event_id"])
     assert frame["relocated"].all() and (frame["status"] == 0).all()
     assert (frame["reason"] == "").all()
     out = hypodd.relocate(dataset.catalog, dataset.inventory, dataset.model, **kw)
@@ -514,30 +561,35 @@ def test_tables_in_and_out(dataset):
     dt = (again["time"] - frame["time"]).dt.total_seconds().abs()
     assert dt.max() < 1e-5
     np.testing.assert_allclose(
-        again["vertical_uncertainty"], frame["vertical_uncertainty"]
+        again["vertical_uncertainty"], frame["depth_uncertainty"]
     )
-    # The same differential times from tables as from the catalog.
+    # The tables output holds the same origins, preferred.
+    result = hypodd.relocate(tables, stations, dataset.model, **kw)
+    assert isinstance(result, EventTables) and result is not tables
+    new = result.origins[result.origins["preferred"].to_numpy(dtype=bool)]
+    assert len(new) == len(frame) and len(result.origins) == 2 * len(frame)
+    np.testing.assert_array_equal(new["latitude"], frame["latitude"])
+    np.testing.assert_array_equal(new["depth"], frame["depth"])
+    np.testing.assert_array_equal(new["depth_uncertainty"], frame["depth_uncertainty"])
+    assert len(tables.origins) == len(frame)
+    # The same differential times from tables (a mapping of DataFrames) as
+    # from the catalog.
     ph = dict(min_links=2, min_observations=4, max_distance=200.0)
-    a = hypodd.catalog_differential_times(
-        events, stations, dataset.model, picks=picks, **ph
-    )
+    mapping = {k: getattr(tables, k) for k in ("events", "origins", "picks")}
+    a = hypodd.catalog_differential_times(mapping, stations, dataset.model, **ph)
     b = hypodd.catalog_differential_times(
         dataset.catalog, dataset.inventory, dataset.model, **ph
     )
     pd.testing.assert_frame_equal(a, b)
-    # The minimal columns suffice, and the table's own travel times are
-    # used: the same result as the picks give.
-    minimal = events[["event_id", "time", "latitude", "longitude", "depth"]]
+    # Events and origins suffice with differential times, and the table's
+    # own travel times are used: the same result as the picks give.
+    minimal = {"events": tables.events, "origins": tables.origins}
     given = hypodd.relocate_df(minimal, stations, dataset.model, catalog_dt=a, **kw)
     assert given["relocated"].all()
     np.testing.assert_allclose(given["depth"], frame["depth"], atol=1e-6)
-    # Event tables need picks for catalog data; cross-correlation alone
-    # does not.
-    with pytest.raises(ValueError, match="need picks"):
-        hypodd.relocate_df(events, stations, dataset.model, **SMALL)
     cc = b[DT_COLUMNS].assign(weight=1.0)
     frame = hypodd.relocate_df(
-        events,
+        minimal,
         stations,
         dataset.model,
         cross_dt=cc,
@@ -551,58 +603,138 @@ def test_tables_in_and_out(dataset):
 def test_table_and_type_errors(dataset):
     import obsplus
 
-    events = obsplus.events_to_df(dataset.catalog)
+    from aseis.core.tables import to_tables
+
+    tables = to_tables(dataset.catalog)
     stations = obsplus.stations_to_df(dataset.inventory)
-    picks = obsplus.picks_to_df(dataset.catalog)
     m = dataset.model
-    with pytest.raises(ValueError, match="events DataFrame is missing"):
-        hypodd.relocate_df(events.drop(columns="depth"), stations, m, picks=picks)
-    with pytest.raises(ValueError, match="station DataFrame is missing"):
-        hypodd.relocate_df(events, stations.drop(columns="elevation"), m, picks=picks)
-    with pytest.raises(ValueError, match="picks DataFrame is missing"):
-        hypodd.relocate_df(events, stations, m, picks=picks.drop(columns="phase_hint"))
-    with pytest.raises(ValueError, match="unique"):
-        hypodd.relocate_df(pd.concat([events, events]), stations, m, picks=picks)
-    with pytest.raises(TypeError, match="Catalog or an events"):
+    with pytest.raises(ValueError, match="missing columns"):
+        hypodd.relocate_df(tables, stations.drop(columns="elevation"), m)
+    with pytest.raises(TypeError, match="ObsPy or obsplus pydantic Catalog"):
         hypodd.relocate_df([1], stations, m)
-    with pytest.raises(TypeError, match="Inventory or a stations"):
-        hypodd.relocate_df(events, [1], m, picks=picks)
-    with pytest.raises(TypeError, match="picks must be"):
-        hypodd.relocate_df(events, stations, m, picks=[1])
-    with pytest.raises(TypeError, match="relocate_df takes"):
-        hypodd.relocate(events, stations, m)
+    with pytest.raises(TypeError, match="ObsPy or obsplus pydantic Catalog"):
+        hypodd.relocate_df(obsplus.events_to_df(dataset.catalog), stations, m)
+    with pytest.raises(TypeError):
+        hypodd.relocate_df(tables, [1], m)
     with pytest.raises(TypeError, match="VelocityModel"):
-        hypodd.relocate_df(events, stations, "model", picks=picks)
-    with pytest.raises(ValueError, match="reference_uncertainty"):
-        hypodd.relocate_df(events, stations, m, picks=picks, reference_uncertainty=0)
+        hypodd.relocate_df(tables, stations, "model")
+    with pytest.raises(TypeError, match="VelocityModel"):
+        hypodd.catalog_differential_times(tables, stations, "model")
+    with pytest.raises(TypeError, match="VelocityModel"):
+        hypodd.travel_times("model", "P", 0.0, 0.0, 1.0, 1.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="output must be one of"):
+        hypodd.relocate(tables, stations, m, output="xml")
+    with pytest.raises(ValueError, match="inplace=True modifies the input"):
+        hypodd.relocate(dataset.catalog, stations, m, output="tables", inplace=True)
+    with pytest.raises(ValueError, match="missing columns"):
+        hypodd.relocate(
+            tables, stations, m, catalog_dt=pd.DataFrame({"event_id_1": []})
+        )
+
+
+class Unreadable(Catalog):
+    """A catalog that fails when its events are read, in any way."""
+
+    @property
+    def events(self):
+        raise AssertionError("the catalog was read")
+
+    @events.setter
+    def events(self, value):
+        pass
+
+    def __iter__(self):
+        raise AssertionError("the catalog was read")
+
+
+def test_unreadable_fails_when_read():
+    from aseis.core.tables import to_tables
+
+    with pytest.raises(AssertionError, match="was read"):
+        to_tables(Unreadable())
+    with pytest.raises(AssertionError, match="was read"):
+        list(Unreadable())
+
+
+@pytest.mark.parametrize("inplace", [False, True])
+@pytest.mark.parametrize(
+    ("kw", "error", "match"),
+    [
+        (dict(solver="qr"), ValueError, "solver"),
+        (dict(phases="X"), ValueError, "phases"),
+        (dict(iterations=[1, 2, 3]), ValueError, "iterations"),
+        (dict(max_separation=np.nan), ValueError, "MAXSEP must be finite"),
+        (dict(max_distance=np.inf), ValueError, "must be finite"),
+        (dict(max_gap=np.nan), ValueError, "MAXGAP must be finite"),
+        (dict(solver="lsqr", iterations=[[1] + [0] * 8 + [-1]]), ValueError, "DAMP"),
+        (dict(use_catalog=False), ValueError, "cross_dt"),
+        (dict(catalog_dt=pd.DataFrame()), ValueError, "missing columns"),
+        (dict(output="xml"), ValueError, "output"),
+        (dict(reference_uncertainty=0.1), TypeError, "removed"),
+    ],
+)
+def test_parameters_are_checked_before_the_catalog_is_read(
+    dataset, inplace, kw, error, match
+):
+    """Every parameter error is raised before the catalog is read (the
+    sentinel fails on any read of ``.events``)."""
+    if inplace and "output" in kw:
+        kw = dict(kw, output="tables")
+    with pytest.raises(error, match=match):
+        hypodd.relocate(
+            Unreadable(), dataset.inventory, dataset.model, inplace=inplace, **kw
+        )
+    if "output" not in kw:
+        with pytest.raises(error, match=match):
+            hypodd.relocate_df(Unreadable(), dataset.inventory, dataset.model, **kw)
+    if set(kw) <= {"max_separation", "max_distance"}:
+        with pytest.raises(error, match=match):
+            hypodd.catalog_differential_times(
+                Unreadable(), dataset.inventory, dataset.model, **kw
+            )
 
 
 def _list_lengths(catalog):
-    """Lengths of every list of a catalog, its events and their origins."""
+    """Lengths of every list of a catalog and its events."""
     out = []
-    for obj in [catalog, *catalog, *(o for e in catalog for o in e.origins)]:
+    for obj in [catalog, *catalog.events]:
         out += [len(v) for v in vars(obj).values() if isinstance(v, list)]
     return out
 
 
-def test_inplace_and_shallow_copies(dataset):
+@pytest.mark.parametrize("kind", ["obspy", "pydantic"])
+def test_inplace_and_shallow_copies(dataset, kind):
+    """Results share unchanged objects with the input; deepcopy to edit
+    them. Without ``inplace`` the input is unchanged; with it, the input
+    itself gets the origins."""
+    from aseis.core.tables import convert
+
     catalog = dataset.catalog.copy()
-    before = [len(e.origins) for e in catalog]
+    if kind == "pydantic":
+        catalog = convert(catalog, "pydantic")
+    inputs = list(catalog.events)
+    before = [len(e.origins) for e in inputs]
     lengths = _list_lengths(catalog)
+    preferred = [str(e.preferred_origin_id) for e in inputs]
     out = hypodd.relocate(catalog, dataset.inventory, dataset.model, **SMALL)
+    assert type(out) is type(catalog)
     # A new catalog of new events with new lists ...
     assert out is not catalog and all(
         a is not b and a.origins is not b.origins and a.picks is not b.picks
-        for a, b in zip(out, catalog, strict=True)
+        for a, b in zip(out.events, inputs, strict=True)
     )
     assert _list_lengths(catalog) == lengths
-    assert all(len(e.origins) == n + 1 for e, n in zip(out, before, strict=True))
-    # ... sharing the objects in them (the old origins are copied).
-    assert out[0].picks[0] is catalog[0].picks[0]
-    assert out[0].origins[0] is not catalog[0].origins[0]
-    assert out[0].origins[0].arrivals is not catalog[0].origins[0].arrivals
-    # Adding to any list of the result leaves the input unchanged.
-    for obj in [out, *out, *(o for e in out for o in e.origins)]:
+    assert [str(e.preferred_origin_id) for e in inputs] == preferred
+    assert all(len(e.origins) == n + 1 for e, n in zip(out.events, before, strict=True))
+    assert all(
+        str(e.preferred_origin_id) != p
+        for e, p in zip(out.events, preferred, strict=True)
+    )
+    # ... sharing the unchanged objects in them.
+    assert out.events[0].picks[0] is inputs[0].picks[0]
+    assert out.events[0].origins[0] is inputs[0].origins[0]
+    # Adding to the lists of the result leaves the input unchanged.
+    for obj in [out, *out.events]:
         for value in vars(obj).values():
             if isinstance(value, list):
                 value.append(None)
@@ -612,10 +744,205 @@ def test_inplace_and_shallow_copies(dataset):
         catalog, dataset.inventory, dataset.model, inplace=True, **SMALL
     )
     assert same is catalog
-    assert all(len(e.origins) == n + 1 for e, n in zip(catalog, before, strict=True))
+    assert all(len(e.origins) == n + 1 for e, n in zip(inputs, before, strict=True))
+    assert all(
+        str(e.preferred_origin_id) == str(e.origins[-1].resource_id) for e in inputs
+    )
     # Parameter errors come before any change.
     with pytest.raises(ValueError, match="solver"):
         hypodd.relocate(
             catalog, dataset.inventory, dataset.model, inplace=True, solver="qr"
         )
-    assert all(len(e.origins) == n + 1 for e, n in zip(catalog, before, strict=True))
+    assert all(len(e.origins) == n + 1 for e, n in zip(inputs, before, strict=True))
+
+
+def test_inplace_tables(dataset):
+    """Event tables in place: the tables themselves get the rows."""
+    from aseis.core.tables import to_tables
+
+    tables = to_tables(dataset.catalog)
+    n = len(tables.origins)
+    copy = hypodd.relocate(tables, dataset.inventory, dataset.model, **SMALL)
+    assert copy is not tables and len(tables.origins) == n
+    assert len(copy.origins) == 2 * n
+    same = hypodd.relocate(
+        tables, dataset.inventory, dataset.model, inplace=True, **SMALL
+    )
+    assert same is tables and len(tables.origins) == 2 * n
+    pd.testing.assert_frame_equal(
+        same.origins.drop(columns=["resource_id", "creation_time"]),
+        copy.origins.drop(columns=["resource_id", "creation_time"]),
+    )
+
+
+# Migration onto the shared core (see "Migration onto the shared core" in
+# the crate's PORTING.md): each deliberate change, measured against the
+# pre-migration code (cf4edaf) on the same catalogs.
+
+
+def test_warnings_subclass_the_shared_kinds():
+    from aseis.core import warnings as aw
+
+    assert issubclass(hypodd.HypoddWarning, aw.AseisWarning)
+    assert issubclass(hypodd.EventSkippedWarning, aw.EventSkippedWarning)
+    assert issubclass(hypodd.NotRelocatedWarning, aw.LocationFailedWarning)
+    assert issubclass(hypodd.DataDroppedWarning, hypodd.HypoddWarning)
+    # Data dropped is HypoDD's own kind only (no shared kind matches it).
+    assert not issubclass(hypodd.DataDroppedWarning, aw.PickSkippedWarning)
+
+
+def test_repeated_events_are_numbered(dataset):
+    """An event that repeats another's id is ``<id>#2`` (before the
+    migration: a ValueError 'event ids must be unique')."""
+    catalog = dataset.catalog.copy()
+    catalog.append(catalog[0].copy())
+    first = str(catalog[0].resource_id)
+    frame = hypodd.relocate_df(catalog, dataset.inventory, dataset.model, **SMALL)
+    assert list(frame["event_id"])[-1] == f"{first}#2"
+    assert frame["status"].iloc[[0, -1]].tolist() != [-1, -1]
+    dt = hypodd.catalog_differential_times(
+        catalog, dataset.inventory, dataset.model, **PH
+    )
+    assert f"{first}#2" in set(dt["event_id_1"]) | set(dt["event_id_2"])
+
+
+def test_events_and_picks_without_ids(dataset):
+    """An event without a resource id gets a content id, and its picks
+    without ids are used (before the migration: an AttributeError)."""
+    catalog = dataset.catalog.copy()
+    catalog[5].resource_id = None
+    for pick in catalog[6].picks[:3]:
+        pick.resource_id = None
+    base = hypodd.relocate_df(
+        dataset.catalog, dataset.inventory, dataset.model, **SMALL
+    )
+    frame = hypodd.relocate_df(catalog, dataset.inventory, dataset.model, **SMALL)
+    assert frame["event_id"][5].startswith("smi:local/aseis/event/")
+    assert frame["relocated"].all()
+    # The same relocation (the content id changes no input).
+    for col in ("latitude", "longitude", "depth"):
+        np.testing.assert_array_equal(frame[col], base[col])
+    out = hypodd.relocate(catalog, dataset.inventory, dataset.model, **SMALL)
+    assert len(out[5].origins) == 2
+
+
+def test_preferred_origin_of_another_event(dataset):
+    """A preferred origin id naming another event's origin is not followed:
+    the event starts from its own last origin (before the migration obsplus
+    resolved the id globally, and the event started from the other's)."""
+    catalog = dataset.catalog.copy()
+    catalog[3].preferred_origin_id = catalog[4].origins[0].resource_id
+    frame = hypodd.relocate_df(catalog, dataset.inventory, dataset.model, **SMALL)
+    base = hypodd.relocate_df(
+        dataset.catalog, dataset.inventory, dataset.model, **SMALL
+    )
+    pd.testing.assert_frame_equal(frame, base)
+
+
+def test_times_out_of_range(dataset):
+    """A pick or origin time beyond datetime64[ns] is left out of the
+    tables with a TimeOutOfRangeWarning, and an event whose reference
+    origin it was is left out with the shared EventSkippedWarning (before
+    the migration obsplus clipped such times to 2262 and the event was
+    'not relocated')."""
+    from aseis.core import warnings as aw
+
+    catalog = dataset.catalog.copy()
+    catalog[1].picks[0].time = UTCDateTime(2300, 1, 1)
+    catalog[2].origins[0].time = UTCDateTime(2300, 1, 1)
+    with pytest.warns(aw.AseisWarning) as record:
+        frame = hypodd.relocate_df(catalog, dataset.inventory, dataset.model, **SMALL)
+    kinds = {type(w.message) for w in record}
+    assert aw.TimeOutOfRangeWarning in kinds and aw.EventSkippedWarning in kinds
+    assert str(catalog[2].resource_id) not in set(frame["event_id"])
+    assert len(frame) == 11 and frame["relocated"].all()
+    with pytest.warns(aw.AseisWarning):
+        out = hypodd.relocate(catalog, dataset.inventory, dataset.model, **SMALL)
+    assert len(out[2].origins) == 1 and out[2].comments == []
+
+
+def test_repeated_pick_ids_keep_the_first(dataset):
+    """A pick repeating a pick id of its event is left out with the shared
+    DuplicateWarning (the same selection as before, which kept the first
+    per station and phase)."""
+    from aseis.core import warnings as aw
+
+    catalog = dataset.catalog.copy()
+    catalog[0].picks.append(catalog[0].picks[0].copy())
+    catalog[0].picks[-1].time += 0.5
+    with pytest.warns(aw.DuplicateWarning):
+        dt = hypodd.catalog_differential_times(
+            catalog, dataset.inventory, dataset.model, **PH
+        )
+    base = hypodd.catalog_differential_times(
+        dataset.catalog, dataset.inventory, dataset.model, **PH
+    )
+    pd.testing.assert_frame_equal(dt, base)
+
+
+def test_longitudes_are_read_exactly(dataset):
+    """The origins' coordinates reach HypoDD as given (obsplus's table
+    changed six of these longitudes by one unit in the last place)."""
+    from aseis.hypodd._catalog import collect
+
+    inputs = collect(dataset.catalog, dataset.inventory, dataset.model)
+    for k, event in enumerate(dataset.catalog):
+        origin = event.preferred_origin()
+        assert inputs.events["longitude"][k] == origin.longitude
+        assert inputs.events["latitude"][k] == origin.latitude
+
+
+def test_negative_arrival_weights_flag_picks(dataset):
+    """A negative time_weight is ph2dt's flag of a pick to use always, with
+    its absolute value as the weight."""
+    from obspy.core.event import Arrival
+
+    catalog = dataset.catalog.copy()
+    origin = catalog[0].preferred_origin()
+    for pick in catalog[0].picks:
+        origin.arrivals.append(Arrival(pick_id=pick.resource_id, time_weight=-0.5))
+    kw = dict(PH, max_observations=2)
+    dt = hypodd.catalog_differential_times(
+        catalog, dataset.inventory, dataset.model, **kw
+    )
+    base = hypodd.catalog_differential_times(
+        dataset.catalog, dataset.inventory, dataset.model, **kw
+    )
+    event_id = str(catalog[0].resource_id)
+    involved = (dt["event_id_1"] == event_id) | (dt["event_id_2"] == event_id)
+    was = (base["event_id_1"] == event_id) | (base["event_id_2"] == event_id)
+    # Flagged picks pass the observation cap of their pairs.
+    assert involved.sum() > was.sum()
+    np.testing.assert_array_equal(dt["weight"][involved], 0.75)
+
+
+def test_magnitudes_preferred_else_last(dataset):
+    """An event's magnitude (HypoDD's MAG) is its preferred magnitude,
+    else its last; NaN without one."""
+    from obspy.core.event import Magnitude
+
+    from aseis.hypodd._catalog import collect
+
+    catalog = dataset.catalog.copy()
+    a, b = Magnitude(mag=2.5), Magnitude(mag=3.0)
+    catalog[0].magnitudes = [a, b]
+    catalog[0].preferred_magnitude_id = a.resource_id
+    catalog[1].magnitudes = [Magnitude(mag=1.0), Magnitude(mag=1.5)]
+    inputs = collect(catalog, dataset.inventory, dataset.model)
+    mag = inputs.events["magnitude"]
+    assert (mag[0], mag[1]) == (2.5, 1.5)
+    assert np.isnan(mag[2:]).all()
+
+
+def test_result_columns_shared_with_growclust(dataset):
+    """``depth_uncertainty`` and the all-data counts ``n_dt_p``/``n_dt_s``
+    are named as in GrowClust's results; the counts by kind add up."""
+    frame = hypodd.relocate_df(
+        dataset.catalog, dataset.inventory, dataset.model, **SMALL
+    )
+    assert "vertical_uncertainty" not in frame.columns
+    assert frame["depth_uncertainty"].gt(0).all()
+    for phase in ("p", "s"):
+        total = frame[f"n_cc_{phase}"] + frame[f"n_ct_{phase}"]
+        assert (frame[f"n_dt_{phase}"] == total).all()
+        assert frame[f"n_dt_{phase}"].gt(0).all()

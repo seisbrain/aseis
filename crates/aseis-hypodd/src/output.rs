@@ -12,9 +12,9 @@ use std::fmt::Write as _;
 
 use crate::data::{Col, EventsRef, StationsRef, check_len};
 use crate::error::{Error, Result};
-use crate::geo::epoch_to_civil_rounded;
 use crate::io::{epoch, float, num, optional, records, required};
 use crate::relocate::{DataResiduals, EventResults, EventStatus, StationResiduals};
+use aseis_core::time::CivilTime;
 
 /// Borrowed per-event result columns ([`EventResults`]) for the
 /// hypoDD.reloc and hypoDD.loc writers.
@@ -145,7 +145,8 @@ pub fn format_reloc(r: &EventColumns<'_>, events: EventsRef<'_>) -> Result<Strin
     r.validate(&events)?;
     let mut out = String::new();
     for i in r.relocated_rows() {
-        let (y, mo, d, h, mi, s) = epoch_to_civil_rounded(required(T, "time", i, r.time[i])?, 3);
+        let c = CivilTime::from_epoch_round_seconds(required(T, "time", i, r.time[i])?, 3);
+        let (y, mo, d, h, mi, s) = (c.year, c.month, c.day, c.hour, c.minute, c.second);
         let _ = writeln!(
             out,
             "{:9} {:10.6} {:11.6} {:9.3} {:10.1} {:10.1} {:10.1} {:8.1} {:8.1} {:8.1} {y:4} {mo:2} {d:2} {h:2} {mi:2} {s:6.3} {:5.2} {:5} {:5} {:5} {:5} {:6.3} {:6.3} {:3}",
@@ -190,8 +191,8 @@ pub fn format_loc(r: &EventColumns<'_>, events: EventsRef<'_>) -> Result<String>
     rows.sort_by_key(|&i| (r.cluster[i], i));
     let mut out = String::new();
     for i in rows {
-        let (y, mo, d, h, mi, s) =
-            epoch_to_civil_rounded(required(T, "time", i, events.time[i])?, 2);
+        let c = CivilTime::from_epoch_round_seconds(required(T, "time", i, events.time[i])?, 2);
+        let (y, mo, d, h, mi, s) = (c.year, c.month, c.day, c.hour, c.minute, c.second);
         let eh = optional(events.eh_at(i)) * 1000.0;
         let _ = writeln!(
             out,
@@ -598,9 +599,9 @@ pub fn parse_sta(text: &str) -> Result<StaTable> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geo::{civil_to_epoch, epoch_to_civil};
     use crate::relocate::*;
     use crate::synthetic::{SyntheticConfig, generate};
+    use aseis_core::time::epoch_seconds;
 
     #[test]
     fn reference_lines_parse() {
@@ -612,7 +613,7 @@ mod tests {
             (106, 103, 177, 0)
         );
         assert_eq!(r.cluster, vec![1]);
-        assert!((epoch_to_civil(r.time[0]).5 - 58.74).abs() < 1e-6);
+        assert!((CivilTime::from_epoch(r.time[0]).second - 58.74).abs() < 1e-6);
         let loc = "    38542  37.883202 -122.241501     9.800      215.8      568.4      491.9    150.0    150.0    510.0 1985  1 24  2 19 58.71  1.4   1\n";
         let l = parse_reloc(loc).unwrap();
         assert_eq!(l.cluster, vec![1]);
@@ -799,7 +800,7 @@ mod tests {
         };
         let mut catalog = s.catalog.clone();
         // A time just before midnight, as written to the files.
-        catalog.time[0] = civil_to_epoch(2000, 12, 31, 23, 59, 59.9999);
+        catalog.time[0] = epoch_seconds(2000, 12, 31, 23, 59, 59.9999);
         let r = relocate(
             catalog.view(),
             s.stations.view(),

@@ -8,7 +8,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from conftest import require_reference
 from hypodd_helpers import synthetic_arrays
 
 import aseis.hypodd as hypodd
@@ -33,7 +32,9 @@ def examples() -> Path | None:
     for c in candidates:
         if (c / "example1").is_dir():
             return c
-    if require_reference():
+    # The shared rule of tests/conftest.py (not imported: tests/core has a
+    # conftest of its own, which shadows it when both directories run).
+    if os.environ.get("ASEIS_REQUIRE_REFERENCE", "") not in ("", "0"):
         raise RuntimeError(
             "ASEIS_REQUIRE_REFERENCE is set but the HypoDD examples are missing"
         )

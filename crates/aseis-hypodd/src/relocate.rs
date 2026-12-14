@@ -30,7 +30,7 @@ use crate::velocity::{LayeredModel, Ray};
 /// rest of the run (black-box calibration, see PORTING.md).
 pub const MIN_DATA_WEIGHT: f64 = 1e-5;
 /// MAD of unit Gaussian noise (Waldhauser & Ellsworth, 2000, eq. 15).
-pub const MAD_GAUSSIAN: f64 = 0.67449;
+pub use aseis_core::stats::MAD_GAUSSIAN;
 /// Factor from standard deviations to the reported location errors: the
 /// oracle reports 1.96 standard deviations (the 95% normal quantile), found
 /// by black-box comparison, not the 2σ of the user guide's Figure 2.
@@ -690,35 +690,13 @@ pub fn misfit_weight(residual: f64, cutoff: f64) -> f64 {
     }
 }
 
-/// Median of a slice (sorted in place; 0 for none).
-fn median(v: &mut [f64]) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        0.5 * (v[n / 2 - 1] + v[n / 2])
-    }
-}
-
-/// Median absolute deviation from the median.
-pub fn mad(values: &[f64]) -> f64 {
-    let mut v = values.to_vec();
-    let m = median(&mut v);
-    let mut d: Vec<f64> = values.iter().map(|x| (x - m).abs()).collect();
-    median(&mut d)
-}
-
 /// Residual cutoff (s) of a class of data: `wr` seconds when below 1,
 /// else `wr` times the MAD-based standard deviation of `residuals`.
 pub fn residual_cutoff(wr: f64, residuals: &[f64]) -> f64 {
     if wr < 1.0 {
         wr
     } else {
-        wr * mad(residuals) / MAD_GAUSSIAN
+        wr * aseis_core::stats::mad(residuals) / MAD_GAUSSIAN
     }
 }
 
@@ -1915,9 +1893,6 @@ mod tests {
         // A zero cutoff keeps exact fits only.
         assert_abs_diff_eq!(misfit_weight(0.0, 0.0), 1.0);
         assert_abs_diff_eq!(misfit_weight(1e-9, 0.0), 0.0);
-        assert_abs_diff_eq!(mad(&[1.0, 2.0, 3.0, 4.0, 100.0]), 1.0);
-        assert_abs_diff_eq!(mad(&[]), 0.0);
-        assert_abs_diff_eq!(mad(&[1.0, 2.0, 4.0, 8.0]), 1.5);
         assert_abs_diff_eq!(residual_cutoff(0.2, &[5.0, 6.0]), 0.2);
         assert_abs_diff_eq!(residual_cutoff(6.0, &[1.0, 2.0, 3.0]), 6.0 / MAD_GAUSSIAN);
         assert_abs_diff_eq!(weighted_rms(&[1.0, -1.0], &[1.0, 1.0]), 1.0);

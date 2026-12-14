@@ -17,7 +17,7 @@ use crate::data::{
     Phase, Picks, PicksRef, Stations, StationsRef, check_len, phase_at,
 };
 use crate::error::{Error, Result};
-use crate::geo::{MAX_YEAR, civil_to_epoch, epoch_to_civil_rounded};
+use aseis_core::time::{CivilTime, MAX_YEAR, epoch_seconds};
 use rayon::prelude::*;
 
 /// The value of an unknown origin time correction in dt.cc.
@@ -108,7 +108,14 @@ pub(crate) fn epoch(
     if year.abs() > MAX_YEAR || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return Err(Error::parse(file, line, "invalid date"));
     }
-    Ok(civil_to_epoch(year, month, day, hms.0, hms.1, hms.2))
+    Ok(epoch_seconds(
+        year,
+        month.into(),
+        day.into(),
+        hms.0.into(),
+        hms.1.into(),
+        hms.2,
+    ))
 }
 
 /// A required value of a table to write.
@@ -263,16 +270,16 @@ pub fn parse_phase(text: &str, codes: &[String]) -> Result<PhaseFile> {
 
 /// Header fields of an event in phase.dat and event.dat.
 struct EventLine {
-    civil: (i64, u32, u32, u32, u32, f64),
+    civil: CivilTime,
     values: [f64; 7],
     id: i64,
 }
 
-fn event_line(events: &EventsRef<'_>, i: usize, decimals: i32) -> Result<EventLine> {
+fn event_line(events: &EventsRef<'_>, i: usize, decimals: u32) -> Result<EventLine> {
     const T: &str = "events";
     let time = required(T, "time", i, events.time[i])?;
     Ok(EventLine {
-        civil: epoch_to_civil_rounded(time, decimals),
+        civil: CivilTime::from_epoch_round_seconds(time, decimals),
         values: [
             required(T, "lat", i, events.lat[i])?,
             required(T, "lon", i, events.lon[i])?,
@@ -301,7 +308,14 @@ pub fn format_phase(
     let mut out = String::new();
     for (i, rows) in by_event.iter().enumerate() {
         let e = event_line(&events, i, 3)?;
-        let (y, mo, d, h, mi, s) = e.civil;
+        let CivilTime {
+            year: y,
+            month: mo,
+            day: d,
+            hour: h,
+            minute: mi,
+            second: s,
+        } = e.civil;
         let [lat, lon, dep, mag, eh, ez, rms] = e.values;
         let _ = writeln!(
             out,
@@ -369,7 +383,14 @@ pub fn format_events(events: EventsRef<'_>) -> Result<String> {
     let mut out = String::new();
     for i in 0..events.len() {
         let e = event_line(&events, i, 2)?;
-        let (y, mo, d, h, mi, s) = e.civil;
+        let CivilTime {
+            year: y,
+            month: mo,
+            day: d,
+            hour: h,
+            minute: mi,
+            second: s,
+        } = e.civil;
         let hs = (s * 100.0).round() as u32;
         let [lat, lon, dep, mag, eh, ez, rms] = e.values;
         let _ = writeln!(
@@ -656,7 +677,6 @@ pub fn format_dt_cc(dt: CrossDtRef<'_>, ids: Col<'_, i64>, codes: &[String]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geo::epoch_to_civil;
     use approx::assert_abs_diff_eq;
 
     const STA: &str = "* comment\nAAA 37.0 -122.0 120\nBBB 37:30 -122:15\n\nCCC 37.2 -122.2 -5 3\n";
@@ -714,9 +734,12 @@ AAA       2.920   0.500   P
         assert_eq!(p.picks.len(), 3);
         assert_eq!(p.picks.phase, vec![0, 1, 0]);
         assert_eq!(p.picks.event, vec![0, 0, 1]);
-        let (y, mo, d, h, mi, sec) = epoch_to_civil(p.events.time[0]);
-        assert_eq!((y, mo, d, h, mi), (1985, 1, 24, 2, 19));
-        assert_abs_diff_eq!(sec, 58.71, epsilon = 1e-6);
+        let t = CivilTime::from_epoch(p.events.time[0]);
+        assert_eq!(
+            (t.year, t.month, t.day, t.hour, t.minute),
+            (1985, 1, 24, 2, 19)
+        );
+        assert_abs_diff_eq!(t.second, 58.71, epsilon = 1e-6);
         let text = format_phase(p.events.view(), p.picks.view(), &c).unwrap();
         let q = parse_phase(&text, &c).unwrap();
         assert_eq!(q.picks, p.picks);
@@ -749,7 +772,7 @@ AAA       2.920   0.500   P
         // 59.9996 s on New Year's Eve rounds to the next year in both
         // formats, never to second 60 or hour 24.
         let mut e = Events::default();
-        let t = civil_to_epoch(1999, 12, 31, 23, 59, 59.9996);
+        let t = epoch_seconds(1999, 12, 31, 23, 59, 59.9996);
         e.push(1, t, [37.0, -122.0, 5.0, 1.0, 0.1, 0.2, 0.01]);
         let ev = format_events(e.view()).unwrap();
         assert!(ev.starts_with("20000101   0000000"), "{ev}");
@@ -764,9 +787,9 @@ AAA       2.920   0.500   P
         let text = "19850124   2195871   37.8832  -122.2415      9.800  1.4    0.15    0.51   0.02      38542\n* x\n\n19911126  14274555   37.8738  -122.2432      9.950  1.4    0.22    0.53   0.09     238298\n";
         let e = parse_events(text).unwrap();
         assert_eq!(e.id, vec![38542, 238298]);
-        let (_, _, _, h, mi, s) = epoch_to_civil(e.time[0]);
-        assert_eq!((h, mi), (2, 19));
-        assert_abs_diff_eq!(s, 58.71, epsilon = 1e-6);
+        let t = CivilTime::from_epoch(e.time[0]);
+        assert_eq!((t.hour, t.minute), (2, 19));
+        assert_abs_diff_eq!(t.second, 58.71, epsilon = 1e-6);
         let again = parse_events(&format_events(e.view()).unwrap()).unwrap();
         assert_eq!(again.id, e.id);
         for i in 0..2 {
@@ -775,7 +798,7 @@ AAA       2.920   0.500   P
         }
         // 59.999 s rounds up into the next hour.
         let mut r = e.clone();
-        r.time[0] = civil_to_epoch(2000, 1, 1, 0, 59, 59.999);
+        r.time[0] = epoch_seconds(2000, 1, 1, 0, 59, 59.999);
         let line = format_events(r.view()).unwrap();
         assert!(line.starts_with("20000101   1000000"), "{line}");
         r.lat[1] = f64::NAN;

@@ -6,10 +6,12 @@ from collections.abc import Sequence
 
 import numpy as np
 import pandas as pd
-from obspy import Catalog, Inventory
 
 from aseis._aseis import hypodd as _hypodd
-from aseis.core.relative import DT_COLUMNS
+from aseis.core import tables as T
+from aseis.core.params import Defaults
+from aseis.core.relative import check_differential_times
+from aseis.core.stations import StationsLike
 from aseis.core.velocity import VelocityModel
 from aseis.hypodd import io
 from aseis.hypodd._catalog import (
@@ -17,16 +19,12 @@ from aseis.hypodd._catalog import (
     DataDroppedWarning,
     Inputs,
     NotRelocatedWarning,
-    _numbers,
-    _times,
-    add_origins,
     catalog_picks,
     collect,
     differential_time_columns,
-    event_frame,
+    dt_frame,
     model_columns,
-    pick_frame,
-    shallow_catalog,
+    results,
     warn,
 )
 
@@ -36,24 +34,25 @@ from aseis.hypodd._catalog import (
 #: ``iterations_cc``, ``iterations_ct`` and ``iterations_both`` ((n, 10)
 #: arrays) and the largest cluster the SVD solver takes as
 #: ``max_svd_events``.
-DEFAULTS = {
-    **_hypodd.DEFAULTS,
-    # Catalog API: pick uncertainty (s) up to which the a-priori weight is 1.
-    "reference_uncertainty": 0.05,
-    # Catalog API: use catalog differential times.
-    "use_catalog": True,
-    # Catalog API: solver=None takes SVD up to this many events, else LSQR.
-    # SVD time grows with the cube of the number of events: on one core,
-    # with the default 12 iterations, a synthetic catalog took 2.4 s at 50
-    # events, 10 s at 100 and 88 s at 200, against 0.2 to 0.7 s for LSQR
-    # (see the crate's PORTING.md).
-    "auto_svd_events": 50,
-}
+DEFAULTS = Defaults(
+    {
+        **_hypodd.DEFAULTS,
+        # Catalog API: use catalog differential times.
+        "use_catalog": True,
+        # Catalog API: solver=None takes SVD up to this many events, else
+        # LSQR. SVD time grows with the cube of the number of events: on one
+        # core, with the default 12 iterations, a synthetic catalog took 2.4
+        # s at 50 events, 10 s at 100 and 88 s at 200, against 0.2 to 0.7 s
+        # for LSQR (see the crate's PORTING.md).
+        "auto_svd_events": 50,
+    }
+)
 
 #: Largest tables per call (more rows are a ValueError, checked before
 #: anything is allocated): events, stations, picks, and differential
-#: times of each kind (also the rows ph2dt keeps and the rays of
-#: :func:`travel_times`).
+#: times of each kind (also the rows ph2dt keeps). :func:`travel_times`
+#: has no limit of its own: its inputs bound its outputs, and only inputs
+#: that are all broadcast are limited (to ``2**25`` rays).
 MAX_EVENTS = _hypodd.MAX_EVENTS
 MAX_STATIONS = _hypodd.MAX_STATIONS
 MAX_PICKS = _hypodd.MAX_PICKS
@@ -315,61 +314,60 @@ def travel_times(
         for c in (source_x, source_y, source_z, receiver_x, receiver_y, receiver_z)
     ]
     ph = np.asarray(phase)
-    if ph.dtype.kind in "US":
+    if ph.dtype.kind in "UST" or ph.dtype == object:
         ph = io._phase_codes(ph.ravel()).reshape(ph.shape)
     else:
-        ph = ph.astype(np.int64)
+        ph = ph.astype(np.int64, copy=False)
     *coords, ph = np.broadcast_arrays(*coords, ph)
-    if ph.size > MAX_DIFF_TIMES:
-        raise ValueError(f"{ph.size} rays exceed the limit of {MAX_DIFF_TIMES}")
     if ph.ndim != 1:
+        # A reshape of a broadcast array copies it (a view where it can).
         coords = [c.reshape(-1) for c in coords]
         ph = ph.reshape(-1)
-    coords = [np.ascontiguousarray(c) for c in coords]
+    if not isinstance(velocity_model, VelocityModel):
+        raise TypeError("velocity_model must be an aseis VelocityModel")
     return _hypodd.travel_times(
         np.ascontiguousarray(velocity_model.depth, dtype=np.float64),
         np.ascontiguousarray(velocity_model.vp, dtype=np.float64),
         np.ascontiguousarray(velocity_model.vs, dtype=np.float64),
-        np.ascontiguousarray(ph),
+        ph,
         *coords,
     )
-
-
-def _reference_uncertainty(value: float | None) -> float:
-    value = DEFAULTS["reference_uncertainty"] if value is None else float(value)
-    if not (np.isfinite(value) and value > 0):
-        raise ValueError("reference_uncertainty must be finite and positive")
-    return value
-
-
-def _picks(
-    catalog: Catalog | pd.DataFrame,
-    picks: pd.DataFrame | None,
-    inputs: Inputs,
-    reference_uncertainty: float,
-) -> tuple[dict, list[str]]:
-    cols, ids, unknown = catalog_picks(
-        pick_frame(catalog, picks), inputs, reference_uncertainty
-    )
-    warn(
-        DataDroppedWarning,
-        "pick(s) at stations without coordinates dropped",
-        unknown,
-        count=len(unknown),
-    )
-    return cols, ids
 
 
 #: Keywords of the ph2dt step.
 PH2DT_KEYWORDS = tuple(_hypodd.DEFAULTS["ph2dt"])
 
 
+def _empty_events() -> dict[str, np.ndarray]:
+    empty = np.zeros(0)
+    return {
+        "id": np.zeros(0, np.int64),
+        **dict.fromkeys(("time", "latitude", "longitude", "depth"), empty),
+    }
+
+
+def _empty_stations() -> dict[str, np.ndarray]:
+    return dict.fromkeys(("latitude", "longitude", "elevation"), np.zeros(0))
+
+
+def _check_ph2dt(options: dict) -> None:
+    """Raise ValueError for invalid ph2dt parameters: a call without data."""
+    empty_rows = np.zeros(0, np.int64)
+    picks = {
+        "event": empty_rows,
+        "station": empty_rows,
+        "phase": empty_rows,
+        "time": np.zeros(0),
+        "weight": np.zeros(0),
+    }
+    ph2dt(_empty_events(), _empty_stations(), picks, **options)
+
+
 def catalog_differential_times(
-    catalog: Catalog | pd.DataFrame,
-    stations: Inventory | pd.DataFrame,
+    catalog,
+    stations: StationsLike,
     velocity_model: VelocityModel | None = None,
     *,
-    picks: pd.DataFrame | None = None,
     min_weight: float | None = None,
     max_distance: float | None = None,
     max_separation: float | None = None,
@@ -377,84 +375,67 @@ def catalog_differential_times(
     min_links: int | None = None,
     min_observations: int | None = None,
     max_observations: int | None = None,
-    reference_uncertainty: float | None = None,
+    **removed,
 ) -> pd.DataFrame:
     """
     Catalog differential times of a catalog's picks, selected by ph2dt.
 
-    ``catalog`` is a Catalog, or an events DataFrame in the obsplus
-    ``events_to_df`` schema with a ``picks`` DataFrame in the
-    ``picks_to_df`` schema; ``stations`` an Inventory (station or channel
-    level) or a DataFrame with network, station, latitude, longitude and
-    elevation (m). The P and S picks (by the first letter of the phase
-    hint, else of the phase of the pick's arrival; the first per event,
-    station and phase) of events with a complete (preferred, else last)
-    origin at known stations are paired as :func:`ph2dt` does (see there
-    for the parameters; ``None`` takes the value of ``DEFAULTS["ph2dt"]``).
-    Picks get the a-priori weight 1 up to an uncertainty of
-    ``reference_uncertainty`` s (default
-    ``DEFAULTS["reference_uncertainty"]``) and ``(reference_uncertainty /
-    uncertainty) ** 2`` above; without an uncertainty, the mean of the
-    lower and upper uncertainties is used, and without those the weight is
-    1. Only the top of ``velocity_model`` is used, as the datum of the
-    depths; by default sea level.
+    The pairs are chosen as HypoDD's ph2dt chooses them; the table is that
+    of :func:`aseis.core.relative.catalog_differential_times`, which pairs
+    every two events within a distance instead.
+
+    ``catalog`` is anything :func:`aseis.core.tables.to_tables` reads (an
+    ObsPy or obsplus pydantic Catalog or Event, or event tables);
+    ``stations`` an Inventory (station or channel level) or a DataFrame
+    with network, station, latitude, longitude and elevation (m), or a
+    :func:`aseis.core.stations.channel_table`. Each station takes the
+    coordinates of its first channel (HypoDD has one position per station
+    code). The P and S picks (:func:`aseis.core.select.phase_picks`; the
+    first per event, station and phase) of events with a complete
+    reference origin (preferred, else last) at known stations are paired
+    as :func:`ph2dt` does (see there for the parameters; ``None`` takes
+    the value of ``DEFAULTS["ph2dt"]``). A pick's a-priori weight is the
+    ``time_weight`` of its arrival at the reference origin where that is
+    finite, else 1 (the rule of :mod:`aseis.core.relative`; a negative
+    weight is ph2dt's flag of a pick to use always). Only the top of
+    ``velocity_model`` is used, as the datum of the depths; by default sea
+    level.
 
     Returns the differential time table of :mod:`aseis.core.relative`
-    (columns ``event_id_1``, ``event_id_2``, ``network``, ``station``,
-    ``phase``, ``dt`` (travel time at event 1 minus at event 2, s) and
-    ``weight``, the mean a-priori weight of the two picks, not a
-    correlation coefficient) with the columns ``pick_id_1``,
-    ``pick_id_2``, ``travel_time_1`` and ``travel_time_2`` (s) added.
-    Events without a complete origin are skipped with an
+    (:data:`aseis.core.relative.DT_ALL_COLUMNS`: ``event_id_1``,
+    ``event_id_2`` (the event ids of :func:`aseis.core.tables.to_tables`),
+    ``network``, ``station``, ``phase``, ``dt`` (travel time at event 1
+    minus at event 2, s), ``weight`` (the mean a-priori weight of the two
+    picks) and ``cc`` (NaN: no correlation)) with the columns
+    ``pick_id_1``, ``pick_id_2``, ``travel_time_1`` and ``travel_time_2``
+    (s) added. Events without a complete origin are skipped with an
     ``EventSkippedWarning``; picks at stations not in ``stations`` are
     dropped with a ``DataDroppedWarning``.
+
+    Parameters are checked before the catalog is read.
     """
-    reference_uncertainty = _reference_uncertainty(reference_uncertainty)
+    check_keywords("catalog_differential_times", removed, PH2DT_KEYWORDS)
+    options = {
+        "min_weight": min_weight,
+        "max_distance": max_distance,
+        "max_separation": max_separation,
+        "max_neighbors": max_neighbors,
+        "min_links": min_links,
+        "min_observations": min_observations,
+        "max_observations": max_observations,
+    }
     model = velocity_model or VelocityModel([0.0], [6.0], [3.5])
-    inputs = collect(event_frame(catalog), stations, model)
-    cols, pick_ids = _picks(catalog, picks, inputs, reference_uncertainty)
-    out = ph2dt(
-        inputs.events,
-        inputs.stations,
-        cols,
-        min_weight=min_weight,
-        max_distance=max_distance,
-        max_separation=max_separation,
-        max_neighbors=max_neighbors,
-        min_links=min_links,
-        min_observations=min_observations,
-        max_observations=max_observations,
-    )
-    return _dt_frame(out["dt"], inputs, pick_ids)
+    model_columns(model)
+    _check_ph2dt(options)
+    inputs = collect(catalog, stations, model)
+    cols, pick_ids = catalog_picks(inputs)
+    out = ph2dt(inputs.events, inputs.stations, cols, **options)
+    return dt_frame(out["dt"], inputs, pick_ids)
 
 
-def _dt_frame(dt: dict, inputs: Inputs, pick_ids: list[str]) -> pd.DataFrame:
-    ids = np.asarray(inputs.event_ids, dtype=object)
-    keys = np.asarray(inputs.station_keys, dtype=object).reshape(-1, 2)
-    pid = np.asarray(pick_ids, dtype=object)
-    sta = dt["station"]
-    frame = pd.DataFrame(
-        {
-            "event_id_1": ids[dt["event_1"]] if len(sta) else [],
-            "event_id_2": ids[dt["event_2"]] if len(sta) else [],
-            "network": keys[sta, 0] if len(sta) else [],
-            "station": keys[sta, 1] if len(sta) else [],
-            "phase": io._phase_labels(dt["phase"]),
-            "dt": dt["travel_time_1"] - dt["travel_time_2"],
-            "weight": dt["weight"],
-            "pick_id_1": pid[dt["pick_1"]] if len(sta) else [],
-            "pick_id_2": pid[dt["pick_2"]] if len(sta) else [],
-            "travel_time_1": dt["travel_time_1"],
-            "travel_time_2": dt["travel_time_2"],
-        }
-    )
-    return frame[
-        [*DT_COLUMNS, "pick_id_1", "pick_id_2", "travel_time_1", "travel_time_2"]
-    ]
-
-
-#: Columns of :func:`relocate_df` (obsplus ``events_to_df`` names where
-#: they exist; depths and spatial uncertainties in m).
+#: Columns of :func:`relocate_df` (the names of the origins table of
+#: :mod:`aseis.core.tables` where they exist; depths and spatial
+#: uncertainties in m).
 ORIGIN_COLUMNS = (
     "event_id",
     "time",
@@ -465,12 +446,14 @@ ORIGIN_COLUMNS = (
     "min_horizontal_uncertainty",
     "max_horizontal_uncertainty",
     "azimuth_max_horizontal_uncertainty",
-    "vertical_uncertainty",
+    "depth_uncertainty",
     "time_uncertainty",
     "relocated",
     "status",
     "reason",
     "cluster",
+    "n_dt_p",
+    "n_dt_s",
     "n_cc_p",
     "n_cc_s",
     "n_ct_p",
@@ -480,14 +463,13 @@ ORIGIN_COLUMNS = (
 )
 
 #: Keywords of :func:`relocate_df` and :func:`relocate` (besides
-#: ``picks`` and ``inplace``): the data, the catalog reading and ph2dt
+#: ``output`` and ``inplace``): the data, ph2dt
 #: (:func:`catalog_differential_times`), and hypoDD
 #: (:func:`relocate_arrays`). ``max_distance`` goes to both programs.
 RELOCATE_KEYWORDS = (
     "catalog_dt",
     "cross_dt",
     "use_catalog",
-    "reference_uncertainty",
     *PH2DT_KEYWORDS,
     "phases",
     "min_obs_cc",
@@ -502,45 +484,81 @@ RELOCATE_KEYWORDS = (
     "lsqr_errors",
 )
 
-#: Keywords that were renamed.
-_RENAMED = {
-    "differential_times": "catalog_dt",
-    "cross_correlation": "cross_dt",
+#: Keywords that were renamed or removed, and what to do instead.
+_REPLACED = {
+    "differential_times": "is now 'catalog_dt' (catalog differential times; "
+    "cross_dt: cross-correlation differential times)",
+    "cross_correlation": "is now 'cross_dt' (cross-correlation differential "
+    "times; catalog_dt: catalog differential times)",
+    "reference_uncertainty": "was removed: picks weigh the time_weight of their "
+    "arrival at the reference origin, else 1 (the rule of aseis.core.relative)",
+    "picks": "was removed: give the picks in the catalog's tables, e.g. "
+    "{'events': events, 'picks': picks} (see aseis.core.tables.to_tables)",
 }
 
 
-def check_keywords(function: str, options: dict) -> None:
+def check_keywords(function: str, options: dict, allowed=RELOCATE_KEYWORDS) -> None:
     """A TypeError for keywords of ``options`` that ``function`` does not
-    take, naming the new names of renamed ones."""
+    take, saying what replaced the renamed or removed ones."""
     for key in options:
-        if key in _RENAMED:
+        if key in _REPLACED:
             raise TypeError(
-                f"{function}() got the keyword {key!r}, which is now "
-                f"{_RENAMED[key]!r} (catalog_dt: catalog differential times; "
-                "cross_dt: cross-correlation differential times)"
+                f"{function}() got the keyword {key!r}, which {_REPLACED[key]}"
             )
-        if key not in RELOCATE_KEYWORDS:
+        if key not in allowed:
             raise TypeError(f"{function}() got an unexpected keyword argument {key!r}")
 
 
-def _run(
-    catalog: Catalog | pd.DataFrame,
-    stations: Inventory | pd.DataFrame,
-    velocity_model: VelocityModel,
-    picks: pd.DataFrame | None,
-    options: dict,
-) -> pd.DataFrame:
-    """Collect, relocate and tabulate; see :func:`relocate_df`."""
-    opt = dict.fromkeys(RELOCATE_KEYWORDS) | options
-    use_catalog = opt["use_catalog"]
-    use_catalog = DEFAULTS["use_catalog"] if use_catalog is None else bool(use_catalog)
+def _check(opt: dict, velocity_model: VelocityModel) -> bool:
+    """
+    Raise TypeError or ValueError for invalid parameters (calls of the
+    programs without data and checks of the tables given), before the
+    catalog is read. Returns ``use_catalog``.
+    """
+    use_catalog = bool(DEFAULTS.value("use_catalog", opt["use_catalog"]))
     if not use_catalog and opt["cross_dt"] is None:
         raise ValueError("give cross_dt or use catalog differential times")
-    reference_uncertainty = _reference_uncertainty(opt["reference_uncertainty"])
-    if not isinstance(velocity_model, VelocityModel):
-        raise TypeError("velocity_model must be an aseis VelocityModel")
-    events = event_frame(catalog)
-    inputs = collect(events, stations, velocity_model)
+    model_columns(velocity_model)
+    for name in ("catalog_dt", "cross_dt"):
+        if opt[name] is not None:
+            check_differential_times(opt[name])
+    if use_catalog and opt["catalog_dt"] is None:
+        _check_ph2dt({k: opt[k] for k in PH2DT_KEYWORDS})
+    if opt["solver"] is not None and opt["solver"] not in ("svd", "lsqr"):
+        raise ValueError(f"solver must be 'svd' or 'lsqr', not {opt['solver']!r}")
+    empty = np.zeros(0)
+    no_dt = {
+        "event_1": np.zeros(0, np.int64),
+        "event_2": np.zeros(0, np.int64),
+        "station": np.zeros(0, np.int64),
+        "phase": np.zeros(0, np.int64),
+        "dt": empty,
+        "weight": empty,
+    }
+    relocate_arrays(
+        _empty_events(),
+        _empty_stations(),
+        velocity_model,
+        cross_dt=no_dt,
+        **_hypodd_options(opt, opt["solver"]),
+    )
+    return use_catalog
+
+
+def _hypodd_options(opt: dict, solver: str | None) -> dict:
+    keys = RELOCATE_KEYWORDS[RELOCATE_KEYWORDS.index("phases") :]
+    return {k: opt[k] for k in keys} | {
+        "max_distance": opt["max_distance"],
+        "solver": solver,
+    }
+
+
+def _run(catalog, stations: StationsLike, velocity_model, options: dict):
+    """Collect, relocate and tabulate; see :func:`relocate_df`. Returns the
+    inputs and the table."""
+    opt = dict.fromkeys(RELOCATE_KEYWORDS) | options
+    use_catalog = _check(opt, velocity_model)
+    inputs = collect(catalog, stations, velocity_model)
     n = len(inputs.event_ids)
     solver = opt["solver"]
     if solver is None:
@@ -554,7 +572,7 @@ def _run(
     unknown, dropped = [], 0
     catalog_dt = None
     if use_catalog and opt["catalog_dt"] is None:
-        cols, _ = _picks(catalog, picks, inputs, reference_uncertainty)
+        cols, _ = catalog_picks(inputs)
         out = ph2dt(
             inputs.events,
             inputs.stations,
@@ -573,28 +591,26 @@ def _run(
         unknown, dropped = unknown + u, dropped + d
     warn(
         DataDroppedWarning,
-        "differential time(s) of unknown (or skipped) events or stations dropped",
+        "of unknown (or skipped) events or stations dropped",
         unknown,
+        noun="differential time(s)",
         count=dropped,
     )
-    hypodd_keys = RELOCATE_KEYWORDS[RELOCATE_KEYWORDS.index("max_distance") :]
-    kwargs = {k: opt[k] for k in hypodd_keys if k not in PH2DT_KEYWORDS}
     result = relocate_arrays(
         inputs.events,
         inputs.stations,
         velocity_model,
         catalog_dt=catalog_dt,
         cross_dt=cross_dt,
-        max_distance=opt["max_distance"],
-        **(kwargs | {"solver": solver}),
+        **_hypodd_options(opt, solver),
     )
-    return _origin_frame(events, inputs, result)
+    return inputs, _origin_frame(inputs, result)
 
 
-def _origin_frame(events: pd.DataFrame, inputs: Inputs, result: dict) -> pd.DataFrame:
-    """One row per row of ``events``: the relocated origins, and the input
-    origins of the events not relocated."""
-    n = len(events)
+def _origin_frame(inputs: Inputs, result: dict) -> pd.DataFrame:
+    """One row per event of the tables: the relocated origins, and the
+    reference origins of the events not relocated."""
+    n = len(inputs.all_ids)
     ev = result["events"]
     rows = inputs.rows
     status = np.full(n, SKIPPED, dtype=np.int64)
@@ -603,7 +619,11 @@ def _origin_frame(events: pd.DataFrame, inputs: Inputs, result: dict) -> pd.Data
     cluster = np.full(n, -1, dtype=np.int64)
     cluster[rows] = ev["cluster"]
     messages = dict(
-        zip(result["clusters"]["number"], result["clusters"]["message"], strict=True)
+        zip(
+            result["clusters"]["number"].tolist(),
+            result["clusters"]["message"].to_pylist(),
+            strict=True,
+        )
     )
     reason = list(inputs.reasons)
     for k, r in enumerate(rows):
@@ -620,18 +640,18 @@ def _origin_frame(events: pd.DataFrame, inputs: Inputs, result: dict) -> pd.Data
 
     ex, ey = spread(ev["x_error"]), spread(ev["y_error"])
     moved = ev["status"] == 0
-    time = _times(events["time"]).copy()
-    time[rows[moved]] = np.round(ev["time"][moved] * 1e9).astype("datetime64[ns]")
-    lat = _numbers(events, "latitude").copy()
-    lon = _numbers(events, "longitude").copy()
-    depth = _numbers(events, "depth").copy()
+    start = inputs.start
+    time = start["time"].copy()
+    time[rows[moved]] = np.round(ev["time"][moved] * 1e9).astype(np.int64)
+    lat, lon = start["latitude"].copy(), start["longitude"].copy()
+    depth = start["depth"].copy()
     lat[rows[moved]] = ev["latitude"][moved]
     lon[rows[moved]] = ev["longitude"][moved]
     depth[rows[moved]] = (ev["depth"][moved] + inputs.datum) * 1000.0
     frame = pd.DataFrame(
         {
-            "event_id": events["event_id"].astype(str).to_numpy(),
-            "time": time,
+            "event_id": pd.array(inputs.all_ids.astype(str), dtype="str"),
+            "time": time.view("datetime64[ns]"),
             "latitude": lat,
             "longitude": lon,
             "depth": depth,
@@ -641,12 +661,14 @@ def _origin_frame(events: pd.DataFrame, inputs: Inputs, result: dict) -> pd.Data
             "azimuth_max_horizontal_uncertainty": np.where(
                 np.isfinite(ex) & np.isfinite(ey), np.where(ex >= ey, 90.0, 0.0), np.nan
             ),
-            "vertical_uncertainty": spread(ev["z_error"]),
+            "depth_uncertainty": spread(ev["z_error"]),
             "time_uncertainty": spread(ev["time_error"]),
             "relocated": ok,
             "status": status,
-            "reason": reason,
+            "reason": pd.array(reason, dtype="str"),
             "cluster": cluster,
+            "n_dt_p": spread(ev["n_cc_p"] + ev["n_ct_p"], 0, np.int64),
+            "n_dt_s": spread(ev["n_cc_s"] + ev["n_ct_s"], 0, np.int64),
             **{
                 k: spread(ev[k], 0, np.int64)
                 for k in ("n_cc_p", "n_cc_s", "n_ct_p", "n_ct_s")
@@ -660,14 +682,25 @@ def _origin_frame(events: pd.DataFrame, inputs: Inputs, result: dict) -> pd.Data
         for k, r in enumerate(rows)
         if ev["status"][k] != 0
     ]
-    warn(NotRelocatedWarning, "event(s) not relocated", failed)
+    warn(NotRelocatedWarning, "not relocated", failed)
     return frame
 
 
 _PARAMETERS = """
+    catalog
+        Anything :func:`aseis.core.tables.to_tables` reads: an ObsPy or
+        obsplus pydantic Catalog or Event, or event tables
+        (:class:`aseis.core.tables.EventTables`, or a mapping of table names
+        to DataFrames, e.g. ``{"events": events, "origins": origins,
+        "picks": picks}``). The reference origins (preferred, else last)
+        are the starting locations, and the P and S picks
+        (:func:`aseis.core.select.phase_picks`) give the catalog
+        differential times.
     stations
-        Inventory (station or channel level), or a DataFrame with network,
-        station, latitude, longitude and elevation (m).
+        Inventory (station or channel level), a DataFrame with network,
+        station, latitude, longitude and elevation (m), or a
+        :func:`aseis.core.stations.channel_table`. Each station takes the
+        coordinates of its first channel.
     velocity_model
         Layered model (depths of the layer tops in km below sea level). Its
         top is HypoDD's surface: events relocated above it are air quakes,
@@ -676,18 +709,20 @@ _PARAMETERS = """
         Catalog differential times (the table of
         :func:`catalog_differential_times` or
         :func:`aseis.core.relative.catalog_differential_times`: event_id_1,
-        event_id_2, network, station, phase, dt, weight). ``dt`` is used;
-        optional travel_time_1 and travel_time_2 columns must agree with
-        it. By default they are made from the picks with
-        :func:`catalog_differential_times` and the ph2dt parameters below.
+        event_id_2, network, station, phase, dt, weight). ``dt`` and
+        ``weight`` are used; optional travel_time_1 and travel_time_2
+        columns must agree with dt. By default they are made from the
+        picks with :func:`catalog_differential_times` and the ph2dt
+        parameters below.
     cross_dt
         Waveform cross-correlation differential times, in the same table
-        format (dt is the travel time at event 1 minus at event 2, weight
-        the correlation coefficient or another weight).
+        format (dt is the travel time at event 1 minus at event 2; the
+        ``weight`` column is the data weight, which may be the correlation
+        coefficient; ``cc`` is not used).
     use_catalog
         Use catalog differential times (default True).
-    reference_uncertainty, min_weight, max_separation, max_neighbors,
-    min_links, min_observations, max_observations
+    min_weight, max_separation, max_neighbors, min_links,
+    min_observations, max_observations
         As in :func:`catalog_differential_times`, when the catalog
         differential times are made here.
     max_distance
@@ -709,25 +744,29 @@ _PARAMETERS = """
         ``DEFAULTS["max_svd_events"]`` events with ``solver="svd"`` are a
         ValueError.
 
-    ``None`` takes the value of :data:`DEFAULTS`. Events without a complete
-    origin are skipped (named in one ``EventSkippedWarning``); data at
-    unknown stations or events are dropped with a ``DataDroppedWarning``;
-    events HypoDD does not relocate are listed in one
+    ``None`` takes the value of :data:`DEFAULTS`. Parameters are checked
+    before the catalog is read. Events without a complete origin are
+    skipped (named in one ``EventSkippedWarning``); data at unknown
+    stations or events are dropped with a ``DataDroppedWarning``; events
+    HypoDD does not relocate are listed in one
     :class:`NotRelocatedWarning`. The location errors are 1.96 sigma (95%
-    confidence) relative errors within the cluster.
+    confidence) relative errors within the cluster. All warnings subclass
+    :class:`HypoddWarning`; the skipped and not-relocated kinds also the
+    shared kinds of :mod:`aseis.core.warnings`. Objects that
+    :func:`aseis.core.tables.to_tables` leaves out (repeated resource ids
+    within an event, times out of range) are reported with its shared
+    warnings, which are not :class:`HypoddWarning`.
 """
 
 
 def relocate_df(
-    catalog: Catalog | pd.DataFrame,
-    stations: Inventory | pd.DataFrame,
+    catalog,
+    stations: StationsLike,
     velocity_model: VelocityModel,
     *,
-    picks: pd.DataFrame | None = None,
     catalog_dt: pd.DataFrame | None = None,
     cross_dt: pd.DataFrame | None = None,
     use_catalog: bool | None = None,
-    reference_uncertainty: float | None = None,
     min_weight: float | None = None,
     max_distance: float | None = None,
     max_separation: float | None = None,
@@ -746,101 +785,102 @@ def relocate_df(
     remove_airquakes: bool | None = None,
     iterations: Sequence[Sequence[float]] | None = None,
     lsqr_errors: bool | None = None,
-    **renamed,
+    **removed,
 ) -> pd.DataFrame:
     """
-    Relocate events with the HypoDD double-difference method; DataFrame
-    in and out.
+    Relocate events with the HypoDD double-difference method; a table of
+    the new origins out.
 
     Parameters
-    ----------
-    catalog
-        A Catalog, or an events DataFrame in the obsplus ``events_to_df``
-        schema (event_id, time, latitude, longitude, depth in m; optionally
-        magnitude, horizontal_uncertainty and vertical_uncertainty in m,
-        standard_error). The (preferred, else last) origins are the
-        starting locations.
-    picks
-        Picks DataFrame (obsplus ``picks_to_df`` schema: resource_id,
-        event_id, network, station, phase_hint, time, optionally
-        uncertainty, lower_uncertainty and upper_uncertainty) for catalog
-        differential times; by default the picks of the Catalog. Required
-        with an events DataFrame unless ``catalog_dt`` is given or
-        ``use_catalog`` is False.{parameters}
+    ----------{parameters}
     Returns
     -------
-    One row per row of the events table, in its order
-    (:data:`ORIGIN_COLUMNS`, obsplus names where they exist):
-    ``event_id``; the ``time``, ``latitude``, ``longitude`` and ``depth``
-    (m below sea level), relocated where ``relocated`` is True and the
-    input origin's otherwise; the relative location errors (m;
-    ``horizontal_uncertainty`` is the larger of the east and north errors)
+    One row per event of the catalog's tables, in their order
+    (:data:`ORIGIN_COLUMNS`): ``event_id`` (as
+    :func:`aseis.core.tables.to_tables` gives it); the ``time``,
+    ``latitude``, ``longitude`` and ``depth`` (m below sea level),
+    relocated where ``relocated`` is True and the reference origin's
+    otherwise (missing without one); the relative location errors (m;
+    ``horizontal_uncertainty`` is the larger of the east and north errors,
+    ``depth_uncertainty`` as in the origins table of :mod:`aseis.core.tables`)
     and ``time_uncertainty`` (s) when the solver gives them (SVD, or LSQR
     with ``lsqr_errors``); ``relocated``, ``status`` (see
     :data:`EVENT_STATUS`; -1 for events skipped for an incomplete origin)
     and ``reason`` (empty for relocated events); the ``cluster`` (-1 when
-    none); the numbers of P and S cross-correlation and catalog
-    differential times used; and their rms residuals (s).
+    none); the numbers of P and S differential times used, all data
+    (``n_dt_p``, ``n_dt_s``, as in :mod:`aseis.growclust`) and by kind
+    (``n_cc_p``, ``n_cc_s`` cross-correlation, ``n_ct_p``, ``n_ct_s``
+    catalog); and their rms residuals by kind (s; ``rms_cc``, ``rms_ct``).
     """
-    check_keywords("relocate_df", renamed)
+    check_keywords("relocate_df", removed)
     options = {k: v for k, v in locals().items() if k in RELOCATE_KEYWORDS}
-    return _run(catalog, stations, velocity_model, picks, options)
+    return _run(catalog, stations, velocity_model, options)[1]
 
 
 def relocate(
-    catalog: Catalog,
-    stations: Inventory | pd.DataFrame,
+    catalog,
+    stations: StationsLike,
     velocity_model: VelocityModel,
     *,
+    catalog_dt: pd.DataFrame | None = None,
+    cross_dt: pd.DataFrame | None = None,
+    use_catalog: bool | None = None,
+    min_weight: float | None = None,
+    max_distance: float | None = None,
+    max_separation: float | None = None,
+    max_neighbors: int | None = None,
+    min_links: int | None = None,
+    min_observations: int | None = None,
+    max_observations: int | None = None,
+    phases: str | None = None,
+    min_obs_cc: int | None = None,
+    min_obs_ct: int | None = None,
+    min_pair_station_distance: float | None = None,
+    max_pair_station_distance: float | None = None,
+    max_gap: float | None = None,
+    start: str | None = None,
+    solver: str | None = None,
+    remove_airquakes: bool | None = None,
+    iterations: Sequence[Sequence[float]] | None = None,
+    lsqr_errors: bool | None = None,
+    output: str | None = None,
     inplace: bool = False,
-    **options,
-) -> Catalog:
+    **removed,
+):
     """
     Relocate a catalog with the HypoDD double-difference method.
 
     Parameters
-    ----------
-    catalog
-        A Catalog. The (preferred, else last) origins are the starting
-        locations, and its picks give the catalog differential times.
-        :func:`relocate_df` also takes DataFrames.{parameters}
+    ----------{parameters}
+    output
+        ``"pydantic"``, ``"obspy"`` or ``"tables"``; ``None`` (default)
+        returns the kind of ``catalog`` (:func:`aseis.core.tables.check_output`).
     inplace
-        Add the origins to ``catalog`` itself. By default they go to a new
-        Catalog of shallow copies of its events and their origins, with new
-        lists (origins, comments, picks, arrivals, ...) but the same
-        objects in them (picks, arrivals, magnitudes, the old origins'
-        uncertainties, ...): adding to or removing from a list of the
-        result leaves ``catalog`` unchanged, but changing such an object
-        changes it in ``catalog`` too; ``catalog.copy()`` first gives a
-        fully independent result.
-
-    The keywords are those of :func:`relocate_df` (except ``picks``).
+        Add the results to ``catalog`` itself (of the output's kind) and
+        return it. Otherwise (default) ``catalog`` is not changed. Results
+        share unchanged objects with the input; deepcopy to edit them: an
+        object output of the input's kind has a shallow copy of every
+        event, with its own lists, holding the same picks, origins and
+        other objects as ``catalog``.
 
     Returns
     -------
-    The catalog with the results (a new Catalog unless ``inplace``).
-    Every relocated event gets a new preferred origin (method
-    ``smi:local/aseis/method/hypodd``) whose comment gives its cluster and
-    the data used, with the errors as origin uncertainty, depth and time
-    errors (95% confidence level) when the solver gives them (SVD, or LSQR
-    with ``lsqr_errors``). Events that HypoDD did not relocate keep their
-    origins and get a comment saying why; events skipped for an incomplete
-    origin are unchanged.
+    The catalog with the results. Every relocated event gets a new
+    preferred origin (method ``smi:local/aseis/method/hypodd``) whose
+    comment gives its cluster and the data used, with the errors as origin
+    uncertainty, depth and time errors (95% confidence level) when the
+    solver gives them (SVD, or LSQR with ``lsqr_errors``). Events that
+    HypoDD did not relocate keep their origins and get a comment saying
+    why; events skipped for an incomplete origin are unchanged.
+    :func:`relocate_df` gives the results as one table.
     """
-    if not isinstance(catalog, Catalog):
-        raise TypeError(
-            "catalog must be an obspy Catalog; relocate_df takes DataFrames"
-        )
-    if "picks" in options:
-        raise TypeError(
-            "relocate() takes the picks of the catalog; relocate_df takes a picks table"
-        )
-    check_keywords("relocate", options)
-    frame = _run(catalog, stations, velocity_model, None, options)
-    if not inplace:
-        catalog = shallow_catalog(catalog)
-    add_origins(catalog, frame)
-    return catalog
+    output = T.check_output(output, source=catalog, inplace=inplace)
+    check_keywords("relocate", removed)
+    options = {k: v for k, v in locals().items() if k in RELOCATE_KEYWORDS}
+    inputs, frame = _run(catalog, stations, velocity_model, options)
+    return T.output_results(
+        catalog, inputs.tables, results(frame), output=output, inplace=inplace
+    )
 
 
 relocate_df.__doc__ = relocate_df.__doc__.replace("{parameters}", _PARAMETERS)

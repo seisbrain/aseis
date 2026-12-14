@@ -278,7 +278,7 @@ struct ColumnDiffs {
 /// are printed to hundredths, and from 17:00 on only even hundredths
 /// occur (black-box finding, PORTING.md).
 fn time_resolution(t: f64) -> f64 {
-    if aseis_hypodd::geo::epoch_to_civil(t).3 >= 17 {
+    if aseis_core::time::CivilTime::from_epoch(t).hour >= 17 {
         0.02
     } else {
         0.01

@@ -23,58 +23,17 @@ use aseis_hypodd::relocate::{
     EventStatus, HypoddConfig, IterationSet, MAX_SVD_EVENTS, PhaseSelection, Relocation, Solver,
     StartLocations, default_iterations,
 };
-use aseis_hypodd::{Error, Phase, io, velocity::LayeredModel};
+use aseis_hypodd::{Phase, io, velocity::LayeredModel};
 use numpy::ndarray::{Array2, ArrayView1, ArrayView2};
-use numpy::{Element, IntoPyArray, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::{Element, IntoPyArray, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{IntoPyDict, PyDict, PyList};
+use pyo3::types::PyDict;
 use rayon::prelude::*;
 
-fn value_error(e: Error) -> PyErr {
-    PyValueError::new_err(e.to_string())
-}
-
-fn count(name: &str, v: i64) -> PyResult<usize> {
-    usize::try_from(v)
-        .map_err(|_| PyValueError::new_err(format!("{name} must not be negative, got {v}")))
-}
-
-fn layout_error(name: &str) -> PyErr {
-    PyValueError::new_err(format!(
-        "{name} is not an aligned array of whole items; pass np.ascontiguousarray({name})"
-    ))
-}
-
-/// View of a borrowed one-dimensional array, after checking that its data
-/// is aligned and its stride is a whole number of items (a field of a
-/// structured array, for example, is neither, and ``as_array`` would
-/// misread it).
-fn view<'a, T: Element>(
-    name: &str,
-    array: &'a PyReadonlyArray1<'_, T>,
-) -> PyResult<ArrayView1<'a, T>> {
-    let item = std::mem::size_of::<T>() as isize;
-    if !array.is_aligned() || array.strides().iter().any(|s| s % item != 0) {
-        return Err(layout_error(name));
-    }
-    Ok(array.as_array())
-}
-
-/// Two-dimensional [`view`].
-fn view2<'a>(name: &str, array: &'a PyReadonlyArray2<'_, f64>) -> PyResult<ArrayView2<'a, f64>> {
-    if !array.is_aligned() || array.strides().iter().any(|s| s % 8 != 0) {
-        return Err(layout_error(name));
-    }
-    Ok(array.as_array())
-}
-
-fn view_opt<'a, T: Element>(
-    name: &str,
-    array: &'a Option<PyReadonlyArray1<'_, T>>,
-) -> PyResult<Option<ArrayView1<'a, T>>> {
-    array.as_ref().map(|a| view(name, a)).transpose()
-}
+use crate::common::{
+    Addresses, Columns, MAX_ROWS, count, detach, rows_checked, value_error, view, view_opt,
+};
 
 /// Borrowed columns of a table passed as a dict: the float64 columns
 /// `f_names` and the int64 columns `i_names`, in that order. Names
@@ -138,128 +97,32 @@ impl<'py> InputTable<'py> {
 
     /// An optional float column.
     fn fo(&self, k: usize) -> PyResult<Option<ArrayView1<'_, f64>>> {
-        view_opt(&self.name(self.f_names[k]), &self.f[k])
+        view_opt(&self.f[k], &self.name(self.f_names[k]))
     }
 
     /// A required float column ([`InputTable::new`] checked that it is there).
     fn f(&self, k: usize) -> PyResult<ArrayView1<'_, f64>> {
         let a = self.f[k].as_ref().expect("required column");
-        view(&self.name(self.f_names[k]), a)
+        view(a, &self.name(self.f_names[k]))
     }
 
     /// An int column (int columns are all required).
     fn i(&self, k: usize) -> PyResult<ArrayView1<'_, i64>> {
         let a = self.i[k].as_ref().expect("required column");
-        view(&self.name(self.i_names[k]), a)
+        view(a, &self.name(self.i_names[k]))
     }
-}
 
-/// Data address of each column of the tables passed to the core, by
-/// "table['column']" (for the zero-copy tests).
-fn record<T>(
-    a: &Bound<'_, PyDict>,
-    table: &str,
-    cols: &[(&str, Option<&ArrayView1<'_, T>>)],
-) -> PyResult<()> {
-    for (name, col) in cols {
-        if let Some(c) = col {
-            a.set_item(format!("{table}['{name}']"), c.as_ptr() as usize)?;
+    /// Record the data address of each column given, as
+    /// ``table['column']`` (for the zero-copy tests).
+    fn record(&self, a: &mut Addresses) -> PyResult<()> {
+        for (n, c) in self.f_names.iter().zip(&self.f) {
+            a.view_opt(c, &self.name(n))?;
         }
+        for (n, c) in self.i_names.iter().zip(&self.i) {
+            a.view_opt(c, &self.name(n))?;
+        }
+        Ok(())
     }
-    Ok(())
-}
-
-fn events_addresses(a: &Bound<'_, PyDict>, e: &EventsRef<'_>) -> PyResult<()> {
-    record(a, "events", &[("id", Some(&e.id))])?;
-    record(
-        a,
-        "events",
-        &[
-            ("time", Some(&e.time)),
-            ("latitude", Some(&e.lat)),
-            ("longitude", Some(&e.lon)),
-            ("depth", Some(&e.depth)),
-            ("magnitude", e.mag.as_ref()),
-            ("horizontal_error", e.eh.as_ref()),
-            ("depth_error", e.ez.as_ref()),
-            ("rms", e.rms.as_ref()),
-        ],
-    )
-}
-
-fn stations_addresses(a: &Bound<'_, PyDict>, s: &StationsRef<'_>) -> PyResult<()> {
-    record(
-        a,
-        "stations",
-        &[
-            ("latitude", Some(&s.lat)),
-            ("longitude", Some(&s.lon)),
-            ("elevation", Some(&s.elev)),
-        ],
-    )
-}
-
-fn picks_addresses(a: &Bound<'_, PyDict>, p: &PicksRef<'_>) -> PyResult<()> {
-    record(
-        a,
-        "picks",
-        &[
-            ("event", Some(&p.event)),
-            ("station", Some(&p.station)),
-            ("phase", Some(&p.phase)),
-        ],
-    )?;
-    record(
-        a,
-        "picks",
-        &[("time", Some(&p.time)), ("weight", Some(&p.weight))],
-    )
-}
-
-fn catalog_dt_addresses(a: &Bound<'_, PyDict>, c: &CatalogDtRef<'_>) -> PyResult<()> {
-    const T: &str = "catalog_dt";
-    record(
-        a,
-        T,
-        &[
-            ("event_1", Some(&c.ev1)),
-            ("event_2", Some(&c.ev2)),
-            ("station", Some(&c.station)),
-            ("phase", Some(&c.phase)),
-        ],
-    )?;
-    record(
-        a,
-        T,
-        &[
-            ("travel_time_1", Some(&c.tt1)),
-            ("travel_time_2", Some(&c.tt2)),
-            ("weight", Some(&c.weight)),
-        ],
-    )
-}
-
-fn cross_dt_addresses(a: &Bound<'_, PyDict>, c: &CrossDtRef<'_>) -> PyResult<()> {
-    const T: &str = "cross_dt";
-    record(
-        a,
-        T,
-        &[
-            ("event_1", Some(&c.ev1)),
-            ("event_2", Some(&c.ev2)),
-            ("station", Some(&c.station)),
-            ("phase", Some(&c.phase)),
-        ],
-    )?;
-    record(
-        a,
-        T,
-        &[
-            ("dt", Some(&c.dt)),
-            ("weight", Some(&c.weight)),
-            ("origin_time_correction", c.otc.as_ref()),
-        ],
-    )
 }
 
 const EVENT_F: &[&str] = &[
@@ -349,21 +212,13 @@ fn cross_dt_ref<'a>(c: &'a InputTable<'_>) -> PyResult<CrossDtRef<'a>> {
     })
 }
 
-/// A numpy str (``U``) array of `values` (convention 14).
-fn str_array<'py>(py: Python<'py>, values: Vec<String>) -> PyResult<Bound<'py, PyAny>> {
-    let list = PyList::new(py, values)?;
-    py.import("numpy")?
-        .getattr("array")?
-        .call((list,), Some(&[("dtype", "U")].into_py_dict(py)?))
-}
-
 /// Move fields (Vec) of a struct into numpy arrays of a new dict, under
-/// the given names.
+/// the given names (``Columns``: no copy).
 macro_rules! columns {
     ($py:expr, $src:expr; $($name:literal => $f:ident),* $(,)?) => {{
-        let d = PyDict::new($py);
-        $(d.set_item($name, $src.$f.into_pyarray($py))?;)*
-        d
+        let c = Columns::new($py);
+        $(c.put($name, $src.$f)?;)*
+        c
     }};
 }
 
@@ -381,14 +236,16 @@ fn catalog_dt_dict<'py>(py: Python<'py>, dt: CatalogDt) -> PyResult<Bound<'py, P
         "event_1" => ev1, "event_2" => ev2, "station" => station,
         "travel_time_1" => tt1, "travel_time_2" => tt2, "weight" => weight,
         "phase" => phase, "pick_1" => pick1, "pick_2" => pick2,
-    ))
+    )
+    .into_dict())
 }
 
 fn cross_dt_dict<'py>(py: Python<'py>, dt: CrossDt) -> PyResult<Bound<'py, PyDict>> {
     Ok(columns!(py, dt;
         "event_1" => ev1, "event_2" => ev2, "station" => station, "dt" => dt,
         "weight" => weight, "phase" => phase, "origin_time_correction" => otc,
-    ))
+    )
+    .into_dict())
 }
 
 fn events_dict<'py>(py: Python<'py>, e: Events) -> PyResult<Bound<'py, PyDict>> {
@@ -396,7 +253,8 @@ fn events_dict<'py>(py: Python<'py>, e: Events) -> PyResult<Bound<'py, PyDict>> 
         "id" => id, "time" => time, "latitude" => lat, "longitude" => lon,
         "depth" => depth, "magnitude" => mag, "horizontal_error" => eh,
         "depth_error" => ez, "rms" => rms,
-    ))
+    )
+    .into_dict())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -425,7 +283,10 @@ fn ph2dt_config(
 }
 
 fn ph2dt_result<'py>(py: Python<'py>, r: Ph2dtResult) -> PyResult<Bound<'py, PyDict>> {
-    let out = PyDict::new(py);
+    let out = Columns::new(py);
+    out.put("status", r.status)?
+        .put("invalid_row", r.invalid_row)?;
+    let out = out.into_dict();
     out.set_item("dt", catalog_dt_dict(py, r.dt)?)?;
     let o = r.outliers;
     out.set_item(
@@ -434,10 +295,9 @@ fn ph2dt_result<'py>(py: Python<'py>, r: Ph2dtResult) -> PyResult<Bound<'py, PyD
             "event_1" => ev1, "event_2" => ev2, "station" => station, "phase" => phase,
             "separation" => separation, "travel_time_1" => tt1, "travel_time_2" => tt2,
             "pick_1" => pick1, "pick_2" => pick2,
-        ),
+        )
+        .into_dict(),
     )?;
-    out.set_item("status", r.status.into_pyarray(py))?;
-    out.set_item("invalid_row", r.invalid_row.into_pyarray(py))?;
     let s = r.stats;
     out.set_item(
         "stats",
@@ -496,19 +356,13 @@ fn ph2dt<'py>(
     let s = stations_cols(stations)?;
     let p = InputTable::new("picks", picks, PICK_F, PICK_I)?;
     let (ev, st, pk) = (events_ref(&e)?, stations_ref(&s)?, picks_ref(&p)?);
-    let a = PyDict::new(py);
-    if _debug_input_addresses {
-        events_addresses(&a, &ev)?;
-        stations_addresses(&a, &st)?;
-        picks_addresses(&a, &pk)?;
+    let mut a = Addresses::new(_debug_input_addresses);
+    for t in [&e, &s, &p] {
+        t.record(&mut a)?;
     }
-    let r = py
-        .detach(|| aseis_hypodd::ph2dt(ev, st, pk, &config))
-        .map_err(value_error)?;
+    let r = detach(py, || aseis_hypodd::ph2dt(ev, st, pk, &config))?.map_err(value_error)?;
     let out = ph2dt_result(py, r)?;
-    if _debug_input_addresses {
-        out.set_item("_input_addresses", a)?;
-    }
+    a.attach(&out)?;
     Ok(out)
 }
 
@@ -518,9 +372,9 @@ fn model(
     vs: &PyReadonlyArray1<'_, f64>,
 ) -> PyResult<LayeredModel> {
     let (t, p, s) = (
-        view("model_top", top)?,
-        view("model_vp", vp)?,
-        view("model_vs", vs)?,
+        view(top, "model_top")?,
+        view(vp, "model_vp")?,
+        view(vs, "model_vs")?,
     );
     LayeredModel::from_velocities(t, p, s).map_err(value_error)
 }
@@ -735,15 +589,16 @@ fn relocation<'py>(py: Python<'py>, r: Relocation) -> PyResult<Bound<'py, PyDict
             "y_error" => ey, "z_error" => ez, "time_error" => et, "n_cc_p" => n_cc_p,
             "n_cc_s" => n_cc_s, "n_ct_p" => n_ct_p, "n_ct_s" => n_ct_s,
             "rms_cc" => rms_cc, "rms_ct" => rms_ct,
-        ),
+        )
+        .into_dict(),
     )?;
     let c = r.clusters;
     let clusters = columns!(py, c;
         "number" => number, "n_events" => n_events, "status" => status,
         "latitude" => lat, "longitude" => lon, "depth" => depth,
     );
-    clusters.set_item("message", str_array(py, c.message)?)?;
-    out.set_item("clusters", clusters)?;
+    clusters.put_str("message", &c.message)?;
+    out.set_item("clusters", clusters.into_dict())?;
     let s = r.stations;
     out.set_item(
         "stations",
@@ -751,7 +606,8 @@ fn relocation<'py>(py: Python<'py>, r: Relocation) -> PyResult<Bound<'py, PyDict
             "station" => station, "n_cc_p" => n_cc_p, "n_cc_s" => n_cc_s,
             "n_ct_p" => n_ct_p, "n_ct_s" => n_ct_s, "rms_cc" => rms_cc,
             "rms_ct" => rms_ct, "cluster" => cluster,
-        ),
+        )
+        .into_dict(),
     )?;
     let d = r.residuals;
     out.set_item(
@@ -761,7 +617,8 @@ fn relocation<'py>(py: Python<'py>, r: Relocation) -> PyResult<Bound<'py, PyDict
             "input_row" => input_row, "dt" => dt, "weight_apriori" => weight_apriori,
             "residual" => residual, "weight" => weight, "separation" => separation,
             "cluster" => cluster,
-        ),
+        )
+        .into_dict(),
     )?;
     let i = r.iterations;
     out.set_item(
@@ -775,7 +632,8 @@ fn relocation<'py>(py: Python<'py>, r: Relocation) -> PyResult<Bound<'py, PyDict
             "dt" => dt, "os" => os, "airquakes" => airquakes, "cnd" => cnd,
             "mean_x_error" => mean_ex, "mean_y_error" => mean_ey,
             "mean_z_error" => mean_ez, "mean_time_error" => mean_et,
-        ),
+        )
+        .into_dict(),
     )?;
     let s = r.selection;
     out.set_item(
@@ -861,10 +719,10 @@ fn relocate<'py>(
         remove_airquakes,
         iterations: iterations
             .as_ref()
-            .map(|a| view2("iterations", a))
+            .map(|a| view(a, "iterations"))
             .transpose()?,
         cluster,
-        event_ids: view_opt("event_ids", &event_ids)?,
+        event_ids: view_opt(&event_ids, "event_ids")?,
         lsqr_errors,
     }
     .config()?;
@@ -881,24 +739,17 @@ fn relocate<'py>(
     let (ev, st) = (events_ref(&e)?, stations_ref(&s)?);
     let ctv = ct.as_ref().map(catalog_dt_ref).transpose()?;
     let ccv = cc.as_ref().map(cross_dt_ref).transpose()?;
-    let a = PyDict::new(py);
-    if _debug_input_addresses {
-        events_addresses(&a, &ev)?;
-        stations_addresses(&a, &st)?;
-        if let Some(c) = &ctv {
-            catalog_dt_addresses(&a, c)?;
-        }
-        if let Some(c) = &ccv {
-            cross_dt_addresses(&a, c)?;
-        }
+    let mut a = Addresses::new(_debug_input_addresses);
+    for t in [Some(&e), Some(&s), ct.as_ref(), cc.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        t.record(&mut a)?;
     }
-    let r = py
-        .detach(|| aseis_hypodd::relocate(ev, st, ctv, ccv, &config))
-        .map_err(value_error)?;
+    let r =
+        detach(py, || aseis_hypodd::relocate(ev, st, ctv, ccv, &config))?.map_err(value_error)?;
     let out = relocation(py, r)?;
-    if _debug_input_addresses {
-        out.set_item("_input_addresses", a)?;
-    }
+    a.attach(&out)?;
     Ok(out)
 }
 
@@ -932,27 +783,29 @@ fn travel_times<'py>(
     receiver_z: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let m = model(&model_top, &model_vp, &model_vs)?;
-    let ph = view("phase", &phase)?;
+    let ph = view(&phase, "phase")?;
     let c = [
-        view("source_x", &source_x)?,
-        view("source_y", &source_y)?,
-        view("source_z", &source_z)?,
-        view("receiver_x", &receiver_x)?,
-        view("receiver_y", &receiver_y)?,
-        view("receiver_z", &receiver_z)?,
+        view(&source_x, "source_x")?,
+        view(&source_y, "source_y")?,
+        view(&source_z, "source_z")?,
+        view(&receiver_x, "receiver_x")?,
+        view(&receiver_y, "receiver_y")?,
+        view(&receiver_z, "receiver_z")?,
     ];
-    let n = ph.len();
-    if c.iter().any(|a| a.len() != n) {
-        return Err(PyValueError::new_err(
-            "phase and the coordinates must have the same length",
-        ));
-    }
-    if n > aseis_hypodd::MAX_DIFF_TIMES {
-        return Err(PyValueError::new_err(format!(
-            "{n} rays exceed the limit of {}",
-            aseis_hypodd::MAX_DIFF_TIMES
-        )));
-    }
+    // Limited only when every input is broadcast (no memory behind its
+    // rows): stored inputs already bound the outputs.
+    let n = rows_checked(
+        &[
+            ("phase", &ph),
+            ("source_x", &c[0]),
+            ("source_y", &c[1]),
+            ("source_z", &c[2]),
+            ("receiver_x", &c[3]),
+            ("receiver_y", &c[4]),
+            ("receiver_z", &c[5]),
+        ],
+        MAX_ROWS,
+    )?;
     let phases = ph
         .iter()
         .enumerate()
@@ -969,7 +822,7 @@ fn travel_times<'py>(
             "coordinates must be finite; row {k} is not"
         )));
     }
-    let rays: Vec<_> = py.detach(|| {
+    let rays: Vec<_> = detach(py, || {
         (0..n)
             .into_par_iter()
             .map(|k| {
@@ -980,18 +833,15 @@ fn travel_times<'py>(
                 )
             })
             .collect()
-    });
-    let out = PyDict::new(py);
+    })?;
+    let out = Columns::new(py);
     macro_rules! field {
         ($($f:ident),*) => {
-            $(out.set_item(
-                stringify!($f),
-                rays.iter().map(|r| r.$f).collect::<Vec<_>>().into_pyarray(py),
-            )?;)*
+            $(out.put(stringify!($f), rays.iter().map(|r| r.$f).collect::<Vec<_>>())?;)*
         };
     }
     field!(time, dtdx, dtdy, dtdz, takeoff, azimuth, refracted);
-    Ok(out)
+    Ok(out.into_dict())
 }
 
 fn codes(list: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<String>> {
@@ -999,14 +849,17 @@ fn codes(list: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<String>> {
         .map_err(|_| PyValueError::new_err(format!("{name} must be a sequence of str")))
 }
 
-/// Read station.dat: dict with ``code`` (numpy str array), ``latitude``,
+/// Read station.dat: dict with ``code`` (pyarrow large_string array), ``latitude``,
 /// ``longitude`` and ``elevation`` (m).
 #[pyfunction]
 fn parse_stations<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
     let s = io::parse_stations(text).map_err(value_error)?;
-    let out = columns!(py, s; "latitude" => lat, "longitude" => lon, "elevation" => elev);
-    out.set_item("code", str_array(py, s.code)?)?;
-    Ok(out)
+    let out = Columns::new(py);
+    out.put("latitude", s.lat)?
+        .put("longitude", s.lon)?
+        .put("elevation", s.elev)?
+        .put_str("code", &s.code)?;
+    Ok(out.into_dict())
 }
 
 /// Write station.dat from the station ``codes`` and ``stations`` columns.
@@ -1036,7 +889,8 @@ fn parse_phase<'py>(
         columns!(py, pk;
             "event" => event, "station" => station, "time" => time, "weight" => weight,
             "phase" => phase,
-        ),
+        )
+        .into_dict(),
     )?;
     out.set_item("unknown_station_picks", p.unknown_station_picks)?;
     Ok(out)
@@ -1082,7 +936,7 @@ fn parse_dt_ct<'py>(
     codes_: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let c = codes(codes_, "codes")?;
-    let (dt, s) = io::parse_dt_ct(text, view("ids", &ids)?, &c).map_err(value_error)?;
+    let (dt, s) = io::parse_dt_ct(text, view(&ids, "ids")?, &c).map_err(value_error)?;
     let out = catalog_dt_dict(py, dt)?;
     out.set_item("skipped", skips(py, s)?)?;
     Ok(out)
@@ -1098,7 +952,7 @@ fn parse_dt_cc<'py>(
     codes_: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let c = codes(codes_, "codes")?;
-    let (dt, s) = io::parse_dt_cc(text, view("ids", &ids)?, &c).map_err(value_error)?;
+    let (dt, s) = io::parse_dt_cc(text, view(&ids, "ids")?, &c).map_err(value_error)?;
     let out = cross_dt_dict(py, dt)?;
     out.set_item("skipped", skips(py, s)?)?;
     Ok(out)
@@ -1107,13 +961,16 @@ fn parse_dt_cc<'py>(
 /// Write dt.ct from its columns, the event ``ids`` and station ``codes``.
 #[pyfunction]
 fn format_dt_ct(
+    py: Python<'_>,
     dt: &Bound<'_, PyDict>,
     ids: PyReadonlyArray1<'_, i64>,
     codes_: &Bound<'_, PyAny>,
 ) -> PyResult<String> {
     let c = codes(codes_, "codes")?;
     let d = InputTable::new("catalog_dt", dt, CT_F, CT_I)?;
-    io::format_dt_ct(catalog_dt_ref(&d)?, view("ids", &ids)?, &c).map_err(value_error)
+    let (t, i) = (catalog_dt_ref(&d)?, view(&ids, "ids")?);
+    // The pairs are formatted in parallel.
+    detach(py, || io::format_dt_ct(t, i, &c))?.map_err(value_error)
 }
 
 /// Write dt.cc from its columns, the event ``ids`` and station ``codes``
@@ -1126,7 +983,7 @@ fn format_dt_cc(
 ) -> PyResult<String> {
     let c = codes(codes_, "codes")?;
     let d = InputTable::new("cross_dt", dt, CC_F, CC_I)?;
-    io::format_dt_cc(cross_dt_ref(&d)?, view("ids", &ids)?, &c).map_err(value_error)
+    io::format_dt_cc(cross_dt_ref(&d)?, view(&ids, "ids")?, &c).map_err(value_error)
 }
 
 fn ph2dt_config_dict<'py>(py: Python<'py>, c: &Ph2dtConfig) -> PyResult<Bound<'py, PyDict>> {
@@ -1287,10 +1144,10 @@ fn format_hypodd_inp(
         remove_airquakes,
         iterations: iterations
             .as_ref()
-            .map(|a| view2("iterations", a))
+            .map(|a| view(a, "iterations"))
             .transpose()?,
         cluster,
-        event_ids: view_opt("event_ids", &event_ids)?,
+        event_ids: view_opt(&event_ids, "event_ids")?,
         lsqr_errors: None,
     }
     .config()?;
@@ -1416,7 +1273,7 @@ fn format_res(
         weight: t.f(3)?,
         separation: t.f(4)?,
     };
-    output::format_res(&cols, view("ids", &ids)?, &c).map_err(value_error)
+    output::format_res(&cols, view(&ids, "ids")?, &c).map_err(value_error)
 }
 
 const STA_F: &[&str] = &["rms_cc", "rms_ct"];
@@ -1457,11 +1314,12 @@ fn parse_reloc<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>>
         "time" => time, "magnitude" => mag, "n_cc_p" => n_cc_p, "n_cc_s" => n_cc_s,
         "n_ct_p" => n_ct_p, "n_ct_s" => n_ct_s, "rms_cc" => rms_cc, "rms_ct" => rms_ct,
         "cluster" => cluster,
-    ))
+    )
+    .into_dict())
 }
 
 /// Read hypoDD.res: dict of columns (residual in s, separation in km;
-/// ``station`` a numpy str array, ``id_1`` and ``id_2`` event ids).
+/// ``station`` a pyarrow large_string array, ``id_1`` and ``id_2`` event ids).
 #[pyfunction]
 fn parse_res<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
     let t = output::parse_res(text).map_err(value_error)?;
@@ -1470,11 +1328,11 @@ fn parse_res<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
         "weight_apriori" => weight_apriori, "residual" => residual, "weight" => weight,
         "separation" => separation,
     );
-    out.set_item("station", str_array(py, t.station)?)?;
-    Ok(out)
+    out.put_str("station", &t.station)?;
+    Ok(out.into_dict())
 }
 
-/// Read hypoDD.sta: dict of columns (``station`` a numpy str array).
+/// Read hypoDD.sta: dict of columns (``station`` a pyarrow large_string array).
 #[pyfunction]
 fn parse_sta<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
     let t = output::parse_sta(text).map_err(value_error)?;
@@ -1483,20 +1341,8 @@ fn parse_sta<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
         "n_ct_p" => n_ct_p, "n_ct_s" => n_ct_s, "rms_cc" => rms_cc, "rms_ct" => rms_ct,
         "cluster" => cluster,
     );
-    out.set_item("station", str_array(py, t.station)?)?;
-    Ok(out)
-}
-
-/// Address of the first element of a borrowed float64 or int64 array.
-#[pyfunction]
-fn _data_address(array: &Bound<'_, PyAny>) -> PyResult<usize> {
-    if let Ok(a) = array.extract::<PyReadonlyArray1<'_, f64>>() {
-        return Ok(view("array", &a)?.as_ptr() as usize);
-    }
-    let a = array
-        .extract::<PyReadonlyArray1<'_, i64>>()
-        .map_err(|_| PyValueError::new_err("array must be a 1-D float64 or int64 array"))?;
-    Ok(view("array", &a)?.as_ptr() as usize)
+    out.put_str("station", &t.station)?;
+    Ok(out.into_dict())
 }
 
 /// The Rust defaults of the parameters: ph2dt's under ``ph2dt``, the
@@ -1600,7 +1446,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_reloc, m)?)?;
     m.add_function(wrap_pyfunction!(parse_res, m)?)?;
     m.add_function(wrap_pyfunction!(parse_sta, m)?)?;
-    m.add_function(wrap_pyfunction!(_data_address, m)?)?;
     m.add("DEFAULTS", defaults(m.py())?)?;
     m.add("MAX_EVENTS", aseis_hypodd::MAX_EVENTS)?;
     m.add("MAX_STATIONS", aseis_hypodd::MAX_STATIONS)?;

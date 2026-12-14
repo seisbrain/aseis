@@ -28,7 +28,8 @@ use crate::data::{
     phase_at,
 };
 use crate::error::{Error, Result};
-use crate::geo::{LocalFrame, wrap_dlon};
+use crate::geo::LocalFrame;
+use aseis_core::geo::{KM_PER_DEG_HYPODD, flat_xy_km, wrap_dlon};
 
 /// P velocity (km/s) of the outlier test.
 pub const OUTLIER_VP: f64 = 4.0;
@@ -38,7 +39,7 @@ pub const OUTLIER_VS: f64 = 2.3;
 pub const OUTLIER_SLACK: f64 = 0.5;
 /// Kilometres per degree of the spherical Earth used for inter-event
 /// separations.
-pub const KM_PER_DEGREE: f64 = 111.195;
+pub const KM_PER_DEGREE: f64 = KM_PER_DEG_HYPODD;
 /// Picks with weights in [0, MIN_PICK_WEIGHT) are never used.
 pub const MIN_PICK_WEIGHT: f64 = 1e-5;
 /// Smallest cell (km) of the neighbour grid; smaller MAXSEP values still
@@ -330,8 +331,8 @@ fn prepare(
 /// the oracle's separations (printed to 1 m in its log, and decisive when
 /// two neighbours are nearly equidistant).
 fn separation(a: &[f64; 3], b: &[f64; 3]) -> f64 {
-    let dx = wrap_dlon(a[1] - b[1]) * KM_PER_DEGREE * (0.5 * (a[0] + b[0])).to_radians().cos();
-    let dy = (a[0] - b[0]) * KM_PER_DEGREE;
+    let coslat = (0.5 * (a[0] + b[0])).to_radians().cos();
+    let (dx, dy) = flat_xy_km(a[0] - b[0], wrap_dlon(a[1] - b[1]), coslat, KM_PER_DEGREE);
     (dx * dx + dy * dy + (a[2] - b[2]).powi(2)).sqrt()
 }
 

@@ -30,6 +30,12 @@ def _write(path: PathLike, text: str) -> None:
     Path(path).write_text(text)
 
 
+def _text(values) -> pd.api.extensions.ExtensionArray:
+    """A binding's text column (pyarrow large_string) as a pandas ``str``
+    array, without a copy."""
+    return pd.array(values, dtype="str")
+
+
 def _phase_labels(codes: np.ndarray) -> np.ndarray:
     return np.where(np.asarray(codes) == 1, "S", "P")
 
@@ -90,6 +96,7 @@ def _station_columns(stations: pd.DataFrame) -> tuple[list[str], dict[str, np.nd
 def read_stations(path: PathLike) -> pd.DataFrame:
     """Read station.dat: columns code, latitude, longitude, elevation (m)."""
     d = _hypodd.parse_stations(_read(path))
+    d["code"] = _text(d["code"])
     return pd.DataFrame(
         {k: d[k] for k in ("code", "latitude", "longitude", "elevation")}
     )
@@ -327,6 +334,7 @@ def read_res(path: PathLike) -> pd.DataFrame:
     S, 3 ct P, 4 ct S), weight_apriori, residual (s), weight, separation
     (km)."""
     d = _hypodd.parse_res(_read(path))
+    d["station"] = _text(d["station"])
     return pd.DataFrame(
         {
             k: d[k]
@@ -349,6 +357,7 @@ def read_sta(path: PathLike) -> pd.DataFrame:
     """Read hypoDD.sta: columns station, latitude, longitude, the numbers
     of differential times, rms_cc, rms_ct (s) and cluster."""
     d = _hypodd.parse_sta(_read(path))
+    d["station"] = _text(d["station"])
     return pd.DataFrame(
         {
             k: d[k]

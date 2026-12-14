@@ -1,41 +1,61 @@
-//! Golden digests: the full output of `ph2dt` (every table and the
-//! statistics), its dt.ct text, and the full `Relocation` of `relocate`
-//! (every event, cluster, station, residual and iteration column, bit for
-//! bit), on fixed synthetic catalogs and on the HypoDD examples, with one
-//! thread and with four. They pin the arithmetic: a change meant to keep
-//! the results (an optimization, a refactoring, another chunk size or
-//! summation order) is checked to keep them, while the differential tests
-//! only bound the results. The LSQR case has more than two chunks of
-//! `solver::NORM_CHUNK` rows, so it also checks that the chunked products
-//! and norms do not depend on the thread count.
+//! Golden results: the full output of `ph2dt` (every table and the
+//! statistics) and the full `Relocation` of `relocate` (every event,
+//! cluster, station, residual and iteration column and the selection
+//! counts) on fixed synthetic catalogs and on the HypoDD examples. The
+//! differential tests only bound the results; these pin them.
 //!
-//! The digests need the reference platform's math library: `f64::hypot`
-//! (separations, epicentral distances) calls the platform's libm, whose
-//! last bit may differ elsewhere (another libm, or another rounding of the
-//! same function), which changes digests without any regression. They are
-//! therefore checked only on `cfg(all(target_os = "linux", target_arch =
-//! "x86_64"))` (glibc). On every platform, [`PINNED`] values (sampled
-//! differential times and their keys, locations, final RMS) are checked to
-//! the relative tolerance [`PIN_TOL`], so a real change of results still
-//! fails everywhere; the 1- versus 4-thread equality is asserted everywhere
-//! too.
+//! Each case is checked three ways (PORTING.md, "Golden results"):
 //!
-//! A change meant to alter results must update both tables: run
+//! - one thread gives the same as four, bit for bit (always). The LSQR
+//!   case has more than two chunks of `solver::NORM_CHUNK` rows, so this
+//!   also checks that the chunked products and norms do not depend on the
+//!   thread count;
+//! - tolerance pins, from gzip-compressed fixtures (always): every value
+//!   of every column, element by element, read from the result's `Debug`
+//!   text. Integers, text and flags match exactly, NaN matches NaN, and
+//!   floats match within [`tolerance`]. The synthetic cases' fixtures are
+//!   in `tests/data/golden/`. The example cases' are not in the repository
+//!   (the HypoDD examples carry no licence, and the pins hold their
+//!   events, stations and differential times): they are read from
+//!   ``ASEIS_HYPODD_GOLDEN_DIR``, else `build/reference/golden/hypodd/` of
+//!   the workspace (ignored by git), and written there by
+//!   ``ASEIS_GOLDEN_PRINT``. When they are missing, a note says the
+//!   example pins were skipped; the example digests are still checked,
+//!   and the oracle tests still cover the examples at their tolerances;
+//! - exact digests [`GOLDEN`] of the `Debug` text of each result (which
+//!   prints every f64 so that it reads back to the same bits) and of the
+//!   dt.ct text that ph2dt's output is written as, only when
+//!   ``ASEIS_GOLDEN_EXACT`` is on (set, not empty, not ``0``) on linux
+//!   x86-64; otherwise a mismatch prints a note. Other math libraries (or
+//!   glibc's non-FMA code path) change the last bits of some results.
+//!
+//! A change meant to keep the results bit for bit (an optimization, a
+//! refactoring) is proven to keep them only by a run with
+//! ``ASEIS_GOLDEN_EXACT=1`` on linux x86-64; without it the pins prove the
+//! results stayed within [`tolerance`].
+//!
+//! A change meant to alter results must update both: run
 //!
 //! ```text
 //! ASEIS_GOLDEN_PRINT=1 cargo test --release -p aseis-hypodd --test golden -- --nocapture --test-threads 1
 //! ```
 //!
-//! (with `ASEIS_HYPODD_EXAMPLES` set for the example cases) on the
-//! reference platform and replace [`GOLDEN`] and [`PINNED`] with the
-//! printed lines, stating in the change why the results moved. The digests were generated at the commit that introduced this
-//! file; the relocation digests differ from commit 719f555 only through
-//! the chunked LSQR norm (PORTING.md, *Vector norms in LSQR*), and the
-//! ph2dt digests are the same as there.
+//! (on by the same rule as ``ASEIS_GOLDEN_EXACT``; with
+//! `ASEIS_HYPODD_EXAMPLES` set for the example cases), which rewrites the
+//! fixtures and prints [`GOLDEN`] (replace it with the printed table),
+//! stating in the change why the results moved. The digests were generated
+//! at commit ac3e9ab; the relocation digests differ from commit 719f555
+//! only through the chunked LSQR norm (PORTING.md, *Vector norms in
+//! LSQR*), and the ph2dt digests are the same as there. The fixtures were
+//! written by this file at commit cf4edaf (copied into its `tests/`) and
+//! are the same bytes after the migration onto the shared core. The
+//! committed digests are 64-bit hashes, not data.
 
 mod common;
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 use aseis_hypodd::control::{parse_hypodd_inp, parse_ph2dt_inp};
 use aseis_hypodd::io::{
@@ -44,10 +64,12 @@ use aseis_hypodd::io::{
 use aseis_hypodd::solver::NORM_CHUNK;
 use aseis_hypodd::synthetic::{Synthetic, SyntheticConfig, generate};
 use aseis_hypodd::{
-    CatalogDt, Col, DataTypes, Events, HypoddConfig, IterationSet, Ph2dtConfig, Relocation, Solver,
+    Col, DataTypes, HypoddConfig, IterationSet, Ph2dtConfig, Ph2dtResult, Relocation, Solver,
     ph2dt, relocate,
 };
 use common::examples;
+use flate2::Compression;
+use flate2::read::GzDecoder;
 
 /// (case, digest).
 const GOLDEN: &[(&str, u64)] = &[
@@ -63,523 +85,6 @@ const GOLDEN: &[(&str, u64)] = &[
     ("synthetic 150 lsqr", 0xfee3e897315a1bcd),
 ];
 
-/// Relative tolerance of [`PINNED`] (scaled by max(|value|, 1)).
-/// Measured: with `hypot` computed in extended precision and rounded to
-/// f64 (a different, valid last bit; `LD_PRELOAD` of a `hypotl` shim on
-/// the reference platform), every digest but those of the dt.ct texts
-/// changes, while the pinned values move by at most 1.2e-12 (the ph2dt
-/// values not at all). Other libms may also round `sin`, `cos`, `atan2`
-/// and `exp` differently; the tolerance leaves a factor of about 80.
-const PIN_TOL: f64 = 1e-10;
-
-/// (case, values): see [`dt_values`] and [`relocation_values`].
-const PINNED: &[(&str, &[f64])] = &[
-    (
-        "example1 ph2dt",
-        &[
-            2012.0,
-            0.0,
-            7.0,
-            125.0,
-            0.0,
-            0.010000000000000231,
-            1.0,
-            1.0,
-            14.0,
-            485.0,
-            0.0,
-            0.1200000000000001,
-            1.0,
-            3.0,
-            6.0,
-            101.0,
-            0.0,
-            0.08000000000000007,
-            0.1,
-            4.0,
-            15.0,
-            502.0,
-            0.0,
-            0.02999999999999936,
-            0.5,
-            6.0,
-            9.0,
-            95.0,
-            0.0,
-            -0.04999999999999982,
-            0.6,
-            9.0,
-            10.0,
-            1319.0,
-            0.0,
-            0.0,
-            0.35,
-            11.0,
-            12.0,
-            125.0,
-            0.0,
-            0.020000000000000018,
-            0.35,
-            15.0,
-            8.0,
-            502.0,
-            0.0,
-            0.17999999999999972,
-            0.3,
-        ],
-    ),
-    (
-        "example2 ph2dt",
-        &[
-            66456.0,
-            0.0,
-            154.0,
-            78.0,
-            0.0,
-            0.040000000000000036,
-            1.0,
-            27.0,
-            53.0,
-            297.0,
-            0.0,
-            0.009999999999999787,
-            0.55,
-            58.0,
-            281.0,
-            200.0,
-            0.0,
-            -0.05999999999999961,
-            0.35,
-            89.0,
-            90.0,
-            192.0,
-            0.0,
-            -0.009999999999999787,
-            0.35,
-            134.0,
-            293.0,
-            259.0,
-            0.0,
-            -0.040000000000000036,
-            0.2,
-            180.0,
-            57.0,
-            122.0,
-            0.0,
-            0.04999999999999982,
-            0.3,
-            228.0,
-            283.0,
-            230.0,
-            0.0,
-            0.009999999999999787,
-            0.6,
-            306.0,
-            55.0,
-            69.0,
-            0.0,
-            -0.009999999999999787,
-            0.15000000000000002,
-        ],
-    ),
-    (
-        "example1 svd",
-        &[
-            13.0,
-            0.02743018164577806,
-            0.0045630268425512046,
-            0.0,
-            -455.22164115823216,
-            -301.06512385970063,
-            -548.098389529848,
-            0.025558173656463623,
-            -49.87426978510014,
-            63.575793982786955,
-            -56.22338952984762,
-            0.0,
-            -292.0769714073401,
-            -275.59254352240714,
-            -78.6546315662413,
-            0.010320305824279785,
-            60.51386077126771,
-            -88.32557049487481,
-            -16.779631566242514,
-            0.0,
-            -183.68070357652755,
-            -126.64819200693955,
-            221.12953722986538,
-            -0.032517969608306885,
-            129.97032957911225,
-            -234.39719980281905,
-            -36.995462770134324,
-            0.0,
-            -222.49422581239742,
-            -66.89660623351301,
-            776.2836220316434,
-            -0.03469020128250122,
-            85.76073691466296,
-            -144.2855490375642,
-            -31.841377968357065,
-            0.0,
-            -32.09464118185679,
-            -22.27413927471389,
-            177.21961516135565,
-            -0.05266427993774414,
-            -174.1009425875365,
-            289.0366787380031,
-            9.09461516135579,
-            0.0,
-            197.29325404966858,
-            202.3467503562415,
-            -235.46157705587945,
-            0.0114516019821167,
-            67.4988395128403,
-            -100.12394443955789,
-            36.4134229441202,
-            0.0,
-            420.25490989487935,
-            48.21468319136102,
-            117.19507412047214,
-            -0.011215567588806152,
-            -208.8578459154527,
-            402.6395852511352,
-            29.070074120472356,
-            0.0,
-            245.62372903034202,
-            48.363511729121456,
-            -326.00327091643067,
-            0.0205458402633667,
-            81.5907564187863,
-            -157.47396597060524,
-            -24.12827091643166,
-        ],
-    ),
-    (
-        "example1 lsqr",
-        &[
-            13.0,
-            0.027117667564175607,
-            0.004621179781601259,
-            0.0,
-            -469.62244499226813,
-            -319.9139831934872,
-            -430.9075207560351,
-            0.016753852367401123,
-            -66.45705998732615,
-            47.591857314531545,
-            60.96747924396517,
-            0.0,
-            -317.5688028299817,
-            -298.86807137131655,
-            2.8172319316119854,
-            0.0036197304725646973,
-            40.03650893862224,
-            -116.6201383229355,
-            64.69223193161078,
-            0.0,
-            -210.65046456527625,
-            -148.95225536406542,
-            293.3774205435782,
-            -0.03891092538833618,
-            110.34757408636638,
-            -264.3323380751911,
-            35.25242054357847,
-            0.0,
-            -246.25186170936786,
-            -89.12530044113964,
-            857.2148606840493,
-            -0.041562020778656006,
-            66.20431630668007,
-            -170.65531459611785,
-            49.08986068404886,
-            0.0,
-            -49.63583172852282,
-            -42.76456399736617,
-            280.6546427832899,
-            -0.06087684631347656,
-            -192.12776396318515,
-            269.56737350297533,
-            112.52964278329003,
-            0.0,
-            172.55650583720694,
-            180.637468749012,
-            -153.30351088342198,
-            0.004534721374511719,
-            48.39944604828888,
-            -127.58042298710426,
-            118.57148911657767,
-            0.0,
-            403.3565404370165,
-            27.652893423635305,
-            223.9301701284333,
-            -0.019588470458984375,
-            -226.94726293769168,
-            383.88384904609256,
-            135.80517012843353,
-            0.0,
-            219.83863646397594,
-            26.05920204530321,
-            -245.91718759422145,
-            0.013857126235961914,
-            61.96778175396479,
-            -186.09407963977097,
-            55.957812405777574,
-        ],
-    ),
-    (
-        "synthetic 40 ph2dt",
-        &[
-            12550.0,
-            0.0,
-            19.0,
-            22.0,
-            1.0,
-            0.014780927723200499,
-            0.5,
-            3.0,
-            9.0,
-            2.0,
-            1.0,
-            0.006801183787311871,
-            0.5,
-            7.0,
-            16.0,
-            29.0,
-            0.0,
-            0.024779012403602252,
-            1.0,
-            12.0,
-            36.0,
-            0.0,
-            1.0,
-            0.09191404353301635,
-            0.5,
-            16.0,
-            37.0,
-            15.0,
-            1.0,
-            0.05578733772391509,
-            0.5,
-            22.0,
-            21.0,
-            14.0,
-            0.0,
-            -0.022584353647575828,
-            1.0,
-            29.0,
-            37.0,
-            18.0,
-            1.0,
-            0.05836480388656362,
-            0.5,
-            39.0,
-            31.0,
-            24.0,
-            0.0,
-            -0.008598924148973452,
-            1.0,
-        ],
-    ),
-    (
-        "synthetic 40 svd",
-        &[
-            8.0,
-            0.014419693277691078,
-            f64::NAN,
-            0.0,
-            -118.51809916763045,
-            -10.88289299104872,
-            -537.700064417571,
-            -0.00127410888671875,
-            223.4923927517163,
-            -290.8664762887566,
-            362.7280980672314,
-            0.0,
-            -48.82423761571886,
-            -362.31514240512297,
-            -46.91697278022211,
-            0.0057637691497802734,
-            -168.30838216873363,
-            211.52166899850496,
-            329.7624963107353,
-            0.0,
-            68.74366826465916,
-            172.00445356309046,
-            35.51875144857242,
-            0.003831028938293457,
-            319.98985320667765,
-            -144.45593147523567,
-            -87.89048914129616,
-            0.0,
-            -41.89712587177041,
-            212.51303686966594,
-            2.935064158126721,
-            0.001237034797668457,
-            120.89321281039946,
-            225.00779821767304,
-            -226.2769159816358,
-            0.0,
-            -39.13141700238043,
-            -191.3898931277913,
-            -320.1328188444972,
-            -0.002516627311706543,
-            516.8500958865453,
-            99.71811237233325,
-            -100.67732101906834,
-            0.0,
-            106.77319720429068,
-            -11.184702903221933,
-            112.8894896000272,
-            0.003564119338989258,
-            -18.62152970493912,
-            533.6894224236353,
-            26.86832959366292,
-            0.0,
-            -206.3757593845139,
-            -89.59597498119365,
-            -307.36647570370934,
-            0.0016657114028930664,
-            46.608003303686004,
-            532.9509295868038,
-            25.412581269014467,
-            0.0,
-            175.016875434153,
-            6.11789185853695,
-            119.61035127027309,
-            0.0023566484451293945,
-            -191.57789678088676,
-            -7.185457185317417,
-            -540.1706594285561,
-        ],
-    ),
-    (
-        "synthetic 150 ph2dt",
-        &[
-            47400.0,
-            0.0,
-            44.0,
-            25.0,
-            1.0,
-            0.10006088058855944,
-            0.5,
-            14.0,
-            69.0,
-            10.0,
-            0.0,
-            -0.003340701527846157,
-            1.0,
-            29.0,
-            55.0,
-            1.0,
-            1.0,
-            0.1054475722880035,
-            0.5,
-            44.0,
-            21.0,
-            5.0,
-            0.0,
-            0.04969258120361619,
-            1.0,
-            63.0,
-            104.0,
-            14.0,
-            0.0,
-            -0.005306399580184085,
-            1.0,
-            85.0,
-            94.0,
-            3.0,
-            1.0,
-            0.03450675301268724,
-            0.5,
-            111.0,
-            142.0,
-            6.0,
-            0.0,
-            0.010907657773125301,
-            1.0,
-            149.0,
-            24.0,
-            22.0,
-            0.0,
-            -0.030581475466735952,
-            1.0,
-        ],
-    ),
-    (
-        "synthetic 150 lsqr",
-        &[
-            8.0,
-            0.014642402986644707,
-            f64::NAN,
-            0.0,
-            -51.371205262995545,
-            371.0100522980042,
-            7.02269891268692,
-            0.002895832061767578,
-            352.2559067657986,
-            -404.2343916952556,
-            584.425830336114,
-            0.0,
-            137.71872451755485,
-            91.53535023500581,
-            -120.640031492103,
-            -0.0009528398513793945,
-            307.9902991623873,
-            13.264185544745484,
-            150.62819532151474,
-            0.0,
-            208.2670852033175,
-            -139.5801182511036,
-            -499.0476549105285,
-            0.0010938644409179688,
-            -240.3567990014978,
-            -554.3315313804691,
-            451.0685568639818,
-            0.0,
-            -113.3549551859403,
-            -269.7772113293695,
-            126.92350186729406,
-            0.004558563232421875,
-            141.21150198086426,
-            328.9940033264738,
-            151.47664326310206,
-            0.0,
-            -138.75899511859302,
-            -72.23414419712526,
-            -252.07740110066544,
-            0.005649089813232422,
-            -726.1068109202541,
-            -143.439618955053,
-            -464.3979043172539,
-            0.0,
-            -143.78362905915765,
-            -90.23628672792938,
-            106.21007277465111,
-            0.0009064674377441406,
-            250.91606419459828,
-            747.9197199645604,
-            -226.6297501410097,
-            0.0,
-            -231.926804159599,
-            -40.19322439745565,
-            71.17861884632504,
-            0.0003339052200317383,
-            -11.357913874278433,
-            -427.8135712221797,
-            277.48807983840254,
-            0.0,
-            122.38901092302967,
-            26.753013241886947,
-            -19.725281741203915,
-            -0.0024930238723754883,
-            -98.39067378010381,
-            -272.6202825153003,
-            -421.3639435960399,
-        ],
-    ),
-];
-
 /// FNV-1a, a fixed hash with no dependency.
 fn fnv(text: &str) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -589,100 +94,350 @@ fn fnv(text: &str) -> u64 {
     h
 }
 
-/// Digest of the Debug text of `v`, which prints every f64 so that it
-/// reads back to the same bits.
-fn digest<T: std::fmt::Debug>(v: &T) -> u64 {
-    fnv(&format!("{v:?}"))
+/// Whether environment variable `name` is on: set, not empty and not "0".
+fn flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
-fn printing() -> bool {
-    std::env::var_os("ASEIS_GOLDEN_PRINT").is_some()
-}
-
-/// The digest of `case` against [`GOLDEN`], on the reference platform.
-fn check(case: &str, d: u64) {
-    if printing() {
-        println!("    (\"{case}\", 0x{d:016x}),");
-        return;
+/// Whether exact digests are asserted: ``ASEIS_GOLDEN_EXACT`` is on
+/// ([`flag`]) on linux x86-64, the platform they were made on. Set
+/// elsewhere, it is ignored with a note.
+fn exact_golden() -> bool {
+    let on = flag("ASEIS_GOLDEN_EXACT");
+    let platform = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    if on && !platform {
+        note("exact check skipped on this platform");
     }
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        return;
+    on && platform
+}
+
+/// Write `message` as a note straight to stderr (the test harness
+/// captures eprintln! of a test that passes).
+fn note(message: &str) {
+    let line = format!("note: {message}\n");
+    std::io::stderr().write_all(line.as_bytes()).unwrap();
+}
+
+/// The digest `d` of `case` against [`GOLDEN`]: asserted with
+/// [`exact_golden`], else a mismatch is a note. Printed with
+/// ``ASEIS_GOLDEN_PRINT``.
+fn check_digest(case: &str, d: u64) {
+    if flag("ASEIS_GOLDEN_PRINT") {
+        println!("    (\"{case}\", 0x{d:016x}),");
     }
     let want = GOLDEN
         .iter()
         .find(|(c, _)| *c == case)
         .unwrap_or_else(|| panic!("no golden digest for {case}"))
         .1;
-    assert_eq!(d, want, "{case}: digest 0x{d:016x}, golden 0x{want:016x}");
+    if d != want {
+        let message = format!("{case}: exact digest 0x{d:016x} differs from 0x{want:016x}");
+        assert!(!exact_golden(), "{message}");
+        note(&message);
+    }
 }
 
-/// `values` of `case` against [`PINNED`], to [`PIN_TOL`] (NaN matches
-/// NaN).
-fn pin(case: &str, values: &[f64]) {
-    if printing() {
-        println!("    (\"{case}\", &{values:?}),");
-        return;
-    }
-    let want = PINNED
+/// Absolute tolerance of a pinned float `want`: 1e-7 plus two units in
+/// the last place of its size (4.5e-16 of it), which covers an origin time
+/// near 1.6e9 s (one ulp is 2.4e-7 s) that a last-bit difference of its
+/// offset rounds the other way. The largest change measured with other
+/// math libraries is far below it (PORTING.md, "Golden results"). A change
+/// of 1e-6 exceeds it: [`outputs_match_golden_results`] checks that every
+/// tolerance is below 1e-6.
+fn tolerance(want: f64) -> f64 {
+    1e-7 + 4.5e-16 * want.abs()
+}
+
+/// The column name of a value: the field names of the enclosing values
+/// and its own, joined by dots.
+fn column_path(stack: &[Option<String>], field: &Option<String>) -> String {
+    let names: Vec<&str> = stack
         .iter()
-        .find(|(c, _)| *c == case)
-        .unwrap_or_else(|| panic!("no pinned values for {case}"))
-        .1;
-    assert_eq!(values.len(), want.len(), "{case}");
-    for (k, (&v, &w)) in values.iter().zip(want).enumerate() {
-        let close = (v - w).abs() <= PIN_TOL * w.abs().max(1.0) || (v.is_nan() && w.is_nan());
-        assert!(close, "{case}[{k}]: {v:?}, pinned {w:?}");
+        .flatten()
+        .chain(field.iter())
+        .map(String::as_str)
+        .collect();
+    names.join(".")
+}
+
+/// One value of a result's `Debug` text.
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    /// A float: its text has a `.`, an exponent, `NaN` or `inf`.
+    Float(f64),
+    /// Anything else (integers, text, enum variants, flags), compared as
+    /// text.
+    Exact(String),
+}
+
+impl Value {
+    fn of(token: &str) -> Self {
+        let float_like = token.contains(['.', 'e', 'E']) || matches!(token, "NaN" | "inf" | "-inf");
+        match token.parse::<f64>() {
+            Ok(x) if float_like && !token.starts_with('"') => Value::Float(x),
+            _ => Value::Exact(token.to_string()),
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Value::Float(x) => format!("{x:?}"),
+            Value::Exact(s) => s.clone(),
+        }
+    }
+
+    /// Whether `self` (computed) matches `want` (pinned).
+    fn matches(&self, want: &Value) -> bool {
+        match (self, want) {
+            (Value::Float(g), Value::Float(w)) => {
+                (g.is_nan() && w.is_nan()) || g == w || (g - w).abs() <= tolerance(*w)
+            }
+            (a, b) => a == b,
+        }
     }
 }
 
-/// Eight row indices spread over `0..n`.
-fn sample(n: usize) -> impl Iterator<Item = usize> {
-    (0..8)
-        .map(move |k| k * n.saturating_sub(1) / 7)
-        .filter(move |_| n > 0)
+/// The pins of a result: every value of its `Debug` text, in columns named
+/// by their field path (`events.lat`), in the order printed.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Pins {
+    columns: Vec<(String, Vec<Value>)>,
 }
 
-/// The row count, then per sampled row its keys (event rows, station,
-/// phase), differential time and weight.
-fn dt_values(dt: &CatalogDt) -> Vec<f64> {
-    let mut v = vec![dt.len() as f64];
-    for k in sample(dt.len()) {
-        v.extend([
-            dt.ev1[k] as f64,
-            dt.ev2[k] as f64,
-            dt.station[k] as f64,
-            dt.phase[k] as f64,
-            dt.tt1[k] - dt.tt2[k],
-            dt.weight[k],
-        ]);
+impl Pins {
+    /// The pins of `result`, from its `Debug` text: fields are named
+    /// `name:`, nested values are in `{}`, `[]` or `()`, and values are
+    /// numbers, identifiers or quoted strings.
+    fn of<T: std::fmt::Debug>(result: &T) -> Self {
+        Self::parse(&format!("{result:?}"))
     }
-    v
+
+    fn parse(text: &str) -> Self {
+        let b = text.as_bytes();
+        let mut out = Pins::default();
+        let mut stack: Vec<Option<String>> = Vec::new();
+        let mut field: Option<String> = None;
+        let push = |out: &mut Pins, stack: &[Option<String>], field: &Option<String>, v: &str| {
+            let path = column_path(stack, field);
+            match out.columns.last_mut() {
+                Some((p, vals)) if *p == path => vals.push(Value::of(v)),
+                _ => out.columns.push((path, vec![Value::of(v)])),
+            }
+        };
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            match c {
+                b' ' | b',' => i += 1,
+                b'{' | b'[' | b'(' => {
+                    if c == b'[' && field.is_some() {
+                        // A column even when empty.
+                        let path = column_path(&stack, &field);
+                        out.columns.push((path, Vec::new()));
+                    }
+                    stack.push(field.take());
+                    i += 1;
+                }
+                b'}' | b']' | b')' => {
+                    stack.pop();
+                    field = None;
+                    i += 1;
+                }
+                b'"' => {
+                    let start = i;
+                    i += 1;
+                    while b[i] != b'"' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i += 1;
+                    push(&mut out, &stack, &field, &text[start..i]);
+                }
+                _ => {
+                    let start = i;
+                    while i < b.len() && !b" ,{}[]():".contains(&b[i]) {
+                        i += 1;
+                    }
+                    let token = &text[start..i];
+                    assert!(!token.is_empty(), "unexpected {:?} at {i}", c as char);
+                    let named = b.get(i) == Some(&b':') && b.get(i + 1) != Some(&b':');
+                    let is_type = matches!(b.get(i..i + 2), Some(b" {") | Some(b" ("))
+                        || b.get(i) == Some(&b'(');
+                    if named {
+                        field = Some(token.to_string());
+                        i += 1;
+                    } else if !is_type {
+                        push(&mut out, &stack, &field, token);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The mismatches of `self` (computed) against `want` (the fixture), as
+    /// messages (none: they match): the first mismatch of each column.
+    fn mismatches(&self, want: &Pins) -> Vec<String> {
+        let mut bad = Vec::new();
+        if self.columns.len() != want.columns.len() {
+            bad.push(format!(
+                "{} columns != {}",
+                self.columns.len(),
+                want.columns.len()
+            ));
+        }
+        for ((name, got), (wname, w)) in self.columns.iter().zip(&want.columns) {
+            if name != wname {
+                bad.push(format!("column {name} != {wname}"));
+            } else if got.len() != w.len() {
+                bad.push(format!("{name}: {} values != {}", got.len(), w.len()));
+            } else if let Some(k) = (0..got.len()).find(|&k| !got[k].matches(&w[k])) {
+                bad.push(format!("{name}[{k}]: {} != {}", got[k].text(), w[k].text()));
+            }
+        }
+        bad
+    }
+
+    /// The fixture text (tab-separated: `Debug` text has no raw tabs).
+    fn write(&self) -> String {
+        let mut text = String::new();
+        for (name, v) in &self.columns {
+            text.push_str(name);
+            for x in v {
+                text.push('\t');
+                text.push_str(&x.text());
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    fn read(text: &str) -> Self {
+        let columns = text
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(|line| {
+                let mut w = line.split('\t');
+                let name = w.next().unwrap().to_string();
+                (name, w.map(Value::of).collect())
+            })
+            .collect();
+        Self { columns }
+    }
+
+    /// The indices of the float columns.
+    fn float_columns(&self) -> Vec<usize> {
+        (0..self.columns.len())
+            .filter(|&c| matches!(self.columns[c].1.first(), Some(Value::Float(_))))
+            .collect()
+    }
+
+    fn float_mut(&mut self, c: usize, k: usize) -> &mut f64 {
+        match &mut self.columns[c].1[k] {
+            Value::Float(x) => x,
+            v => panic!("{v:?} is not a float"),
+        }
+    }
 }
 
-/// The number of iterations and the last one's catalog and
-/// cross-correlation RMS, then per sampled event its status, its move from
-/// the input location (latitude and longitude in 1e-5 degrees, about 1 m;
-/// depth in m), its origin-time change (s) and its offsets from the
-/// cluster centroid (m). (Moves rather than coordinates, so that the
-/// tolerance scales with what the program computes.)
-fn relocation_values(r: &Relocation, input: &Events) -> Vec<f64> {
-    let it = &r.iterations;
-    let last = it.iteration.len() - 1;
-    let mut v = vec![it.iteration.len() as f64, it.rms_ct[last], it.rms_cc[last]];
-    let e = &r.events;
-    for k in sample(e.lat.len()) {
-        v.extend([
-            e.status[k] as f64,
-            (e.lat[k] - input.lat[k]) * 1e5,
-            (e.lon[k] - input.lon[k]) * 1e5,
-            (e.depth[k] - input.depth[k]) * 1e3,
-            e.time[k] - input.time[k],
-            e.x[k],
-            e.y[k],
-            e.z[k],
-        ]);
+/// Whether case `name` is computed from the HypoDD example data.
+fn from_examples(name: &str) -> bool {
+    name.starts_with("example")
+}
+
+/// Directory of the pins of the example cases, kept out of the repository
+/// (the examples carry no licence, and the pins hold their events,
+/// stations and differential times): ``ASEIS_HYPODD_GOLDEN_DIR``, else
+/// `build/reference/golden/hypodd` of the workspace (`build/` is ignored).
+fn example_pin_dir() -> PathBuf {
+    match std::env::var_os("ASEIS_HYPODD_GOLDEN_DIR") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/reference/golden/hypodd"),
     }
-    v
+}
+
+/// The gzip-compressed fixture of case `name`: in `tests/data/golden` for
+/// the synthetic cases, in [`example_pin_dir`] for the example cases.
+fn fixture_path(name: &str) -> PathBuf {
+    let dir = if from_examples(name) {
+        example_pin_dir()
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/golden")
+    };
+    dir.join(format!("{}.txt.gz", name.replace(' ', "_")))
+}
+
+/// Write `text` to `path`, gzip-compressed (no name or time in the header,
+/// so the same text gives the same bytes).
+fn write_fixture(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = std::fs::File::create(path).unwrap();
+    let mut gz = flate2::GzBuilder::new()
+        .mtime(0)
+        .write(file, Compression::best());
+    gz.write_all(text.as_bytes()).unwrap();
+    gz.finish().unwrap();
+}
+
+/// The text of the fixture at `path`.
+fn read_fixture(path: &Path) -> String {
+    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut text = String::new();
+    GzDecoder::new(file).read_to_string(&mut text).unwrap();
+    text
+}
+
+/// A computed case: its pins and those of its fixture (written first with
+/// ``ASEIS_GOLDEN_PRINT``; `None` for an example case whose pins are
+/// missing, which is skipped with a note).
+struct Run {
+    name: String,
+    pins: Pins,
+    want: Option<Pins>,
+}
+
+impl Run {
+    fn new<T: std::fmt::Debug>(name: &str, result: &T) -> Self {
+        let pins = Pins::of(result);
+        let path = fixture_path(name);
+        if flag("ASEIS_GOLDEN_PRINT") {
+            let text = format!(
+                "# Golden pins of case {name} (tests/golden.rs), written by \
+                 ASEIS_GOLDEN_PRINT=1.\n{}",
+                pins.write()
+            );
+            write_fixture(&path, &text);
+        }
+        let want = if from_examples(name) && !path.exists() {
+            note(&format!(
+                "{name}: pins skipped, {} is missing (write it with ASEIS_GOLDEN_PRINT=1); \
+                 its digest was checked",
+                path.display()
+            ));
+            None
+        } else {
+            Some(Pins::read(&read_fixture(&path)))
+        };
+        Self {
+            name: name.to_string(),
+            pins,
+            want,
+        }
+    }
+
+    /// The mismatches of `pins` (a changed copy of `self.pins`) against the
+    /// fixture.
+    fn check(&self, pins: &Pins) -> Vec<String> {
+        pins.mismatches(self.want.as_ref().expect("a case with pins"))
+    }
+
+    /// Asserts that `pins` fails the fixture.
+    fn caught(&self, pins: &Pins, what: &str) {
+        assert!(
+            !self.check(pins).is_empty(),
+            "{}: {what} was not caught",
+            self.name
+        );
+    }
 }
 
 /// `f` on a rayon pool of `threads` threads.
@@ -747,57 +502,72 @@ fn hypodd_config(solver: Solver) -> HypoddConfig {
     }
 }
 
-#[test]
-fn synthetic_catalogs() {
-    for (n, solver, name) in [(40, Solver::Svd, "svd"), (150, Solver::Lsqr, "lsqr")] {
+/// The ph2dt result of one case, checked: one thread against four, and
+/// the digests of the result and of its dt.ct text.
+fn ph2dt_case(name: &str, run: impl Fn() -> (Ph2dtResult, String) + Sync) -> Run {
+    let (p, text) = in_pool(1, &run);
+    let (four, four_text) = in_pool(4, &run);
+    let d = fnv(&format!("{p:?}"));
+    assert_eq!(d, fnv(&format!("{four:?}")), "{name} ph2dt: threads");
+    assert_eq!(text, four_text, "{name} dt.ct: threads");
+    check_digest(&format!("{name} dt.ct"), fnv(&text));
+    if GOLDEN.iter().any(|(c, _)| *c == format!("{name} ph2dt")) {
+        check_digest(&format!("{name} ph2dt"), d);
+    }
+    Run::new(&format!("{name} ph2dt"), &p)
+}
+
+/// The relocation of one case, checked: one thread against four (bit for
+/// bit, by digest: NaN marks values that do not apply) and the digest.
+fn relocation_case(name: &str, run: impl Fn() -> Relocation + Sync) -> Run {
+    let r = in_pool(1, &run);
+    let d = fnv(&format!("{r:?}"));
+    assert_eq!(
+        d,
+        fnv(&format!("{:?}", in_pool(4, &run))),
+        "{name}: threads"
+    );
+    check_digest(name, d);
+    Run::new(name, &r)
+}
+
+/// Every case: the synthetic catalogs always, the examples when their data
+/// are available.
+fn run_cases() -> Vec<Run> {
+    let mut runs = Vec::new();
+    for (n, solver, label) in [(40, Solver::Svd, "svd"), (150, Solver::Lsqr, "lsqr")] {
         let s = catalog(n);
         let (ev, st, pk) = (s.catalog.view(), s.stations.view(), s.picks.view());
         let cfg = ph2dt_config();
-        let p = in_pool(1, || ph2dt(ev, st, pk, &cfg).unwrap());
-        let four = in_pool(4, || ph2dt(ev, st, pk, &cfg).unwrap());
-        assert_eq!(digest(&p), digest(&four), "synthetic {n} ph2dt");
-        check(&format!("synthetic {n} ph2dt"), digest(&p));
-        pin(&format!("synthetic {n} ph2dt"), &dt_values(&p.dt));
         let ids: Vec<i64> = (0..n as i64).collect();
-        let text = format_dt_ct(p.dt.view(), Col::from(&ids[..]), &s.stations.code).unwrap();
-        check(&format!("synthetic {n} dt.ct"), fnv(&text));
+        let run = || {
+            let p = ph2dt(ev, st, pk, &cfg).unwrap();
+            let text = format_dt_ct(p.dt.view(), Col::from(&ids[..]), &s.stations.code).unwrap();
+            (p, text)
+        };
+        let p = ph2dt(ev, st, pk, &cfg).unwrap();
         if solver == Solver::Lsqr {
             assert!(p.dt.len() > 2 * NORM_CHUNK, "{} rows", p.dt.len());
         }
+        runs.push(ph2dt_case(&format!("synthetic {n}"), run));
         let config = hypodd_config(solver);
-        let run = || relocate(ev, st, Some(p.dt.view()), None, &config).unwrap();
-        // (Digests, not ==: NaN marks values that do not apply.)
-        let r = in_pool(1, run);
-        let one = digest(&r);
-        assert_eq!(one, digest(&in_pool(4, run)), "synthetic {n} {name}");
-        check(&format!("synthetic {n} {name}"), one);
-        pin(
-            &format!("synthetic {n} {name}"),
-            &relocation_values(&r, &s.catalog),
-        );
+        runs.push(relocation_case(&format!("synthetic {n} {label}"), || {
+            relocate(ev, st, Some(p.dt.view()), None, &config).unwrap()
+        }));
     }
-}
-
-/// ph2dt on the example's own phase data and control file: the values of
-/// [`dt_values`] and the dt.ct text.
-fn example_dt_ct(dir: &Path) -> (Vec<f64>, String) {
-    let ctl = parse_ph2dt_inp(&read_file(dir.join("ph2dt.inp")).unwrap()).unwrap();
-    let st = parse_stations(&read_file(dir.join(&ctl.station_file)).unwrap()).unwrap();
-    let ph = parse_phase(&read_file(dir.join(&ctl.phase_file)).unwrap(), &st.code).unwrap();
-    let r = ph2dt(ph.events.view(), st.view(), ph.picks.view(), &ctl.config).unwrap();
-    let text = format_dt_ct(r.dt.view(), Col::from(&ph.events.id[..]), &st.code).unwrap();
-    (dt_values(&r.dt), text)
-}
-
-#[test]
-fn examples_ph2dt_and_example1_relocation() {
-    let ex = require!(examples(), "HypoDD example data");
+    let Some(ex) = common::available(examples(), "HypoDD example data") else {
+        return runs;
+    };
     for name in ["example1", "example2"] {
         let dir = ex.join(name);
-        let one = in_pool(1, || example_dt_ct(&dir));
-        assert_eq!(one, in_pool(4, || example_dt_ct(&dir)), "{name}");
-        check(&format!("{name} dt.ct"), fnv(&one.1));
-        pin(&format!("{name} ph2dt"), &one.0);
+        let ctl = parse_ph2dt_inp(&read_file(dir.join("ph2dt.inp")).unwrap()).unwrap();
+        let st = parse_stations(&read_file(dir.join(&ctl.station_file)).unwrap()).unwrap();
+        let ph = parse_phase(&read_file(dir.join(&ctl.phase_file)).unwrap(), &st.code).unwrap();
+        runs.push(ph2dt_case(name, || {
+            let r = ph2dt(ph.events.view(), st.view(), ph.picks.view(), &ctl.config).unwrap();
+            let text = format_dt_ct(r.dt.view(), Col::from(&ph.events.id[..]), &st.code).unwrap();
+            (r, text)
+        }));
     }
     // Example 1 with its own hypoDD.inp, inputs and data (catalog and
     // cross-correlation), with each solver.
@@ -807,26 +577,15 @@ fn examples_ph2dt_and_example1_relocation() {
     let st = parse_stations(&read_file(dir.join(f.stations.as_ref().unwrap())).unwrap()).unwrap();
     let ev = parse_events(&read_file(dir.join(f.events.as_ref().unwrap())).unwrap()).unwrap();
     let ids = Col::from(&ev.id[..]);
-    let ct = parse_dt_ct(
-        &read_file(dir.join(f.dt_ct.as_ref().unwrap())).unwrap(),
-        ids,
-        &st.code,
-    )
-    .unwrap()
-    .0;
-    let cc = parse_dt_cc(
-        &read_file(dir.join(f.dt_cc.as_ref().unwrap())).unwrap(),
-        ids,
-        &st.code,
-    )
-    .unwrap()
-    .0;
-    for (solver, name) in [(Solver::Svd, "svd"), (Solver::Lsqr, "lsqr")] {
+    let read = |file: &Option<String>| read_file(dir.join(file.as_ref().unwrap())).unwrap();
+    let ct = parse_dt_ct(&read(&f.dt_ct), ids, &st.code).unwrap().0;
+    let cc = parse_dt_cc(&read(&f.dt_cc), ids, &st.code).unwrap().0;
+    for (solver, label) in [(Solver::Svd, "svd"), (Solver::Lsqr, "lsqr")] {
         let config = HypoddConfig {
             solver,
             ..ctl.config.clone()
         };
-        let run = || {
+        runs.push(relocation_case(&format!("example1 {label}"), || {
             relocate(
                 ev.view(),
                 st.view(),
@@ -835,11 +594,267 @@ fn examples_ph2dt_and_example1_relocation() {
                 &config,
             )
             .unwrap()
-        };
-        let r = in_pool(1, run);
-        let one = digest(&r);
-        assert_eq!(one, digest(&in_pool(4, run)), "example1 {name}");
-        check(&format!("example1 {name}"), one);
-        pin(&format!("example1 {name}"), &relocation_values(&r, &ev));
+        }));
     }
+    runs
+}
+
+#[test]
+fn outputs_match_golden_results() {
+    let runs = run_cases();
+    let expected = if examples().is_some() { 8 } else { 4 };
+    assert_eq!(runs.len(), expected);
+    for r in &runs {
+        assert!(r.want.is_some() || from_examples(&r.name), "{}", r.name);
+        let Some(want) = &r.want else { continue };
+        let bad = r.check(&r.pins);
+        assert!(bad.is_empty(), "{}: {bad:#?}", r.name);
+        let n: usize = r.pins.columns.iter().map(|c| c.1.len()).sum();
+        assert!(n > 0 && r.pins.float_columns().len() > 3, "{}", r.name);
+        for (_, v) in &want.columns {
+            for x in v {
+                if let Value::Float(w) = x {
+                    assert!(
+                        w.is_nan() || tolerance(*w) < 1e-6,
+                        "{}: the pin of {w} is too loose",
+                        r.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pins_read_every_field() {
+    // Every field of the result structs becomes a column: the counts are
+    // those of the structs' definitions (a field the parser missed, or a
+    // struct printed differently, changes them).
+    let runs = run_cases();
+    let count = |r: &Run, prefix: &str| {
+        r.pins
+            .columns
+            .iter()
+            .filter(|(n, _)| n.starts_with(prefix))
+            .count()
+    };
+    let ph = runs
+        .iter()
+        .find(|r| r.name == "synthetic 40 ph2dt")
+        .unwrap();
+    assert_eq!(count(ph, "dt."), 9);
+    assert_eq!(count(ph, "outliers."), 9);
+    assert_eq!(count(ph, "status"), 1);
+    assert_eq!(count(ph, "invalid_row"), 1);
+    assert_eq!(count(ph, "stats."), 16);
+    let rel = runs.iter().find(|r| r.name == "synthetic 40 svd").unwrap();
+    for (prefix, n) in [
+        ("events.", 23),
+        ("clusters.", 7),
+        ("stations.", 8),
+        ("residuals.", 11),
+        ("iterations.", 23),
+        ("selection.", 9),
+    ] {
+        assert_eq!(count(rel, prefix), n, "{prefix}");
+    }
+    let names: Vec<&str> = rel.pins.columns.iter().map(|c| c.0.as_str()).collect();
+    assert!(names.contains(&"events.lat") && names.contains(&"residuals.residual"));
+    // Values of every kind: integers, floats, NaN and text.
+    let values: Vec<&Value> = rel.pins.columns.iter().flat_map(|c| &c.1).collect();
+    assert!(
+        values
+            .iter()
+            .any(|v| matches!(v, Value::Float(x) if x.is_nan()))
+    );
+    assert!(
+        values
+            .iter()
+            .any(|v| matches!(v, Value::Exact(s) if s.starts_with('"')))
+    );
+    let parsed = Pins::parse(
+        r#"A { a: [1, 2.5, NaN, -inf], b: B { c: "x, y", d: Some(3e-5) }, e: true, f: [] }"#,
+    );
+    let text: Vec<(&str, Vec<String>)> = parsed
+        .columns
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.iter().map(Value::text).collect()))
+        .collect();
+    let want = [
+        ("a", vec!["1", "2.5", "NaN", "-inf"]),
+        ("b.c", vec!["\"x, y\""]),
+        ("b.d", vec!["3e-5"]),
+        ("e", vec!["true"]),
+        ("f", vec![]),
+    ];
+    assert_eq!(text.len(), want.len());
+    for ((n, v), (wn, wv)) in text.iter().zip(want) {
+        assert_eq!(
+            (*n, v.iter().map(String::as_str).collect::<Vec<_>>()),
+            (wn, wv)
+        );
+    }
+    assert_eq!(parsed.columns[0].1[0], Value::Exact("1".into()));
+    assert_eq!(parsed.columns[0].1[1], Value::Float(2.5));
+    assert_eq!(parsed.columns[3].1[0], Value::Exact("true".into()));
+}
+
+#[test]
+fn pins_catch_a_change_of_one_millionth() {
+    // A change of 1e-6 in the first and in the last finite value of each
+    // float column, and of one in the first value of each integer column,
+    // fails the pins in every case.
+    for r in run_cases().into_iter().filter(|r| r.want.is_some()) {
+        assert!(r.check(&r.pins).is_empty());
+        for c in r.pins.float_columns() {
+            let col = &r.pins.columns[c].1;
+            let finite = |k: &usize| matches!(col[*k], Value::Float(x) if x.is_finite());
+            let first = (0..col.len()).find(finite);
+            let last = (0..col.len()).rev().find(finite);
+            for k in first.into_iter().chain(last) {
+                let mut p = r.pins.clone();
+                *p.float_mut(c, k) += 1e-6;
+                r.caught(&p, &format!("1e-6 in {}[{k}]", r.pins.columns[c].0));
+            }
+        }
+        for (c, (name, col)) in r.pins.columns.iter().enumerate() {
+            if let Some(Value::Exact(s)) = col.first()
+                && let Ok(i) = s.parse::<i64>()
+            {
+                let mut p = r.pins.clone();
+                p.columns[c].1[0] = Value::Exact((i + 1).to_string());
+                r.caught(&p, &format!("{name}[0] + 1"));
+            }
+        }
+    }
+}
+
+/// Sum of `column` with weights `1 + k / n` (NaN values left out): a
+/// position-weighted sum, which a double swap can fool.
+fn linear_sum(column: &[f64]) -> f64 {
+    let n = column.len() as f64;
+    column
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| !x.is_nan())
+        .map(|(k, x)| (1.0 + k as f64 / n) * x)
+        .sum()
+}
+
+/// Rows `(i, j, k, l)` of `column` whose two swaps (i with j, k with l)
+/// leave its sum and [`linear_sum`] unchanged: `j - i == l - k`, values
+/// `a` at `i` and `l` and `b` at `j` and `k`, at least 1e-4 apart (a real
+/// change). None if the column has no such rows.
+fn cancelling_double_swap(column: &[f64]) -> Option<(usize, usize, usize, usize)> {
+    let n = column.len();
+    for d in 1..n.min(64) {
+        let mut pairs: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
+        for k in 0..n - d {
+            let (a, b) = (column[k], column[k + d]);
+            if a.is_finite() && b.is_finite() && (a - b).abs() >= 1e-4 {
+                pairs.entry((a.to_bits(), b.to_bits())).or_default().push(k);
+            }
+        }
+        for (&(a, b), starts) in &pairs {
+            let Some(back) = pairs.get(&(b, a)) else {
+                continue;
+            };
+            for &i in starts {
+                if let Some(&k) = back.iter().find(|&&k| k.abs_diff(i) > d) {
+                    return Some((i, i + d, k, k + d));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn pins_catch_reorders_and_swaps() {
+    // In every case and float column with two different values: the
+    // column reversed, and two different values swapped. Swaps keep the
+    // column's sum; a double swap found by `cancelling_double_swap` keeps
+    // its position-weighted sum too, and fails all the same.
+    let mut double_swaps = 0;
+    for r in run_cases().into_iter().filter(|r| r.want.is_some()) {
+        for c in r.pins.float_columns() {
+            let col: Vec<f64> = r.pins.columns[c]
+                .1
+                .iter()
+                .map(|v| match v {
+                    Value::Float(x) => *x,
+                    _ => f64::NAN,
+                })
+                .collect();
+            let name = &r.pins.columns[c].0;
+            let finite: Vec<usize> = (0..col.len()).filter(|&k| col[k].is_finite()).collect();
+            let Some(&i) = finite.first() else { continue };
+            let Some(&j) = finite.iter().find(|&&j| (col[j] - col[i]).abs() >= 1e-4) else {
+                continue;
+            };
+            let mut p = r.pins.clone();
+            p.columns[c].1.reverse();
+            r.caught(&p, &format!("{name} reversed"));
+            let mut p = r.pins.clone();
+            p.columns[c].1.swap(i, j);
+            r.caught(&p, &format!("{name}[{i}] and [{j}] swapped"));
+            if let Some((i, j, k, l)) = cancelling_double_swap(&col) {
+                let mut p = r.pins.clone();
+                p.columns[c].1.swap(i, j);
+                p.columns[c].1.swap(k, l);
+                let moved: Vec<f64> = p.columns[c]
+                    .1
+                    .iter()
+                    .map(|v| match v {
+                        Value::Float(x) => *x,
+                        _ => f64::NAN,
+                    })
+                    .collect();
+                let (s0, s1) = (linear_sum(&col), linear_sum(&moved));
+                assert!((s0 - s1).abs() <= 1e-9 * s0.abs().max(1.0), "{name}");
+                r.caught(&p, &format!("{name}: swaps {i}-{j} and {k}-{l}"));
+                double_swaps += usize::from(!from_examples(&r.name));
+            }
+        }
+    }
+    // (Counted in the synthetic cases, whose pins are always present.)
+    assert!(double_swaps >= 8, "{double_swaps} double swaps");
+}
+
+#[test]
+fn pins_catch_changes_the_old_pins_skipped() {
+    // The pins before the migration (PINNED, 2026-12-14) sampled eight
+    // rows per case, pinned `tt1 - tt2` rather than both times, and no
+    // residual or cluster column. Changes there fail the pins now:
+    // +1e-6 and -1e-6 on two values of the first catalog's ph2dt (rows 1
+    // and 2, between the sampled rows 0 and n / 7), +1e-6 on both times
+    // of one row (the same difference), and +1e-6 and -1e-6 on two
+    // residuals of its relocation.
+    let runs = run_cases();
+    let s = catalog(40);
+    let (ev, st, pk) = (s.catalog.view(), s.stations.view(), s.picks.view());
+    let p = ph2dt(ev, st, pk, &ph2dt_config()).unwrap();
+    let ph = runs
+        .iter()
+        .find(|r| r.name == "synthetic 40 ph2dt")
+        .unwrap();
+    assert_eq!(Pins::of(&p), ph.pins);
+    let mut q = p.clone();
+    q.dt.tt1[1] += 1e-6;
+    q.dt.tt1[2] -= 1e-6;
+    ph.caught(&Pins::of(&q), "tt1[1] + 1e-6, tt1[2] - 1e-6");
+    let mut q = p.clone();
+    q.dt.tt1[0] += 1e-6;
+    q.dt.tt2[0] += 1e-6;
+    ph.caught(&Pins::of(&q), "tt1[0] and tt2[0] + 1e-6");
+    let r = relocate(ev, st, Some(p.dt.view()), None, &hypodd_config(Solver::Svd)).unwrap();
+    let rel = runs.iter().find(|r| r.name == "synthetic 40 svd").unwrap();
+    assert_eq!(Pins::of(&r).write(), rel.pins.write());
+    let mut q = r.clone();
+    q.residuals.residual[1] += 1e-6;
+    q.residuals.residual[2] -= 1e-6;
+    rel.caught(&Pins::of(&q), "residual[1] + 1e-6, residual[2] - 1e-6");
+    let mut q = r.clone();
+    q.clusters.lat[0] += 1e-6;
+    rel.caught(&Pins::of(&q), "clusters.lat[0] + 1e-6");
 }

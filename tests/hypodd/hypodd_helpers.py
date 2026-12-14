@@ -9,7 +9,7 @@ from functools import cache
 import numpy as np
 import pytest
 
-from aseis.hypodd._catalog import catalog_picks, collect, event_frame, pick_frame
+from aseis.hypodd._catalog import catalog_picks, collect
 from aseis.testing import make_synthetic_dataset
 
 #: Marks tests that take minutes; they run with ``ASEIS_SLOW_TESTS=1``.
@@ -59,9 +59,6 @@ def noisy_dataset():
 def synthetic_arrays():
     """Event, station and pick columns of :func:`exact_dataset`."""
     dataset = exact_dataset()
-    inputs = collect(event_frame(dataset.catalog), dataset.inventory, dataset.model)
-    picks, pick_ids, unknown = catalog_picks(
-        pick_frame(dataset.catalog, None), inputs, 0.05
-    )
-    assert not unknown
+    inputs = collect(dataset.catalog, dataset.inventory, dataset.model)
+    picks, pick_ids = catalog_picks(inputs)
     return inputs, picks, pick_ids
