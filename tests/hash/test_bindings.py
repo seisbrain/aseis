@@ -273,14 +273,50 @@ PER_EVENT = ("depth", "depth_sigma", "stream")
 SPECIAL = [np.nan, np.inf, -np.inf, -1.0, 1e300]
 
 
+class Draws:
+    """
+    The choices of a fuzz case builder: from hypothesis (``draw``) for the
+    robustness properties, or from a seeded numpy ``rng`` for the
+    statistics tests, whose samples must not depend on hypothesis's example
+    sequence (which mixes in constants from local modules, so it differs
+    between an editable install and a wheel, and with the modules imported).
+    """
+
+    def __init__(self, draw=None, rng=None):
+        self.draw, self.rng = draw, rng
+
+    def integer(self, lo: int, hi: int) -> int:
+        if self.draw is not None:
+            return self.draw(st.integers(lo, hi))
+        return int(self.rng.integers(lo, hi, endpoint=True))
+
+    def boolean(self) -> bool:
+        return self.choice([False, True])
+
+    def choice(self, items):
+        if self.draw is not None:
+            return self.draw(st.sampled_from(items))
+        return items[int(self.rng.integers(len(items)))]
+
+    def real(self, lo: float, hi: float) -> float:
+        if self.draw is not None:
+            return self.draw(st.floats(lo, hi))
+        return float(self.rng.uniform(lo, hi))
+
+
 @st.composite
 def inputs(draw):
-    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
-    n_events = draw(st.integers(1, 4))
-    counts = draw(st.lists(st.integers(10, 24), min_size=n_events, max_size=n_events))
+    return build_inputs(Draws(draw=draw))
+
+
+def build_inputs(d: Draws):
+    """A fuzz case of the arrays binding: (perturbation, keyword arguments)."""
+    rng = np.random.default_rng(d.integer(0, 2**32 - 1))
+    n_events = d.integer(1, 4)
+    counts = [d.integer(10, 24) for _ in range(n_events)]
     n = sum(counts)
     mech = (rng.uniform(0, 360), rng.uniform(10, 90), rng.uniform(-180, 180))
-    use_tables = draw(st.booleans())
+    use_tables = d.boolean()
     kw = dict(
         azimuth=rng.uniform(0, 360, n),
         distance=rng.uniform(0.5, 55.0, n),
@@ -292,7 +328,7 @@ def inputs(draw):
         per_obs = np.repeat(depth, counts)
         takeoff, _ = FUZZ_TABLE.takeoff(kw["distance"], per_obs)
         kw.update(
-            tables=[FUZZ_TABLE] * draw(st.integers(1, 2)),
+            tables=[FUZZ_TABLE] * d.integer(1, 2),
             depth=depth,
             depth_sigma=rng.uniform(0.0, 2.0, n_events),
         )
@@ -304,7 +340,7 @@ def inputs(draw):
             takeoff_sigma=rng.uniform(0, 5, n),
         )
     kw["polarity"] = polarities(kw["azimuth"], takeoff, mech)
-    if draw(st.booleans()):
+    if d.boolean():
         tensor = double_couple_tensor(*mech)
         sp = np.zeros(n)
         for i in range(0, n, 4):
@@ -312,32 +348,28 @@ def inputs(draw):
             kw["polarity"][i] = 0
             sp[i] = np.log10(max(s, 1e-3) / max(abs(p), 1e-3))
         kw["sp_ratio"] = sp
-        kw["use_sp_ratios"] = draw(st.booleans())
-    if draw(st.booleans()):
+        kw["use_sp_ratios"] = d.boolean()
+    if d.boolean():
         kw["stream"] = rng.integers(-(2**62), 2**62, n_events)
-    kw["n_trials"] = draw(st.integers(1, 4))
-    kw["grid_spacing"] = draw(st.sampled_from([10.0, 15.0, 20.0]))
-    kw["max_mechanisms"] = draw(st.integers(1, 60))
-    kw["max_output"] = draw(st.integers(0, 5))
-    kw["min_observations"] = draw(st.integers(1, 8))
-    kw["bad_fraction"] = draw(st.floats(0.05, 0.3))
-    kw["legacy_hash_v12"] = draw(st.booleans())
-    perturb = draw(
-        st.sampled_from([None, None, None, "value", "length", "offsets", "param"])
-    )
+    kw["n_trials"] = d.integer(1, 4)
+    kw["grid_spacing"] = d.choice([10.0, 15.0, 20.0])
+    kw["max_mechanisms"] = d.integer(1, 60)
+    kw["max_output"] = d.integer(0, 5)
+    kw["min_observations"] = d.integer(1, 8)
+    kw["bad_fraction"] = d.real(0.05, 0.3)
+    kw["legacy_hash_v12"] = d.boolean()
+    perturb = d.choice([None, None, None, "value", "length", "offsets", "param"])
     arrays = [k for k, v in kw.items() if isinstance(v, np.ndarray) and k != "offsets"]
     if perturb == "value":
-        key = draw(st.sampled_from([k for k in arrays if kw[k].dtype == np.float64]))
+        key = d.choice([k for k in arrays if kw[k].dtype == np.float64])
         kw[key] = kw[key].copy()
-        kw[key][draw(st.integers(0, len(kw[key]) - 1))] = draw(st.sampled_from(SPECIAL))
+        kw[key][d.integer(0, len(kw[key]) - 1)] = d.choice(SPECIAL)
     elif perturb == "length":
-        key = draw(st.sampled_from(arrays))
-        kw[key] = (
-            kw[key][:-1] if draw(st.booleans()) else np.append(kw[key], kw[key][:1])
-        )
+        key = d.choice(arrays)
+        kw[key] = kw[key][:-1] if d.boolean() else np.append(kw[key], kw[key][:1])
     elif perturb == "offsets":
         off = kw["offsets"].copy()
-        choice = draw(st.sampled_from(["start", "end", "order", "empty"]))
+        choice = d.choice(["start", "end", "order", "empty"])
         if choice == "start":
             off[0] = 1
         elif choice == "end":
@@ -348,22 +380,20 @@ def inputs(draw):
             off = off[:0]
         kw["offsets"] = off
     elif perturb == "param":
-        name, value = draw(
-            st.sampled_from(
-                [
-                    ("n_trials", 0),
-                    ("n_trials", -1),
-                    ("grid_spacing", np.nan),
-                    ("grid_spacing", 0.0),
-                    ("bad_fraction", np.nan),
-                    ("cutoff_angle", np.inf),
-                    ("max_mechanisms", 0),
-                    ("max_output", -1),
-                    ("seed", -1),
-                    ("min_observations", -1),
-                    ("max_distance", np.nan),
-                ]
-            )
+        name, value = d.choice(
+            [
+                ("n_trials", 0),
+                ("n_trials", -1),
+                ("grid_spacing", np.nan),
+                ("grid_spacing", 0.0),
+                ("bad_fraction", np.nan),
+                ("cutoff_angle", np.inf),
+                ("max_mechanisms", 0),
+                ("max_output", -1),
+                ("seed", -1),
+                ("min_observations", -1),
+                ("max_distance", np.nan),
+            ]
         )
         kw[name] = value
     return perturb, kw
@@ -400,9 +430,6 @@ def check_focal_mechanisms(case, outcomes: Counter) -> None:
 FUZZ = settings(
     max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow]
 )
-#: The statistics tests run a fixed sequence of examples, so their
-#: fractions are the same in every run.
-FIXED = settings(FUZZ, derandomize=True, database=None)
 
 
 @FUZZ
@@ -413,32 +440,32 @@ def test_fuzz_focal_mechanisms(case):
 
 @st.composite
 def models(draw):
+    return build_model(Draws(draw=draw))
+
+
+def build_model(d: Draws):
     """A valid model and grid, then at most one perturbation."""
-    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
-    top = draw(st.sampled_from([0.0, -2.0, 1.5]))
-    n = draw(st.integers(2, 6))
+    rng = np.random.default_rng(d.integer(0, 2**32 - 1))
+    top = d.choice([0.0, -2.0, 1.5])
+    n = d.integer(2, 6)
     depth = top + np.concatenate([[0.0], np.sort(rng.uniform(0.5, 40, n - 1))])
     velocity = np.sort(rng.uniform(3.0, 8.0, n))
     grid = dict(
         min_depth=top,
-        max_depth=top + draw(st.floats(8.0, 30.0)),
-        depth_step=draw(st.floats(1.0, 4.0)),
-        max_distance=draw(st.floats(16.0, 80.0)),
-        distance_step=draw(st.floats(1.0, 8.0)),
-        n_rays=draw(st.integers(20, 300)),
+        max_depth=top + d.real(8.0, 30.0),
+        depth_step=d.real(1.0, 4.0),
+        max_distance=d.real(16.0, 80.0),
+        distance_step=d.real(1.0, 8.0),
+        n_rays=d.integer(20, 300),
     )
-    perturb = draw(st.sampled_from([None, None, "depth", "velocity", "grid"]))
+    perturb = d.choice([None, None, "depth", "velocity", "grid"])
     if perturb == "depth":
-        depth[draw(st.integers(0, n - 1))] = draw(st.sampled_from([np.nan, -1e9, 1e9]))
+        depth[d.integer(0, n - 1)] = d.choice([np.nan, -1e9, 1e9])
     elif perturb == "velocity":
-        velocity[draw(st.integers(0, n - 1))] = draw(
-            st.sampled_from([np.nan, 0.0, -1.0])
-        )
+        velocity[d.integer(0, n - 1)] = d.choice([np.nan, 0.0, -1.0])
     elif perturb == "grid":
-        key = draw(st.sampled_from(sorted(grid)))
-        grid[key] = (
-            -1 if key == "n_rays" else draw(st.sampled_from([np.nan, -5.0, 0.0]))
-        )
+        key = d.choice(sorted(grid))
+        grid[key] = -1 if key == "n_rays" else d.choice([np.nan, -5.0, 0.0])
     return perturb, depth, velocity, grid
 
 
@@ -472,48 +499,50 @@ def test_fuzz_takeoff_table(case, seed):
     check_takeoff_table(case, seed, Counter())
 
 
+#: Seed of the samples of the statistics tests below.
+SAMPLE_SEED = 20261214
+
+
 def test_fuzz_inputs_reach_the_success_path():
     """
-    Over a fixed set of fuzz inputs most calls solve events and some raise
-    ValueError (``pytest -s`` prints the counts). Measured: 113 of 143 calls
-    with a solution (0.79), 177 of 300 events solved (0.59), 57 of 200
-    examples rejected (0.29) when tests/hash runs alone. hypothesis mixes
-    constants from every imported aseis module into its examples, so the
-    "fixed" sequence depends on which other test modules were collected: the
-    full tests/ run rejected 28 of 200 (0.14). The bounds therefore only
-    require that both paths are reached in a real share of examples.
+    Over a fixed sample of fuzz inputs (from a seeded numpy generator, so
+    the same in every run, install and test selection) most calls solve
+    events and some raise ValueError (``pytest -s`` prints the counts).
+    Measured: 96 of 114 calls with a solution (0.84), 177 of 274 events
+    solved (0.65), 86 of 200 examples rejected (0.43; ValueError exactly
+    for the perturbations that must fail, three of the seven choices).
     """
     outcomes: Counter = Counter()
-
-    @FIXED
-    @given(inputs())
-    def run_all(case):
-        check_focal_mechanisms(case, outcomes)
-
-    run_all()
+    rng = np.random.default_rng(SAMPLE_SEED)
+    for _ in range(200):
+        check_focal_mechanisms(build_inputs(Draws(rng=rng)), outcomes)
     print(dict(outcomes))
     examples = outcomes["calls"] + outcomes["error"]
+    assert examples == 200
     assert outcomes["calls with a solution"] >= 0.7 * outcomes["calls"]
     assert outcomes["solved events"] >= 0.5 * outcomes["events"]
-    assert 0.05 * examples <= outcomes["error"] <= 0.5 * examples
+    assert 0.25 * examples <= outcomes["error"] <= 0.6 * examples
 
 
 def test_fuzz_tables_reach_the_success_path():
     """
-    Over a fixed set of fuzz models most build a table and most lookups
-    inside the grid give an angle. Measured: 80 of 100 models (0.80) and
-    541 of 610 lookups (0.89); the limits leave a margin of about 0.1.
+    Over a fixed sample of fuzz models (seeded as above) most build a table
+    and most lookups inside the grid give an angle. Measured: 36 valid
+    models of 100 (two of the five perturbation choices are none), 40
+    tables built (every valid model and 4 perturbed ones that stay valid),
+    271 of 282 lookups inside the grids with an angle (0.96).
     """
     outcomes: Counter = Counter()
-
-    @settings(FIXED, max_examples=100)
-    @given(models(), st.integers(0, 2**32 - 1))
-    def run_all(case, seed):
-        check_takeoff_table(case, seed, outcomes)
-
-    run_all()
+    rng = np.random.default_rng(SAMPLE_SEED)
+    for _ in range(100):
+        case = build_model(Draws(rng=rng))
+        outcomes["valid models"] += case[0] is None
+        check_takeoff_table(case, int(rng.integers(2**32)), outcomes)
     print(dict(outcomes))
-    assert outcomes["tables"] >= 0.7 * (outcomes["tables"] + outcomes["table error"])
+    assert outcomes["tables"] + outcomes["table error"] == 100
+    # Every valid model builds (a perturbed one may too), and they are a
+    # real share of the sample.
+    assert outcomes["tables"] >= outcomes["valid models"] >= 25
     assert outcomes["table angles"] >= 0.8 * outcomes["table lookups"]
 
 
