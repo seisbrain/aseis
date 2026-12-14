@@ -122,12 +122,15 @@ def with_arrivals(dataset):
 OTC = (0.0, 0.02, np.nan, -0.01)
 
 
-def write_hypodd_files(directory, *, data: str = "both", **params) -> None:
+def write_hypodd_files(
+    directory, *, data: str = "both", top_shift: float = 0.0, **params
+) -> None:
     """
     hypoDD input files of :func:`exact_dataset` in ``directory``: station.dat,
     event.dat, dt.ct (ph2dt's, of :data:`SMALL`), dt.cc (the same pairs and
     stations with ``dt`` = TT1 - TT2 + OTC, OTC from :data:`OTC` by pair,
-    and weight 0.8) and hypoDD.inp with ``data`` and ``params``.
+    and weight 0.8) and hypoDD.inp with ``data`` and ``params``, its layer
+    tops moved by ``top_shift`` km (the events and stations stay).
     """
     import pandas as pd
 
@@ -175,7 +178,7 @@ def write_hypodd_files(directory, *, data: str = "both", **params) -> None:
     io.write_hypodd_inp(
         directory / "hypoDD.inp",
         files,
-        model.depth,
+        model.depth + top_shift,
         model.vp,
         model.vs,
         data=data,
@@ -229,3 +232,23 @@ def file_arrays(directory) -> dict:
         },
         **{k: inp[k] for k in io.INPUT_PARAMETERS},
     )
+
+
+def relocate_in_file_frame(directory, kinds=("cc", "ct")) -> dict:
+    """The crate run (``relocate``'s ``events`` table) on the raw contents of
+    the files of :func:`write_hypodd_files` in ``directory``, layer tops as
+    in hypoDD.inp, with the data ``kinds`` given: the frame of the Rust
+    oracle tests and of the original program."""
+    from aseis._aseis import hypodd as _hypodd
+
+    from aseis.hypodd import io
+
+    arrays = file_arrays(directory)
+    model = arrays.pop("velocity_model")
+    for kind, key in (("cc", "cross_dt"), ("ct", "catalog_dt")):
+        if kind not in kinds:
+            del arrays[key]
+    top = io.read_hypodd_inp(directory / "hypoDD.inp")["model_top"]
+    return _hypodd.relocate(
+        arrays.pop("events"), arrays.pop("stations"), top, model.vp, model.vs, **arrays
+    )["events"]
