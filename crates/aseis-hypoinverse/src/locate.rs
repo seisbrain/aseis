@@ -6,7 +6,9 @@ use aseis_core::geo;
 
 use crate::config::{Config, DistanceWeighting};
 use crate::error::{HypoError, invalid};
-use crate::input::{FixMode, PHASE_WINDOW_MINUTES, Phase, Picks, Stations, Trial, Trials};
+use crate::input::{
+    FixMode, PHASE_WINDOW_MINUTES, Phase, Picks, Stations, Trial, Trials, fits_card,
+};
 use crate::model::{CrustModel, SModel};
 use crate::result::{ErrorAxis, Location, Locations, PickRow, Remark, Status};
 use crate::solve::{Errors, SolveParams, hysol};
@@ -114,21 +116,40 @@ struct Event<'e, 'a> {
 }
 
 /// The picks of event `e` kept by the time window (`hyphs.for`): global
-/// indices of the picks whose minute is at most [`PHASE_WINDOW_MINUTES`]
-/// from the minute of the trial origin time, else of the event's first
-/// pick.
+/// indices of the picks whose card's minute (see [`Picks`]) is at most
+/// [`PHASE_WINDOW_MINUTES`] from the minute of the trial origin time, else
+/// of the event's first card.
 fn window(picks: &Picks, trial: &Trial, e: usize) -> Vec<usize> {
     let range = picks.range(e);
     let minute = |t: f64| (t / 60.0).floor();
+    // The minute of each pick's card.
+    let card: Vec<f64> = range
+        .clone()
+        .map(|i| {
+            if i > range.start
+                && picks.phase[i] == Phase::S as i64
+                && picks.phase[i - 1] == Phase::P as i64
+                && picks.station[i] == picks.station[i - 1]
+            {
+                let p = minute(picks.time[i - 1]);
+                if fits_card(picks.time[i] - 60.0 * p) {
+                    return p;
+                }
+            }
+            minute(picks.time[i])
+        })
+        .collect();
     let reference = if trial.origin_time.is_finite() {
         minute(trial.origin_time)
-    } else if range.is_empty() {
-        return Vec::new();
+    } else if let Some(&first) = card.first() {
+        first
     } else {
-        minute(picks.time[range.start])
+        return Vec::new();
     };
     range
-        .filter(|&i| (minute(picks.time[i]) - reference).abs() <= PHASE_WINDOW_MINUTES)
+        .zip(&card)
+        .filter(|&(_, &m)| (m - reference).abs() <= PHASE_WINDOW_MINUTES)
+        .map(|(i, _)| i)
         .collect()
 }
 

@@ -29,10 +29,26 @@ pub const MAX_ELEVATION: f64 = 20_000.0;
 /// overflow residuals.
 pub const MAX_DELAY: f64 = 3600.0;
 
-/// Phase lines more than this many whole minutes from the reference minute
-/// of their event (the trial origin time, else the first pick) are skipped,
-/// as `hyphs.for` skips phase cards "with wrong time".
+/// Phase cards more than this many whole minutes from the reference minute
+/// of their event (the trial origin time's, else the first card's) are
+/// skipped, as `hyphs.for` skips phase cards "with wrong time". See
+/// [`Picks`] for the cards.
 pub const PHASE_WINDOW_MINUTES: f64 = 6.0;
+
+/// Centiseconds after its card's minute that an S time on a P pick's card
+/// may have: what the card's `F5.2` seconds field holds without its
+/// decimal point (-99.99 to 999.99 s).
+pub const CARD_CENTISECONDS: (i64, i64) = (-9999, 99999);
+
+/// Whether an S `seconds` after its P's minute fits on the P's card: the
+/// time rounded to the nearest centisecond (half away from zero), as the
+/// card holds it, is within [`CARD_CENTISECONDS`]. The bounds are compared
+/// in centiseconds, as epoch differences are not exact (an S 999.99 s
+/// after the minute can come out as 999.9900000095 s).
+pub fn fits_card(seconds: f64) -> bool {
+    let c = 100.0 * seconds;
+    c > CARD_CENTISECONDS.0 as f64 - 0.5 && c < CARD_CENTISECONDS.1 as f64 + 0.5
+}
 
 /// Phase codes of [`Picks::phase`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,7 +235,13 @@ impl<'a> Stations<'a> {
 
 /// Arrival times of all events, grouped by event.
 ///
-/// The picks of event `e` are rows `event_offsets[e]..event_offsets[e + 1]`.
+/// The picks of event `e` are rows `event_offsets[e]..event_offsets[e + 1]`,
+/// in the order of a Hypoinverse phase file. As there, they make phase
+/// cards: an S pick listed directly after the P pick of the same station is
+/// on that P's card when it fits there ([`fits_card`] after the P's minute),
+/// and every other pick is a card of its own. A card's minute is its first
+/// pick's; the time window ([`PHASE_WINDOW_MINUTES`]) keeps or skips whole
+/// cards.
 #[derive(Debug, Clone, Copy)]
 pub struct Picks<'a> {
     /// Offsets of the events into the pick rows (`n_events + 1` values,

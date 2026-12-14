@@ -142,7 +142,8 @@ class Inputs:
     ``longitude`` (degrees), ``depth`` (km below sea level),
     ``origin_time`` (epoch s) and ``model_depth`` (km, see
     :func:`trial_model_depths`). The ``picks`` of event ``i`` are rows
-    ``offsets[i]:offsets[i + 1]``, in the order of the event's picks:
+    ``offsets[i]:offsets[i + 1]``, in the order of a Hypoinverse phase file
+    (see :func:`collect` and :meth:`card_starts`):
     ``event`` (its row of ``events``), ``pick_id``, the channel (:data:`NSLC`),
     ``phase`` (P or S), ``time`` (``datetime64[ns]``), ``seconds`` (epoch
     s), ``onset``, ``polarity``, ``code`` (the weight code), ``listed``
@@ -183,6 +184,29 @@ class Inputs:
             "trial_origin_time": ev["origin_time"].to_numpy(dtype=np.float64),
             "trial_fix": np.zeros(len(ev), dtype=np.int64),
         }
+
+    def card_starts(self) -> np.ndarray:
+        """
+        Whether each pick starts a phase card, as the engine reads the
+        picks (``aseis._aseis.hypoinverse.locate``): an S directly after
+        the P of its channel is on that P's card when its time after the
+        P's minute, rounded to the nearest centisecond (half away from
+        zero), is within ``CARD_CENTISECONDS``; every other pick starts
+        one. The same arithmetic as the engine's (``fits_card``).
+        """
+        pk = self.picks
+        t = pk["seconds"].to_numpy(dtype=np.float64)
+        s = (pk["phase"] == "S").to_numpy()
+        row = pk["station_row"].to_numpy(dtype=np.int64)
+        event = pk["event"].to_numpy(dtype=np.int64)
+        after_p = np.zeros(len(pk), dtype=bool)
+        after_p[1:] = (
+            s[1:] & ~s[:-1] & (row[1:] == row[:-1]) & (event[1:] == event[:-1])
+        )
+        c = np.full(len(pk), np.nan)
+        c[1:] = 100.0 * (t[1:] - 60.0 * np.floor(t[:-1] / 60.0))
+        lo, hi = _hyp.CARD_CENTISECONDS
+        return ~(after_p & (c > lo - 0.5) & (c < hi + 0.5))
 
     @property
     def station_site(self) -> np.ndarray:
@@ -269,7 +293,10 @@ def collect(
     :func:`aseis.core.tables.to_tables` reads). Its P and S picks
     (:func:`aseis.core.select.phase_picks`) are used, except picks on
     channels without coordinates, picks without a time and second P or S
-    picks of a channel, which are left out with one warning each. With
+    picks of a channel, which are left out with one warning each. Each
+    event's picks are ordered as the phase cards of a Hypoinverse phase
+    file: one card per channel, in the order the channels first appear
+    among the event's picks, with its P before its S. With
     ``use_catalog_trial`` the trial is the reference origin's epicenter,
     depth and time (see :func:`_trials`); otherwise nothing is given and
     Hypoinverse's own rule applies.
@@ -278,10 +305,8 @@ def collect(
     ev = tables.events
     picks = phase_picks(tables, ("P", "S"), arrivals=False)
     picks["event"] = pd.Index(ev["event_id"]).get_indexer(picks["event_id"])
-    # Each event's picks in catalog order (table row order), as Hypoinverse
-    # reads a phase file: the reference minute, the trial station and the
-    # datum channel depend on it. Tables may interleave the picks of
-    # several events; that order does not matter.
+    # Each event's picks in catalog order (table row order); tables may
+    # interleave the picks of several events, which does not matter.
     picks = picks.assign(listed=np.arange(len(picks)))
     picks = picks.iloc[np.argsort(picks["event"].to_numpy(), kind="stable")]
     found, station_row, channels = _channels(picks, stations)
@@ -289,6 +314,20 @@ def collect(
     usable = picks.assign(station_row=station_row)[found & timed]
     dup = usable.duplicated(["event", *NSLC, "phase"]).to_numpy()
     used = usable[~dup]
+    # The phase cards of a Hypoinverse phase file, which the reference
+    # minute, the trial station and the datum channel depend on: one per
+    # channel, in the order the channels first appear among the event's
+    # picks, P before S.
+    first = used.groupby(["event", "station_row"])["listed"].transform("min")
+    used = used.iloc[
+        np.lexsort(
+            (
+                (used["phase"] == "S").to_numpy(),
+                first.to_numpy(),
+                used["event"].to_numpy(),
+            )
+        )
+    ]
     warn(
         MissingStationWarning,
         "without coordinates, their picks are left out",

@@ -246,3 +246,36 @@ def test_correlation_cuts_match_reference(dataset):
                 **{**kw, **relaxed},
             )
         assert [summary(e) for e in other] != mine, relaxed
+
+
+def test_model_depths_are_below_sea_level(dataset):
+    """
+    The port reads the velocity model's depths as km below sea level
+    (PORTING.md, deviation 19a), the original as km below its datum, the
+    mean station elevation. With the stations 1 km up and a model from
+    sea level, the port must match the original given the model with its
+    top layer extended 1 km up to the datum, and the original's results
+    for the two models must differ (so the comparison tells the two
+    readings apart: before, the port matched the original on the
+    unextended model).
+    """
+    from aseis.core.velocity import VelocityModel
+
+    inventory = dataset.inventory.copy()
+    for sta in inventory[0]:
+        for item in (sta, *sta.channels):
+            item.elevation = 1000.0
+    model = dataset.model
+    assert model.depth[0] == 0.0
+    extended = VelocityModel(
+        depth=np.r_[-1.0, model.depth[1:]], vp=model.vp, vs=model.vs
+    )
+    dts = noisy_dts(dataset, 0.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        new = relocate(dataset.catalog, inventory, dts, model)
+        ref = reference(dataset.catalog, inventory, dts, extended)
+        old = reference(dataset.catalog, inventory, dts, model)
+    assert assert_same(ref, new, LOOSE) >= 8
+    with pytest.raises(AssertionError):
+        assert_same(old, new, LOOSE)

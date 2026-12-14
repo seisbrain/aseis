@@ -210,7 +210,7 @@ def relocate(
         m); see :func:`aseis.growclust.relocate_tables`.
     differential_times, velocity_model, grids, projection
         Those of :func:`aseis.growclust.relocate_tables` (``cc`` is the
-        correlation GrowClust reads; ``weight`` is not read).
+        correlation GrowClust reads; ``weight`` is optional and not read).
     min_cc, max_station_distance_km, max_rms, ..., shallow
         The algorithm parameters of :func:`aseis.growclust.relocate_tables`;
         None takes the default in :data:`aseis.growclust.DEFAULTS`.
@@ -279,7 +279,9 @@ def relocate(
     if (velocity_model is None) == (grids is None):
         raise ValueError("give either a velocity_model or grids")
     # Parameters and sizes are checked before anything is read or copied.
-    config = _config(options, grids is not None or projection is not None)
+    config = _config(
+        options, grids is not None or projection is not None, grids is not None
+    )
     _check_sizes(_n_events(catalog), None, len(differential_times), config)
 
     tic = _time.perf_counter()

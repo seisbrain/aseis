@@ -95,6 +95,7 @@ def test_defaults_come_from_the_port(dataset, monkeypatch):
         sp_noise=0.4,
         azimuth_uncertainty=3.0,
         takeoff_uncertainty=6.0,
+        depth_uncertainty=2.5,
     )
     monkeypatch.setattr(mod, "DEFAULTS", Defaults({**DEFAULTS, **changed}))
     seen = {}
@@ -110,6 +111,7 @@ def test_defaults_come_from_the_port(dataset, monkeypatch):
     reference(cat)
     assert seen["control"] == "7 80 50 4.0 9 500 0.2 110.0 40.0 0.2"
     assert (seen["sp_noise"], seen["azimuth_uncertainty"]) == (0.4, 3.0)
+    assert seen["depth_uncertainty"] == 2.5
     assert seen["takeoff_sigma"] == {6.0}
     with pytest.raises(ValueError, match="whole degrees"):
         reference(cat, max_azimuthal_gap=80.5)

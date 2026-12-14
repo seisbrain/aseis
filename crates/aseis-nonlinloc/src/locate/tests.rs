@@ -364,6 +364,21 @@ fn not_located_and_invalid_events() {
     let dollar = [Arrival::new("A", "$", 0, 1.0, 0.1)];
     assert_eq!(reason(&dollar, g, &cfg), nl(Reason::NoPicks));
     assert_eq!(reason(&arr, &[], &cfg), nl(Reason::NoGrid));
+    // a search grid reaching above the travel-time grids (top -1 km):
+    // every pick is dropped as grid_too_small, and so is the event, also
+    // with a pick that has no grid at all
+    let mut high = cfg.clone();
+    high.grid = GridGeometry::new([31, 31, 16], [-15.0, -15.0, -3.0], [1.0; 3]).unwrap();
+    let mut extra = arr.clone();
+    extra.push(Arrival::new("NOGRID", "P", 0, 1.0, 0.1));
+    let l = locate_one(&extra, g, &high);
+    assert_eq!((l.status, l.reason), nl(Reason::GridTooSmall));
+    assert_eq!(l.dropped.len(), 11);
+    assert!(
+        l.dropped[..10]
+            .iter()
+            .all(|d| d.1 == DropReason::GridTooSmall)
+    );
     // station-distance limits ignore all stations
     let mut cd = cfg.clone();
     cd.max_dist_sta_grid = 1.0;
@@ -684,7 +699,7 @@ fn code_names() {
         assert_eq!(*s as usize, i);
     }
     let codes: Vec<i64> = Reason::NAMES.iter().map(|r| r.0 as i64).collect();
-    assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 7, 10]);
+    assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 7, 8, 10]);
     for (i, (d, _)) in DropReason::NAMES.iter().enumerate() {
         assert_eq!(*d as usize, i + 1);
     }
@@ -784,6 +799,29 @@ fn octree_statistics_without_scatter() {
         .sum();
     assert!((integral - 1.0).abs() < 1e-9);
     assert!(without.scatter.is_empty() && with.scatter.is_empty());
+    // prob_max is the maximum of the normalized pdf, as for the grid
+    // search; legacy, the original's unnormalized exp(ln pdf)
+    for loc in [&with, &without] {
+        let best = loc
+            .pdf
+            .iter()
+            .map(|c| c[6])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (best.exp() - loc.prob_max).abs() < 1e-9 * loc.prob_max,
+            "{} {}",
+            best.exp(),
+            loc.prob_max
+        );
+    }
+    cfg.legacy_nonlinloc = true;
+    let legacy = locate_one(&arr, g, &cfg);
+    assert_eq!(legacy.hypocenter, without.hypocenter);
+    assert!(
+        legacy.prob_max > 1e6 * without.prob_max,
+        "{}",
+        legacy.prob_max
+    );
 }
 
 #[test]

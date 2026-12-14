@@ -265,8 +265,6 @@ def test_locations_with_the_original_files_match_the_hyp_files(run):
     subdivision), and its statistics within the scatter sampling error."""
     _, _, wd = run
     inputs = nll.control_inputs(wd / "nll_P.in")
-    kw = dict(inputs["locate"])
-    search = (kw.pop("search_shape"), kw.pop("search_origin"), kw.pop("search_spacing"))
     obs = nll.parse_obs(
         wd / "aseis.obs", qual2err=inputs["qual2err"], phase_ids=inputs["phase_ids"]
     )
@@ -280,10 +278,9 @@ def test_locations_with_the_original_files_match_the_hyp_files(run):
         obs["error"],
         obs["offsets"],
         grids,
-        search,
         weight=obs["weight"],
         _debug_input_addresses=True,
-        **kw,
+        **inputs["locate"],
     )
     addresses = res.pop("_input_addresses")
     for i, g in enumerate(grids):

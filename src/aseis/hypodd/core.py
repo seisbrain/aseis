@@ -11,6 +11,7 @@ from numpy.lib.array_utils import byte_bounds
 
 from aseis._aseis import hypodd as _hypodd
 from aseis.core import tables as T
+from aseis.core import warnings as aw
 from aseis.core.params import Defaults
 from aseis.core.relative import check_differential_times
 from aseis.core.stations import StationsLike
@@ -19,6 +20,7 @@ from aseis.hypodd import io
 from aseis.hypodd._catalog import (
     SKIPPED,
     Dropped,
+    HypoddWarning,
     Inputs,
     NotRelocatedWarning,
     catalog_picks,
@@ -35,7 +37,10 @@ from aseis.hypodd._catalog import (
 #: iteration sets for cross-correlation, catalog and both kinds of data as
 #: ``iterations_cc``, ``iterations_ct`` and ``iterations_both`` ((n, 10)
 #: arrays) and the largest cluster the SVD solver takes as
-#: ``max_svd_events``.
+#: ``max_svd_events``. ``solver`` ("lsqr") is the default of
+#: :func:`relocate_arrays` only: :func:`relocate` and :func:`relocate_df`
+#: choose by the number of events (SVD up to ``auto_svd_events``, else
+#: LSQR) when ``solver`` is None.
 DEFAULTS = Defaults(
     {
         **_hypodd.DEFAULTS,
@@ -65,6 +70,15 @@ EVENT_STATUS = {SKIPPED: "skipped: incomplete origin", **_hypodd.EVENT_STATUS}
 
 #: Meaning of the ``status`` codes of :func:`ph2dt` (0: linked).
 PH2DT_STATUS = dict(_hypodd.PH2DT_STATUS)
+
+#: Meaning of the ``status`` codes of the ``clusters`` table of
+#: :func:`relocate_arrays` (0: relocated, 1: not selected by ``cluster``,
+#: 2: failed, with the reason in its ``message``).
+CLUSTER_STATUS = dict(_hypodd.CLUSTER_STATUS)
+
+#: Columns of the iteration sets holding the type weights of
+#: cross-correlation (WTCCP, WTCCS) and catalog (WTCTP, WTCTS) data.
+_TYPE_WEIGHT_COLUMNS = {"cc": (1, 2), "ct": (5, 6)}
 
 #: Columns of the per-event results of :func:`relocate_arrays`.
 EVENT_RESULT_COLUMNS = (
@@ -213,7 +227,8 @@ def relocate_arrays(
         "P", "S" or "PS": the phases used (IPHA).
     max_distance (150)
         Stations farther (km) from the centroid of the events are not used
-        (DIST; 150 km as in the user guide's example).
+        (DIST; 150 km as in the user guide's example). As the original reads
+        it (probed): negative is no limit, and 0 keeps no station.
     min_obs_cc, min_obs_ct (0, 8)
         Observations per event pair needed to link the pair (OBSCC,
         OBSCT).
@@ -233,7 +248,15 @@ def relocate_arrays(
     iterations
         (n, 10) array of iteration sets (NITER, WTCCP, WTCCS, WRCC, WDCC,
         WTCTP, WTCTS, WRCT, WDCT, DAMP), as in hypoDD.inp. By default
-        ``DEFAULTS["iterations_<cc|ct|both>"]`` for the data given.
+        ``DEFAULTS["iterations_<cc|ct|both>"]`` for the data given. A
+        cutoff (WRCC, WDCC, WRCT, WDCT) of -9 is none, as the user guide
+        says. A type weight (WTCCP, WTCCS, WTCTP, WTCTS) of -9, which the
+        user guide calls "data not used", is read as -999, as the original
+        program reads it: a weight of 999 (negative weights are used with
+        their magnitude), with the data removed only in a set with a
+        residual cutoff. Use 0 to leave a type of data out of a set.
+        :func:`relocate` and :func:`relocate_df` warn of a -9 type weight
+        for data that are given.
     cluster (0)
         Relocate only this cluster (1-based; 0 for all) (CID).
     event_ids
@@ -249,7 +272,11 @@ def relocate_arrays(
     down from the cluster centroid) and their initial values; errors
     ``x_error``, ``y_error``, ``z_error`` (m) and ``time_error`` (s); the
     numbers of differential times used and their RMS residuals (s);
-    NaN for events not relocated), ``clusters`` (its ``message`` is a
+    NaN for events not relocated), ``clusters`` (one row per cluster,
+    largest first: ``number`` (1-based), ``n_events``, ``status`` (see
+    :data:`CLUSTER_STATUS`), the ``latitude``, ``longitude`` and ``depth``
+    (km) of its centroid (NaN unless relocated), and ``message``, why it
+    failed or was not selected (empty if relocated); ``message`` is a
     pyarrow string array, as text is in every aseis array result:
     ``pd.array(m, dtype="str")`` gives pandas strings, ``m.to_pylist()`` a
     list and ``m[i].as_py()`` one ``str``; a pyarrow scalar never equals a
@@ -388,6 +415,10 @@ def travel_times(
 
 #: Keywords of the ph2dt step.
 PH2DT_KEYWORDS = tuple(_hypodd.DEFAULTS["ph2dt"])
+
+#: The ph2dt keywords that only ph2dt uses (``max_distance`` is also
+#: hypoDD's DIST).
+_PH2DT_ONLY = tuple(k for k in PH2DT_KEYWORDS if k != "max_distance")
 
 
 def _empty_events() -> dict[str, np.ndarray]:
@@ -582,6 +613,15 @@ def _check(opt: dict, velocity_model: VelocityModel) -> bool:
             check_differential_times(opt[name])
     if use_catalog and opt["catalog_dt"] is None:
         _check_ph2dt({k: opt[k] for k in PH2DT_KEYWORDS})
+    else:
+        unused = [k for k in _PH2DT_ONLY if opt[k] is not None]
+        if unused:
+            aw.warn(
+                HypoddWarning,
+                f"{', '.join(unused)} not used: the ph2dt parameters apply only "
+                "when the catalog differential times are made from the picks, "
+                + ("not to catalog_dt" if use_catalog else "and use_catalog=False"),
+            )
     if opt["solver"] is not None and opt["solver"] not in ("svd", "lsqr"):
         raise ValueError(f"solver must be 'svd' or 'lsqr', not {opt['solver']!r}")
     empty = np.zeros(0)
@@ -600,7 +640,29 @@ def _check(opt: dict, velocity_model: VelocityModel) -> bool:
         cross_dt=no_dt,
         **_hypodd_options(opt, opt["solver"]),
     )
+    kinds = ["cc"] * (opt["cross_dt"] is not None) + ["ct"] * use_catalog
+    _warn_type_weights(opt["iterations"], kinds)
     return use_catalog
+
+
+def _warn_type_weights(iterations, kinds: list[str]) -> None:
+    """A :class:`HypoddWarning` for type weights of -9 of the data
+    ``kinds`` given ("cc", "ct") in valid iteration sets (see
+    :func:`relocate_arrays`); those of data not given do nothing."""
+    if iterations is None:
+        return
+    columns = [c for k in kinds for c in _TYPE_WEIGHT_COLUMNS[k]]
+    weights = _iterations(iterations)[:, columns]
+    sets = np.flatnonzero((weights == -9).any(axis=1))
+    if len(sets):
+        aw.warn(
+            HypoddWarning,
+            f"iteration set(s) {', '.join(str(i) for i in sets)} give a type "
+            "weight (WTCCP, WTCCS, WTCTP or WTCTS) of -9, which the user guide "
+            "calls 'data not used' but hypoDD reads as -999: those data weigh "
+            "999 (and are removed only in a set with a residual cutoff). Give "
+            "0 to leave them out of a set",
+        )
 
 
 def _hypodd_options(opt: dict, solver: str | None) -> dict:
@@ -786,10 +848,12 @@ _PARAMETERS = """
         "cc").
     use_catalog
         Use catalog differential times (default True).
-    min_weight, max_separation, max_neighbors, min_links,
-    min_observations, max_observations
+    min_weight, max_separation, max_neighbors
         As in :func:`catalog_differential_times`, when the catalog
-        differential times are made here.
+        differential times are made here; with ``catalog_dt`` or
+        ``use_catalog=False`` they are not used, with a warning.
+    min_links, min_observations, max_observations
+        The same.
     max_distance
         Stations farther (km) are not used: from the pair, when the catalog
         differential times are made here (ph2dt MAXDIST, default
@@ -797,9 +861,14 @@ _PARAMETERS = """
         centroid of the events (hypoDD DIST, default
         ``DEFAULTS["max_distance"]``, 150 km). These are the values of the
         user guide's examples; :mod:`aseis.reference.hypodd` uses the same.
-    phases, min_obs_cc, min_obs_ct, min_pair_station_distance,
-    max_pair_station_distance, max_gap, start, remove_airquakes,
-    iterations, lsqr_errors
+        Negative is a ValueError when ph2dt runs (it would keep no
+        station); with ``catalog_dt`` or only ``cross_dt`` it is no limit
+        for hypoDD, as the original reads DIST (0 keeps no station).
+    phases, min_obs_cc, min_obs_ct
+        As in :func:`relocate_arrays`.
+    min_pair_station_distance, max_pair_station_distance, max_gap
+        As in :func:`relocate_arrays`.
+    start, remove_airquakes, iterations, lsqr_errors
         As in :func:`relocate_arrays`.
     solver
         "svd" or "lsqr". By default SVD when there are at most
@@ -808,25 +877,60 @@ _PARAMETERS = """
         the cube of the number of events; more than
         ``DEFAULTS["max_svd_events"]`` events with ``solver="svd"`` are a
         ValueError.
+"""
 
-    ``None`` takes the value of :data:`DEFAULTS`. Parameters are checked
-    before the catalog is read. Events without a complete origin are
-    skipped (named in one ``EventSkippedWarning``); picks and differential
-    times at stations without coordinates are dropped with a
-    ``MissingStationWarning``, differential times of unknown events with a
-    ``DataDroppedWarning``, which also counts the differential times of
-    ``catalog_dt`` and ``cross_dt`` with a negative weight (hypoDD uses no
-    weight below 1e-5, as the original does); events HypoDD does not
-    relocate are listed in one :class:`NotRelocatedWarning`. The location
-    errors are 1.96 sigma (95% confidence) relative errors within the
-    cluster. All warnings subclass :class:`HypoddWarning`; the skipped,
+#: The Raises and Warns sections of :func:`relocate` and
+#: :func:`relocate_df`.
+_RAISES_WARNS = """Raises
+    ------
+    TypeError
+        A keyword that the function does not take (renamed and removed
+        ones say what replaced them), or a ``velocity_model`` that is not a
+        :class:`aseis.core.velocity.VelocityModel`.
+    ValueError
+        Invalid parameters or tables (checked before the catalog is read),
+        such as a negative ``max_distance`` when ph2dt runs, or
+        ``solver="svd"`` with more than ``DEFAULTS["max_svd_events"]``
+        events.
+
+    Warns
+    -----
+    EventSkippedWarning
+        Events without a complete origin, skipped (named in one warning).
+    MissingStationWarning
+        Picks and differential times at stations without coordinates,
+        dropped.
+    DataDroppedWarning
+        Differential times of unknown events, dropped, and those of
+        ``catalog_dt`` and ``cross_dt`` with a negative weight (hypoDD uses
+        no weight below 1e-5, as the original does).
+    NotRelocatedWarning
+        Events HypoDD does not relocate (named in one warning).
+    PickWeightChangeWarning
+        Once per session, when pick weights differ from the rule before
+        (also a ``FutureWarning``).
+    HypoddWarning
+        A type weight of -9 in ``iterations`` for data that are given:
+        hypoDD reads it as -999, a weight of 999, not "data not used" (see
+        :func:`relocate_arrays`).
+        Also ph2dt keywords (``min_weight``, ``max_separation``,
+        ``max_neighbors``, ``min_links``, ``min_observations``,
+        ``max_observations``) given with ``catalog_dt`` or
+        ``use_catalog=False``, which do not use them.
+
+    Notes
+    -----
+    Parameters left ``None`` take the value of :data:`DEFAULTS`. They are
+    checked before the catalog is read.
+
+    All warnings subclass :class:`HypoddWarning`; the skipped,
     missing-station and not-relocated kinds also the shared kinds of
-    :mod:`aseis.core.warnings`, and :class:`PickWeightChangeWarning` (once
-    per session) ``FutureWarning``. Objects that
+    :mod:`aseis.core.warnings`. Objects that
     :func:`aseis.core.tables.to_tables` leaves out (repeated resource ids
     within an event, times out of range) are reported with its shared
-    warnings, which are not :class:`HypoddWarning`.
-"""
+    warnings, which are not :class:`HypoddWarning`. The location errors
+    are 1.96 sigma (95% confidence) relative errors within the cluster.
+    """
 
 
 def relocate_df(
@@ -865,31 +969,33 @@ def relocate_df(
     ----------{parameters}
     Returns
     -------
-    One row per event of the catalog's tables, in their order
-    (:data:`ORIGIN_COLUMNS`): ``event_id`` (as
-    :func:`aseis.core.tables.to_tables` gives it); the ``time``,
-    ``latitude``, ``longitude`` and ``depth`` (m below sea level),
-    relocated where ``relocated`` is True and the reference origin's
-    otherwise (missing without one); the location errors when the solver
-    gives them (SVD, or LSQR with ``lsqr_errors``), each 1.96 standard
-    deviations, the half-width of a 95% confidence interval (HypoDD's EX,
-    EY, EZ: the diagonal of the solution covariance times the variance of
-    the weighted residuals, 1.96 found by black-box comparison; with LSQR
-    its standard errors times 1.96, which the user guide calls not
-    meaningful), relative to the other events of the cluster, not
-    absolute: ``horizontal_uncertainty`` (m, the larger of the east and
-    north errors, with the min, max and azimuth of the max),
-    ``depth_uncertainty`` (m) and ``time_uncertainty`` (s). The same
-    column of :mod:`aseis.growclust` holds a bootstrap MAD, not a 95%
-    half-width; :func:`relocate` writes these errors with
-    ``confidence_level`` 95. Then ``relocated``, ``status`` (see
-    :data:`EVENT_STATUS`; -1 for events skipped for an incomplete origin)
-    and ``reason`` (empty for relocated events); the ``cluster`` (-1 when
-    none); the numbers of P and S differential times used, all data
-    (``n_dt_p``, ``n_dt_s``, as in :mod:`aseis.growclust`) and by kind
-    (``n_cc_p``, ``n_cc_s`` cross-correlation, ``n_ct_p``, ``n_ct_s``
-    catalog); and their rms residuals by kind (s; ``rms_cc``, ``rms_ct``).
-    """
+    pandas.DataFrame
+        One row per event of the catalog's tables, in their order
+        (:data:`ORIGIN_COLUMNS`): ``event_id`` (as
+        :func:`aseis.core.tables.to_tables` gives it); the ``time``,
+        ``latitude``, ``longitude`` and ``depth`` (m below sea level),
+        relocated where ``relocated`` is True and the reference origin's
+        otherwise (missing without one); the location errors when the solver
+        gives them (SVD, or LSQR with ``lsqr_errors``), each 1.96 standard
+        deviations, the half-width of a 95% confidence interval (HypoDD's EX,
+        EY, EZ: the diagonal of the solution covariance times the variance of
+        the weighted residuals, 1.96 found by black-box comparison; with LSQR
+        its standard errors times 1.96, which the user guide calls not
+        meaningful), relative to the other events of the cluster, not
+        absolute: ``horizontal_uncertainty`` (m, the larger of the east and
+        north errors, with the min, max and azimuth of the max),
+        ``depth_uncertainty`` (m) and ``time_uncertainty`` (s). The same
+        column of :mod:`aseis.growclust` holds a bootstrap MAD, not a 95%
+        half-width; :func:`relocate` writes these errors with
+        ``confidence_level`` 95. Then ``relocated``, ``status`` (see
+        :data:`EVENT_STATUS`; -1 for events skipped for an incomplete origin)
+        and ``reason`` (empty for relocated events); the ``cluster`` (-1 when
+        none); the numbers of P and S differential times used, all data
+        (``n_dt_p``, ``n_dt_s``, as in :mod:`aseis.growclust`) and by kind
+        (``n_cc_p``, ``n_cc_s`` cross-correlation, ``n_ct_p``, ``n_ct_s``
+        catalog); and their rms residuals by kind (s; ``rms_cc``, ``rms_ct``).
+
+    {raises_warns}"""
     check_keywords("relocate_df", removed)
     options = {k: v for k, v in locals().items() if k in RELOCATE_KEYWORDS}
     return _run(catalog, stations, velocity_model, options)[1]
@@ -943,15 +1049,17 @@ def relocate(
 
     Returns
     -------
-    The catalog with the results. Every relocated event gets a new
-    preferred origin (method ``smi:local/aseis/method/hypodd``) whose
-    comment gives its cluster and the data used, with the errors as origin
-    uncertainty, depth and time errors (95% confidence level) when the
-    solver gives them (SVD, or LSQR with ``lsqr_errors``). Events that
-    HypoDD did not relocate keep their origins and get a comment saying
-    why; events skipped for an incomplete origin are unchanged.
-    :func:`relocate_df` gives the results as one table.
-    """
+    catalog
+        The catalog with the results. Every relocated event gets a new
+        preferred origin (method ``smi:local/aseis/method/hypodd``) whose
+        comment gives its cluster and the data used, with the errors as origin
+        uncertainty, depth and time errors (95% confidence level) when the
+        solver gives them (SVD, or LSQR with ``lsqr_errors``). Events that
+        HypoDD did not relocate keep their origins and get a comment saying
+        why; events skipped for an incomplete origin are unchanged.
+        :func:`relocate_df` gives the results as one table.
+
+    {raises_warns}"""
     output = T.check_output(output, source=catalog, inplace=inplace)
     check_keywords("relocate", removed)
     options = {k: v for k, v in locals().items() if k in RELOCATE_KEYWORDS}
@@ -964,5 +1072,7 @@ def relocate(
     )
 
 
-relocate_df.__doc__ = relocate_df.__doc__.replace("{parameters}", _PARAMETERS)
-relocate.__doc__ = relocate.__doc__.replace("{parameters}", _PARAMETERS)
+for _f in (relocate_df, relocate):
+    _f.__doc__ = _f.__doc__.replace("{parameters}", _PARAMETERS).replace(
+        "{raises_warns}", _RAISES_WARNS
+    )

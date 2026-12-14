@@ -24,7 +24,7 @@ arrow-data = { version = "60.1", features = ["ffi"] }
 arrow-schema = { version = "60.1", features = ["ffi"] }
 ndarray.workspace = true
 numpy = "0.30"
-pyo3 = { version = "0.30", features = ["abi3-py312"] }
+pyo3 = { version = "0.30", features = ["abi3-py314"] }
 rayon.workspace = true
 
 [features]

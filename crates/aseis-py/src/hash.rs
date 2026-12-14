@@ -387,9 +387,12 @@ fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     d.set_item("seed", p.seed)?;
     d.set_item("legacy_hash_v12", p.legacy_hash_v12)?;
     // Ray uncertainties (degrees) of the catalog API without velocity
-    // models, which fills the per-observation arrays from them.
+    // models, which fills the per-observation arrays from them, and its
+    // source depth uncertainty (km) with velocity models, which fills
+    // depth_sigma.
     d.set_item("azimuth_uncertainty", 5.0)?;
     d.set_item("takeoff_uncertainty", 10.0)?;
+    d.set_item("depth_uncertainty", aseis_hash::DEFAULT_DEPTH_SIGMA)?;
     d.set_item("table_min_depth", g.depth_min)?;
     d.set_item("table_max_depth", g.depth_max)?;
     d.set_item("table_depth_step", g.depth_step)?;

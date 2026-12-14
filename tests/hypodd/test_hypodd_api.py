@@ -1094,3 +1094,111 @@ def test_rows_of_the_other_kind_are_refused(dataset):
     # Missing kinds, and none at all, are not checked.
     hypodd.relocate_df(*args, catalog_dt=dt.assign(kind=None), **SMALL)
     hypodd.relocate_df(*args, cross_dt=cc.drop(columns="kind"), **SMALL)
+
+
+def test_type_weights_of_minus_nine_are_announced(dataset):
+    """A type weight of -9, "data not used" in the user guide, is read as
+    -999 (a weight of 999), as hypoDD reads it: a HypoddWarning says so, for
+    the kinds of data given only (-9 for cross-correlation weights in a
+    catalog-only run is the guide's idiom and does nothing). Cutoffs of -9
+    are none, as documented, and not announced."""
+    args = (dataset.catalog, dataset.inventory, dataset.model)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", hypodd.HypoddWarning)
+        quiet = hypodd.relocate_df(*args, iterations=PLAIN, **SMALL)
+    assert quiet["relocated"].all()
+    minus_nine = [PLAIN[0], [4, -9, -9, -9, -9, -9, 0.5, -9, -9, 0]]
+    match = r"set\(s\) 1 give a type weight"
+    with pytest.warns(hypodd.HypoddWarning, match=match) as w:
+        hypodd.relocate_df(*args, iterations=minus_nine, **SMALL)
+    assert "weigh 999" in str(w[0].message) and "Give 0" in str(w[0].message)
+    cc = hypodd.catalog_differential_times(*args, min_links=2, max_distance=200.0)
+    with pytest.warns(hypodd.HypoddWarning, match=r"set\(s\) 0 give a type weight"):
+        hypodd.relocate_df(
+            *args,
+            cross_dt=cc.assign(cc=0.9, kind="cc"),
+            use_catalog=False,
+            iterations=PLAIN,
+            max_distance=200.0,
+        )
+
+
+def test_cluster_status_codes():
+    """CLUSTER_STATUS names the clusters' status codes of relocate_arrays,
+    as EVENT_STATUS does the events'."""
+    assert hypodd.CLUSTER_STATUS == {
+        0: "relocated",
+        1: "not selected (cluster)",
+        2: "failed (see its message)",
+    }
+
+
+def test_cluster_status_of_a_relocation(dataset):
+    from aseis.hypodd._catalog import catalog_picks, collect
+
+    inputs = collect(dataset.catalog, dataset.inventory, dataset.model)
+    cols, _ = catalog_picks(inputs)
+    out = hypodd.ph2dt(
+        inputs.events, inputs.stations, cols, min_links=2, max_distance=200.0
+    )
+    dt = {k: v for k, v in out["dt"].items() if k not in ("pick_1", "pick_2")}
+    args = (inputs.events, inputs.stations, dataset.model)
+    r = hypodd.relocate_arrays(*args, catalog_dt=dt, iterations=PLAIN)
+    clusters = r["clusters"]
+    assert list(clusters["status"]) == [0]
+    assert hypodd.CLUSTER_STATUS[0] == "relocated"
+    assert clusters["message"].to_pylist() == [""]
+    # Two clusters (pairs within each half of the events only), the first
+    # selected.
+    half = len(inputs.event_ids) // 2
+    within = (dt["event_1"] < half) == (dt["event_2"] < half)
+    two = {k: v[within] for k, v in dt.items()}
+    r = hypodd.relocate_arrays(*args, catalog_dt=two, iterations=PLAIN, cluster=1)
+    status = [hypodd.CLUSTER_STATUS[int(c)] for c in r["clusters"]["status"]]
+    assert status == ["relocated", "not selected (cluster)"]
+
+
+def test_ph2dt_keywords_without_ph2dt_are_announced(dataset):
+    """The ph2dt keywords do nothing with catalog_dt or use_catalog=False:
+    a HypoddWarning names them. max_distance is also hypoDD's DIST and is
+    not named."""
+    args = (dataset.catalog, dataset.inventory, dataset.model)
+    dt = hypodd.catalog_differential_times(
+        *args, min_links=2, min_observations=4, max_distance=200.0
+    )
+    with pytest.warns(
+        hypodd.HypoddWarning, match="^min_weight, max_neighbors not used.*catalog_dt"
+    ):
+        hypodd.relocate_df(
+            *args, catalog_dt=dt, min_weight=0.1, max_neighbors=3, iterations=PLAIN
+        )
+    with pytest.warns(hypodd.HypoddWarning, match="^min_links not used.*use_catalog"):
+        hypodd.relocate_df(
+            *args,
+            cross_dt=dt.assign(cc=0.9, kind="cc"),
+            use_catalog=False,
+            min_links=2,
+            iterations=[[10, 1.0, 0.5, -9, -9, -9, -9, -9, -9, 0]],
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", hypodd.HypoddWarning)
+        hypodd.relocate_df(*args, catalog_dt=dt, max_distance=200.0, iterations=PLAIN)
+
+
+def test_max_distance_signs(dataset):
+    """ph2dt keeps no station with a negative MAXDIST (the original does
+    the same), so it is a ValueError; hypoDD reads a negative DIST as no
+    limit and 0 as no station, as the original does (probed)."""
+    args = (dataset.catalog, dataset.inventory, dataset.model)
+    with pytest.raises(ValueError, match="MAXDIST must not be negative"):
+        hypodd.catalog_differential_times(*args, max_distance=-1.0)
+    with pytest.raises(ValueError, match="MAXDIST must not be negative"):
+        hypodd.relocate_df(*args, max_distance=-1.0)
+    dt = hypodd.catalog_differential_times(
+        *args, min_links=2, min_observations=4, max_distance=200.0
+    )
+    kw = dict(catalog_dt=dt, iterations=PLAIN, min_obs_ct=4)
+    assert hypodd.relocate_df(*args, max_distance=-1.0, **kw)["relocated"].all()
+    with pytest.warns(hypodd.NotRelocatedWarning):
+        none = hypodd.relocate_df(*args, max_distance=0.0, **kw)
+    assert not none["relocated"].any()

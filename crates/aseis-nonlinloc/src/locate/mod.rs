@@ -280,7 +280,8 @@ pub struct LocateConfig {
     pub keep_pdf: bool,
     /// Reproduce the original's defects listed in `PORTING.md`
     /// (minimum-misfit grid search, adjacent-label station count and
-    /// distances, non-orthogonal QuakeML rotation, Vp/Vs weights).
+    /// distances, non-orthogonal QuakeML rotation, Vp/Vs weights,
+    /// unnormalized oct-tree `prob_max`).
     pub legacy_nonlinloc: bool,
 }
 
@@ -499,7 +500,7 @@ pub enum Reason {
     None = 0,
     /// No pick left after `$` phases and duplicates.
     NoPicks = 1,
-    /// No pick has a usable travel-time grid.
+    /// No pick has a travel-time grid for its station and phase.
     NoGrid = 2,
     /// Fewer used arrivals than `min_num_arrivals` (or none).
     TooFewArrivals = 3,
@@ -511,13 +512,16 @@ pub enum Reason {
     SingularCovariance = 6,
     /// The origin time is not representable.
     OriginTime = 7,
+    /// No pick has a usable travel-time grid, and the grids of some picks
+    /// do not cover the search grid ([`DropReason::GridTooSmall`]).
+    GridTooSmall = 8,
     /// A pick time, error or weight is not finite, or an error is negative.
     InvalidPick = 10,
 }
 
 impl Reason {
     /// Every reason with its name.
-    pub const NAMES: [(Reason, &'static str); 9] = [
+    pub const NAMES: [(Reason, &'static str); 10] = [
         (Reason::None, "none"),
         (Reason::NoPicks, "no_picks"),
         (Reason::NoGrid, "no_grid"),
@@ -526,6 +530,7 @@ impl Reason {
         (Reason::NoTravelTimes, "no_travel_times"),
         (Reason::SingularCovariance, "singular_covariance"),
         (Reason::OriginTime, "origin_time"),
+        (Reason::GridTooSmall, "grid_too_small"),
         (Reason::InvalidPick, "invalid_pick"),
     ];
 }
@@ -685,7 +690,12 @@ pub struct EventLocation {
     pub latitude: f64,
     /// Longitude (deg).
     pub longitude: f64,
-    /// Maximum pdf value.
+    /// The pdf (km^-3) normalized to unit integral over the search grid,
+    /// at the maximum-likelihood point (the grid search's value there,
+    /// the oct-tree's largest leaf value); NaN if the pdf cannot be
+    /// normalized. With `legacy_nonlinloc` the oct-tree's is the
+    /// original's unnormalized exp(ln pdf), which overflows to infinity
+    /// for many precise picks.
     pub prob_max: f64,
     /// Misfit at the maximum-likelihood point.
     pub misfit: f64,
@@ -1074,7 +1084,15 @@ fn locate_event(
     }
     dropped.sort_unstable_by_key(|d| d.0);
     if work.is_empty() {
-        return fail(Reason::NoGrid, dropped);
+        // Name the grids that exist but are too small: the original reports
+        // no usable grid either way.
+        let too_small = dropped.iter().any(|d| d.1 == DropReason::GridTooSmall);
+        let reason = if too_small {
+            Reason::GridTooSmall
+        } else {
+            Reason::NoGrid
+        };
+        return fail(reason, dropped);
     }
     if n_loc < cfg.min_num_arrivals || n_loc == 0 {
         return fail(Reason::TooFewArrivals, dropped);
@@ -1278,6 +1296,21 @@ impl Ctx<'_, '_> {
             misfit,
             misfit_max,
         });
+        if !self.cfg.legacy_nonlinloc {
+            // The largest leaf value of the pdf normalized to unit integral
+            // (that of `keep_pdf` and the scatter), as for the grid search;
+            // the original reports exp(ln pdf) at the hypocenter,
+            // unnormalized (see PORTING.md).
+            let leaf_max = tree
+                .leaves()
+                .map(|i| tree.nodes[i].value)
+                .fold(f64::NEG_INFINITY, f64::max);
+            loc.prob_max = if integral.is_finite() && integral > 0.0 {
+                (leaf_max - vmax).exp() / integral
+            } else {
+                f64::NAN
+            };
+        }
         if rejected {
             loc.status = Status::Rejected;
         }

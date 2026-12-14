@@ -156,13 +156,13 @@ def _layers(model: VelocityModel, z_top: float) -> np.ndarray:
     )
 
 
-def _station_rows(stations: StationsLike, labels=None):
+def _station_rows(stations: StationsLike):
     """(label, latitude, longitude, z km) per station (first channel)."""
     table = channel_table(stations)
     rows = {}
     for r in table.itertuples(index=False):
         label = station_label(r.network, r.station, r.location)
-        if label in rows or (labels is not None and label not in labels):
+        if label in rows:
             continue
         z = -(float(r.elevation) - float(r.depth or 0.0)) / 1000.0
         rows[label] = (float(r.latitude), float(r.longitude), z)
@@ -251,7 +251,11 @@ def travel_time_grids(
     angles
         Also compute take-off angles (attached as ``grid.angles``).
     labels
-        Only these station labels.
+        Compute the grids of these station labels only. The grids are
+        still sized, and the default projection centred, from all
+        ``stations``: they are those of a call without ``labels``, and
+        cover the default search volume of :func:`locate`. A label not
+        among ``stations`` raises ``ValueError``.
     directory
         Write each grid as it is computed, as Grid2Time does
         (``<directory>/aseis.<phase>.<label>.time`` and ``.angle``), and
@@ -291,13 +295,23 @@ def travel_time_grids(
     if directory is not None:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-    rows = _station_rows(stations, None if labels is None else set(labels))
-    if not rows:
+    # the grids' size and projection come from all stations, so grids
+    # computed for some of them are those of all (and cover locate's
+    # default search volume)
+    rows = _station_rows(stations)
+    if labels is None:
+        lab = list(rows)
+    else:
+        wanted = {str(v) for v in labels}
+        unknown = sorted(wanted.difference(rows))
+        if unknown:
+            raise ValueError(f"labels not among the stations: {unknown}")
+        lab = [k for k in rows if k in wanted]
+    if not lab:
         raise ValueError("no stations")
-    lab = list(rows)
-    lat = np.array([rows[k][0] for k in lab])
-    lon = np.array([rows[k][1] for k in lab])
-    z = np.array([rows[k][2] for k in lab])
+    lat = np.array([v[0] for v in rows.values()])
+    lon = np.array([v[1] for v in rows.values()])
+    z = np.array([v[2] for v in rows.values()])
     if projection is None:
         projection = _centre_projection(lat, lon)
     projection = as_projection(projection)
@@ -331,7 +345,7 @@ def travel_time_grids(
         shape = [nx, ny, nz]
         origin = [x0, y0, z_top]
     layers = _layers(velocity_model, z_top)
-    xyz = np.column_stack([x, y, z])
+    xyz = np.column_stack([x, y, z])[np.isin(list(rows), lab)]
     phases = list(phases)
     if not phases:
         raise ValueError("no phases")
@@ -481,7 +495,10 @@ def locate_arrays(
         and phase; float32 or float64 data, e.g. memory-mapped, used
         without copying), with optional angle grids.
     search_grid
-        ``(shape, origin, spacing)`` of the search grid (``LOCGRID``; km).
+        ``(shape, origin, spacing)`` of the search grid (``LOCGRID``; km,
+        z depth below sea level). Every grid of a pick must cover it (2D
+        grids: reach its far corners from the station, and its top and
+        bottom), or the pick is dropped as ``grid_too_small``.
     weight
         A priori pick weights (default 1).
     instrument
@@ -495,7 +512,11 @@ def locate_arrays(
         ``(nx, ny, nz, min_node_size, max_nodes, stop_on_min_node_size)``;
         the last is a bool (the scatter count is ``num_scatter``).
     num_scatter
-        Number of scatter samples (``LOCSEARCH``).
+        Number of scatter samples requested (``LOCSEARCH``). As in NLLoc,
+        each oct-tree leaf or grid node gets its expected share rounded at
+        random, so the count varies around it: the oct-tree returns at
+        most ``num_scatter`` (typically a few fewer), the grid search a
+        few more or fewer.
     method
         ``EDT``, ``EDT_OT_WT``, ``EDT_OT_WT_ML`` or ``GAU_ANALYTIC``.
     sigma_time, correlation_length
@@ -517,7 +538,13 @@ def locate_arrays(
     phase_ids
         ``LOCPHASEID``: list of ``(phase, [codes])``.
     projection
-        TRANS string or :class:`Projection` for latitudes and longitudes.
+        TRANS string or :class:`Projection` from the rectangular frame to
+        latitudes and longitudes, normally that of the grids
+        (``grids[0].projection``). Without one (None or ``"NONE"``) the
+        location is in the rectangular frame only: ``latitude``,
+        ``longitude`` and ``expectation_latlon`` are NaN (NLLoc's
+        ``TRANS NONE`` writes y and x there) and azimuths are clockwise
+        from the y axis.
     delays
         ``LOCDELAY``: list of ``(station, phase, delay s)``, subtracted from
         the pick times.
@@ -534,14 +561,19 @@ def locate_arrays(
     legacy_nonlinloc
         Reproduce the original's defects: minimum-misfit grid-search node,
         station counts and distances, non-orthogonal QuakeML ellipsoid
-        rotation, Vp/Vs estimate (see the crate's ``PORTING.md``).
+        rotation, Vp/Vs estimate, unnormalized oct-tree ``prob_max`` (see
+        the crate's ``PORTING.md``).
 
     Returns
     -------
     A dict of numpy columns. Per event: ``status`` (:data:`STATUS`),
     ``reason`` (:data:`REASONS`), ``failure_index`` (offending pick or
-    -1), ``hypocenter`` (n, 3; km), ``origin_time``, ``latitude``,
-    ``longitude``, ``prob_max``, ``misfit``, ``misfit_max``, ``rms``,
+    -1), ``hypocenter`` (n, 3: x, y, z km), ``origin_time``, ``latitude``,
+    ``longitude`` (NaN without ``projection``), ``prob_max`` (the pdf
+    normalized to unit integral, km^-3, at the maximum-likelihood point:
+    the grid search's value there, the oct-tree's largest leaf value; with
+    ``legacy_nonlinloc`` the oct-tree gives NLLoc's unnormalized
+    ``Pmax``), ``misfit``, ``misfit_max``, ``rms``,
     ``used_phase_count``, ``associated_phase_count``,
     ``used_station_count``, ``azimuthal_gap``, ``secondary_azimuthal_gap``,
     ``minimum_distance``/``maximum_distance``/``median_distance`` (km),
@@ -624,6 +656,10 @@ def locate_arrays(
         search_spacing=[float(v) for v in spacing],
         **kwargs,
     )
+    if projection is None or projection.name == "NONE":
+        # no map projection: NLLoc's TRANS NONE puts y and x there
+        for key in ("latitude", "longitude", "expectation_latlon"):
+            out[key].fill(np.nan)
     samples = out.pop("scatter")
     out["scatter"] = samples[:, :3]
     out["scatter_ln_pdf"] = samples[:, 3]
