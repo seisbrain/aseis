@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 import warnings
 
@@ -1146,6 +1147,49 @@ def test_warnings_and_errors_number_iteration_sets_alike(dataset):
             )
         numbers.append(re.search(r"iteration set (\d+):", str(e.value))[1])
     assert numbers == ["2"] * 4
+
+
+def _doc_sections(function) -> dict[str, str]:
+    """The numpydoc sections of ``function``'s docstring by title (the
+    summary under ""), as written in the source."""
+    lines = inspect.cleandoc(function.__doc__).splitlines()
+    sections, title, start = {}, "", 0
+    for k in range(1, len(lines)):
+        if set(lines[k]) == {"-"} and len(lines[k]) == len(lines[k - 1]):
+            sections[title] = "\n".join(lines[start : k - 1]).strip()
+            title, start = lines[k - 1], k + 1
+    sections[title] = "\n".join(lines[start:]).strip()
+    return sections
+
+
+def _doc_parameters(function) -> dict[str, str]:
+    """The entries of the Parameters section by name line."""
+    entries, name = {}, None
+    for line in _doc_sections(function)["Parameters"].splitlines():
+        if line and not line.startswith(" "):
+            name = line
+            entries[name] = []
+        else:
+            entries[name].append(line)
+    return {k: "\n".join(v).strip() for k, v in entries.items()}
+
+
+def test_relocate_docstrings_share_their_sections():
+    """relocate and relocate_df are documented in full in the source (for
+    the static reference pages), so their shared sections are written twice:
+    they must stay identical, and name every parameter of the signature."""
+    df, obj = _doc_parameters(hypodd.relocate_df), _doc_parameters(hypodd.relocate)
+    assert {k: v for k, v in obj.items() if k not in ("output", "inplace")} == df
+    for function, params in ((hypodd.relocate_df, df), (hypodd.relocate, obj)):
+        names = {n.strip() for line in params for n in line.split(":")[0].split(",")}
+        signature = inspect.signature(function).parameters
+        assert names == {n for n in signature if n != "removed"}
+    a, b = _doc_sections(hypodd.relocate_df), _doc_sections(hypodd.relocate)
+    for title in ("Raises", "Warns", "Notes"):
+        assert a[title] == b[title], title
+    assert (
+        list(a) == list(b) == ["", "Parameters", "Returns", "Raises", "Warns", "Notes"]
+    )
 
 
 def test_cluster_status_codes():
