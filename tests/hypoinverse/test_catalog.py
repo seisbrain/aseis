@@ -15,8 +15,14 @@ import warnings
 
 import numpy as np
 import pytest
-from obspy import Catalog
-from obspy.core.event import Event, QuantityError, ResourceIdentifier
+from obspy import Catalog, UTCDateTime
+from obspy.core.event import (
+    Event,
+    Pick,
+    QuantityError,
+    ResourceIdentifier,
+    WaveformStreamID,
+)
 
 from aseis.core import tables as T
 from aseis.core import warnings as aw
@@ -35,6 +41,7 @@ from aseis.hypoinverse import (
 )
 from aseis.hypoinverse._catalog import pick_uncertainty
 from aseis.reference import hypoinverse as reference
+from aseis.reference.hypoinverse.formats import PhaseLine
 from aseis.testing import make_synthetic_dataset
 
 
@@ -107,6 +114,49 @@ def test_tables_with_events_interleaved(dataset):
         shuffled = tables.copy()
         shuffled.picks = tables.picks.iloc[order].reset_index(drop=True)
         np.testing.assert_array_equal(located(run(shuffled, dataset)), want)
+
+
+#: S times after the P's minute at both ends of the card's F5.2 seconds
+#: field and one centisecond beyond, with whether the S is on its P's card.
+CARD_ENDS = {999.99: True, 1000.0: False, -99.99: True, -100.0: False}
+
+
+def test_card_field_endpoints(dataset):
+    # The card rule compares centiseconds: epoch differences put 999.99 s
+    # just beyond the field (999.9900000095 s). The reference writer holds
+    # what the rule puts on a card and refuses one centisecond more, also
+    # below the minute.
+    base = UTCDateTime(2020, 1, 1)
+    cat = Catalog()
+    for e, s in enumerate(CARD_ENDS):
+        ev = Event(resource_id=ResourceIdentifier(f"smi:local/ends/{e}"))
+        for phase, t in (("P", base + 10), ("S", base + s)):
+            ev.picks.append(
+                Pick(
+                    time=t,
+                    phase_hint=phase,
+                    waveform_id=WaveformStreamID("XX", "S000", "", "HHZ"),
+                )
+            )
+        cat.append(ev)
+    inputs = _catalog.collect(
+        cat,
+        dataset.inventory,
+        weight_thresholds=DEFAULTS["weight_thresholds"],
+        use_catalog_trial=False,
+    )
+    t = inputs.picks["seconds"].to_numpy()
+    assert t[1] - 60 * math.floor(t[0] / 60) > 999.99
+    starts = inputs.card_starts()
+    assert starts[::2].all()
+    assert (~starts[1::2]).tolist() == list(CARD_ENDS.values())
+    for s, on_card in CARD_ENDS.items():
+        line = PhaseLine("S000", "XX", "HHZ", "", p_time=base + 10, s_time=base + s)
+        if on_card:
+            assert line.format()[41:46] == f"{round(s * 100):5d}"
+        else:
+            with pytest.raises(ValueError, match="does not fit"):
+                line.format()
 
 
 def test_picks_are_read_as_phase_cards(dataset):

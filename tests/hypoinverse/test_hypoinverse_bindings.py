@@ -396,8 +396,10 @@ def test_testone_files_round_trip():
         else:
             assert isinstance(stations[key].dtype, pd.StringDtype), key
             assert again[key].tolist() == stations[key].tolist(), key
-    delays = hp.read_delays((TESTONE / "gey4.del").read_text().split("\n", 1)[1])
+    delays = hp.read_delays((TESTONE / "gey4.del").read_text())
     assert len(delays["delay"]) > 300
+    # The file has no header (hydel.for): its first line is CML's delay.
+    assert (delays["station"][0], delays["delay"][0]) == ("CML", 0.11)
     text = _hyp.write_delays(delays["station"], delays["network"], delays["delay"])
     assert np.array_equal(hp.read_delays(text)["delay"], delays["delay"])
     name, crh = _hyp.read_crh((TESTONE / "gey.crh").read_text())
@@ -538,7 +540,7 @@ def test_dataset_locates_testone():
     data = hp.read_dataset(
         (TESTONE / "allseed.sta").read_text(),
         (TESTONE / "testone.phs").read_text(),
-        delays=(TESTONE / "gey4.del").read_text().split("\n", 1)[1],
+        delays=(TESTONE / "gey4.del").read_text(),
     )
     assert len(data["event_offsets"]) == 2
     _, crh = _hyp.read_crh((TESTONE / "gey.crh").read_text())
@@ -602,6 +604,44 @@ def test_read_archive_known_values():
         151.0,
         26.0,
     )
+
+
+def test_card_field_endpoints():
+    # An S at either end of its P's card field (-99.99 and 999.99 s after
+    # the P's minute) stays on the card, one centisecond beyond it is a
+    # card of its own and out of the window (the reference minute is the
+    # P's, or 6 after it for the early S).
+    base = float(UTCDateTime(2020, 1, 1).timestamp)
+    ends = [999.99, 1000.0, -99.99, -100.0]
+    late = base + 6 * 60 + 1
+    data = exact_picks(layered(), EVENTS[:1])
+    out = _hyp.locate(
+        station_latitude=data["station_latitude"],
+        station_longitude=data["station_longitude"],
+        station_elevation=data["station_elevation"],
+        event_offsets=np.arange(0, 9, 2, dtype=np.int64),
+        pick_station=np.zeros(8, dtype=np.int64),
+        pick_phase=np.tile([0, 1], 4).astype(np.int64),
+        pick_time=np.array([t for s in ends for t in (base + 10, base + s)]),
+        pick_weight_code=np.zeros(8, dtype=np.int64),
+        p_model=layered(),
+        trial_latitude=np.full(4, np.nan),
+        trial_longitude=np.full(4, np.nan),
+        trial_model_depth=np.full(4, np.nan),
+        trial_origin_time=np.array([np.nan, np.nan, late, late]),
+        trial_fix=np.zeros(4, dtype=np.int64),
+    )
+    assert out["pick_skipped"].tolist() == [
+        False,
+        False,
+        False,
+        True,
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert _hyp.CARD_CENTISECONDS == (-9999, 99999)
 
 
 def test_trial_datums_and_skipped_picks():
