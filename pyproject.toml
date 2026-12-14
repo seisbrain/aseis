@@ -22,7 +22,7 @@ classifiers = [
 dependencies = [
   "numpy>=1.26",
   "obsplus>=0.3.5",
-  "obspy>=1.4",
+  "obspy>=1.5",
   "pandas>=3.0",
   "pyarrow>=19",
 ]
@@ -47,15 +47,10 @@ python-source = "src"
 module-name = "aseis._aseis"
 features = ["extension-module"]
 include = [{ path = "LICENSE", format = "sdist" }]
-# The Podvin eikonal translation stays out of every distribution until its
-# author agrees (see crates/aseis-nonlinloc/PORTING.md); it builds only with
-# the non-default `podvin` feature.
 exclude = [
   "vendor/**/*",
   "build/**/*",
   ".scratch/**/*",
-  "crates/aseis-nonlinloc/src/podvin.rs",
-  "crates/aseis-nonlinloc/src/podvin/**/*",
 ]
 
 [tool.pytest.ini_options]
