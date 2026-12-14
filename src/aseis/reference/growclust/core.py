@@ -250,11 +250,14 @@ def write_inputs(
 
     dt = dt[dt["event_id_1"].isin(numbers) & dt["event_id_2"].isin(numbers)]
     # GrowClust's rxcor (which min_cc selects on) is the correlation
-    # coefficient as given, or 1.0 where none was measured (NaN), never
-    # weight; computed here, not by the rewrite's code, so that the oracle
-    # checks its mapping.
+    # coefficient as given, or 1.0 where none was measured (NaN) for a
+    # catalog time, never weight; a cross-correlation time without one
+    # failed and is not written. Computed here, not by the rewrite's code,
+    # so that the oracle checks its mapping.
     cc = dt["cc"].to_numpy(dtype=float)
-    dt = dt.assign(rxcor=np.where(np.isnan(cc), 1.0, cc))
+    measured = ~np.isnan(cc)
+    written = measured | (dt["kind"] == "ct").to_numpy()
+    dt = dt[written].assign(rxcor=np.where(measured, cc, 1.0)[written])
     with open(os.path.join(workdir, "xcordata.txt"), "w") as fh:
         for (e1, e2), group in dt.groupby(["event_id_1", "event_id_2"], sort=False):
             fh.write(f"# {numbers[e1]} {numbers[e2]} 0.0\n")
@@ -375,8 +378,10 @@ def relocate(
         station, phase (P/S), dt (travel time 1 minus travel time 2, s),
         weight (not read), and optionally cc, the cross-correlation
         coefficient that GrowClust reads as rxcor (as given; 1.0 where NaN
-        or the column is missing, which also warns). Unlike the rewrite,
-        no ``cc`` value is refused: the original reads what it is given. See
+        or the column is missing, which also warns), and kind ("ct" or
+        "cc", inferred from cc where missing): a "cc" row with cc NaN is a
+        failed correlation and is not written. Unlike the rewrite, no
+        ``cc`` value is refused: the original reads what it is given. See
         :func:`aseis.core.relative.catalog_differential_times`.
     velocity_model
         Layered model used to compute travel-time tables.

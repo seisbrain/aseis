@@ -151,8 +151,10 @@ class TimeOutOfRangeWarning(GrowClustWarning, aw.TimeOutOfRangeWarning):
 
 
 class MissingCorrelationWarning(GrowClustWarning, aw.MissingCorrelationWarning):
-    """Some differential times have a correlation (``cc``) and others none
-    (NaN): those without one count as fully correlated (rxcor 1.0)."""
+    """Cross-correlation differential times (``kind`` "cc") without a
+    correlation (``cc`` NaN: failed) are left out; or rows without a
+    ``kind`` and with ``cc`` NaN are read as catalog times (rxcor 1.0)
+    next to cross-correlation ones."""
 
 
 def _warn(category: type[GrowClustWarning], what: str, items, noun: str) -> None:
@@ -575,13 +577,28 @@ def _check_cc(dts: pd.DataFrame) -> None:
         )
 
 
-def _rxcor(cc: np.ndarray) -> np.ndarray:
+def _kind_missing(dts: pd.DataFrame) -> np.ndarray:
+    """Rows of ``dts`` (as given) without a ``kind`` (no column, a missing
+    value or ""), whose kind :func:`check_differential_times` infers."""
+    if "kind" not in dts.columns:
+        return np.ones(len(dts), dtype=bool)
+    kind = dts["kind"]
+    return kind.isna().to_numpy() | (kind.to_numpy(dtype=object) == "")
+
+
+def _rxcor(
+    cc: np.ndarray, kind: np.ndarray, inferred: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """
-    GrowClust's rxcor of each differential time: ``cc`` where given, 1.0
-    where NaN (no correlation measured: a catalog differential time, which
-    counts as fully correlated). A table that mixes the two warns with the
-    number of rows without one; ``cc`` outside [-1, 1] (infinite included)
-    is a ValueError.
+    GrowClust's rxcor of each differential time and the failed
+    correlations: ``cc`` as given, and 1.0 where NaN for a catalog time
+    (``kind`` "ct"), which counts as fully correlated. A cross-correlation
+    time (``kind`` "cc") with ``cc`` NaN is a failed correlation: those
+    rows are returned to be left out, with a
+    :class:`MissingCorrelationWarning` that counts them. ``cc`` outside
+    [-1, 1] (infinite included) is a ValueError. Rows without a ``kind``
+    (``inferred``) and with ``cc`` NaN read as catalog times; next to
+    cross-correlation rows they warn too.
     """
     bad = np.flatnonzero(np.abs(cc) > 1.0)  # infinite included, NaN not
     if len(bad):
@@ -590,16 +607,25 @@ def _rxcor(cc: np.ndarray) -> np.ndarray:
             f"measured; {len(bad)} differential time(s) are not, e.g. "
             f"{float(cc[bad[0]])} in row {bad[0]}"
         )
+    catalog = kind == "ct"
     missing = np.isnan(cc)
-    n = int(missing.sum())
-    if 0 < n < len(cc):
+    failed = missing & ~catalog
+    if failed.any():
         aw.warn(
             MissingCorrelationWarning,
-            f"{n} of {len(cc)} differential time(s) have no correlation (cc "
-            "NaN) and count as fully correlated (rxcor 1.0), while the others "
-            "have one",
+            f"{int(failed.sum())} cross-correlation differential time(s) (kind "
+            "'cc') have no correlation (cc NaN: failed) and are left out",
         )
-    return np.where(missing, 1.0, cc)
+    guessed = int((catalog & missing & inferred).sum())
+    if guessed and (~catalog).any():
+        aw.warn(
+            MissingCorrelationWarning,
+            f"{guessed} of {len(cc)} differential time(s) have no kind and no "
+            "correlation (cc NaN) and are read as catalog times (rxcor 1.0), "
+            "while others are cross-correlation times; give kind 'cc' to leave "
+            "out failed correlations",
+        )
+    return np.where(missing, 1.0, cc), failed
 
 
 def _inputs(
@@ -617,8 +643,11 @@ def _inputs(
     require_columns(events, ("event_id", "time", "latitude", "longitude"), "events")
     require_columns(dts, DT_COLUMNS, "differential times")
     _check_cc(dts)
+    inferred = _kind_missing(dts)
     dts = check_differential_times(dts)
-    rxcor = _rxcor(dts["cc"].to_numpy(np.float64))
+    rxcor, failed = _rxcor(
+        dts["cc"].to_numpy(np.float64), dts["kind"].to_numpy(dtype=object), inferred
+    )
     # The station-level coordinates: each station's first channel
     # (aseis.core.select.join_stations' rule for rows without a channel).
     first = first_channels(channel_table(stations))
@@ -698,7 +727,7 @@ def _inputs(
             )
             + (f" and {more} more" if more else ""),
         )
-    keep = known & (station >= 0)
+    keep = known & (station >= 0) & ~failed
     keep[large] = False
     stas = first.iloc[st_rows][list(_STATION_COLUMNS)].reset_index(drop=True)
     arrays = dict(
@@ -867,19 +896,26 @@ def relocate_tables(
     differential_times
         Columns ``event_id_1``, ``event_id_2``, ``network``, ``station``,
         ``phase`` (P/S), ``dt`` (travel time 1 minus travel time 2, s),
-        ``weight`` (not used) and ``cc``, the cross-correlation coefficient
+        ``weight`` (not used), ``cc``, the cross-correlation coefficient
         that GrowClust reads as rxcor (``min_cc``, ``min_pair_cc`` and
-        ``min_cc_keep`` select on it), in [-1, 1] or NaN where no
-        correlation was measured (catalog differential times, see
-        :func:`aseis.core.relative.catalog_differential_times`), which
-        counts as fully correlated (rxcor 1.0). A table with some NaN and
-        some finite ``cc`` warns with the number of NaN rows
-        (:class:`MissingCorrelationWarning`); ``cc`` outside [-1, 1]
-        (infinite included) is a ValueError, and so is a table without a
-        ``cc`` column: ``weight`` was the correlation before the migration
-        onto the shared core, so rename it to ``cc`` if it holds
-        correlations, or add ``cc`` NaN. The ``weight`` of a catalog or
-        ph2dt table (a pick quality) is never read as a correlation.
+        ``min_cc_keep`` select on it), in [-1, 1] or NaN where none was
+        measured, and optionally ``kind`` (:data:`aseis.core.relative.DT_KINDS`;
+        :func:`aseis.core.relative.check_differential_times` infers it
+        where missing: "cc" where ``cc`` is finite, else "ct"). A catalog
+        time (``kind`` "ct", see
+        :func:`aseis.core.relative.catalog_differential_times`) without a
+        ``cc`` counts as fully correlated (rxcor 1.0); a ``cc`` given is
+        read for either kind, and a cross-correlation time ("cc") with
+        ``cc`` NaN is a failed correlation, left out with a
+        :class:`MissingCorrelationWarning` that counts them.
+        Rows without a ``kind`` and with ``cc`` NaN next to
+        cross-correlation rows warn too (they read as catalog times).
+        ``cc`` outside [-1, 1] (infinite included) is a ValueError, and so
+        is a table without a ``cc`` column: ``weight`` was the correlation
+        before the migration onto the shared core, so rename it to ``cc``
+        if it holds correlations, or add ``cc`` NaN. The ``weight`` of a
+        catalog or ph2dt table (a pick quality) is never read as a
+        correlation.
         Differential times naming unknown events (or events without a
         usable origin) are left out with an :class:`UnknownEventWarning`,
         those larger than ``tdifmax`` in magnitude with a

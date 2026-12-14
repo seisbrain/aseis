@@ -11,6 +11,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 from obspy import UTCDateTime
 from obspy.core.event import Origin, ResourceIdentifier
@@ -225,23 +226,59 @@ def test_repeated_ids_warn_and_change_nothing(dataset, dts, clean):
 
 
 def test_correlations(dataset, dts, clean):
-    """rxcor is ``cc`` as given in [-1, 1] and 1.0 where NaN (no correlation
-    measured, as for catalog differential times); ``weight`` is never read.
-    A table mixing the two warns with the count; ``cc`` outside [-1, 1]
-    and a table without ``cc`` (the former format, where ``weight`` was
-    the correlation) are errors (before: rxcor was ``weight``, then ``cc``
-    with NaN and +-inf read as 1.0 and no ``cc`` column a warning)."""
+    """rxcor is ``cc`` as given in [-1, 1], for either ``kind``, and 1.0
+    where NaN for a catalog time (kind "ct", as
+    ``catalog_differential_times`` makes); ``weight`` is never read. A
+    cross-correlation time (kind "cc") with ``cc`` NaN failed and is left
+    out with a warning that counts them; rows without a kind and with
+    ``cc`` NaN read as catalog times and warn next to cross-correlation
+    ones. ``cc`` outside [-1, 1] and a table without ``cc`` (the former
+    format, where ``weight`` was the correlation) are errors (before:
+    rxcor was ``weight``, then ``cc`` with NaN and +-inf read as 1.0, then
+    every NaN read as 1.0 whatever its kind)."""
+    assert (dts["kind"] == "ct").all()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert run(dataset.catalog, dataset, dts.assign(weight=0.01))[0] == clean[0]
         ones = run(dataset.catalog, dataset, dts.assign(cc=1.0))
         assert run(dataset.catalog, dataset, dts.assign(cc=np.nan))[0] == ones[0]
+        as_cc = run(dataset.catalog, dataset, dts.assign(kind="cc"))
+    # A given cc is read for catalog times too.
     assert ones[0] != clean[0]
-    some = dts.assign(cc=np.where(np.arange(len(dts)) % 4 == 0, np.nan, dts["cc"]))
-    n = int(some["cc"].isna().sum())
-    with pytest.warns(MissingCorrelationWarning, match=f"^{n} of {len(dts)} "):
-        mixed = run(dataset.catalog, dataset, some)
-    assert mixed[0] == run(dataset.catalog, dataset, some.fillna({"cc": 1.0}))[0]
+    assert as_cc[0] == clean[0]
+    nan = np.arange(len(dts)) % 4 == 0
+    some = dts.assign(cc=np.where(nan, np.nan, dts["cc"]))
+    n = int(nan.sum())
+    filled = run(dataset.catalog, dataset, some.fillna({"cc": 1.0}))
+    assert filled[0] != clean[0]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert run(dataset.catalog, dataset, some)[0] == filled[0]
+        kinds = some.assign(kind=np.where(nan, "ct", "cc"))
+        assert run(dataset.catalog, dataset, kinds)[0] == filled[0]
+        unknown = dts.assign(cc=np.nan).drop(columns="kind")
+        assert run(dataset.catalog, dataset, unknown)[0] == ones[0]
+        kept = run(dataset.catalog, dataset, some[~nan])
+    assert kept[0] not in (filled[0], clean[0])
+    # Failed correlations are left out, counted.
+    failed = f"^{n} cross-correlation differential time.* left out$"
+    with pytest.warns(MissingCorrelationWarning, match=failed) as record:
+        got = run(dataset.catalog, dataset, some.assign(kind="cc"))
+    assert len(record) == 1
+    assert got[0] == kept[0]
+    assert got[1]["summary"]["n_dt_p"] + got[1]["summary"]["n_dt_s"] == (
+        kept[1]["summary"]["n_dt_p"] + kept[1]["summary"]["n_dt_s"]
+    )
+    # Without a kind (no column, a missing value or ""), NaN reads as 1.0
+    # and warns next to the finite cc of cross-correlation rows.
+    guessed = f"^{n} of {len(dts)} differential time.* no kind"
+    for kind in (None, pd.NA, ""):
+        table = some.drop(columns="kind")
+        if kind is not None:
+            table["kind"] = np.where(nan, kind, "cc")
+        with pytest.warns(MissingCorrelationWarning, match=guessed) as record:
+            assert run(dataset.catalog, dataset, table)[0] == filled[0]
+        assert len(record) == 1
     assert issubclass(MissingCorrelationWarning, GrowClustWarning)
     assert issubclass(MissingCorrelationWarning, aw.MissingCorrelationWarning)
     for bad in (np.inf, -np.inf, 1.0001, -1.5):
@@ -329,6 +366,21 @@ def test_events_table_ids_are_read_as_the_differential_times(dataset, dts):
         for d in (dts, objects):
             got = relocate_tables(rids, dataset.inventory, d, dataset.model, **SHIFTS)
             pd.testing.assert_frame_equal(got, plain)
+        # Text as results give it (pandas str) and as pyarrow large_string
+        # (the binding text convention) reads back the same.
+        assert plain["event_id"].dtype == "str"
+        large = pd.ArrowDtype(pa.large_string())
+        arrow = dts.assign(
+            event_id_1=dts["event_id_1"].astype(large),
+            event_id_2=dts["event_id_2"].astype(large),
+            network=dts["network"].astype(large),
+            station=dts["station"].astype(large),
+            phase=dts["phase"].astype(large),
+            kind=dts["kind"].astype(large),
+        )
+        back = ev.assign(event_id=plain["event_id"].array)
+        got = relocate_tables(back, dataset.inventory, arrow, dataset.model, **SHIFTS)
+        pd.testing.assert_frame_equal(got, plain)
     assert got["relocated"].all()
 
 

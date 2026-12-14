@@ -154,7 +154,17 @@ def test_unrelocated_and_unusable_events(dataset, dts):
     cat.append(Event(resource_id="smi:local/empty"))
     extra = pd.DataFrame(
         [
-            ("smi:local/far", "smi:local/nowhere", "XX", "S000", "P", 0.1, 0.9, np.nan),
+            (
+                "smi:local/far",
+                "smi:local/nowhere",
+                "XX",
+                "S000",
+                "P",
+                0.1,
+                0.9,
+                np.nan,
+                "ct",
+            ),
             (
                 str(cat[0].resource_id),
                 str(cat[1].resource_id),
@@ -164,6 +174,7 @@ def test_unrelocated_and_unusable_events(dataset, dts):
                 0.0,
                 0.9,
                 np.nan,
+                "ct",
             ),
         ],
         columns=dts.columns,
