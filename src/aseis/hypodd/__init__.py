@@ -19,6 +19,7 @@ from aseis.hypodd._catalog import (
     PickWeightChangeWarning,
 )
 from aseis.hypodd.core import (
+    CLUSTER_STATUS,
     DEFAULTS,
     EVENT_RESULT_COLUMNS,
     EVENT_STATUS,
@@ -39,6 +40,7 @@ from aseis.hypodd.core import (
 )
 
 __all__ = [
+    "CLUSTER_STATUS",
     "DEFAULTS",
     "EVENT_RESULT_COLUMNS",
     "EVENT_STATUS",

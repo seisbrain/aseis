@@ -54,7 +54,8 @@ pub struct Ph2dtConfig {
     /// MINWGHT: minimum pick weight (picks with a negative weight are always
     /// used).
     pub min_weight: f64,
-    /// MAXDIST: maximum distance (km) between the event pair and a station.
+    /// MAXDIST: maximum distance (km) between the event pair and a station;
+    /// not negative (the original then uses no station, PORTING.md).
     pub max_dist: f64,
     /// MAXSEP: maximum hypocentral separation (km) of a pair.
     pub max_sep: f64,
@@ -93,6 +94,12 @@ impl Ph2dtConfig {
             return Err(Error::Config(
                 "ph2dt: MINWGHT, MAXDIST and MAXSEP must be finite".into(),
             ));
+        }
+        if self.max_dist < 0.0 {
+            return Err(Error::Config(format!(
+                "ph2dt: MAXDIST must not be negative (it would keep no station), got {}",
+                self.max_dist
+            )));
         }
         Ok(())
     }
@@ -1154,6 +1161,16 @@ mod tests {
             .unwrap();
             assert_eq!(r3.dt.len(), kept, "MINOBS {min_obs}");
         }
+        // A negative MAXDIST is an error (the original keeps no station).
+        let negative = Ph2dtConfig {
+            max_dist: -1.0,
+            ..cfg.clone()
+        };
+        let err = ph2dt(ev.view(), st.view(), pk.view(), &negative).unwrap_err();
+        assert!(
+            err.to_string().contains("MAXDIST must not be negative"),
+            "{err}"
+        );
         // MAXDIST excludes every station.
         let cfg2 = Ph2dtConfig {
             max_dist: 1.0,

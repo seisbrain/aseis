@@ -258,7 +258,8 @@ pub struct HypoddConfig {
     /// IPHA: phases.
     pub phases: PhaseSelection,
     /// DIST: maximum distance (km) between the centroid of the selected
-    /// events (ID) and a station (not positive: no limit).
+    /// events (ID) and a station; negative: no limit, and 0: no station, as
+    /// the original reads them (probed; PORTING.md).
     pub max_dist: f64,
     /// OBSCC: minimum cross-correlation observations per linked pair.
     pub obs_cc: usize,
@@ -803,7 +804,7 @@ pub fn relocate(
     let sta_ok: Vec<bool> = (0..stations.len())
         .map(|k| {
             let (x, y) = frame.to_xy(stations.lat[k], stations.lon[k]);
-            stations.is_valid(k) && (config.max_dist <= 0.0 || x.hypot(y) <= config.max_dist)
+            stations.is_valid(k) && (config.max_dist < 0.0 || x.hypot(y) <= config.max_dist)
         })
         .collect();
     out.selection.stations_used = sta_ok.iter().filter(|&&b| b).count();
@@ -2446,6 +2447,15 @@ mod tests {
         let r = go(&cfg);
         assert_eq!(r.events.status, vec![EventStatus::Unlinked.code(); 8]);
         assert_eq!(r.selection.stations_used, 0);
+        // DIST 0 keeps no station, a negative DIST every one, as the
+        // original (PORTING.md).
+        cfg.max_dist = 0.0;
+        assert_eq!(go(&cfg).selection.stations_used, 0);
+        cfg.max_dist = -1.0;
+        let all = go(&cfg).selection.stations_used;
+        assert!(all > 0);
+        cfg.max_dist = 1e9;
+        assert_eq!(go(&cfg).selection.stations_used, all);
         // Phases.
         let mut cfg = base.clone();
         cfg.phases = PhaseSelection::S;
