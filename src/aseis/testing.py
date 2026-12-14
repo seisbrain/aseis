@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -31,7 +32,7 @@ from aseis.core.geo import wrap_longitude
 from aseis.core.traveltime import first_arrival
 from aseis.core.velocity import VelocityModel
 
-#: A simple crustal model used by default.
+#: A simple crustal model used by default (each dataset gets its own copy).
 DEFAULT_MODEL = VelocityModel.from_vp_vs_ratio(
     depth=[0.0, 4.0, 15.0, 30.0], vp=[5.0, 6.0, 6.6, 8.0], vp_vs=1.75, name="synth"
 )
@@ -110,8 +111,12 @@ def make_synthetic_dataset(
     double-couple mechanism) and an S pick on HHE at each station. The
     catalog origins are the true locations shifted by a few km, as a
     starting catalog would be; ``truth`` has the exact parameters.
+
+    ``model`` (default :data:`DEFAULT_MODEL`) is copied: each dataset's
+    ``model`` is its own, with its own arrays, so changing it changes
+    neither the model given nor any other dataset.
     """
-    model = model or DEFAULT_MODEL
+    model = copy.deepcopy(model or DEFAULT_MODEL)
     rng = np.random.default_rng(seed)
     start = start or UTCDateTime(2024, 5, 1, 12, 0, 0)
     lat0, lon0 = center
