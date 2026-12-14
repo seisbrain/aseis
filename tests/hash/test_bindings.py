@@ -477,9 +477,11 @@ def test_fuzz_inputs_reach_the_success_path():
     Over a fixed set of fuzz inputs most calls solve events and some raise
     ValueError (``pytest -s`` prints the counts). Measured: 113 of 143 calls
     with a solution (0.79), 177 of 300 events solved (0.59), 57 of 200
-    examples rejected (0.29). The limits leave a margin of about 0.1 for
-    changes to the strategy; with a fixed example sequence the counts do not
-    vary between runs.
+    examples rejected (0.29) when tests/hash runs alone. hypothesis mixes
+    constants from every imported aseis module into its examples, so the
+    "fixed" sequence depends on which other test modules were collected: the
+    full tests/ run rejected 28 of 200 (0.14). The bounds therefore only
+    require that both paths are reached in a real share of examples.
     """
     outcomes: Counter = Counter()
 
@@ -493,7 +495,7 @@ def test_fuzz_inputs_reach_the_success_path():
     examples = outcomes["calls"] + outcomes["error"]
     assert outcomes["calls with a solution"] >= 0.7 * outcomes["calls"]
     assert outcomes["solved events"] >= 0.5 * outcomes["events"]
-    assert 0.2 * examples <= outcomes["error"] <= 0.4 * examples
+    assert 0.05 * examples <= outcomes["error"] <= 0.5 * examples
 
 
 def test_fuzz_tables_reach_the_success_path():
