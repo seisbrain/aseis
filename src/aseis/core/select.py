@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 
 from aseis.core._keys import isin, keys
 from aseis.core.stations import StationsLike, channel_table, first_channels
@@ -50,9 +51,87 @@ def phase_kind(hints) -> np.ndarray:
     ``"P"``, ``"S"`` or ``""`` for each phase hint, by its first letter
     (``Pg``, ``pP``... count as P; anything else, or empty, as "").
     """
-    first = pd.Series(np.asarray(hints, dtype=object)).fillna("").astype(str)
+    codes, kinds = phase_kind_codes(hints)
+    return kinds[codes]
+
+
+def phase_kind_codes(hints) -> tuple[np.ndarray, np.ndarray]:
+    """
+    :func:`phase_kind` factorized: ``(codes, kinds)`` with
+    ``kinds[codes]`` the phase kind of each hint, worked out once per
+    distinct hint (a missing hint has code -1, the last kind, "").
+    """
+    if not isinstance(hints, pd.Series | pd.Index | pd.api.extensions.ExtensionArray):
+        hints = np.asarray(hints, dtype=object)
+    arrow = _arrow_strings(hints)
+    if arrow is not None:
+        return _arrow_phase_codes(arrow)
+    codes, uniques = pd.factorize(hints)
+    first = pd.Series(np.asarray(uniques, dtype=object), dtype=object).astype(str)
     first = first.str.strip().str[:1].str.upper().to_numpy(dtype=object)
-    return np.where(first == "P", "P", np.where(first == "S", "S", "")).astype(object)
+    kinds = np.where(first == "P", "P", np.where(first == "S", "S", "")).astype(object)
+    return codes, np.append(kinds, "").astype(object)
+
+
+def _arrow_strings(values):
+    """The one pyarrow string array behind ``values`` (pandas ``str``), else None."""
+    array = getattr(values, "array", values)
+    if not (
+        isinstance(array.dtype, pd.StringDtype) and array.dtype.storage == "pyarrow"
+    ):
+        return None
+    chunked = array.__arrow_array__()
+    return chunked.combine_chunks() if chunked.num_chunks != 1 else chunked.chunk(0)
+
+
+#: The kinds that :func:`_arrow_phase_codes` codes refer to.
+_KINDS = np.array(["P", "S", ""], dtype=object)
+
+
+def _arrow_phase_codes(array) -> tuple[np.ndarray, np.ndarray]:
+    """
+    :func:`phase_kind_codes` of a pyarrow string array from the first byte
+    of each string (no Python object per row): P, p, S and s are their
+    kind; only other non-empty strings (leading spaces, other letters)
+    take the general rule.
+    """
+    n = len(array)
+    _, offsets_buf, data_buf = array.buffers()
+    width = np.int64 if pa.types.is_large_string(array.type) else np.int32
+    offsets = np.frombuffer(offsets_buf, dtype=width)[
+        array.offset : array.offset + n + 1
+    ]
+    data = np.frombuffer(data_buf, dtype=np.uint8) if data_buf is not None else None
+    start = offsets[:-1]
+    full = offsets[1:] > start  # (a null is empty or masked below)
+    if array.null_count:
+        full &= array.is_valid().to_numpy(zero_copy_only=False)
+    if data is None or not len(data):
+        first = np.zeros(n, dtype=np.uint8)
+    else:  # (gathered without a mask, then cleared where empty)
+        first = data[np.minimum(start, len(data) - 1)]
+        first &= full.view(np.uint8) * np.uint8(0xFF)
+    upper = first & np.uint8(0xDF)  # (ASCII letters to upper case)
+    is_p, is_s = upper == ord("P"), upper == ord("S")
+    # P 0, S 1, else 2 (the two are exclusive).
+    codes = (2 - 2 * is_p.view(np.int8) - is_s.view(np.int8)).astype(np.int8)
+    other = full & ~(is_p | is_s)
+    if other.any():
+        rows = np.flatnonzero(other)
+        kinds = phase_kind(
+            np.asarray(array.take(pa.array(rows)).to_pylist(), dtype=object)
+        )
+        codes[rows] = np.where(kinds == "P", 0, np.where(kinds == "S", 1, 2))
+    return codes, _KINDS
+
+
+def pick_weights(time_weight) -> np.ndarray:
+    """
+    A pick's weight (float64): its arrival's ``time_weight`` where finite,
+    else 1.0 (aseis's one catalog weight rule).
+    """
+    w = np.asarray(time_weight, dtype=np.float64)
+    return np.where(np.isfinite(w), w, 1.0)
 
 
 #: Integer codes of pick polarities.
@@ -213,7 +292,9 @@ __all__ = [
     "join_stations",
     "missing_stations",
     "phase_kind",
+    "phase_kind_codes",
     "phase_picks",
+    "pick_weights",
     "polarity_codes",
     "preferred_origins",
     "relative_seconds",

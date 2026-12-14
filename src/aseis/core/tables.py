@@ -81,7 +81,7 @@ import datetime as _dt
 import hashlib
 import re
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 import numpy as np
 import pandas as pd
@@ -112,8 +112,16 @@ class EventTables:
     normalizes and validates the frames it is given (missing tables are
     empty, missing columns take their missing value, dtypes are set,
     enumerations checked, links verified, bad events left out).
+
+    ``unread`` names the tables that were not read (``to_tables(...,
+    read_picks=False)``: :data:`PICK_TABLES`), so that they are not taken
+    for empty ones: :func:`output_results` checks new rows of those
+    tables against the source's objects instead.
     """
 
+    #: The names of the tables that were not read (empty, but not empty
+    #: in the source).
+    unread: frozenset[str] = frozenset()
     events: pd.DataFrame
     origins: pd.DataFrame
     picks: pd.DataFrame
@@ -145,12 +153,16 @@ class EventTables:
             setattr(self, name, df)
 
     @classmethod
-    def _trusted(cls, frames: Mapping[str, pd.DataFrame]) -> EventTables:
+    def _trusted(
+        cls, frames: Mapping[str, pd.DataFrame], unread: Iterable[str] = ()
+    ) -> EventTables:
         """Tables from frames that already follow the schemas (no checks)."""
         out = cls.__new__(cls)
         for name in TABLES:
             df = frames.get(name)
             setattr(out, name, empty_table(name) if df is None else df)
+        if unread:
+            out.unread = frozenset(unread)
         return out
 
     def as_dict(self) -> dict[str, pd.DataFrame]:
@@ -159,11 +171,12 @@ class EventTables:
 
     def copy(self) -> EventTables:
         """A new container holding the same DataFrames (not copied)."""
-        return EventTables._trusted(self.as_dict())
+        return EventTables._trusted(self.as_dict(), self.unread)
 
     def __repr__(self) -> str:
         counts = ", ".join(f"{k}={len(v)}" for k, v in self.as_dict().items())
-        return f"EventTables({counts})"
+        unread = f", unread={sorted(self.unread)}" if self.unread else ""
+        return f"EventTables({counts}{unread})"
 
 
 # ------------------------------------------------------------ normalization
@@ -612,16 +625,8 @@ def _check_new_links(tables: EventTables, new: dict) -> None:
     """
     for name in _REFERENCED:
         df = new.get(name)
-        if df is None or not len(df):
-            continue
-        k = keys(df, "event_id", "resource_id")
-        dup = pd.Series(k).duplicated().to_numpy()
-        dup = dup | isin(k, set(keys(getattr(tables, name), "event_id", "resource_id")))
-        if dup.any():
-            raise ValueError(
-                f"new {name} repeat resource ids within their events: "
-                f"{pd.unique(df.loc[dup, 'resource_id'])[:5].tolist()}"
-            )
+        if df is not None and len(df):
+            _check_new_ids(name, df, getattr(tables, name))
     arrivals = new.get("arrivals")
     if arrivals is not None and len(arrivals):
         known = set(keys(tables.origins, "event_id", "resource_id"))
@@ -635,6 +640,42 @@ def _check_new_links(tables: EventTables, new: dict) -> None:
                 f"event: origins {pd.unique(rows['origin_id'])[:5].tolist()} in "
                 f"events {pd.unique(rows['event_id'])[:5].tolist()}"
             )
+
+
+def _check_new_ids(name: str, df: pd.DataFrame, existing: pd.DataFrame) -> None:
+    """New ``name`` rows ``df`` repeat no id of ``existing`` (with
+    ``event_id`` and ``resource_id``) within an event, nor one another's
+    (``ValueError``)."""
+    k = keys(df, "event_id", "resource_id")
+    taken = set(keys(existing, "event_id", "resource_id"))
+    dup = pd.Series(k).duplicated().to_numpy() | isin(k, taken)
+    if dup.any():
+        raise ValueError(
+            f"new {name} repeat resource ids within their events: "
+            f"{pd.unique(df.loc[dup, 'resource_id'])[:5].tolist()}"
+        )
+
+
+def _check_unread(source, tables: EventTables, new: dict) -> None:
+    """
+    New rows of tables that ``tables`` did not read (:attr:`EventTables.
+    unread`) checked against the source's objects, as
+    :func:`_check_new_links` checks them against read tables: only the
+    events that get such rows are read, with the ids the tables would
+    have given their objects. A tables source has no objects, and its
+    output (built from ``tables``) none of the unread rows to repeat.
+    """
+    names = [n for n in sorted(tables.unread) if n in new and len(new[n])]
+    if not names or object_kind(source) == "tables":
+        return
+    events = events_of(source)
+    event_ids = _objects.event_keys(events)
+    wanted = set().union(*(set(new[n]["event_id"]) for n in names))
+    at = [i for i, e in enumerate(event_ids) if e in wanted]
+    read = _objects.pick_columns([events[i] for i in at], [event_ids[i] for i in at])
+    for name in names:
+        ids = {c: read[name][c] for c in ("event_id", "resource_id")}
+        _check_new_ids(name, new[name], pd.DataFrame(ids, dtype=object))
 
 
 def _add_missing_events(out: dict) -> pd.DataFrame:
@@ -688,7 +729,11 @@ def events_of(obj) -> list:
     return [obj] if single else list(obj.events)
 
 
-def to_tables(obj, *, need_origin: bool = True) -> EventTables:
+#: The tables that ``to_tables(..., read_picks=False)`` leaves empty.
+PICK_TABLES = ("picks", "arrivals", "amplitudes")
+
+
+def to_tables(obj, *, need_origin: bool = True, read_picks: bool = True) -> EventTables:
     """
     Event tables of ``obj``: :class:`EventTables` (returned as is), a mapping
     of table names to DataFrames (normalized; e.g. ``{"events":
@@ -710,8 +755,17 @@ def to_tables(obj, *, need_origin: bool = True) -> EventTables:
     never reads it (e.g. one that locates from the picks alone) passes
     False: that origin is left out like any other (with a
     ``TimeOutOfRangeWarning``), the event is kept, and its preferred origin
-    id is cleared if it named that origin. An :class:`EventTables` input is
-    returned as is either way.
+    id is cleared if it named that origin.
+
+    ``read_picks=False`` is for programs that read no picks (e.g. ones
+    that take their data from differential time tables): the tables of
+    :data:`PICK_TABLES` are left empty, unread (and so unchecked), which
+    saves most of the time on catalogs with picks. Everything else is read
+    and checked as usual, and the partial tables work with
+    :func:`output_results` (the source's picks stay in an object output)
+    and :func:`from_tables` (events without picks).
+
+    An :class:`EventTables` input is returned as is whatever the options.
     """
     kind = object_kind(obj)
     if kind == "tables":
@@ -720,18 +774,27 @@ def to_tables(obj, *, need_origin: bool = True) -> EventTables:
         unknown = sorted(set(obj) - set(TABLES))
         if unknown:
             raise TypeError(f"unknown tables {unknown}; known: {list(TABLES)}")
-        return EventTables._trusted(_normalize(dict(obj), need_origin))
-    return _read(obj, need_origin=need_origin)
+        frames = dict(obj)
+        if not read_picks:
+            frames = {n: df for n, df in frames.items() if n not in PICK_TABLES}
+        unread = () if read_picks else PICK_TABLES
+        return EventTables._trusted(_normalize(frames, need_origin), unread)
+    return _read(obj, need_origin=need_origin, read_picks=read_picks)
 
 
-def _read(obj, brief: bool = False, need_origin: bool = True) -> EventTables:
+def _read(
+    obj, brief: bool = False, need_origin: bool = True, read_picks: bool = True
+) -> EventTables:
     """:func:`to_tables` of objects (``brief``: see ``_objects.read_events``)."""
     with _objects.paused_gc():  # many lists over a large heap of objects
-        columns = _objects.read_events(events_of(obj), brief)
+        columns = _objects.read_events(events_of(obj), brief, read_picks)
         bad = {n: cols.pop(_objects.OUT_OF_RANGE, {}) for n, cols in columns.items()}
         arrival_origins = columns["arrivals"].pop(_objects.ORIGIN_ROW)
         frames = {n: _frame(cols, n) for n, cols in columns.items()}
-    return EventTables._trusted(_finish(frames, bad, arrival_origins, need_origin))
+    unread = () if read_picks else PICK_TABLES
+    return EventTables._trusted(
+        _finish(frames, bad, arrival_origins, need_origin), unread
+    )
 
 
 def _frame(columns: dict, name: str) -> pd.DataFrame:
@@ -965,10 +1028,11 @@ def _attach(tables: EventTables, new: dict, inplace: bool) -> EventTables:
     for name, column in PREFERRED.items():
         if name in new or events is not tables.events:
             frames[name] = _set_preferred(frames[name], events, column)
-    target = tables if inplace else EventTables.__new__(EventTables)
-    for name in TABLES:
-        setattr(target, name, frames[name])
-    return target
+    if inplace:
+        for name in TABLES:
+            setattr(tables, name, frames[name])
+        return tables
+    return EventTables._trusted(frames, tables.unread)
 
 
 def output_results(
@@ -1002,6 +1066,7 @@ def output_results(
     # The collector's passes over a large catalog would take most of the time.
     with _objects.paused_gc():
         results = _normalize_results(results, tables)
+        _check_unread(source, tables, results)
         origins = results.get("origins")
         if (
             output == "pydantic"
@@ -1441,6 +1506,7 @@ def stream_ids(events) -> np.ndarray:
 __all__ = [
     "ESSENTIAL_TIMES",
     "OUTPUTS",
+    "PICK_TABLES",
     "EventTables",
     "attach",
     "check_output",
