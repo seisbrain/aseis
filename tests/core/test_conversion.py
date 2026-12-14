@@ -161,26 +161,77 @@ class TestNeverAbort:
     def test_untouched_bad_events_pass_through(self):
         cat = _awkward_catalog()
         bad = cat.events[2]
-        bad.picks.append(bad.picks[0])  # a repeated id: left out of the tables
+        # Its reference origin cannot be read: the event is left out.
+        bad.origins[0].time = UTCDateTime(2500, 1, 1)
         with pytest.warns(aw.EventSkippedWarning, match="smi:local/awkward/2"):
             t = T.to_tables(cat)
         assert "smi:local/awkward/2" not in set(t.events["event_id"])
         out = T.output_results(cat, t, _new_origin(t, "smi:local/awkward/1"))
-        assert out.events[2] is bad
+        # A shallow copy: the same objects in lists of its own.
+        assert out.events[2] is not bad
+        for attr in ("picks", "origins"):
+            mine, theirs = getattr(out.events[2], attr), getattr(bad, attr)
+            assert mine is not theirs
+            assert all(a is b for a, b in zip(mine, theirs, strict=True))
         assert len(out.events[1].origins) == 2
 
-    def test_repeated_magnitude_id_skips_its_event_only(self, synthetic):
+    def test_repeated_pick_keeps_its_event(self):
+        cat = _awkward_catalog()
+        plain = cat.events[2]
+        plain.picks.append(copy.deepcopy(plain.picks[0]))  # the same id again
+        rid = plain.picks[0].resource_id.id
+        with pytest.warns(
+            aw.DuplicateWarning,
+            match=rf"picks {re.escape(rid)} \(event smi:local/awkward/2\)",
+        ):
+            t = T.to_tables(cat)
+        mine = t.picks[t.picks["event_id"] == "smi:local/awkward/2"]
+        assert mine["resource_id"].tolist() == [
+            p.resource_id.id for p in plain.picks[:3]
+        ]
+        out = T.output_results(cat, t, _new_origin(t, "smi:local/awkward/2"))
+        assert len(out.events[2].origins) == 2
+        assert out.events[2].picks == plain.picks  # the output keeps the objects
+
+    def test_repeated_magnitude_id_keeps_its_event(self, synthetic):
         cat = synthetic.catalog.copy()
         bad = cat.events[2]
         mag = ev.Magnitude(mag=1.0)
         bad.magnitudes = [mag, mag]  # no program reads magnitudes
-        with pytest.warns(aw.EventSkippedWarning, match=re.escape(bad.resource_id.id)):
-            t = T.to_tables(cat)
-        assert len(t.events) == len(cat) - 1
-        with pytest.warns(aw.EventSkippedWarning):
-            picks = E.pick_table(cat)
-        assert 2 not in set(picks["event_index"])
-        assert set(picks["event_index"]) == set(range(len(cat))) - {2}
+        rid, eid = re.escape(mag.resource_id.id), re.escape(bad.resource_id.id)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", aw.EventSkippedWarning)
+            with pytest.warns(
+                aw.DuplicateWarning, match=rf"magnitudes {rid} \(event {eid}\)"
+            ):
+                t = T.to_tables(cat)
+            assert len(t.events) == len(cat)
+            assert t.magnitudes["resource_id"].tolist() == [mag.resource_id.id]
+            with pytest.warns(aw.DuplicateWarning):
+                picks = E.pick_table(cat)
+        assert set(picks["event_index"]) == set(range(len(cat)))
+
+    def test_far_time_on_an_unused_pick(self, synthetic):
+        cat = synthetic.catalog.copy()
+        event = cat.events[1]
+        far = ev.Pick(
+            time=UTCDateTime(1600, 1, 1),
+            phase_hint="L",
+            waveform_id=ev.WaveformStreamID("XX", "S0"),
+        )
+        event.picks.append(far)
+        rid = re.escape(far.resource_id.id)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", aw.EventSkippedWarning)
+            with pytest.warns(
+                aw.TimeOutOfRangeWarning,
+                match=rf"1 pick\(s\) or origin\(s\).*picks {rid}",
+            ):
+                t = T.to_tables(cat)
+        assert len(t.events) == len(cat)
+        mine = t.picks[t.picks["event_id"] == event.resource_id.id]
+        assert len(mine) == len(event.picks) - 1
+        assert far.resource_id.id not in set(t.picks["resource_id"])
 
     def test_skipped_events_are_not_also_out_of_range(self):
         far = UTCDateTime(2500, 1, 1)
@@ -193,6 +244,9 @@ class TestNeverAbort:
                         creation_info=ev.CreationInfo(creation_time=far),
                     )
                 ],
+                # Also a far pick and a repeated one: named with the event only.
+                picks=[ev.Pick(resource_id=ev.ResourceIdentifier("smi:p"), time=far)]
+                * 2,
             )
             for i in range(2)
         ]
@@ -203,6 +257,7 @@ class TestNeverAbort:
         assert "smi:e/1" in by_kind[aw.EventSkippedWarning]
         out_of_range = by_kind[aw.TimeOutOfRangeWarning]
         assert "smi:e/0" in out_of_range and "smi:e/1" not in out_of_range
+        assert "smi:e/1" not in by_kind[aw.DuplicateWarning]
         assert all(w.filename == __file__ for w in record)
 
     def test_constructor_warnings_point_at_the_caller(self):
@@ -212,6 +267,40 @@ class TestNeverAbort:
         with pytest.warns(aw.TimeOutOfRangeWarning) as record:
             T.EventTables(origins=origins)
         assert record[0].filename == __file__
+
+
+class TestConvert:
+    """``T.convert``: kinds into kinds, without obsplus's validators."""
+
+    def test_obspy_and_pydantic_without_warnings(self, synthetic):
+        cat = synthetic.catalog.copy()
+        names = _attribute_names(cat)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # (no 'Setting attribute "seed_string"')
+            pyd = T.convert(cat, "pydantic")
+            back = T.convert(pyd, "obspy")
+            same = T.convert(cat, "obspy")
+        assert _attribute_names(cat) == names  # nothing written into the input
+        assert isinstance(pyd, sc.Catalog) and isinstance(back, ev.Catalog)
+        assert pyd.events[0].picks[0].waveform_id.seed_string.startswith("XX.")
+        for out in (back, same):
+            a, b = T.to_tables(out).picks, T.to_tables(cat).picks
+            cols = ["event_id", "resource_id", "network", "station", "phase_hint"]
+            pd.testing.assert_frame_equal(a[cols], b[cols])
+        # Of its own kind: a shallow copy with lists of its own.
+        assert same is not cat and same.events[0] is not cat.events[0]
+        assert same.events[0].picks is not cat.events[0].picks
+        assert same.events[0].picks[0] is cat.events[0].picks[0]
+
+    def test_events_and_tables(self, synthetic):
+        event = synthetic.catalog.events[0]
+        one = T.convert(event, "pydantic")
+        assert isinstance(one, sc.Event) and len(one.picks) == len(event.picks)
+        t = T.convert(event, "tables")
+        assert isinstance(t, T.EventTables) and len(t.picks) == len(event.picks)
+        assert isinstance(T.convert(t, "obspy"), ev.Catalog)
+        with pytest.raises(ValueError, match="output must be one of"):
+            T.convert(event, "xml")
 
 
 class TestGeneratedIds:

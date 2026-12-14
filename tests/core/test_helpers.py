@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
+import json
+import pickle
 import warnings
 
 import numpy as np
@@ -106,6 +109,18 @@ class TestSelect:
         with pytest.raises(ValueError, match="how must be"):
             select.join_stations(t.picks, inv, how="outer")
 
+    def test_join_prebuilt_channel_table(self, synthetic, monkeypatch):
+        from aseis.core import stations
+
+        t = T.to_tables(synthetic.catalog)
+        chan = stations.channel_table(synthetic.inventory)
+        want = select.join_stations(t.picks, synthetic.inventory)
+        # A channel table is used as is: no Inventory walk, no copy.
+        monkeypatch.setattr(stations, "Inventory", type(None))
+        assert stations.channel_table(chan) is chan
+        pd.testing.assert_frame_equal(select.join_stations(t.picks, chan), want)
+        assert select.missing_stations(t.picks, chan) == []
+
 
 class TestStations:
     def test_station_level_inventory(self):
@@ -141,6 +156,17 @@ class TestStations:
         )
         table = channel_table(df)
         assert table["location"].tolist() == [""] and table["depth"].tolist() == [0.0]
+        # Float coordinates whatever the input: the result is a channel table.
+        assert table["latitude"].dtype == np.float64
+        assert channel_table(table) is table
+        for not_one in (
+            table.drop(columns="depth"),
+            table.assign(network=table["network"].astype(object)),
+            table.assign(depth=np.nan),
+            table.assign(latitude=1),
+            pd.concat([table, table]),
+        ):
+            assert channel_table(not_one) is not not_one
         with pytest.raises(ValueError, match="missing columns"):
             channel_table(df.drop(columns="latitude"))
         with pytest.raises(TypeError, match="Inventory"):
@@ -386,8 +412,13 @@ class TestWarnings:
             aw.DuplicatePickWarning,
             aw.DepthClampedWarning,
             aw.TimeOutOfRangeWarning,
+            aw.PickSkippedWarning,
+            aw.DuplicateWarning,
         ):
             assert issubclass(kind, aw.AseisWarning)
+        # A filter on skipped picks catches the duplicate ones too.
+        assert issubclass(aw.DuplicatePickWarning, aw.PickSkippedWarning)
+        assert not issubclass(aw.DuplicateWarning, aw.PickSkippedWarning)
 
 
 class TestChecks:
@@ -421,6 +452,47 @@ class TestDefaults:
             d.given(c=1)
         with pytest.raises(TypeError, match="unknown parameter"):
             d.value("c", 1)
+
+    def test_dict_idioms(self):
+        """A dict: copies and ``|`` are plain dicts, JSON and pickle work."""
+        d = Defaults({"w": [1.0, [2.0]], "n": 3, "nested": {"x": [1]}})
+        assert isinstance(d, dict) and d == {
+            "w": (1.0, (2.0,)),
+            "n": 3,
+            "nested": {"x": (1,)},
+        }
+        for edited in (d.copy(), d | {"n": 4}, {"n": 4} | d, dict(d), {**d}):
+            assert type(edited) is dict
+            edited["n"] = 5
+        assert d["n"] == 3
+        assert (d | {"n": 4})["n"] == 4
+        assert json.loads(json.dumps(d)) == {
+            "w": [1.0, [2.0]],
+            "n": 3,
+            "nested": {"x": [1]},
+        }
+        for again in (pickle.loads(pickle.dumps(d)), copy.deepcopy(d), copy.copy(d)):
+            assert type(again) is Defaults and again == d
+
+    def test_read_only(self):
+        d = Defaults({"w": [1.0, 2.0], "nested": {"x": [1]}})
+        changes = (
+            lambda: d.__setitem__("w", 1),
+            lambda: d.__delitem__("w"),
+            lambda: d.update(w=1),
+            lambda: d.pop("w"),
+            lambda: d.popitem(),
+            lambda: d.setdefault("z", 1),
+            lambda: d.clear(),
+            lambda: d["w"].append(3.0),
+            lambda: d["nested"].update(x=2),
+        )
+        for change in changes:
+            with pytest.raises((TypeError, AttributeError)):
+                change()
+        with pytest.raises(TypeError, match="read-only"):
+            d |= {"w": 1}
+        assert d == {"w": (1.0, 2.0), "nested": {"x": (1,)}}
 
 
 class TestGeo:
@@ -515,19 +587,44 @@ def test_arrival_of_other_event_ignored():
 
 
 def test_uncertainty_from_lower_and_upper():
+    inf = np.inf
+    rows = [
+        # (uncertainty, lower, upper, derived)
+        (0.1, 0.5, 0.5, 0.1),  # the uncertainty wins
+        (np.nan, 0.2, 0.4, 0.3),  # the mean of both bounds
+        (np.nan, np.nan, np.nan, np.nan),
+        (np.nan, 0.4, np.nan, 0.4),  # one bound: itself, not halved
+        (np.nan, np.nan, 0.3, 0.3),
+        (inf, 0.1, 0.1, inf),  # infinity kept, never made finite
+        (np.nan, inf, 0.1, inf),
+        (np.nan, np.nan, inf, inf),
+        (np.nan, 1e308, 1e308, 1e308),  # no overflow
+    ]
+    unc, lo, hi, want = (list(c) for c in zip(*rows, strict=True))
     picks = pd.DataFrame(
         {
             "event_id": "e",
-            "resource_id": ["a", "b", "c", "d"],
+            "resource_id": [f"p{i}" for i in range(len(rows))],
             "station": "S",
             "phase_hint": "P",
-            "uncertainty": [0.1, np.nan, np.nan, np.nan],
-            "lower_uncertainty": [0.5, 0.2, np.nan, 0.4],
-            "upper_uncertainty": [0.5, 0.4, np.nan, np.nan],
+            "uncertainty": unc,
+            "lower_uncertainty": lo,
+            "upper_uncertainty": hi,
         }
     )
     out = select.phase_picks(T.to_tables({"picks": picks}))
-    np.testing.assert_allclose(out["uncertainty"], [0.1, 0.3, np.nan, 0.2])
+    np.testing.assert_allclose(out["derived_uncertainty"], want, rtol=1e-15)
+    # The raw fields stay as given, for programs with their own rule.
+    for column, values in zip(
+        ("uncertainty", "lower_uncertainty", "upper_uncertainty"),
+        (unc, lo, hi),
+        strict=True,
+    ):
+        np.testing.assert_array_equal(out[column], values)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        both = select.derived_uncertainty([np.nan], [inf], [-inf])
+    assert np.isnan(both[0])
 
 
 def test_preferred_origin_is_per_event():
@@ -610,3 +707,83 @@ def test_times_at_the_range_edges():
     assert times.from_seconds(np.array([-1.0]), "2262-04-10")[0] < np.datetime64(
         "2262-04-10"
     )
+
+
+#: (lat1, lon1, lat2, lon2), (distance m, azimuth, back azimuth) from
+#: GeographicLib 2.1 (Python), as obspy's gps2dist_azimuth returns them.
+GEODESICS = [
+    (
+        (40.0, -120.0, 41.0, -121.0),
+        (139698.75539274927, 322.96670009824686, 142.3172176863621),
+    ),
+    (
+        (0.0, 0.0, 0.5, 179.7),
+        (19944127.420750458, 15.556882793490544, 344.4425138908549),
+    ),
+    (
+        (-33.9, 18.4, 33.9, -161.6),
+        (20003931.458625447, 180.00000000000082, 179.99999999999918),
+    ),
+    ((89.9, 10.0, -89.9, -170.0), (20003931.458625447, -0.0, 0.0)),
+    (
+        (35.0, 139.0, 35.00001, 139.00001),
+        (1.4367094360513588, 39.44947262828974, 219.4494783640548),
+    ),
+    (
+        (-10.0, 170.0, 5.0, -175.0),
+        (2349129.043408258, 45.74171042988528, 225.07793531935914),
+    ),
+    ((0.0, 0.0, 0.0, 180.0), (20003931.458625447, 0.0, 360.0)),
+    ((12.0, 34.0, 12.0, 34.0), (0.0, 180.0, 360.0)),
+]
+
+
+class TestGeodesic:
+    def test_geographiclib_values(self):
+        """Karney's solution, nearly antipodal pairs included, to 1e-12."""
+        points = np.array([p for p, _ in GEODESICS]).T
+        want = np.array([w for _, w in GEODESICS]).T
+        got = geo.gps2dist_azimuth(*points)
+        np.testing.assert_allclose(got[0], want[0], rtol=1e-12, atol=1e-9)
+        for a, b in zip(got[1:], want[1:], strict=True):
+            # (Pole to pole the back azimuth is 0 or 360: one direction.)
+            d = np.abs(a - b) % 360.0
+            assert np.minimum(d, 360.0 - d).max() < 1e-9
+        assert ((got[1] >= 0) & (got[1] < 360) & (got[2] >= 0) & (got[2] <= 360)).all()
+
+    def test_matches_obspy(self):
+        """
+        obspy's own result per pair: GeographicLib's if installed (to 1e-9),
+        else its Vincenty fallback, which is itself off by up to ~2e-6.
+        """
+        from obspy.geodetics import base
+
+        rng = np.random.default_rng(3)
+        n = 300
+        lat1, lat2 = np.degrees(np.arcsin(rng.uniform(-1, 1, (2, n))))
+        lon1, lon2 = rng.uniform(-180, 180, (2, n))
+        lat2[:20] = -lat1[:20] + 30.0  # (far from antipodal: Vincenty converges)
+        s, az, baz = geo.gps2dist_azimuth(lat1, lon1, lat2, lon2)
+        ref = np.array(
+            [
+                base.gps2dist_azimuth(*p)
+                for p in zip(lat1, lon1, lat2, lon2, strict=True)
+            ]
+        ).T
+        exact = base.HAS_GEOGRAPHICLIB
+        np.testing.assert_allclose(s, ref[0], rtol=1e-9 if exact else 1e-5)
+        for a, b in ((az, ref[1]), (baz, ref[2])):
+            d = np.abs(a - b) % 360.0
+            assert np.minimum(d, 360.0 - d).max() < (1e-9 if exact else 1e-4)
+
+    def test_broadcast_and_missing(self):
+        s, az, baz = geo.gps2dist_azimuth(40.0, -120.0, [[41.0, np.nan, 95.0]], -121.0)
+        assert s.shape == az.shape == baz.shape == (1, 3)
+        assert s[0, 0] == pytest.approx(139698.75539274927, rel=1e-12)
+        assert np.isnan(s[0, 1:]).all() and np.isnan(baz[0, 1:]).all()
+        scalar = geo.gps2dist_azimuth(0.0, 0.0, 0.0, 1.0)
+        assert all(x.shape == () for x in scalar)
+        # 1-D inputs, broadcast ones too, reach Rust without a copy.
+        lat = np.broadcast_to(np.float64(10.0), (4,))
+        out = geo.gps2dist_azimuth(lat, np.arange(4.0), lat, np.arange(4.0) + 1.0)
+        assert out[0].shape == (4,) and np.isfinite(out[0]).all()

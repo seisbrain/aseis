@@ -30,8 +30,12 @@ def channel_table(stations: StationsLike) -> pd.DataFrame:
     ``stations`` is an ObsPy Inventory or a DataFrame with network, station,
     latitude, longitude and elevation (m) columns, and optionally location,
     channel and depth. Inventory stations without channels contribute one
-    row with empty location and channel codes.
+    row with empty location and channel codes. A channel table (one this
+    function returned) is returned as is, without a copy, so functions that
+    take ``stations`` accept one built once for several calls.
     """
+    if is_channel_table(stations):
+        return stations
     if isinstance(stations, Inventory):
         rows = []
         for net in stations:
@@ -79,11 +83,27 @@ def channel_table(stations: StationsLike) -> pd.DataFrame:
     for col in ("network", "station", "location", "channel"):
         df[col] = df[col].astype(object).where(df[col].notna(), "").astype(str)
     for col in ("latitude", "longitude", "elevation"):
-        df[col] = pd.to_numeric(df[col])
-    df["depth"] = pd.to_numeric(df["depth"]).fillna(0.0)
+        df[col] = pd.to_numeric(df[col]).astype("float64")
+    df["depth"] = pd.to_numeric(df["depth"]).astype("float64").fillna(0.0)
     return df.drop_duplicates(
         ["network", "station", "location", "channel"]
     ).reset_index(drop=True)
+
+
+def is_channel_table(df) -> bool:
+    """
+    Whether ``df`` is a channel table as :func:`channel_table` returns it:
+    exactly its columns, text codes without missing values, float
+    coordinates, no missing depth, one row per channel.
+    """
+    if not isinstance(df, pd.DataFrame) or list(df.columns) != CHANNEL_COLUMNS:
+        return False
+    codes, numbers = CHANNEL_COLUMNS[:4], CHANNEL_COLUMNS[4:]
+    if not all(df[c].dtype == "str" and not df[c].hasnans for c in codes):
+        return False
+    if not all(df[c].dtype == "float64" for c in numbers) or df["depth"].hasnans:
+        return False
+    return not df.duplicated(codes).any()
 
 
 def first_channels(channels: pd.DataFrame) -> pd.DataFrame:

@@ -1,4 +1,8 @@
-"""Small geographic helpers shared by the Python layers."""
+"""
+Small geographic helpers shared by the Python layers: longitude wrapping,
+spherical distances, and WGS84 geodesic distances and azimuths
+(:func:`gps2dist_azimuth`, a vectorized ``obspy.geodetics.gps2dist_azimuth``).
+"""
 
 from __future__ import annotations
 
@@ -34,6 +38,29 @@ def distance_km(lat1, lon1, lat2, lon2) -> np.ndarray:
     return 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
 
 
+def gps2dist_azimuth(lat1, lon1, lat2, lon2) -> tuple[np.ndarray, ...]:
+    """
+    Distance (m), azimuth and back azimuth (degrees) between points 1 and 2
+    (latitude and longitude in degrees, arrays that broadcast) on the WGS84
+    ellipsoid: ``obspy.geodetics.gps2dist_azimuth`` for every pair (with
+    GeographicLib; Karney's algorithm, in Rust, on aseis's thread pool), so
+    nearly antipodal pairs are solved too. The azimuth is clockwise from
+    north from point 1 to point 2, in [0, 360); the back azimuth is the
+    azimuth at point 2 plus 180, in [0, 360]. NaN where a coordinate is NaN
+    or infinite or a latitude lies outside [-90, 90]. Returns three float64
+    arrays of the broadcast shape (0-d for scalars).
+    """
+    from aseis._aseis import common
+
+    arrays = np.broadcast_arrays(
+        *(np.asarray(x, dtype=np.float64) for x in (lat1, lon1, lat2, lon2))
+    )
+    shape = arrays[0].shape
+    if len(shape) != 1:  # (1-D inputs, broadcast ones too, are read in place)
+        arrays = [a.reshape(-1) for a in arrays]
+    return tuple(out.reshape(shape) for out in common.wgs84_inverse(*arrays))
+
+
 def ecef_km(lat, lon, depth_km) -> np.ndarray:
     """
     Cartesian coordinates (km, shape ``(n, 3)``) of points at a latitude,
@@ -46,4 +73,10 @@ def ecef_km(lat, lon, depth_km) -> np.ndarray:
     )
 
 
-__all__ = ["EARTH_RADIUS_KM", "distance_km", "ecef_km", "wrap_longitude"]
+__all__ = [
+    "EARTH_RADIUS_KM",
+    "distance_km",
+    "ecef_km",
+    "gps2dist_azimuth",
+    "wrap_longitude",
+]
