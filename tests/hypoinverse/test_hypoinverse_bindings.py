@@ -231,7 +231,8 @@ def test_outputs_are_moved_not_copied():
     low = locate_arrays(**data, p_model=model)
     # The binding's letters, wrapped as pandas str without a copy.
     assert isinstance(low["quality"].dtype, pd.StringDtype)
-    assert low["pick_residual"].flags.owndata is False
+    residual = low["pick_residual"]
+    assert residual.flags.owndata is False and residual.base is not None
 
 
 def test_strided_inputs_match_contiguous():
