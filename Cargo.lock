@@ -209,11 +209,25 @@ dependencies = [
  "aseis-hypoinverse",
  "aseis-nonlinloc",
  "aseis-pick",
+ "aseis-pyocto",
  "aseis-waveform",
  "ndarray",
  "numpy",
  "pyo3",
  "rayon",
+]
+
+[[package]]
+name = "aseis-pyocto"
+version = "0.1.0"
+dependencies = [
+ "approx",
+ "aseis-core",
+ "aseis-nonlinloc",
+ "ndarray",
+ "proptest",
+ "rayon",
+ "thiserror",
 ]
 
 [[package]]
