@@ -338,7 +338,7 @@ def locate(
     """
     catalog = catalog.copy()
     lookup = StationLookup(stations)
-    picks = pick_table(catalog)
+    picks = pick_table(catalog, need_origin=False)
     if picks.empty:
         return catalog
     grid = _size_grid(lookup, picks, catalog, margin_km, max_depth_km)

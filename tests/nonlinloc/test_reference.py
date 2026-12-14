@@ -528,3 +528,46 @@ def test_both_apply_the_same_uncertainty_rule(tmp_path):
         assert reference[key] == pytest.approx(err, rel=1e-3), key
     errors = set(np.round(list(rewrite.values()), 6))
     assert {0.1, 0.2, 0.05, 0.03} <= errors
+
+
+def test_both_locate_an_event_with_an_unreadable_origin(tmp_path):
+    """
+    An event whose reference origin is dated 1500 (out of range for the
+    event tables) is located by both, with the same picks: only that origin
+    is left out of the tables (``need_origin=False``), not the event.
+    """
+    from obspy import UTCDateTime
+    from obspy.core.event import Origin
+
+    from aseis.core import tables as T
+    from aseis.nonlinloc._catalog import _collect
+
+    ds = make_synthetic_dataset(n_events=2, seed=11)
+    cat = ds.catalog.copy()
+    given = cat[0].preferred_origin()
+    # where the event is, so the oracle's grid keeps its size
+    old = Origin(
+        time=UTCDateTime(1500, 1, 1),
+        latitude=given.latitude,
+        longitude=given.longitude,
+        depth=given.depth,
+    )
+    cat[0].origins.append(old)
+    cat[0].preferred_origin_id = old.resource_id
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ref = reference_locate(cat, ds.inventory, ds.model, workdir=tmp_path)
+        out = nll.locate(cat, ds.inventory, ds.model)
+        port = _collect(T.to_tables(cat, need_origin=False), ds.inventory, 0.05)
+    for located in (ref, out):
+        assert located[0].preferred_origin_id != old.resource_id
+        assert located[0].preferred_origin().time.year != 1500
+    obs = nll.parse_obs(tmp_path / "aseis.obs")
+    assert len(obs["offsets"]) - 1 == len(cat)
+    event = np.repeat(np.arange(len(cat)), np.diff(obs["offsets"]))
+    reference = set(zip(event.tolist(), obs["station"], obs["phase"], strict=True))
+    rewrite = set(
+        zip(port["event"].tolist(), port["label"], port["phase"], strict=True)
+    )
+    assert reference == rewrite
+    assert {e for e, _, _ in rewrite} == {0, 1}
