@@ -52,9 +52,23 @@ class DepthClampedWarning(HashWarning, aw.DepthClampedWarning):
     """Perturbed source depths below the takeoff tables, clamped to them."""
 
 
-def warn(category: type[HashWarning], what: str, items) -> None:
-    """One warning of ``category`` about ``items`` (event ids and details)."""
-    aw.warn_events(category, what, items)
+class MissingStationWarning(HashWarning, aw.MissingStationWarning):
+    """
+    Polarities and S/P ratios at stations without coordinates in
+    ``stations`` (with velocity models), left out.
+    """
+
+
+class RatioSkippedWarning(HashWarning):
+    """S/P ratios that are not positive numbers, left out."""
+
+
+def warn(category: type[HashWarning], what: str, items, **kw) -> None:
+    """
+    One warning of ``category`` about ``items`` (event ids and details;
+    ``kw`` as in :func:`aseis.core.warnings.warn_events`).
+    """
+    aw.warn_events(category, what, items, **kw)
 
 
 def models(velocity_models) -> list[VelocityModel]:
@@ -168,16 +182,21 @@ def _events(tables: T.EventTables, bottom: float | None):
     return events, skipped
 
 
-def _station_rays(events: pd.DataFrame, rows: pd.DataFrame, stations) -> pd.DataFrame:
+def _station_rays(
+    events: pd.DataFrame, rows: pd.DataFrame, stations
+) -> tuple[pd.DataFrame, list[str]]:
     """
     Azimuth and distance (km) from each row's event (``event`` position) to
     its station (``network``, ``station``, ``location``, ``channel``),
-    taking the coordinates as :func:`aseis.core.select.join_stations` does;
-    rows at unknown stations are dropped.
+    taking the coordinates as :func:`aseis.core.select.join_stations` does,
+    and the ``NET.STA`` code of each row left out because its station has
+    no coordinates.
     """
     nslc = ["network", "station", "location", "channel"]
     joined = join_stations(rows[nslc], stations, how="left")
     found = joined["latitude"].notna().to_numpy()
+    lost = rows[~found]
+    lost = (lost["network"].astype(str) + "." + lost["station"].astype(str)).tolist()
     rows = rows[found]
     ev = rows["event"].to_numpy()
     lat0 = events["latitude"].to_numpy()[ev]
@@ -185,12 +204,13 @@ def _station_rays(events: pd.DataFrame, rows: pd.DataFrame, stations) -> pd.Data
     lat = joined["latitude"].to_numpy()[found]
     lon = joined["longitude"].to_numpy()[found]
     distance, azimuth, _ = gps2dist_azimuth(lat0, lon0, lat, lon)
-    return rows.assign(
+    rays = rows.assign(
         azimuth=azimuth,
         takeoff=np.nan,
         takeoff_sigma=0.0,
         distance=distance / 1000.0,
     )
+    return rays, lost
 
 
 def _arrival_rays(tables, picks: pd.DataFrame, takeoff_uncertainty: float):
@@ -250,6 +270,22 @@ def _sp_rows(events: pd.DataFrame, sp_ratios: pd.DataFrame) -> pd.DataFrame:
     """
     ratio = pd.to_numeric(sp_ratios["sp_ratio"], errors="coerce")
     ok = (ratio > 0).to_numpy()
+    bad = sp_ratios[~ok]
+    warn(
+        RatioSkippedWarning,
+        "not positive numbers left out",
+        [
+            f"{e} {n}.{s} ({r})"
+            for e, n, s, r in zip(
+                bad["event_id"],
+                bad["network"],
+                bad["station"],
+                bad["sp_ratio"],
+                strict=True,
+            )
+        ],
+        noun="S/P ratio(s)",
+    )
     sp = pd.DataFrame(
         {
             "key": sp_ratios["event_id"].astype(str).to_numpy(dtype=object)[ok],
@@ -292,15 +328,16 @@ def collect(
     id> (<reason>)"``). P picks with a positive or negative polarity become
     observations; the others are not used. With ``use_tables`` the azimuth
     and distance of an observation come from the station coordinates (by
-    channel, else the station's first channel); observations at unknown
-    stations are left out. Otherwise they come from the reference origin's
+    channel, else the station's first channel); observations at stations
+    without coordinates are left out with one :class:`MissingStationWarning`.
+    Otherwise they come from the reference origin's
     arrival for the pick (azimuth, takeoff angle, its uncertainty or
     ``takeoff_uncertainty``, and distance, 0 when missing); a pick without
     a usable arrival takes the ray of another P arrival at the same station
     (the first in pick order, whatever its polarity), and is left out if
     there is none. S/P ratios (``sp_ratios``: event_id, network, station,
-    sp_ratio; only positive ratios are used) take the station's ray the
-    same way.
+    sp_ratio) take the station's ray the same way; ratios that are not
+    positive numbers are left out with one :class:`RatioSkippedWarning`.
     """
     tables = T.to_tables(catalog)
     events, skipped = _events(tables, bottom)
@@ -316,9 +353,17 @@ def collect(
     )
     sp = _sp_rows(events, sp_ratios) if sp_ratios is not None else None
     if use_tables:
-        pol = _station_rays(events, picks[polarity != 0], stations)
+        pol, lost = _station_rays(events, picks[polarity != 0], stations)
         if sp is not None:
-            sp = _station_rays(events, sp, stations)
+            sp, lost_sp = _station_rays(events, sp, stations)
+            lost += lost_sp
+        warn(
+            MissingStationWarning,
+            "at stations without coordinates left out",
+            lost,
+            noun="observation(s)",
+            count=len(lost),
+        )
     else:
         rays, usable, by_station = _arrival_rays(tables, picks, takeoff_uncertainty)
         station = _station_ray(rays, by_station)

@@ -35,6 +35,8 @@ from aseis.hash import (
     EventSkippedWarning,
     HashWarning,
     MechanismFailedWarning,
+    MissingStationWarning,
+    RatioSkippedWarning,
     focal_mechanisms,
     focal_mechanisms_from_arrays,
     takeoff_table,
@@ -254,21 +256,62 @@ def test_sp_ratios(dataset):
     # Off by up to 18 degrees over several seeds (the original: 13).
     check_catalog(cat, dataset.catalog, 20.0)
     assert "S/P ratios" in cat[0].preferred_focal_mechanism().comments[0].text
-    # Ratios without positive values, or of unknown stations, are ignored.
+    # Ratios that are not positive numbers, or of unknown stations, are
+    # left out, each kind with one warning.
+    eid = str(dataset.catalog[0].resource_id)
     junk = pd.DataFrame(
         {
-            "event_id": [str(dataset.catalog[0].resource_id)] * 2,
-            "network": ["XX", "XX"],
-            "station": ["S000", "NOPE"],
-            "sp_ratio": [-1.0, 2.0],
+            "event_id": [eid] * 5,
+            "network": ["XX"] * 5,
+            "station": ["S000", "S001", "S002", "NOPE", "GONE"],
+            "sp_ratio": [-1.0, 0.0, np.nan, 2.0, 3.0],
         }
     )
-    cat = focal_mechanisms(
-        dataset.catalog, dataset.inventory, dataset.model, sp_ratios=junk, n_trials=2
+    with pytest.warns(HashWarning) as record:
+        cat = focal_mechanisms(
+            dataset.catalog,
+            dataset.inventory,
+            dataset.model,
+            sp_ratios=junk,
+            n_trials=2,
+        )
+    assert len(record) == 2
+    assert one_warning(record, RatioSkippedWarning) == (
+        f"3 S/P ratio(s) not positive numbers left out: {eid} XX.S000 (-1.0), "
+        f"{eid} XX.S001 (0.0), {eid} XX.S002 (nan)"
+    )
+    assert one_warning(record, MissingStationWarning) == (
+        "2 observation(s) at stations without coordinates left out: XX.NOPE, XX.GONE"
     )
     assert "S/P" not in cat[0].preferred_focal_mechanism().comments[0].text
     with pytest.raises(ValueError, match="missing columns"):
         focal_mechanisms(dataset.catalog, sp_ratios=junk.drop(columns="sp_ratio"))
+
+
+def test_polarities_at_unknown_stations_warn(dataset):
+    """
+    With velocity models, polarities at stations missing from ``stations``
+    are left out with one MissingStationWarning, counting the picks.
+    """
+    stations = channel_table(dataset.inventory)
+    gone = stations["station"].isin(["S000", "S001"])
+    n_picks = sum(
+        p.waveform_id.station_code in ("S000", "S001")
+        for event in dataset.catalog[:2]
+        for p in event.picks
+        if p.phase_hint == "P" and p.polarity in ("positive", "negative")
+    )
+    assert n_picks >= 2
+    with pytest.warns(MissingStationWarning) as record:
+        out = focal_mechanisms(
+            dataset.catalog[:2], stations[~gone], dataset.model, n_trials=2
+        )
+    assert len(record) == 1 and issubclass(record[0].category, aw.MissingStationWarning)
+    assert str(record[0].message) == (
+        f"{n_picks} observation(s) at stations without coordinates left out: "
+        "XX.S000, XX.S001"
+    )
+    assert all(ev.focal_mechanisms for ev in out)
 
 
 def test_sp_ratios_with_given_rays(with_arrivals):
@@ -345,6 +388,55 @@ def test_emergent_polarities_weigh_half():
     m = a["misfit_fraction"][0]
     assert m > 0
     assert b["misfit_fraction"][0] == pytest.approx(0.5 * m / (1 - 0.5 * m))
+
+
+def test_missing_onset_and_distance(with_arrivals):
+    """
+    A P pick without an onset counts as emergent (left out with S/P
+    ratios); an arrival without a distance counts as 0 km, so
+    max_distance never leaves it out.
+    """
+    base = with_arrivals.catalog.copy()[:2]
+    kw = dict(n_trials=4, seed=1)
+    ratios = sp_ratios(with_arrivals, double_couple_tensor(*MECHANISM))
+    out = {}
+    for onset in (None, "emergent", "impulsive"):
+        cat = base.copy()
+        for event in cat:
+            for pick in event.picks:
+                pick.onset = onset
+        out[onset] = mechanisms(focal_mechanisms(cat, **kw))
+        # With S/P ratios only impulsive polarities are used.
+        with_sp = focal_mechanisms(cat, sp_ratios=ratios, **kw)
+        counts = [e.preferred_focal_mechanism().station_polarity_count for e in with_sp]
+        if onset == "impulsive":
+            assert all(counts), counts
+        else:
+            assert not any(counts), (onset, counts)
+    assert out[None] == out["emergent"]
+    # Distances: none within 1 km, unless missing.
+    with pytest.warns(MechanismFailedWarning):
+        far = focal_mechanisms(base, max_distance=1.0, **kw)
+    assert not any(ev.focal_mechanisms for ev in far)
+    cat = base.copy()
+    for event in cat:
+        for arrival in event.preferred_origin().arrivals:
+            arrival.distance = None
+    near = focal_mechanisms(cat, max_distance=1.0, **kw)
+    assert mechanisms(near) == mechanisms(focal_mechanisms(base, **kw))
+
+
+def test_depth_uncertainty_defaults_to_one_km(dataset):
+    """``None``, 1 km and 0 (HASH's 1 km) perturb depths alike."""
+    cat = dataset.catalog.copy()[:2]
+    for event in cat:
+        event.preferred_origin().depth_errors.uncertainty = None
+    args = (cat, dataset.inventory, dataset.model)
+    kw = dict(n_trials=8, seed=2)
+    want = mechanisms(focal_mechanisms(*args, **kw))
+    assert mechanisms(focal_mechanisms(*args, depth_uncertainty=1.0, **kw)) == want
+    assert mechanisms(focal_mechanisms(*args, depth_uncertainty=0.0, **kw)) == want
+    assert mechanisms(focal_mechanisms(*args, depth_uncertainty=3.0, **kw)) != want
 
 
 def test_arrival_takeoff_uncertainty_is_used(with_arrivals):
@@ -526,6 +618,9 @@ def test_warnings_are_shared_kinds():
     # A quality failure is not a location failure.
     assert not issubclass(MechanismFailedWarning, aw.LocationFailedWarning)
     assert issubclass(DepthClampedWarning, aw.DepthClampedWarning)
+    assert issubclass(MissingStationWarning, aw.MissingStationWarning)
+    assert issubclass(MissingStationWarning, HashWarning)
+    assert issubclass(RatioSkippedWarning, HashWarning)
 
 
 def one_warning(record, category):
@@ -617,7 +712,8 @@ def test_defaults_come_from_rust():
     array_names = set(inspect.signature(focal_mechanisms_from_arrays).parameters)
     hash_names = {k for k in DEFAULTS if not k.startswith(("table_", "max_"))}
     # The catalog's ray uncertainties fill the arrays' per-observation ones.
-    catalog_only = {"azimuth_uncertainty", "takeoff_uncertainty"}
+    catalog_only = {"azimuth_uncertainty", "takeoff_uncertainty", "depth_uncertainty"}
+    assert DEFAULTS["depth_uncertainty"] == 1.0
     assert catalog_only <= catalog_names - array_names
     assert hash_names - {"use_sp_ratios"} - catalog_only <= catalog_names & array_names
     assert {"max_mechanisms", "max_distance"} <= catalog_names & array_names
