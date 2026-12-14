@@ -36,8 +36,10 @@ def check_table(df: pd.DataFrame, method: str):
 
 
 #: carl's function is in data units and its defaults (ObsPy's tutorial, for
-#: counts) too high and slow for unit noise.
-THRESHOLDS = {"carl": dict(on=1.0, off=0.0, sta=0.5)}
+#: counts) too high and slow for unit noise. FilterPicker's function
+#: reaches S1 on single noise samples, which its picker's confirmation
+#: (not a plain trigger) rejects.
+THRESHOLDS = {"carl": dict(on=1.0, off=0.0, sta=0.5), "filterpicker": dict(on=20.0)}
 
 
 @pytest.mark.parametrize("method", ap.METHODS)
@@ -233,7 +235,8 @@ def test_array_forms():
         "band",
         "period",
     ]
-    assert (fp["index"] == 3001).any()  # the first nonzero sample of the wavelet
+    # The last sample before the wavelet (0 at 3000, a sine) starts.
+    assert (fp["index"] == 3000).any()
     assert ap.baer_arrays(x, RATE)["index"].tolist() == [3001]
     z, n, e = station_stream(8)
     ar = ap.ar_aic_arrays(z.data, n.data, e.data, RATE, legacy_obspy=True)

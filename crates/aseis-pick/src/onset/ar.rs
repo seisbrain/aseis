@@ -650,6 +650,25 @@ mod tests {
     }
 
     #[test]
+    fn prediction_error_is_the_innovation() {
+        // With Burg's (memcof's) model x[t] = Σ a_j x[t-1-j], the
+        // prediction error of an AR(2) process is its innovation variance;
+        // ObsPy's indexing (x[t-j], the predicted sample included) is not.
+        let e = noise(4000, 7);
+        let mut x = vec![0.0; 4000];
+        for t in 2..4000 {
+            x[t] = 1.5 * x[t - 1] - 0.8 * x[t - 2] + e[t];
+        }
+        let var = e[100..].iter().map(|v| v * v).sum::<f64>() / 3900.0;
+        let c = burg(&x, 2);
+        let nl = 3000;
+        let fixed = errors(&x, 3100, nl, &c, false)[3100 - 1];
+        let legacy = errors(&x, 3100, nl, &c, true)[3100 - 1];
+        assert!((fixed / var - 1.0).abs() < 0.1, "{fixed} {var}");
+        assert!(legacy / var > 1.5, "{legacy} {var}");
+    }
+
+    #[test]
     fn bandpass_passes_the_band() {
         let tone = |f: f64| -> f64 {
             let mut x: Vec<f64> = (0..4000)

@@ -2,30 +2,31 @@
 //! Bagagli's NumPy implementation (``filterpicker`` 1.1.0, MIT; see
 //! ``LICENSE-FILTERPICKER`` and the notice in ``lib.rs``).
 //!
-//! The signal is first differenced (Lomax et al., eq. 2) and filtered into
-//! bands `n = 0 .. n_band - 1` with corner periods `T_n = r^n Δt` (`r` is
-//! [`FilterPickerParams::period_ratio`], 2 in the paper), each by two
-//! one-pole high-pass filters and one one-pole low-pass filter (eqs. 3 to
-//! 5, with the published erratum to eq. 5). The characteristic function of
-//! a band is the excess of the envelope `Y_n²` over its running mean,
-//! divided by its running standard deviation (eqs. 6 and 7, averages
-//! decaying over [`FilterPickerParams::long_window`]); the summary
-//! characteristic function is the maximum over the bands. A trigger is a
-//! sample where it exceeds `S1`; a pick is declared when its integral over
-//! the following [`FilterPickerParams::up_window`] exceeds `S2 · T_up`. The
-//! pick is the last sample, at or before the trigger, where the trigger
-//! band's characteristic function rose past its own running mean (clamped
-//! to `0.5 ..= S1 / 2`); the uncertainty is the time from pick to trigger,
-//! at least `T_k / 40` (the trigger sample, strength and polarity are not
-//! moved to meet that floor); the polarity comes from the first
-//! differences of the trigger band's filtered signal from the last sample
-//! below the mean to the trigger. After a pick no new pick is made until
+//! The signal is differenced once (Lomax et al., eq. 2, with `y(-1)` the
+//! mean over the first `T_long`) inside the first of two one-pole
+//! high-pass filters, then low-passed (eqs. 3 to 5, with the published
+//! erratum to eq. 5), in bands `n = 0 ..= N` with corner periods
+//! `T_n = r^n Δt`, `N` the smallest integer with `r^N Δt >= T_filter` (`r`
+//! is [`FilterPickerParams::period_ratio`], 2 in the paper). The
+//! characteristic function of a band is the excess of the envelope `Y_n²`
+//! over its running mean, divided by its running standard deviation (eqs.
+//! 6 and 7, averages decaying over [`FilterPickerParams::long_window`]);
+//! the summary characteristic function is the maximum over the bands. A
+//! trigger is a sample where it exceeds `S1`; a pick is declared when its
+//! integral over the following [`FilterPickerParams::up_window`] exceeds
+//! `S2 · T_up`. The pick is the last sample before the trigger where the
+//! trigger band's characteristic function was below its own running mean
+//! (clamped to `0.5 ..= S1 / 2`); the uncertainty is the time from pick to
+//! trigger, at least `T_k / 40` and one sample (the trigger sample,
+//! strength and polarity are not moved to meet that floor); the polarity
+//! comes from the first differences of the trigger band's filtered signal
+//! from the pick to the trigger. After a pick no new pick is made until
 //! the summary function drops below 2.
 //!
 //! [`FilterPickerParams::legacy_filterpicker110`] reproduces filterpicker
-//! 1.1.0 instead (no differencing, no band 0, the pick one sample earlier,
-//! its integral window and uncertainty floor, no reset when the function
-//! never drops below 2);
+//! 1.1.0 instead (bands 1 .. N with its floating-point N, its integral
+//! window and uncertainty floor, no triggers in the last `T_up`, no reset
+//! when the function never drops below 2);
 //! ``PORTING.md`` lists each difference.
 
 use crate::error::{PickError, check_finite, non_negative, positive};
@@ -133,9 +134,10 @@ impl Setup {
             ));
         }
         let r = p.period_ratio as usize;
-        let n_band = if p.legacy_filterpicker110 {
-            // filterpicker's floating-point band count (one more band than
-            // intended when the logarithm rounds up past an integer).
+        // N: the exponent of the longest period, `r^N Δt >= T_filter`.
+        let n = if p.legacy_filterpicker110 {
+            // filterpicker's floating-point count (one more than the
+            // smallest such N when the logarithm rounds up past an integer).
             let (f, b) = (filter as f64, r as f64);
             let top = b.powf((f.ln() / b.ln()).ceil());
             let n = (top.ln() / b.ln()).ceil();
@@ -145,7 +147,7 @@ impl Setup {
                 0
             }
         } else {
-            // The smallest n with r^n >= filter samples.
+            // The smallest N with r^N >= filter samples, in integers.
             let mut n = 0usize;
             let mut t = 1usize;
             while t < filter {
@@ -154,22 +156,24 @@ impl Setup {
             }
             n
         };
-        if n_band == 0 {
+        if n == 0 {
             return Err(PickError::param(
                 "filter_window",
                 format!("must span more than one sample, got {filter}"),
             ));
         }
-        if n_band > 64 {
-            return Err(PickError::param(
-                "filter_window",
-                format!("gives {n_band} bands, more than 64"),
-            ));
-        }
-        let first = usize::from(p.legacy_filterpicker110);
+        // Bands 0 ..= N (the paper's worked example and Earthworm's pick_FP;
+        // Table 1's count stops at N - 1); filterpicker 1.1.0 runs 1 .. N.
+        let bands = if p.legacy_filterpicker110 {
+            1..n
+        } else {
+            0..n + 1
+        };
+        // filter <= MAX_WINDOW = 2^40 samples, so N <= 40.
+        debug_assert!(bands.len() <= 41);
         Ok(Self {
             delta,
-            bands: first..n_band,
+            bands,
             long,
             up,
             s1,
@@ -280,21 +284,17 @@ fn characteristic(x: &[f64], s: &Setup, fns: &mut [f64]) -> Vec<Candidate> {
         })
         .collect();
     let clip = 5.0 * s.s1;
-    let (mut prev, mut dprev) = (y0, 0.0);
+    let mut prev = y0;
     let mut candidates = Vec::new();
     for (i, slot) in fns.iter_mut().enumerate() {
         let yi = y(i);
-        let d = yi - prev;
         let mut best = 0.0f64;
         let mut trigger_band = None;
         for (j, b) in bands.iter_mut().enumerate() {
-            // Eq. 3 on the first differences d (filterpicker 1.1.0 filters
-            // the data themselves), as filterpicker orders the operations.
-            let hp1 = if s.legacy {
-                b.c_hp * ((b.hp1 + yi) - prev)
-            } else {
-                b.c_hp * ((b.hp1 + d) - dprev)
-            };
+            // Eqs. 2 and 3: the first high-pass of the data, whose
+            // difference y(i) - y(i-1) (y(-1) the mean over T_long) is eq. 2,
+            // in filterpicker's order of operations.
+            let hp1 = b.c_hp * ((b.hp1 + yi) - prev);
             let hp2 = b.c_hp * ((b.hp2 + hp1) - b.hp1);
             let lp = b.lp + b.c_lp * (hp2 - b.lp);
             let dy = lp - b.lp;
@@ -329,7 +329,6 @@ fn characteristic(x: &[f64], s: &Setup, fns: &mut [f64]) -> Vec<Candidate> {
         }
         *slot = best;
         prev = yi;
-        dprev = d;
         if let Some(j) = trigger_band
             && i >= s.long
         {
@@ -388,20 +387,21 @@ fn declare(s: &Setup, fns: &[f64], candidates: &[Candidate]) -> Vec<FilterPick> 
         if blocked_to.is_some_and(|b| t <= b) || !confirmed(s, fns, t) {
             continue;
         }
-        // The pick is the sample at which the trigger band's function rose
-        // past its running level (Lomax et al.); filterpicker 1.1.0 takes
-        // the last sample below it, one earlier.
-        let index = if s.legacy {
-            c.below
-        } else {
-            (c.below + 1).min(t)
-        };
+        // The pick is the last sample where the trigger band's function was
+        // below its level, "near the last point with CF within the pre-phase
+        // signal or noise" (Lomax et al.): before the trigger, whose
+        // function exceeds S1 > the level.
+        let index = c.below;
         let back = t - index;
         let period = s.period(c.band);
+        // The uncertainty is the half width t_trig - t_pick. The paper's
+        // floor T/40 on it is /20 on the full width; filterpicker 1.1.0
+        // applies /20 to the half width. One sample at least (in effect
+        // already, as the pick precedes the trigger).
         let floor = if s.legacy {
             period / 20.0
         } else {
-            period / 40.0
+            (period / 40.0).max(1.0)
         };
         let uncertainty = if (back as f64) < floor {
             floor * s.delta
@@ -528,13 +528,15 @@ mod tests {
             )
             .map(|s| s.bands)
         };
-        // 300 samples: 2^9 = 512 >= 300, nine bands (Lomax et al. Table 1).
-        assert_eq!(s(3.0, 2, false), Ok(0..9));
+        // 300 samples: N = 9 (2^9 = 512 >= 300); ten bands 0 ..= 9 as in
+        // the paper's text and Earthworm (Table 1 says nine); 1.1.0 runs
+        // 1 .. 9.
+        assert_eq!(s(3.0, 2, false), Ok(0..10));
         assert_eq!(s(3.0, 2, true), Ok(1..9));
-        assert_eq!(s(0.02, 2, false), Ok(0..1));
-        // filterpicker's floating-point count adds a band for 26 samples
-        // in base 5 (log(125) / log(5) rounds up past 3).
-        assert_eq!(s(0.26, 5, false), Ok(0..3));
+        assert_eq!(s(0.02, 2, false), Ok(0..2));
+        // filterpicker's floating-point N is 4 for 26 samples in base 5
+        // (log(125) / log(5) rounds up past 3).
+        assert_eq!(s(0.26, 5, false), Ok(0..4));
         assert_eq!(s(0.26, 5, true), Ok(1..4));
         assert!(s(0.01, 2, false).is_err());
         assert!(s(0.0, 2, true).is_err());
@@ -611,19 +613,20 @@ mod tests {
     }
 
     #[test]
-    fn a_step_is_picked_at_its_first_sample() {
-        // The pick is where the function rises past its level; 1.1.0 picks
-        // the sample before.
+    fn a_step_is_picked_at_the_last_noise_sample() {
+        // The pick is the last sample below the level, one before the
+        // trigger at the first signal sample, in both modes.
         let mut x = event(3000, 2999, 0.0, 1.0, 5);
         x[1500..].iter_mut().for_each(|v| *v += 30.0);
-        for (legacy, want) in [(false, 1500), (true, 1499)] {
+        for legacy in [false, true] {
             let p = FilterPickerParams {
                 legacy_filterpicker110: legacy,
                 ..Default::default()
             };
             let picks = run(&x, &p).0;
             assert_eq!(picks.len(), 1, "{legacy}");
-            assert_eq!(picks[0].index, want, "{legacy}");
+            assert_eq!((picks[0].index, picks[0].trigger), (1499, 1500), "{legacy}");
+            assert_eq!(picks[0].uncertainty, 0.01, "{legacy}");
             assert_eq!(picks[0].polarity, 1, "{legacy}");
         }
     }
@@ -649,6 +652,9 @@ mod tests {
         let pick = |s: &Setup, sum: f64| declare(s, &fns, &[at(sum)])[0].clone();
         assert!((pick(&fixed, 1.0).uncertainty - 0.016).abs() < 1e-15);
         assert!((pick(&legacy, 1.0).uncertainty - 0.032).abs() < 1e-15);
+        // Band 0's floor T/40 is a fortieth of a sample: one sample instead.
+        let band0 = Candidate { band: 0, ..at(1.0) };
+        assert_eq!(declare(&fixed, &fns, &[band0])[0].uncertainty, 0.01);
         // Polarity: the sign of the summed first differences when they
         // make up more than 66% of their absolute sum, else undecidable.
         assert_eq!(pick(&fixed, -0.7).polarity, -1);

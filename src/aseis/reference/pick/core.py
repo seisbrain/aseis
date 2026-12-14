@@ -45,8 +45,8 @@ def trigger(cf, on: float, off: float, max_length=None, delete_long=False):
 
 
 def baer(x, sampling_rate: float, **config):
-    """ObsPy's ``pk_baer``: ``(pick sample, phase info, cf)``. ObsPy's pick
-    is one sample late (see crates/aseis-pick/PORTING.md)."""
+    """ObsPy's ``pk_baer``: ``(pick sample, phase info, cf)``. The pick is a
+    1-based sample number (``p - 1`` is the 0-based index), 1 for no pick."""
     p = {**DEFAULTS["baer"], **config}
     return _trigger.pk_baer(
         np.ascontiguousarray(x, dtype=np.float32),

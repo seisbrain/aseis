@@ -372,7 +372,8 @@ def filterpicker(
     Pick onsets with FilterPicker (Lomax, Satriano & Vassallo, 2012).
 
     The data are differenced and filtered into bands of corner periods
-    ``Δt, 2Δt, 4Δt, ...`` up to ``filter_window``; each band's envelope is
+    ``Δt, 2Δt, 4Δt, ...`` up to the first at or above ``filter_window``;
+    each band's envelope is
     compared with its running mean and deviation over ``long_window``, and
     the largest of these characteristic functions triggers where it exceeds
     ``trigger_threshold``. The trigger becomes a pick when the function's

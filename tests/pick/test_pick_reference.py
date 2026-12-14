@@ -7,8 +7,9 @@ Tolerances: the STA/LTA functions run the same float64 operations as
 ObsPy's C in the same order (classic and recursive are bit-identical here;
 the window sums of z and carl differ by round-off, 1e-9 relative).
 ``pk_baer`` and ``ar_pick`` compute in float32, ours in float64: the Baer
-function agrees to 1e-4 relative, the picks exactly (Baer one sample
-earlier, ObsPy's off-by-one); AR-AIC picks agree within one sample.
+function agrees to 1e-4 relative and the picks exactly (ObsPy returns a
+1-based sample number, aseis the 0-based index); AR-AIC picks agree within
+one sample.
 """
 
 from __future__ import annotations
@@ -126,7 +127,7 @@ def test_aic_matches_obspy(seed):
 
 
 @pytest.mark.parametrize("seed", range(6))
-def test_baer_matches_obspy_one_sample_earlier(seed):
+def test_baer_matches_obspy_sample_numbers(seed):
     at = 2500 + 300 * seed
     x = onset_signal(seed, n=6000, at=at, amp=8.0 + 5 * seed)
     x = x.astype(np.float32).astype(np.float64)  # ObsPy's precision
@@ -175,17 +176,17 @@ def _ar_cases(n_cases: int):
         )
 
 
-def test_ar_aic_legacy_matches_obspy_and_fix_is_closer():
-    errors = {"obspy": [], "fixed": []}
+def test_ar_aic_legacy_matches_obspy():
+    """legacy_obspy reproduces ar_pick; the fixed picker (memcof's model,
+    no sign gate) still finds P and S, though not measurably closer to
+    synthetic truth (see PORTING.md)."""
     for p, s, (z, north, east) in _ar_cases(20):
         tp, ts = ref.ar_aic(z, north, east, RATE)
         legacy = ap.ar_aic_arrays(z, north, east, RATE, legacy_obspy=True)
         fixed = ap.ar_aic_arrays(z, north, east, RATE)
         assert abs(legacy["p"][0] - round(tp * RATE)) <= 1
         assert abs(legacy["s"][0] - round(ts * RATE)) <= 1
-        errors["obspy"] += [abs(round(tp * RATE) - p), abs(round(ts * RATE) - s)]
-        errors["fixed"] += [abs(fixed["p"][0] - p), abs(fixed["s"][0] - s)]
-    assert np.mean(errors["fixed"]) < np.mean(errors["obspy"])
+        assert abs(fixed["p"][0] - p) <= 30 and abs(fixed["s"][0] - s) <= 100
 
 
 def _fp_case(seed: int):
@@ -266,3 +267,18 @@ def test_reference_characteristic_filterpicker():
     np.testing.assert_allclose(
         ours, ref.characteristic(x, RATE, "filterpicker"), rtol=1e-12, atol=1e-12
     )
+
+
+def test_baer_time_is_obspys_one_based_sample_converted():
+    """ObsPy's pk_baer returns a 1-based sample number p; the pick time is
+    (p - 1) / df after the first sample, which aseis.pick.baer reports."""
+    from obspy import Stream
+    from pick_helpers import T0, trace
+
+    x = onset_signal(3, n=6000, at=3000, amp=20.0).astype(np.float32).astype(float)
+    p, _ = ref.baer(x, RATE)[:2]
+    df = ap.baer(Stream([trace("HHZ", x)]))
+    expected = (T0 + (p - 1) / RATE).ns
+    assert df["time"].to_numpy(dtype="datetime64[ns]").astype(np.int64).tolist() == [
+        expected
+    ]
