@@ -6,8 +6,9 @@ from __future__ import annotations
 import copy
 import inspect
 import math
+import sys
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -22,8 +23,6 @@ __all__ = ["Stream", "Trace", "from_obspy", "read", "to_obspy"]
 
 # dtypes the kernels read without a copy (native byte order).
 _KERNEL_DTYPES = frozenset(np.dtype(t) for t in ("f8", "f4", "i8", "i4", "i2"))
-# dtypes merge handles in Rust.
-_MERGE_DTYPES = _KERNEL_DTYPES
 _WORDS = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}
 _BUTTERWORTH = ("bandpass", "bandstop", "lowpass", "highpass")
 _WINDOW_PARAMS = {
@@ -63,7 +62,9 @@ def _processing_info(name: str, *args: Any, **kwargs: Any) -> str:
     """The ``stats.processing`` entry ObsPy's ``_add_processing_info``
     writes for ``Trace.<name>(*args, **kwargs)``."""
     func = getattr(obspy.Trace, name)
-    callargs = inspect.getcallargs(func, None, *args, **kwargs)
+    bound = inspect.signature(func).bind(None, *args, **kwargs)
+    bound.apply_defaults()
+    callargs = dict(bound.arguments)
     callargs.pop("self")
     kwargs_ = callargs.pop("kwargs", {})
 
@@ -85,20 +86,6 @@ def _split(data: np.ndarray) -> tuple[np.ndarray, np.ndarray | None, bool]:
             return np.ma.getdata(data), None, True
         return np.ma.getdata(data), np.ascontiguousarray(mask, dtype=bool), True
     return data, None, False
-
-
-def _kernel_input(base: np.ndarray) -> np.ndarray | None:
-    """The array the kernels read: the data itself for float64, float32,
-    int64, int32 and int16 in native byte order; otherwise one converted
-    copy (float32 for float32, else float64), or ``None`` for data that is
-    not real numbers."""
-    if base.dtype in _KERNEL_DTYPES:
-        return base
-    if base.dtype.kind == "f" and base.dtype.itemsize == 4:
-        return base.astype(np.float32)
-    if base.dtype.kind in "biuf":
-        return base.astype(np.float64)
-    return None
 
 
 def _trace_class(tr: obspy.Trace) -> type[Trace]:
@@ -134,17 +121,55 @@ def _emit(messages: Sequence[str]) -> None:
         warnings.warn(msg, UserWarning, stacklevel=4)
 
 
+def _obspy_caller() -> bool:
+    """Whether the method calling this was called from ObsPy's own code.
+
+    ObsPy's code (``Stream`` methods aseis does not override, signal
+    processing helpers, clients, plotting) calls ``trim``, ``filter``,
+    ``detrend`` and the others for their effect in place; those calls get
+    ``inplace=True`` so that ObsPy keeps working on aseis objects.
+    """
+    name = sys._getframe(2).f_globals.get("__name__", "")
+    return name == "obspy" or name.startswith("obspy.")
+
+
+def _supported(traces: Sequence[obspy.Trace], masked: bool = True) -> bool:
+    """Whether the kernels take every trace: float64, float32, int64,
+    int32 or int16 data in native byte order, and (``masked=False``) no
+    masked arrays. Otherwise ObsPy's code runs."""
+    return all(
+        tr.data.dtype in _KERNEL_DTYPES
+        and (masked or not isinstance(tr.data, np.ma.MaskedArray))
+        for tr in traces
+    )
+
+
 def _fallback(obj: Any, name: str, inplace: bool, *args: Any, **kwargs: Any) -> Any:
-    """Run ObsPy's own method on ``obj`` (``inplace``) or on a copy."""
+    """Run ObsPy's own method on ``obj`` (``inplace``) or on a copy.
+
+    The traces are plain ObsPy traces during the call, so ObsPy's code
+    runs all the way down; traces ObsPy creates come back as aseis
+    traces."""
     target = obj if inplace else obj.copy()
-    base = obspy.Stream if isinstance(target, obspy.Stream) else obspy.Trace
-    out = getattr(base, name)(target, *args, **kwargs)
-    return target if out is None or out is target else out
+    is_stream = isinstance(target, obspy.Stream)
+    traces = list(target) if is_stream else [target]
+    classes = {id(tr): type(tr) for tr in traces}
+    for tr in traces:
+        tr.__class__ = obspy.Trace
+    try:
+        base = obspy.Stream if is_stream else obspy.Trace
+        out = getattr(base, name)(target, *args, **kwargs)
+    finally:
+        for tr in traces:
+            tr.__class__ = classes[id(tr)]
+    out = target if out is None else out
+    for tr in out if is_stream else [out]:
+        if id(tr) not in classes:
+            tr.__class__ = Trace
+    return out
 
 
 def _int_like(v: Any) -> bool:
-    if isinstance(v, bool):
-        return False
     if isinstance(v, int | np.integer):
         return True
     return isinstance(v, float | np.floating) and math.isfinite(v) and v == int(v)
@@ -169,9 +194,7 @@ class _Batch:
             if skip_empty and not len(tr.data):
                 continue
             base, mask, masked = _split(tr.data)
-            arr = _kernel_input(base)
-            if arr is None:
-                raise TypeError(f"trace data of dtype {base.dtype} is not supported")
+            arr = base
             self.index.append(i)
             self.arrays.append(arr)
             self.masks.append(mask)
@@ -186,7 +209,7 @@ class _Batch:
         self,
         result: dict,
         inplace: bool,
-        info: str | Callable[[int], str] | None,
+        info: str,
         keep_mask: bool,
         unchanged: Sequence[bool] | None = None,
     ) -> list[obspy.Trace]:
@@ -214,10 +237,7 @@ class _Batch:
                 target = tr
             else:
                 target = _derive(tr, _wrap(arr, mask, masked))
-            if info is not None:
-                target._internal_add_processing_info(
-                    info if isinstance(info, str) else info(i)
-                )
+            target._internal_add_processing_info(info)
             outs[i] = target
         return outs
 
@@ -243,7 +263,7 @@ def _detrend_spec(type: str, options: dict) -> dict | None:
             return None
         return {"method": t, "breakpoints": [int(b) for b in bps]}
     if t == "polynomial" and set(options) <= {"order", "plot"}:
-        order = options.get("order")
+        order: Any = options.get("order")
         if not _int_like(order) or options.get("plot", False):
             return None
         return {"method": "polynomial", "order": int(order)}
@@ -251,10 +271,13 @@ def _detrend_spec(type: str, options: dict) -> dict | None:
 
 
 def _detrend(traces, inplace, type, options):
+    # Masked arrays: ObsPy raises for masked samples and returns masked
+    # arrays for some types otherwise; its code handles them.
+    if not _supported(traces, masked=False):
+        return None
     spec = _detrend_spec(type, options)
     if spec is None:
         return None
-    _check_unmasked(traces)
     b = _Batch(traces, skip_empty=True)
     res = _rs.detrend_arrays(
         b.arrays,
@@ -291,6 +314,8 @@ def _taper_spec(type: str, kwargs: dict) -> dict | None:
 
 
 def _taper(traces, inplace, max_percentage, type, max_length, side, kwargs):
+    if not _supported(traces):
+        return None
     spec = _taper_spec(type, kwargs)
     if spec is None or not isinstance(side, str):
         return None
@@ -342,12 +367,14 @@ def _filter_spec(type: str, args: tuple, options: dict) -> dict | None:
     corners = options.get("corners", 4)
     if not _int_like(corners) or int(corners) < 0:
         return None
-    spec = {f: float(options[f]) for f in freqs}
+    spec: dict[str, Any] = {f: float(options[f]) for f in freqs}
     spec.update(kind=t, corners=int(corners), zerophase=bool(options.get("zerophase")))
     return spec
 
 
 def _filter(traces, inplace, type, args, options):
+    if not _supported(traces):
+        return None
     spec = _filter_spec(type, args, options)
     if spec is None:
         return None
@@ -377,6 +404,10 @@ def _filter(traces, inplace, type, args, options):
 
 
 def _calculus(traces, inplace, name, method, options):
+    # Masked arrays: ObsPy's results (masks spreading in differentiate,
+    # masked samples integrated as numbers) come from its code.
+    if not _supported(traces, masked=False):
+        return None
     ok = (
         method.lower() == "gradient" and not options
         if name == "differentiate"
@@ -384,7 +415,6 @@ def _calculus(traces, inplace, name, method, options):
     )
     if not ok:
         return None
-    _check_unmasked(traces)
     b = _Batch(traces, skip_empty=True)
     res = _rs.calculus_arrays(
         b.arrays,
@@ -398,6 +428,8 @@ def _calculus(traces, inplace, name, method, options):
 
 
 def _normalize(traces, inplace, norm, info_norm=None):
+    if not _supported(traces):
+        return None
     if norm is not None:
         if not _number(norm):
             return None
@@ -446,11 +478,8 @@ def _bound(t: Any) -> tuple[int, int, float]:
     raise TypeError
 
 
-def _gap_word(dtype: np.dtype, fill_value: Any) -> int | None:
-    """The bits of one gap sample (``create_empty_data_chunk``), or
-    ``None`` when the gap is not one repeated value."""
-    if isinstance(fill_value, list | tuple) and len(fill_value) == 2:
-        return None
+def _gap_word(dtype: np.dtype, fill_value: Any) -> int:
+    """The bits of one gap sample (``create_empty_data_chunk``)."""
     chunk = np.ma.getdata(create_empty_data_chunk(1, dtype, fill_value))
     return int(np.ascontiguousarray(chunk).view(_WORDS[dtype.itemsize])[0])
 
@@ -464,8 +493,6 @@ def _assemble_numpy(tr, pieces, fill_value):
             parts.append(tr.data[a:b])
         else:
             parts.append(create_empty_data_chunk(a, tr.data.dtype, fill_value))
-    if not parts:
-        return np.empty(0, dtype=tr.data.dtype)
     return np.ma.concatenate(parts)
 
 
@@ -528,7 +555,7 @@ def _trim(
         elif len(pieces) == 1 and pieces[0][0] == 0 and not copy_data:
             out[i] = tr.data[pieces[0][1] : pieces[0][2]]
         elif dtype.itemsize in _WORDS and (
-            all(p[0] == 0 for p in pieces) or _gap_word(dtype, fill_value) is not None
+            all(p[0] == 0 for p in pieces) or dtype.isnative
         ):
             rust.append(i)
         else:
@@ -622,7 +649,7 @@ def _merge(st: obspy.Stream, method, fill_value, interpolation_samples, kwargs):
     if not traces:
         return []
     obspy.Stream._merge_checks(obspy.Stream(traces=traces))
-    if any(tr.data.dtype not in _MERGE_DTYPES for tr in traces):
+    if any(tr.data.dtype not in _KERNEL_DTYPES for tr in traces):
         return None
     if isinstance(fill_value, str) and fill_value in ("latest", "interpolate"):
         fill_kind = fill_value
@@ -710,6 +737,7 @@ class Trace(obspy.Trace):
         """Remove a trend: ``"simple"``, ``"linear"`` (``bp`` breakpoints),
         ``"constant"``/``"demean"`` or ``"polynomial"`` (``order``); see
         :meth:`obspy.core.trace.Trace.detrend`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _detrend([self], inplace, type, options)
             if out is not None:
@@ -728,6 +756,7 @@ class Trace(obspy.Trace):
         **kwargs,
     ):
         """Taper the ends; see :meth:`obspy.core.trace.Trace.taper`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _taper(
                 [self], inplace, max_percentage, type, max_length, side, kwargs
@@ -741,6 +770,7 @@ class Trace(obspy.Trace):
     def filter(self, type, *args, inplace=False, legacy_obspy=False, **options):
         """Filter; Butterworth ``bandpass``, ``bandstop``, ``lowpass`` and
         ``highpass`` run in Rust; see :meth:`obspy.core.trace.Trace.filter`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _filter([self], inplace, type, args, options)
             if out is not None:
@@ -752,6 +782,7 @@ class Trace(obspy.Trace):
     ):
         """Differentiate (``np.gradient``); see
         :meth:`obspy.core.trace.Trace.differentiate`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _calculus([self], inplace, "differentiate", method, options)
             if out is not None:
@@ -763,6 +794,7 @@ class Trace(obspy.Trace):
     ):
         """Integrate (cumulative trapezoid); see
         :meth:`obspy.core.trace.Trace.integrate`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _calculus([self], inplace, "integrate", method, options)
             if out is not None:
@@ -772,6 +804,7 @@ class Trace(obspy.Trace):
     def normalize(self, norm=None, *, inplace=False, legacy_obspy=False):
         """Divide by ``|norm|`` or by the largest absolute sample; see
         :meth:`obspy.core.trace.Trace.normalize`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             if norm is not None and _number(norm) and not norm:
                 # ObsPy warns and returns before touching the data.
@@ -805,6 +838,7 @@ class Trace(obspy.Trace):
         """Cut to ``starttime``-``endtime``; see
         :meth:`obspy.core.trace.Trace.trim`. With ``inplace=False`` the
         result's data is a new array."""
+        inplace = inplace or _obspy_caller()
         if legacy_obspy:
             return _fallback(
                 self,
@@ -856,6 +890,7 @@ class Stream(obspy.Stream):
 
     def detrend(self, type="simple", *, inplace=False, legacy_obspy=False, **options):
         """Remove a trend from every trace; see :meth:`Trace.detrend`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _detrend(self.traces, inplace, type, options)
             if out is not None:
@@ -874,6 +909,7 @@ class Stream(obspy.Stream):
         **kwargs,
     ):
         """Taper every trace; see :meth:`Trace.taper`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _taper(
                 self.traces, inplace, max_percentage, type, max_length, side, kwargs
@@ -886,6 +922,7 @@ class Stream(obspy.Stream):
 
     def filter(self, type, *args, inplace=False, legacy_obspy=False, **options):
         """Filter every trace; see :meth:`Trace.filter`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _filter(self.traces, inplace, type, args, options)
             if out is not None:
@@ -894,6 +931,7 @@ class Stream(obspy.Stream):
 
     def differentiate(self, method="gradient", *, inplace=False, legacy_obspy=False):
         """Differentiate every trace; see :meth:`Trace.differentiate`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _calculus(self.traces, inplace, "differentiate", method, {})
             if out is not None:
@@ -904,6 +942,7 @@ class Stream(obspy.Stream):
         self, method="cumtrapz", *, inplace=False, legacy_obspy=False, **options
     ):
         """Integrate every trace; see :meth:`Trace.integrate`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _calculus(self.traces, inplace, "integrate", method, options)
             if out is not None:
@@ -914,6 +953,7 @@ class Stream(obspy.Stream):
         """Normalize every trace, by its own or (``global_max``) the
         stream's largest absolute sample; see
         :meth:`obspy.core.stream.Stream.normalize`."""
+        inplace = inplace or _obspy_caller()
         if legacy_obspy:
             return _fallback(self, "normalize", inplace, global_max)
         if not global_max:
@@ -960,6 +1000,7 @@ class Stream(obspy.Stream):
         legacy_obspy=False,
     ):
         """Cut every trace; see :meth:`obspy.core.stream.Stream.trim`."""
+        inplace = inplace or _obspy_caller()
         if legacy_obspy:
             return _fallback(
                 self,
@@ -1030,6 +1071,7 @@ class Stream(obspy.Stream):
     ):
         """Merge traces of the same id; see
         :meth:`obspy.core.stream.Stream.merge`."""
+        inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             merged = _merge(self, method, fill_value, interpolation_samples, kwargs)
             if merged is not None:
@@ -1038,11 +1080,8 @@ class Stream(obspy.Stream):
                     data = data if mask is None else np.ma.MaskedArray(data, mask=mask)
                     start = UTCDateTime(ns=start)
                     if inplace and unchanged:
-                        if (
-                            start != src.stats.starttime
-                            or start.ns != src.stats.starttime.ns
-                        ):
-                            src.stats.starttime = start
+                        # Possibly moved onto the sampling grid.
+                        src.stats.starttime = start
                         outs.append(src)
                     else:
                         outs.append(_derive(src, data, starttime=start))
@@ -1072,8 +1111,8 @@ def to_obspy(obj):
     raise TypeError(f"expected a Trace or Stream, not {type(obj).__name__}")
 
 
-def _view_as(tr: obspy.Trace, cls: type) -> obspy.Trace:
-    new = cls.__new__(cls)
+def _view_as(tr: obspy.Trace, cls: type[obspy.Trace]) -> obspy.Trace:
+    new = object.__new__(cls)
     for k, v in tr.__dict__.items():
         object.__setattr__(new, k, v if k == "data" else copy.deepcopy(v))
     return new
