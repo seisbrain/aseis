@@ -318,7 +318,9 @@ located, arrays = nll.locate(
 nll.pdf_grid(arrays, 0, search_grid).write("event0.pdf")   # event0.pdf.hdr/.buf
 
 first = arrays["scatter_event"] == 0
-nll.write_scatter("event0.scat", np.column_stack([arrays["scatter"][first], arrays["scatter_ln_pdf"][first]]))
+ln_pdf = arrays["scatter_ln_pdf"][first]
+pdf = np.exp(ln_pdf - ln_pdf.max())   # .scat files hold pdf values, scaled here to a maximum of 1
+nll.write_scatter("event0.scat", np.column_stack([arrays["scatter"][first], pdf]))
 ```
 
 ### Warnings
