@@ -8,10 +8,10 @@ shared core").
 from __future__ import annotations
 
 import copy
+import json
 import math
 import pickle
 import warnings
-from collections.abc import Mapping
 
 import numpy as np
 import pytest
@@ -32,6 +32,7 @@ from aseis.hypoinverse import (
     locate,
     weight_codes,
 )
+from aseis.hypoinverse._catalog import pick_uncertainty
 from aseis.reference import hypoinverse as reference
 from aseis.testing import make_synthetic_dataset
 
@@ -157,11 +158,14 @@ def test_checks_come_before_the_catalog_is_read(dataset):
 
 
 def test_defaults_are_read_only():
-    assert isinstance(DEFAULTS, Mapping) and not isinstance(DEFAULTS, dict)
+    assert isinstance(DEFAULTS, dict)
     with pytest.raises(TypeError):
         DEFAULTS["trial_depth"] = 3.0  # type: ignore[index]
-    copied = dict(DEFAULTS)
+    copied = DEFAULTS.copy()
     copied["trial_depth"] = 3.0
+    assert type(copied) is dict and json.loads(json.dumps(DEFAULTS)) == {
+        k: list(v) if isinstance(v, tuple) else v for k, v in DEFAULTS.items()
+    }
     assert DEFAULTS["trial_depth"] == 5.0
     assert DEFAULTS["weight_thresholds"] == (0.05, 0.1, 0.2, 0.4)
     assert DEFAULTS["vp_vs"] == 1.73 and DEFAULTS["s_offset"] == 0.0
@@ -172,10 +176,13 @@ def test_warning_kinds():
         (LocationFailedWarning, aw.LocationFailedWarning),
         (MissingStationWarning, aw.MissingStationWarning),
         (DuplicatePickWarning, aw.DuplicatePickWarning),
+        (PickSkippedWarning, aw.PickSkippedWarning),
     ):
         assert issubclass(ours, HypoinverseWarning) and issubclass(ours, shared)
     assert issubclass(HypoinverseWarning, aw.AseisWarning)
-    # Skipped picks have no shared kind; they are not another kind's.
+    # As in the core: a duplicate pick is a skipped pick; neither is an
+    # event's warning.
+    assert issubclass(DuplicatePickWarning, PickSkippedWarning)
     assert not issubclass(PickSkippedWarning, aw.EventSkippedWarning)
 
 
@@ -226,20 +233,35 @@ def test_events_without_ids_get_one(dataset):
     with pytest.warns(LocationFailedWarning, match=f"{ids[1]} ") as rec:
         out = run(cat, dataset)
     assert len(rec) == 1
-    # The located event carries its table id; the other is returned as is.
+    # The located event carries its table id; the other is returned as it
+    # was (an event of its own, sharing its objects with the input).
     assert str(out[0].resource_id) == ids[0]
-    assert out[1] is cat[1]
+    assert out[1] == cat[1] and out[1].resource_id is None
+    assert out[1] is not cat[1] and out[1].origins is not cat[1].origins
+    assert out[1].origins[0] is cat[1].origins[0]
     assert out[0].preferred_origin().method_id is not None
 
 
-def test_repeated_pick_id_leaves_the_event_out(dataset):
+def test_repeated_pick_id_uses_the_first(dataset):
+    # A pick appended twice is used once (the core keeps the first of a
+    # repeated resource id, with a DuplicateWarning); the event is located
+    # as without the copy. Before the migration the copy was left out as a
+    # duplicate pick of its channel, with a DuplicatePickWarning.
     cat = dataset.catalog.copy()
+    base = run(cat, dataset)
     cat[1].picks.append(copy.deepcopy(cat[1].picks[0]))
-    with pytest.warns(aw.EventSkippedWarning, match="resource ids repeated") as rec:
+    with pytest.warns(aw.DuplicateWarning, match="smi:local/pick/1/0") as rec:
         out = run(cat, dataset)
-    assert [r.category for r in rec] == [aw.EventSkippedWarning]
-    assert out[1] is cat[1] and len(out[1].origins) == 1
-    assert len(out[0].origins) == len(out[2].origins) == 2
+    assert [r.category for r in rec] == [aw.DuplicateWarning]
+    assert [len(e.origins) for e in out] == [2] * len(cat)
+    got, want = out[1].preferred_origin(), base[1].preferred_origin()
+    assert (got.time, got.latitude, got.longitude, got.depth) == (
+        want.time,
+        want.latitude,
+        want.longitude,
+        want.depth,
+    )
+    assert len(got.arrivals) == len(want.arrivals)
 
 
 def test_repeated_events_are_located_alike(dataset):
@@ -276,12 +298,50 @@ def test_nan_and_infinite_uncertainties(dataset):
     picks[2].time_errors = QuantityError(uncertainty=math.inf)  # code 4, unused
     picks[4].time_errors = QuantityError(lower_uncertainty=math.inf)  # mean: inf
     picks[6].time_errors = QuantityError(lower_uncertainty=0.0, upper_uncertainty=0.04)
+    # An upper uncertainty alone is not used: full weight.
+    picks[8].time_errors = QuantityError(upper_uncertainty=math.inf)
+    # A lower one alone: half of it (a missing upper counts as 0), code 3.
+    picks[10].time_errors = QuantityError(lower_uncertainty=0.6)
+    picks[12].time_errors = QuantityError(lower_uncertainty=0.9, upper_uncertainty=0.0)
+    picks[14].time_errors = QuantityError(
+        lower_uncertainty=math.inf, upper_uncertainty=1
+    )
     origin = run(cat, dataset)[0].preferred_origin()
     weight = {str(a.pick_id): a.time_weight for a in origin.arrivals}
     before = {str(a.pick_id): a.time_weight for a in base.arrivals}
     ids = [str(p.resource_id) for p in picks]
-    assert weight[ids[2]] == weight[ids[4]] == 0.0 < before[ids[2]]
-    assert weight[ids[0]] > 0 and weight[ids[6]] > 0
+    for k in (2, 4, 12, 14):  # codes 4: unused
+        assert weight[ids[k]] == 0.0 < before[ids[k]], k
+    for k in (0, 6, 8, 10):  # codes 0, 0, 0, 3
+        assert weight[ids[k]] > 0, k
+    assert weight[ids[10]] < before[ids[10]]
+    # The rule on the raw columns, case by case (the cases of the
+    # before/after comparison, PORTING.md): uncertainty where given, else
+    # the mean of lower and upper (a missing upper counting as 0) where the
+    # lower is given, else none.
+    nan, inf = math.nan, math.inf
+    cases = [  # (uncertainty, lower, upper) -> code
+        ((nan, nan, nan), 0),
+        ((inf, nan, nan), 4),
+        ((-1.0, nan, nan), 0),
+        ((0.3, 0.01, 0.01), 3),
+        ((nan, nan, 0.9), 0),
+        ((nan, nan, inf), 0),
+        ((nan, inf, nan), 4),
+        ((nan, 0.1, nan), 0),
+        ((nan, 0.3, nan), 2),
+        ((nan, 0.3, 0.3), 3),
+        ((nan, 0.3, 0.15), 3),
+        ((nan, inf, -inf), 0),
+        ((nan, 1e308, 1e308), 4),
+    ]
+    unc, lower, upper = np.array([c for c, _ in cases]).T
+    np.testing.assert_array_equal(
+        weight_codes(
+            pick_uncertainty(unc, lower, upper), DEFAULTS["weight_thresholds"]
+        ),
+        [code for _, code in cases],
+    )
 
 
 def test_reference_takes_the_ports_defaults():

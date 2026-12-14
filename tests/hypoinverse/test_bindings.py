@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from aseis._aseis import common
 from aseis._aseis import hypoinverse as _hyp
 from hypoinverse_helpers import EVENTS, TIGHT, exact_picks, layered
 from hypothesis import HealthCheck, given, settings
@@ -21,6 +22,7 @@ from obspy import UTCDateTime
 
 import aseis.hypoinverse as hp
 from aseis.hypoinverse import CrustModel, locate_arrays
+from aseis.testing import assert_runs_on_aseis_pool
 
 TESTONE = Path(__file__).parents[2] / "vendor" / "hypoinverse" / "testone"
 #: Fuzz tests run twice: "seeded" (derandomized, so its success fraction is
@@ -147,25 +149,23 @@ def test_real_arrays_are_not_limited():
     assert len(_hyp.distance_azimuth(x, one, x, one)[0]) == n
 
 
-#: ``common.MAX_ROWS`` of the binding (2^25); not exported to Python yet.
-MAX_ROWS = 2**25
-
-
 @pytest.mark.skipif(
     os.environ.get("ASEIS_SLOW_TESTS", "") in ("", "0"),
     reason="needs 0.8 GB; set ASEIS_SLOW_TESTS=1",
 )
 def test_real_arrays_beyond_max_rows_are_accepted():
-    # The limit applies to broadcast inputs only: a real array of
-    # MAX_ROWS + 1 rows is accepted (one array for all four inputs).
-    n = MAX_ROWS + 1
+    # common.rows_checked limits the rows only when no input stores them: a
+    # real array of MAX_ROWS + 1 rows is accepted, alone or with broadcast
+    # inputs, and only broadcast inputs of that length are refused.
+    n = common.MAX_ROWS + 1
     x = np.full(n, 38.0)
     dist, az = _hyp.distance_azimuth(x, x, x, x)
     assert len(dist) == len(az) == n
     del dist, az
     one = np.broadcast_to(np.float64(38.0), (n,))
-    with pytest.raises(ValueError, match="broadcast inputs is 33554433, more than"):
-        _hyp.distance_azimuth(x, one, x, one)
+    assert len(_hyp.distance_azimuth(x, one, one, one)[0]) == n
+    with pytest.raises(ValueError, match=f"broadcast inputs is {n}, more than"):
+        _hyp.distance_azimuth(one, one, one, one)
 
 
 def test_offset_errors_name_the_argument():
@@ -1018,7 +1018,6 @@ import pickle, sys
 import numpy as np
 sys.path.insert(0, {here!r})
 from hypoinverse_helpers import exact_picks, layered
-from aseis._aseis.common import _testing
 from aseis.hypoinverse import locate_arrays
 rng = np.random.default_rng(3)
 events = [(38.5 + rng.uniform(-0.2, 0.2), -122.5 + rng.uniform(-0.2, 0.2),
@@ -1028,7 +1027,7 @@ data = exact_picks(model, events)
 data["pick_time"] = data["pick_time"] + rng.normal(0, 0.05, len(data["pick_time"]))
 out = [locate_arrays(**data, p_model=model, legacy_hypoinverse141=legacy)
        for legacy in (False, True)]
-sys.stdout.buffer.write(pickle.dumps((_testing._pool_threads(), out)))
+sys.stdout.buffer.write(pickle.dumps(out))
 """
 
 
@@ -1043,11 +1042,41 @@ def test_thread_count_does_not_change_results():
             capture_output=True,
             check=True,
         )
-        threads_used, out = pickle.loads(proc.stdout)
-        assert threads_used == int(threads)  # aseis's pool (common.detach)
-        results.append(out)
+        results.append(pickle.loads(proc.stdout))
     for one, four in zip(*results, strict=True):
         assert one.keys() == four.keys()
         for key in one:
             np.testing.assert_array_equal(one[key], four[key], err_msg=key)
         assert (one["status"] == 0).sum() == 40
+
+
+POOL_CODE = """
+import sys
+import numpy as np
+sys.path.insert(0, {here!r})
+from hypoinverse_helpers import EVENTS, exact_picks, layered
+from aseis._aseis import hypoinverse as _hyp
+import aseis.hypoinverse as hp
+from aseis.testing import make_synthetic_dataset
+model = layered()
+data = exact_picks(model, EVENTS)
+out = _hyp.locate(**data, p_model=model)
+trials = {{"trial_" + k: out[k] for k in ("latitude", "longitude", "origin_time")}}
+_hyp.trial_datums(**data, p_model=model, **trials)
+model.ray(np.linspace(0, 50, 100), np.full(100, 5.0), np.zeros(100))
+x = np.full(100, 38.0)
+_hyp.distance_azimuth(x, x, x, x)
+d = make_synthetic_dataset()
+hp.locate(d.catalog, d.inventory, d.model)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc")
+@pytest.mark.parametrize("threads", [1, 3])
+def test_parallel_work_runs_on_the_aseis_pool(threads):
+    # Every rayon entry point (locate, trial_datums, CrustModel.ray,
+    # distance_azimuth, and the catalog API) runs on aseis's pool
+    # (common::detach): the process ends with `threads` aseis-<i> threads
+    # and no new unnamed ones (rayon's global pool would leave them).
+    here = os.path.dirname(os.path.abspath(__file__))
+    assert_runs_on_aseis_pool(POOL_CODE.format(here=here), threads=threads)

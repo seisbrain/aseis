@@ -26,24 +26,9 @@ use pyo3::types::{PyDict, PyList};
 use rayon::prelude::*;
 
 use crate::common::{
-    Addresses, Columns, MAX_ROWS, detach, limit, same_len, value_error, view, view_opt,
+    Addresses, Columns, MAX_ROWS, detach, limit, rows_checked, same_len, value_error, view,
+    view_opt,
 };
-
-/// Rows of an element-wise function: the common length of `arrays`, at
-/// most `MAX_ROWS` when one of them is broadcast (a zero stride, so that it
-/// takes no memory however long it claims to be). Real arrays already
-/// bound the per-row outputs, so they are not limited.
-fn rows(arrays: &[(&str, ArrayView1<'_, f64>)]) -> PyResult<usize> {
-    let lens: Vec<(&str, usize)> = arrays.iter().map(|(name, a)| (*name, a.len())).collect();
-    let n = same_len(&lens, usize::MAX)?;
-    if arrays
-        .iter()
-        .any(|(_, a)| a.len() > 1 && a.strides()[0] == 0)
-    {
-        limit("the number of rows of broadcast inputs", n, MAX_ROWS)?;
-    }
-    Ok(n)
-}
 
 /// A P or S velocity model of one of the four supported types (shared,
 /// not copied, by every call that uses it).
@@ -236,7 +221,10 @@ impl PyCrustModel {
         let x = view(&distance, "distance")?;
         let z = view(&depth, "depth")?;
         let e = view(&elevation, "elevation")?;
-        let n = rows(&[("distance", x), ("depth", z), ("elevation", e)])?;
+        let n = rows_checked(
+            &[("distance", &x), ("depth", &z), ("elevation", &e)],
+            MAX_ROWS,
+        )?;
         let model = &self.0;
         let rays: Vec<_> = detach(py, || {
             (0..n)
@@ -1368,12 +1356,15 @@ fn distance_azimuth<'py>(
     let (a, b) = (view(&latitude, "latitude")?, view(&longitude, "longitude")?);
     let c = view(&station_latitude, "station_latitude")?;
     let d = view(&station_longitude, "station_longitude")?;
-    let n = rows(&[
-        ("latitude", a),
-        ("longitude", b),
-        ("station_latitude", c),
-        ("station_longitude", d),
-    ])?;
+    let n = rows_checked(
+        &[
+            ("latitude", &a),
+            ("longitude", &b),
+            ("station_latitude", &c),
+            ("station_longitude", &d),
+        ],
+        MAX_ROWS,
+    )?;
     let (dist, az): (Vec<f64>, Vec<f64>) = detach(py, || {
         (0..n)
             .into_par_iter()

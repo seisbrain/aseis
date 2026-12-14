@@ -368,10 +368,12 @@ def locate(
     weight_thresholds
         Pick uncertainties (s) at or below which weight codes 0, 1, 2 and 3
         are assigned (default (0.05, 0.1, 0.2, 0.4)); larger uncertainties,
-        infinite ones too, get code 4 (unused). Picks without uncertainty
-        (missing or NaN) get full weight; where only a lower or upper
-        uncertainty is given, their mean is used (a missing one counting
-        as 0).
+        infinite ones too, get code 4 (unused). A pick's uncertainty is its
+        ``time_errors.uncertainty``; where that is missing (or NaN) and a
+        lower uncertainty is given, the mean of the lower and upper
+        uncertainties (a missing upper counting as 0); an upper
+        uncertainty alone is not used. Picks without uncertainty get full
+        weight.
     trial_depth
         Trial depth or depths in km below the model top (default 5), used
         for events without a catalog depth (see ``use_catalog_trial``).
@@ -389,7 +391,9 @@ def locate(
         and return it. Otherwise (default) ``catalog`` is not changed; an
         object output of the input's kind shares every unchanged object
         with ``catalog`` (events that were not located, and the picks and
-        other origins of the others), so a full copy is avoided.
+        other origins of the others), so a full copy is avoided: results
+        share unchanged objects with the input; deepcopy to edit them.
+        Every output event has its own lists.
 
     Parameters and models are checked before the catalog is read.
 
@@ -406,9 +410,11 @@ def locate(
     stopped far from the stations (``d2far``) are unchanged, listed in one
     :class:`LocationFailedWarning`. All warnings subclass
     :class:`HypoinverseWarning` and, where one exists, the shared kind of
-    :mod:`aseis.core.warnings`. Events that the event tables leave out
-    (e.g. one repeating a pick's resource id) are unchanged too, with the
-    shared ``EventSkippedWarning`` (:mod:`aseis.core.tables`).
+    :mod:`aseis.core.warnings`. Objects that repeat a resource id within
+    an event (e.g. a pick appended twice) are used once, with the shared
+    ``DuplicateWarning``; events that the event tables leave out are
+    unchanged, with the shared ``EventSkippedWarning``
+    (:mod:`aseis.core.tables`).
     """
     for key in replaced:
         if key in _REPLACED:

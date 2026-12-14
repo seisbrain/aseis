@@ -54,15 +54,15 @@ class MissingStationWarning(HypoinverseWarning, aw.MissingStationWarning):
     """Picks on channels without coordinates (left out)."""
 
 
-class DuplicatePickWarning(HypoinverseWarning, aw.DuplicatePickWarning):
-    """More than one P or S pick on a channel (the first is used)."""
-
-
-class PickSkippedWarning(HypoinverseWarning):
+class PickSkippedWarning(HypoinverseWarning, aw.PickSkippedWarning):
     """
     Picks left out of a location: picks without a time, and picks more than
     6 minutes from the event's reference minute (as Hypoinverse skips them).
     """
+
+
+class DuplicatePickWarning(PickSkippedWarning, aw.DuplicatePickWarning):
+    """More than one P or S pick on a channel (the first is used)."""
 
 
 def warn(
@@ -92,6 +92,22 @@ def weight_codes(uncertainty, thresholds: Sequence[float]) -> np.ndarray:
         codes[unc <= limits[code]] = code
     codes[np.isnan(unc)] = 0
     return codes
+
+
+def pick_uncertainty(uncertainty, lower, upper) -> np.ndarray:
+    """
+    Hypoinverse's pick uncertainty (s) from the raw QuantityError fields
+    (NaN where missing): ``uncertainty`` where given; else, where ``lower``
+    is given, the mean of ``lower`` and ``upper`` (a missing ``upper``
+    counting as 0); else NaN (full weight). An ``upper`` alone is not used.
+    Infinite values are kept (code 4).
+    """
+    unc = np.asarray(uncertainty, dtype=np.float64)
+    lo = np.asarray(lower, dtype=np.float64)
+    hi = np.asarray(upper, dtype=np.float64)
+    with np.errstate(invalid="ignore", over="ignore"):
+        mean = 0.5 * (lo + np.where(np.isnan(hi), 0.0, hi))
+    return np.where(np.isnan(unc), mean, unc)
 
 
 def weight_code(uncertainty: float | None, thresholds: Sequence[float]) -> int:
@@ -307,7 +323,14 @@ def collect(
             "seconds": epoch_seconds(used["time"].to_numpy()),
             "onset": used["onset"].to_numpy(dtype=object),
             "polarity": used["polarity"].to_numpy(dtype=object),
-            "code": weight_codes(used["uncertainty"], weight_thresholds),
+            "code": weight_codes(
+                pick_uncertainty(
+                    used["uncertainty"],
+                    used["lower_uncertainty"],
+                    used["upper_uncertainty"],
+                ),
+                weight_thresholds,
+            ),
             "station_row": used["station_row"].to_numpy(dtype=np.int64),
         }
     )
