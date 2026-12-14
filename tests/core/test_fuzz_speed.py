@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import datetime as dt
-import time
 import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
+from _timing import best_time
 from hypothesis import HealthCheck, Phase, given, settings
 from hypothesis import strategies as st
+from obspy import UTCDateTime
+from obspy.core import event as ev
 
 from aseis.core import schema
 from aseis.core import tables as T
@@ -145,28 +147,40 @@ def _bench_tables(n_events: int, n_picks: int) -> T.EventTables:
     return T.to_tables({"picks": picks, "origins": origins})
 
 
-def _cpu(f):
-    start = time.process_time()
-    out = f()
-    return out, time.process_time() - start
+def _unit() -> float:
+    """
+    The time unit of the speed tests below: building 6400 bare ObsPy
+    Picks in a loop (per-object Python work, the cost a regression to
+    per-value work would add), measured in the same process so the
+    machine's speed and load cancel.
+    """
+
+    def bare():
+        wid = ev.WaveformStreamID("XX", "S")
+        return [ev.Pick(time=UTCDateTime(0), waveform_id=wid) for _ in range(6400)]
+
+    return best_time(bare, rounds=3)
 
 
 @pytest.mark.parametrize("output", ["pydantic", "obspy"])
 def test_speed(output):
     """
-    CPU-second bounds for 200 events x 32 picks, about 8 times the measured
-    times (build 0.07 s pydantic and 0.23 s ObsPy, read 0.05 s; about twice
-    that under coverage), so they catch a regression to per-value work, not
-    noise.
+    Building and reading 200 events x 32 picks, in units of building 6400
+    bare ObsPy Picks (:func:`_unit`): measured build 0.23 (pydantic) and
+    0.62 (ObsPy), read 0.07 to 0.08; 0.33, 0.74 and 0.12 under coverage.
+    The bounds are about 3 times those, so they catch a regression to
+    per-value work, not noise.
     Validation and deep copies are too cheap on these sparse objects for a
     time bound to catch; test_no_validation_or_deepcopy pins them.
     """
     t = _bench_tables(200, 32)
-    obj, build = _cpu(lambda: T.from_tables(t, output))
-    back, read = _cpu(lambda: T.to_tables(obj))
-    assert len(back.picks) == 6400
-    assert read < 0.4
-    assert build < (0.6 if output == "pydantic" else 2.0)
+    obj = T.from_tables(t, output)
+    assert len(T.to_tables(obj).picks) == 6400
+    unit = _unit()
+    build = best_time(lambda: T.from_tables(t, output), rounds=3) / unit
+    read = best_time(lambda: T.to_tables(obj), rounds=3) / unit
+    assert read < 0.4, read
+    assert build < (1.0 if output == "pydantic" else 2.5), build
 
 
 def test_no_validation_or_deepcopy(monkeypatch):
@@ -218,14 +232,14 @@ def test_no_validation_or_deepcopy(monkeypatch):
 
 def test_pick_table_speed():
     """
-    CPU-second bound for pick_table on 200 ObsPy events x 32 picks, about
-    9 times the measured 0.04 s (the old per-pick loop, which checked no
-    ids, links or ranges, took 0.011 s): catches a regression to per-value
-    work, not noise.
+    pick_table on 200 ObsPy events x 32 picks in units of building 6400
+    bare ObsPy Picks (:func:`_unit`): measured 0.12 (0.19 under coverage);
+    the bound is about 3 times that, so it catches a regression to
+    per-value work, not noise.
     """
     from aseis.core.events import pick_table
 
     cat = T.from_tables(_bench_tables(200, 32), "obspy")
-    table, cpu = _cpu(lambda: pick_table(cat))
-    assert len(table) == 6400
-    assert cpu < 0.35
+    assert len(pick_table(cat)) == 6400
+    cost = best_time(lambda: pick_table(cat), rounds=3) / _unit()
+    assert cost < 0.6, cost

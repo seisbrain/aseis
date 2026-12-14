@@ -749,15 +749,28 @@ GEODESICS = [
 
 class TestGeodesic:
     def test_geographiclib_values(self):
-        """Karney's solution, nearly antipodal pairs included, to 1e-12."""
+        """
+        Karney's solution, nearly antipodal pairs included: distances to
+        1e-12 relative, azimuths to 1e-9 degrees plus what the inputs'
+        rounding allows. An endpoint is known to about one ulp of the
+        Earth's radius (eps * a, 0.7 nm), which turns the azimuth of a line
+        of length s by up to eps * a / s radians; libm's trig functions
+        differ by an ulp or so across platforms, so the bound allows 8 such
+        units. That is negligible next to 1e-9 on lines of a kilometre or
+        more, but 4.5e-7 degrees on the 1.4 m line, where macOS and Windows
+        differ from glibc by 9e-9.
+        """
         points = np.array([p for p, _ in GEODESICS]).T
         want = np.array([w for _, w in GEODESICS]).T
         got = geo.gps2dist_azimuth(*points)
         np.testing.assert_allclose(got[0], want[0], rtol=1e-12, atol=1e-9)
+        s = np.where(want[0] > 0, want[0], np.inf)  # (no line: the convention)
+        tolerance = 1e-9 + np.degrees(8 * np.finfo(float).eps * 6378137.0 / s)
+        assert tolerance.max() < 1e-6  # (still meaningful on the shortest line)
         for a, b in zip(got[1:], want[1:], strict=True):
             # (Pole to pole the back azimuth is 0 or 360: one direction.)
             d = np.abs(a - b) % 360.0
-            assert np.minimum(d, 360.0 - d).max() < 1e-9
+            assert (np.minimum(d, 360.0 - d) < tolerance).all()
         assert ((got[1] >= 0) & (got[1] < 360) & (got[2] >= 0) & (got[2] <= 360)).all()
 
     def test_matches_obspy(self):
