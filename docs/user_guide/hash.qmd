@@ -127,24 +127,24 @@ With S/P ratios only impulsive polarities are used, as in hash_driver3.
 : An ObsPy or obsplus pydantic `Catalog` or `Event`, or event tables (see [catalogs in, catalogs out](intro.qmd#catalogs-in-catalogs-out)). Of each event HASH uses:
 
   - the reference origin (the preferred one, else the last): its latitude, longitude and depth (m below sea level), and its `depth_errors.uncertainty` (m) when rays are traced in velocity models. Events whose reference origin lacks a latitude, longitude or depth (None or NaN) are skipped with a warning.
-  - P picks (phase hint starting with P or p, such as `P`, `Pg` or `pP`; a pick without a phase hint takes the phase of the reference origin's arrival that uses it) whose `polarity` is `positive` or `negative`. Picks that are `undecidable` or have no polarity are not used.
+  - P picks whose `polarity` is `positive` or `negative`. Only first arrivals count as P: a phase hint of `P` or `p`, or `P` followed by `g`, `n`, `b` or `*` (`Pg`, `Pn`, `Pb`, `P*`, also `PG` and the like; see `aseis.core.select.FIRST_ARRIVALS`). Depth, reflected and core phases (`pP`, `sP`, `PcP`, `PKP`, ...) are not used. A pick without a phase hint takes the phase of the reference origin's arrival that uses it. Picks that are `undecidable` or have no polarity are not used.
   - each pick's `onset`: `impulsive` picks get full weight; all others, including picks without an onset, count as emergent and get half the weight. With S/P ratios only impulsive picks are used, so set the onset of picks you trust.
-  - without velocity models, the reference origin's arrival for each P pick: `azimuth` (degrees), `takeoff_angle` (degrees from the downward vertical, as QuakeML), `takeoff_angle_errors.uncertainty` (degrees) and `distance` (degrees, converted to km). A pick without such an arrival takes the ray of another P arrival at the same station of the event, and is not used if there is none. A missing distance counts as 0 km, so `max_distance` does not drop it.
+  - without velocity models, the reference origin's arrival for each P pick: `azimuth` (degrees), `takeoff_angle` (degrees from the downward vertical, as QuakeML), `takeoff_angle_errors.uncertainty` (degrees) and `distance` (degrees, converted to km). A pick without such an arrival takes the ray of another P arrival at the same station of the event, and is not used if there is none; such picks are listed in one `MissingRayWarning`. An arrival without a distance counts as 0 km, so `max_distance` never leaves it out.
 
   The station polarity reversal file of the HASH drivers has no counterpart: correct reversed polarities in the catalog first.
 
 `stations`
-: An ObsPy `Inventory` or a station or channel DataFrame (see [stations](intro.qmd#stations)). Needed with `velocity_models` and ignored without them. Coordinates are looked up by the pick's channel, else the station's first channel; picks at stations that are not found are left out without a warning.
+: An ObsPy `Inventory` or a station or channel DataFrame (see [stations](intro.qmd#stations)). Needed with `velocity_models` and ignored without them. Coordinates are looked up by the pick's channel, else the station's first channel; picks at stations without coordinates are left out and listed in one `MissingStationWarning`.
 
 `velocity_models`
 : One `aseis.core.velocity.VelocityModel` or a sequence of them (see [velocity models](intro.qmd#velocity-models)), with depths in km below sea level. Their P velocities are used. When given, a takeoff angle table is built for each model (`takeoff_table`), the distance and azimuth to each station are computed on the WGS84 ellipsoid, and takeoff angles are read from the tables at each trial's source depth (hash_driver2). The first trial uses the first model at the catalog depth; later trials cycle through the models while the depth is perturbed by the origin's depth uncertainty. Several models express the uncertainty of the velocity structure, as in the HASH examples. The model's first depth is the surface where the rays arrive. Sources above it are clamped to it; events deeper than `max_depth` are skipped.
 
 `sp_ratios`
-: Optional DataFrame of S/P amplitude ratios with columns `event_id` (the event's resource id, or its id in event tables), `network`, `station` and `sp_ratio` (linear, not log10). Ratios must already be corrected for station effects (HASH's station correction file has no counterpart here) and filtered for signal to noise (HASH's `ratmin`). Ratios that are not positive, or at stations without a ray (no station coordinates, or with given rays no P arrival at the station), are left out without a warning. Giving `sp_ratios` switches HASH to its polarity and S/P mode (hash_driver3, FOCALAMP_MC).
+: Optional DataFrame of S/P amplitude ratios with columns `event_id` (the event's resource id, or its id in event tables), `network`, `station` and `sp_ratio` (linear, not log10). Ratios must already be corrected for station effects (HASH's station correction file has no counterpart here) and filtered for signal to noise (HASH's `ratmin`). Ratios that are not positive numbers, and ratios whose `event_id` matches no event of the catalog, are left out with a `RatioSkippedWarning` (one for each kind). Ratios at stations without a ray are left out too: with velocity models, stations without coordinates (`MissingStationWarning`); without them, stations with no P arrival in the event's reference origin (`MissingRayWarning`). Giving `sp_ratios` switches HASH to its polarity and S/P mode (hash_driver3, FOCALAMP_MC).
 
 ## Configuration
 
-Every option defaults to `None`, which takes the value in `aseis.hash.DEFAULTS` (shown in the Default column); `DEFAULTS` is read-only, and `DEFAULTS.copy()` gives an editable dict. Options are checked before the catalog is read, and invalid values raise `ValueError`.
+Every option defaults to `None`, which takes the value in `aseis.hash.DEFAULTS` (shown in the Default column). `DEFAULTS` is shared by the functions of `aseis.hash`, and each takes the entries it has: `azimuth_uncertainty`, `takeoff_uncertainty` and `depth_uncertainty` belong to `focal_mechanisms` only, `max_output` and `use_sp_ratios` to `focal_mechanisms_from_arrays` only, the `table_*` entries to `takeoff_table`, and `max_events` and `max_output_rows` are limits of one call. `DEFAULTS` is read-only, and `DEFAULTS.copy()` gives an editable dict. Options are checked before the catalog is read, and invalid values raise `ValueError`.
 
 The "Original parameter" column names the HASH v1.2 variable the option sets: the values the example drivers read from their control file (`npolmin`, `max_agap`, ...), the per-pick and per-event uncertainties of their input files (`sazi`, `sthe`, `sez`), and the compile-time constants of `param.inc` and `vel.inc`.
 
@@ -175,7 +175,7 @@ The "Original parameter" column names the HASH v1.2 variable the option sets: th
 |---|---|---|---|
 | `azimuth_uncertainty` | 5 | `sazi` | Standard deviation (degrees) of the azimuth perturbations without velocity models. |
 | `takeoff_uncertainty` | 10 | `sthe` | Standard deviation (degrees) of the takeoff angle perturbations without velocity models, for arrivals whose `takeoff_angle_errors.uncertainty` is missing or 0. An arrival's own uncertainty takes precedence. |
-| `depth_uncertainty` | None (1 km) | `sez` | Standard deviation (km) of the source depth perturbations with velocity models, for origins whose `depth_errors.uncertainty` is missing or 0; the origin's own uncertainty (m) takes precedence. `None`, 0 or a negative value means 1 km, as in HASH. Not in `DEFAULTS`. |
+| `depth_uncertainty` | 1 | `sez` | Standard deviation (km) of the source depth perturbations with velocity models, for origins whose `depth_errors.uncertainty` is missing or 0; the origin's own uncertainty (m) takes precedence. 0 or a negative value also means 1 km, as in HASH. |
 | `max_depth` | 100 | `dep2` (`vel.inc`) | Deepest source depth (km below sea level) of the takeoff tables built from `velocity_models`; deeper events are skipped. The tables otherwise use the defaults of `takeoff_table`. |
 
 ### Reproducibility and compatibility
@@ -290,12 +290,15 @@ The result is a dict of numpy arrays in four groups:
 
 ### Warnings
 
-`focal_mechanisms` emits at most one warning of each kind per call, listing the event ids and the reason (see [warnings](intro.qmd#warnings)). All are subclasses of `aseis.hash.HashWarning`:
+`focal_mechanisms` emits at most one warning of each kind per call (`RatioSkippedWarning` once for each of its two reasons), listing the events or observations and the reason (see [warnings](intro.qmd#warnings)). All are subclasses of `aseis.hash.HashWarning`:
 
 | Warning | Meaning |
 |---|---|
 | `EventSkippedWarning` | The event was not processed: no origin, an origin without latitude, longitude or depth, or (with velocity models) a source deeper than the takeoff tables (`max_depth`). Also a subclass of `aseis.core.warnings.EventSkippedWarning`. |
 | `MechanismFailedWarning` | HASH found no mechanism (grade E or F, with the reason). |
+| `MissingStationWarning` | With velocity models, polarities and S/P ratios at stations without coordinates in `stations` were left out; the message gives their number and `NET.STA` codes. Also a subclass of `aseis.core.warnings.MissingStationWarning`. |
+| `MissingRayWarning` | Without velocity models, polarities and S/P ratios were left out because no arrival of the event's reference origin gives a ray at their station; listed as `<event id> NET.STA`. |
+| `RatioSkippedWarning` | S/P ratios were left out because they are not positive numbers, or because their `event_id` matches no event of the catalog (ratios of an event that was skipped are covered by its `EventSkippedWarning`). |
 | `DepthClampedWarning` | Some perturbed trial depths fell below the takeoff tables and were clamped to the deepest table depth, as HASH does; the message gives the number of trials. Also a subclass of `aseis.core.warnings.DepthClampedWarning`. |
 
 Trial depths above the model surface are clamped silently, since that is routine for shallow events. Rows that the shared catalog reader leaves out (a repeated pick resource id within an event, times out of range) are reported with `aseis.core.warnings.DuplicateWarning` and `TimeOutOfRangeWarning`, which are not `HashWarning`s.
@@ -310,7 +313,7 @@ The rewrite matches HASH v1.2 except where `crates/aseis-hash/PORTING.md` record
 - **No fixed limits.** HASH's compile-time limits on picks per event, trials, acceptable mechanisms, grid spacing, table size and number of velocity models are gone; memory bounds return a `ValueError` instead. `grid_spacing` may go down to 1° (HASH's limit depends on how it was compiled), and `n_acceptable` is the full count rather than at most 500.
 - **Takeoff tables.** The table grid and ray count are options, and nodes that no ray reaches are NaN instead of 0. Depths are absolute (km below sea level), so a model whose surface is above or below sea level needs no shifting of event depths.
 - **Validation.** Invalid parameters and velocity models raise `ValueError` for the whole call. Bad values in one event's data fail that event only (code 4), where HASH would produce NaN results or read out of bounds.
-- **Reporting.** Gaps are reported for events that fail for too few observations, and clamped trial depths are counted (`DepthClampedWarning`) instead of passing silently.
+- **Reporting.** Gaps are reported for events that fail for too few observations, clamped trial depths are counted (`DepthClampedWarning`) instead of passing silently.
 - **Angles.** Takeoff angles in and out are measured from the downward vertical, as in QuakeML and the rest of aseis; HASH measures them from the upward vertical.
 
 The scoring rules HASH chose are kept: the 1° S/P amplitude lookup table with its rounding, GET_TTS interpolation and extrapolation, the misfit limits of the drivers, and the grade thresholds. The original program remains available as `aseis.reference.hash.focal_mechanisms`, which takes the same catalog and options (within HASH's compiled limits) and needs the reference binaries.

@@ -176,9 +176,9 @@ One row per observation, with these columns:
 |---|---|
 | `event_id_1`, `event_id_2` | Event ids, as in the catalog (resource ids). |
 | `network`, `station` | Station codes. |
-| `phase` | `"P"` or `"S"`. |
+| `phase` | A first-arrival P or S phase: `P`, `p`, `S`, `s`, or P or S followed by `g`, `n`, `b` or `*` (`Pg`, `Pn`, `Sb`, `P*`, ...). Any other phase (`pP`, `PcP`, `PKP`, ...) is a `ValueError`. |
 | `dt` | Travel time at event 1 minus travel time at event 2 (s). |
-| `weight` | Required, but not read by GrowClust. |
+| `weight` | Optional, not read by GrowClust. |
 | `cc` | Cross-correlation coefficient in [-1, 1], NaN where none was measured. GrowClust reads it as `rxcor`, the value `min_cc`, `min_pair_cc` and `min_cc_keep` select on. |
 | `kind` | Optional: `"ct"` for a catalog differential time, `"cc"` for a waveform cross-correlation one. |
 
@@ -189,18 +189,20 @@ How `cc` and `kind` are read:
 - Where `kind` is missing (no column, a missing value or `""`), it is inferred: `"cc"` where `cc` is finite, else `"ct"`. Rows without a `kind` and with `cc` NaN next to cross-correlation rows warn, since a failed correlation would be read as a catalog time; give `kind` to tell them apart.
 - A table without a `cc` column is a `ValueError`. Earlier versions of aseis read `weight` as the correlation: rename `weight` to `cc` if it holds correlations, or add `cc=NaN`. `cc` outside [-1, 1] (infinite included) is a `ValueError`.
 
-`catalog_differential_times(catalog, max_separation_km=10.0, min_links=1)` builds catalog times from the picks: for every pair of events whose reference hypocenters are at most `max_separation_km` apart, the differences of the P and S travel times (pick time minus origin time) picked at the same station by both events, with `cc` NaN and `kind` `"ct"`. Pairs with fewer than `min_links` observations are dropped. Concatenate this table with a cross-correlation table (`kind` `"cc"`) to use both, as in the example above.
+`catalog_differential_times(catalog, max_separation_km=10.0, min_links=1)` builds catalog times from the picks: for every pair of events whose reference hypocenters are at most `max_separation_km` apart, the differences of the P and S travel times (pick time minus origin time) picked at the same station by both events (first-arrival picks only, as in the `phase` column above; depth, reflected and core phases are not used), with `cc` NaN and `kind` `"ct"`. Pairs with fewer than `min_links` observations are dropped. Concatenate this table with a cross-correlation table (`kind` `"cc"`) to use both, as in the example above.
 
 Rows naming events that are not in the catalog, or that have no usable origin, are left out with an `UnknownEventWarning`. Rows with `|dt|` larger than `tdifmax` are left out with a `DifferentialTimeWarning`.
 
 ### Velocity model
 
-A layered `aseis.VelocityModel` (see [Velocity models](intro.qmd#velocity-models)). `relocate` traces GrowClust's P and S travel-time tables from it, covering the events to 1.5 times the deepest catalog depth plus 10 km and the stations to the largest event-station distance plus 20 km, with the spacing the original's compiled table sizes allow (at most 201 depths and 501 distances, at least 0.5 km and 1 km apart). `travel_time_tables(velocity_model, max_depth_km, max_distance_km)` builds the same tables for `relocate_arrays`.
+A layered `aseis.VelocityModel` (see [Velocity models](intro.qmd#velocity-models)). `relocate` traces GrowClust's P and S travel-time tables from it, covering the events to 1.5 times the deepest catalog depth plus 10 km and the stations to the largest event-station distance plus 20 km, with the spacing the original's compiled table sizes allow (at most 201 depths and 501 distances, at least 0.5 km and 1 km apart). `travel_time_tables(velocity_model, max_depth_km, max_distance_km, datum_km=0.0)` builds the same tables for `relocate_arrays` (depths in km below sea level, `datum_km` in km above sea level).
 
-GrowClust counts depths from the top of the model, and the model's first depth value is not used as a reference:
+Model depths are km below sea level, as everywhere in aseis. GrowClust puts all stations at one level, its datum, and the travel-time tables start there:
 
-- In the 1D algorithm (no projection), the top of the model is placed at the mean elevation of the stations that the differential times use, as the original does with its station-list format 2. Event depths given and returned stay in meters below sea level.
-- In the GrowClust3D algorithm (with a `projection`), the top of the model is at sea level, and all stations are treated as being at the top of the model (station elevations are not used).
+- In the 1D algorithm (no projection), the datum is the mean elevation of the stations that the differential times use, as the original does with its station-list format 2. It is returned as `results["datum_km"]` (km above sea level).
+- In the GrowClust3D algorithm (with a `projection`), the datum is sea level, and station elevations are not used.
+
+A model that starts below the datum has its top layer extended up to the datum; the part of a model above the datum is cut off. Event depths given and returned stay in meters below sea level either way. A model written in the original's own convention, with depths below the stations' mean elevation `h` (km), is the `VelocityModel` with `h` subtracted from every depth.
 
 ### Travel-time grids (GrowClust3D)
 
@@ -214,7 +216,7 @@ GrowClust counts depths from the top of the model, and the model's first depth v
 | `scale` | Factor applied to the values (default 1.0). |
 | `projection` | The `Projection` of the grid's frame, if known. |
 
-`read_nll_grid(path)` reads a NonLinLoc `TIME` (volume) or `TIME2D` (distance) grid from its `.hdr`/`.buf` pair and memory-maps the values. It accepts NonLinLoc's `TRANS_MERC` (including its false easting and scale factor), `LAMBERT` and `MERC` transforms. It refuses `AZIMUTHAL_EQUIDIST`, `SIMPLE` and `SDC`, which have no exact equivalent among GrowClust3D's projections. `as_travel_time_grid` adapts other grid objects that have `data` (or `values`), `origin`, `spacing` and `kind` (or a `TIME`/`TIME2D` `grid_type`).
+`read_nll_grid(path)` reads a NonLinLoc `TIME` (volume) or `TIME2D` (distance) grid from its `.hdr`/`.buf` pair and memory-maps the values. It accepts NonLinLoc's `TRANS_MERC` (including its false easting and scale factor), `LAMBERT` and `MERC` transforms. It refuses `AZIMUTHAL_EQUIDIST`, `SIMPLE` and `SDC`, which have no exact equivalent among GrowClust3D's projections; the error names the workaround below for 2D grids. 3D grids in these frames cannot be used. `as_travel_time_grid` adapts other grid objects that have `data` (or `values`), `origin`, `spacing` and `kind` (or a `TIME`/`TIME2D` `grid_type`).
 
 Grids written by `aseis.nonlinloc.travel_time_grids` use one of the refused transforms, so `read_nll_grid` cannot read them. Their 2D (`mode="2D"`) grids depend only on distance and depth, though, and can be wrapped as distance grids with an explicit projection:
 
@@ -241,7 +243,7 @@ A station with only one grid uses it for the other phase, scaled by `vpvs_factor
 
 ### Arrays
 
-`relocate_arrays` takes the same data as NumPy arrays, read in place when they have the right dtype: event `time` (s since 1970), `latitude`, `longitude` (degrees) and `depth` (km below sea level); station latitude, longitude (degrees) and elevation (m); and one entry per differential time of 0-based `event1`, `event2` and `station` indices, `phase` (1 = P, 2 = S), `dt` (s) and `rxcor` (the correlation). Give `tables=` (from `travel_time_tables`) for the 1D algorithm, or a `projection` (with `tables=` or with `grids`, `p_grid` and `s_grid`, the grid index of each station, -1 for none) for GrowClust3D. Its keywords use the control-file names (`rmin`, `nboot`, `datum="stations"`, ...), and it returns the result dictionary described under [Results](#results).
+`relocate_arrays` takes the same data as NumPy arrays, read in place when they have the right dtype: event `time` (s since 1970), `latitude`, `longitude` (degrees) and `depth` (km below sea level); station latitude, longitude (degrees) and elevation (m); and one entry per differential time of 0-based `event1`, `event2` and `station` indices, `phase` (1 = P, 2 = S), `dt` (s) and `rxcor` (the correlation). Give `tables=` (from `travel_time_tables`) for the 1D algorithm, or a `projection` (with `tables=` or with `grids`, `p_grid` and `s_grid`, the grid index of each station, -1 for none) for GrowClust3D. Its keywords use the control-file names (`rmin`, `nboot`, ...); `datum` (km above sea level, or `"stations"` for the mean elevation of the stations used) must match the `datum_km` the tables were built with. It returns the result dictionary described under [Results](#results).
 
 ## Configuration
 
@@ -283,8 +285,8 @@ Every option defaults to `None`, which means the value in `aseis.growclust.DEFAU
 
 | Option | Default | Original parameter | Meaning |
 |---|---|---|---|
-| `min_ray_parameter` | 0.0 | `rayparam_min` | Smallest P ray parameter (s/km) in the travel-time tables, to avoid predicting head waves; S uses this value times the Vp/Vs ratio. Negative selects the original's fixed 0.133 s/km (P) and 0.238 s/km (S); 0 keeps all first arrivals. Only for a velocity model; not used with grids. |
-| `vpvs_factor` | 1.732 | `vpvs_factor` | Vp/Vs ratio (dimensionless). With grids, it scales a station's only grid to its missing phase. With a velocity model, it only multiplies the S ray-parameter cut, and `None` there means the model's mean Vp/Vs. Values below 0.01 mean the square root of 3. |
+| `min_ray_parameter` | 0.0 | `rayparam_min` | Smallest P ray parameter (s/km) in the travel-time tables, to avoid predicting head waves; S uses this value times the Vp/Vs ratio. Negative selects the original's fixed 0.133 s/km (P) and 0.238 s/km (S); 0 keeps all first arrivals. Only for a velocity model; given with `grids` it is a `ValueError`. |
+| `vpvs_factor` | 1.732 | `vpvs_factor` | Vp/Vs ratio (dimensionless). With a velocity model, it only scales the S ray-parameter cut (`min_ray_parameter` times the factor), and `None` means the model's mean Vp/Vs. With grids, it scales a station's only grid to its missing phase (S = P times the factor, P = S divided by it), and `None` means 1.732. Values below 0.01 mean the square root of 3. |
 | `shallow` | `"flat"` | `shallowmode` (GrowClust3D) | Travel times of sources above the top of a grid or table: `"flat"` takes the value at the top, `"reflect"` folds the depth back into the grid, `"linear"` extrapolates linearly, `"throw"` is an error. GrowClust3D only. |
 
 ### Bootstrap
@@ -320,7 +322,7 @@ These options apply only with a `projection` or `grids`; given without either, t
 
 ### Fixed settings
 
-Some control-file values are set by aseis rather than by an option: the differential-time sign convention is always `tdif_fmt = 12` (dt is travel time 1 minus travel time 2), the velocity model is always given in depth (`vzmodel_type = 1`), the travel-time table grid (`tt_dep0` to `tt_ddel`) is sized from the data as described under [Velocity model](#velocity-model), and the datum is the mean elevation of the stations used. `relocate_arrays` and `travel_time_tables` accept these as keywords, named as in the control file.
+Some control-file values are set by aseis rather than by an option: the differential-time sign convention is always `tdif_fmt = 12` (dt is travel time 1 minus travel time 2), the velocity model is always given in depth (`vzmodel_type = 1`), the travel-time table grid (`tt_dep0` to `tt_ddel`) is sized from the data as described under [Velocity model](#velocity-model), and the datum is the mean elevation of the stations used (sea level with a projection). `relocate_arrays` and `travel_time_tables` accept these as keywords, named as in the control file.
 
 ### Replaced keywords
 
@@ -371,7 +373,7 @@ With `return_results=True`, `relocate` and `relocate_tables` return a tuple whos
 | `merges` | One row per accepted merge (GrowClust's log): the two events, cluster sizes, `n_pairs`, `n_dt`, the shifts, `distance`, `rms` and `rmed`. |
 | `summary` | Run totals: `n_events`, `n_relocated`, `n_pairs` (pairs kept by the selection), `n_pairs_used`, `n_dt_p`, `n_dt_s`, `rms_p`, `rms_s`, `mean_res_p`, `mean_res_s`, and `n_clusters_min`, the number of clusters with at least 2, 5, 10, 20, 50 and 100 events. |
 | `bootstrap` | `None`, or arrays of shape `(n_bootstrap, n_events)` of the resampled locations, plus their means and cluster sizes. |
-| `datum_km` | The datum used (km). |
+| `datum_km` | The datum used (km above sea level). |
 | `warnings` | The engine's warning messages (also raised as a `TravelTimeWarning`). |
 | `settings` | Every parameter as the run resolved it, under the control-file names. |
 | `catalog_index` | The catalog position of each row of `events`. |
@@ -393,7 +395,7 @@ All subclass `aseis.growclust.GrowClustWarning` (see [Warnings](intro.qmd#warnin
 
 Reading a catalog can also raise shared warnings that are not GrowClust's: `DuplicateWarning` for repeated resource ids, the shared `TimeOutOfRangeWarning` for unused objects with out-of-range times, and `EventSkippedWarning` for events the tables cannot read (they are returned unchanged).
 
-Errors raise `ValueError`: invalid option values, `cc` outside [-1, 1] or a missing `cc` column, duplicate event ids, inputs beyond the engine's size limits, and conditions where the original stops, such as an origin-time correction above 50 s while joining two clusters or a travel time requested outside the tables.
+Errors raise `ValueError`: invalid option values, `cc` outside [-1, 1] or a missing `cc` column, phases that are not P or S first arrivals, duplicate event ids, inputs beyond the engine's size limits, and conditions where the original stops, such as an origin-time correction above 50 s while joining two clusters or a travel time requested outside the tables.
 
 ## Differences from the original
 
@@ -404,7 +406,7 @@ The rewrite follows the original routine by routine; `crates/aseis-growclust/POR
 - **No fixed array limits.** The original's compiled limits on events, pairs, stations, table sizes, bootstrap samples and model lines are gone. Only limits that protect memory remain (see the bootstrap options).
 - **`tdifmax`** compares the absolute value of `dt` (the original only rejects large positive values), and `relocate` drops such rows with a warning instead of stopping.
 - **Errors instead of stopping.** Conditions where the original prints a message and stops raise a `ValueError`.
-- **Datum.** The 1D datum is the mean elevation of the stations the differential times use, not of all listed stations.
+- **Datum and model depths.** The 1D datum is the mean elevation of the stations the differential times use, not of all listed stations. The original reads its model in depths below that datum; aseis reads `VelocityModel` depths below sea level and shifts the model to the datum (see [Velocity model](#velocity-model)).
 - **Smaller fixes.** The interpolated velocity model is not rounded to four decimals before ray tracing (S times change by up to 4e-4 s at 200 km), table lookups exactly on the last node no longer read past the table, origin-time corrections across midnight or a month end give valid dates, and an event pair that appears in several blocks of differential times is one pair.
 
 GrowClust3D differences: the origin-time cut `torgdifmax` applies to negative corrections too (GrowClust3D's test never rejects them); the 1D branch computes final residual statistics from linked pairs only, as its 3D branch does; centroids and bootstrap statistics are computed in projected km, so clusters across the antimeridian work and longitudes come back in the input's convention; `shallow="reflect"` reflects only above the grid; `shallow="linear"` works for grids (it fails in GrowClust3D); NonLinLoc `TRANS_MERC` false easting and scale factor are honored; and `samp_type` is honored (GrowClust3D always resamples globally). Per-station 1D travel-time tables and cubic grid interpolation are not ported: with a velocity model one table pair serves all stations, and per-station 1D times can be given as distance grids.

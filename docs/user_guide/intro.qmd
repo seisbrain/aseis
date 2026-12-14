@@ -88,7 +88,7 @@ Every program takes the catalog as its first argument and returns the same kind 
 - an obsplus pydantic `Catalog` or `Event`;
 - event tables (`aseis.core.EventTables`, see [Event tables](#event-tables)).
 
-The programs read what QuakeML already holds. They read picks (time, phase hint, polarity, onset, time uncertainty), each event's reference origin (the preferred origin, else the last one) and its arrivals and their weights. Results are written back into the same structure: origins with their arrivals, uncertainties and quality, focal mechanisms, and comments for values that QuakeML has no field for. Each program page lists exactly what it reads and what it writes.
+The programs read what QuakeML already holds. They read picks (time, phase hint, polarity, onset, time uncertainty), each event's reference origin (the preferred origin, else the last one) and its arrivals and their weights. Only first arrivals count as P or S: a phase hint of `P`, `S`, or `Pg`, `Pn`, `Pb`, `P*` and the same for S (`aseis.core.select.FIRST_ARRIVALS`). Depth, reflected and core phases such as `pP`, `PcP` or `PKP` are not used. Results are written back into the same structure: origins with their arrivals, uncertainties and quality, focal mechanisms, and comments for values that QuakeML has no field for. Each program page lists exactly what it reads and what it writes.
 
 ## Configuration
 

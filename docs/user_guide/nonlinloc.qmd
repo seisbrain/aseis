@@ -49,7 +49,7 @@ The new origin holds (see [Results](#results) for the full list):
 origin.quality.used_phase_count, origin.quality.standard_error
 # (32, 0.017585775776873504)
 print(origin.comments[0].text)
-# NonLinLoc (aseis): OCTREE nInitial 500 nEvaluated 20004 smallestNodeSide 0.024805/0.026172/0.016016 oct_tree_integral 2.055805e-01 scatter_volume 2.055805e-01; prob_max 8.60215e+107; Vp/Vs 1.749 (16 pairs)
+# NonLinLoc (aseis): OCTREE nInitial 500 nEvaluated 20004 smallestNodeSide 0.024805/0.026172/0.016016 oct_tree_integral 2.055805e-01 scatter_volume 2.055805e-01; prob_max 4.8539; Vp/Vs 1.749 (16 pairs)
 print(origin.comments[1].text)
 # rectangular x 4.7990 y -4.5277 km (AZIMUTHAL_EQUIDIST WGS-84 40.00260753442748 -119.99181947563945 0)
 ```
@@ -101,7 +101,7 @@ located = nll.locate(
 
 `catalog` is an ObsPy or obsplus pydantic catalog or event, or event tables (see [Catalogs in, catalogs out](intro.qmd#catalogs-in-catalogs-out)). `locate` reads, per event:
 
-- **Picks**: P and S picks, recognized by the first letter of the phase hint (`P`, `Pg`, `Pn`, `pP`... count as P). A pick without a phase hint takes the phase of the arrival that uses it in the event's reference origin (the preferred origin, else the last one). The phase hint itself (`Pg`, `Pn`...) selects the travel-time grid, phase identification, station delay and exclusion when a grid or `phase_ids` knows that code; otherwise the plain P or S is used.
+- **Picks**: first-arrival P and S picks, recognized by the phase hint: `P`, `p`, `S`, `s`, and P or S followed by `g`, `n`, `b` or `*` (`Pg`, `Pn`, `Pb`, `P*`, `PG`...; `aseis.core.select.FIRST_ARRIVALS`). Depth, reflected and core phases (`pP`, `sP`, `PcP`, `PKP`...) are not used. A pick without a phase hint takes the phase of the arrival that uses it in the event's reference origin (the preferred origin, else the last one). The phase hint itself (`Pg`, `Pn`...) selects the travel-time grid, phase identification, station delay and exclusion when a grid or `phase_ids` knows that code; otherwise the plain P or S is used.
 - **Pick times** (`time`); picks without a time are left out with a `PickSkippedWarning`.
 - **Pick time errors** (s), used as the standard deviation of a Gaussian pick error: `time_errors.uncertainty`, else the mean of the lower and upper uncertainties, else the one bound given. A missing or zero value takes `pick_uncertainty`. A pick with an infinite or negative value is left out with a `PickSkippedWarning`.
 - **Event resource id**, which selects the event's random stream (see [Performance and reproducibility](#performance-and-reproducibility)).
@@ -130,22 +130,21 @@ A `Projection` wraps the arguments of a NonLinLoc `TRANS` statement, for example
 Existing NonLinLoc setups can be read:
 
 - `parse_control(path)` (or `parse_control(text=...)`) returns the statements of a control file as `(keyword, fields)` pairs, in order and without comments; `format_control(statements)` writes them back as text. `CONTROL_FIELDS` lists the named fields of each known keyword; unknown statements keep their text in a single `text` field.
-- `control_inputs(path)` returns what a control file defines as aseis arguments: `layers`, `model_grid`, `mode` and `angles` (`GTMODE`), `station` and `station_xyz` (`GTSRCE`), `projection` (`TRANS`), `qual2err`, `phase_ids`, and `locate`, the location settings from the `LOC*` statements and the `CONTROL` seed (None if `LOCGRID` or `LOCSEARCH` is missing). The `locate` dictionary gives the search grid as `search_shape`, `search_origin` and `search_spacing`; pass them to `locate_arrays` as `search_grid=(shape, origin, spacing)` and the rest as keywords.
+- `control_inputs(path)` returns what a control file defines as aseis arguments: `layers`, `model_grid`, `mode` and `angles` (`GTMODE`), `station` and `station_xyz` (`GTSRCE`), `projection` (`TRANS`), `qual2err`, `phase_ids`, and `locate`, the location settings from the `LOC*` statements and the `CONTROL` seed (None if `LOCGRID` or `LOCSEARCH` is missing). The `locate` dictionary holds keyword arguments of `locate_arrays`, the search grid (`LOCGRID`) included as `search_grid`, so it passes straight into `locate_arrays`.
 - `read_grid`, `write_grid`, `read_scatter`, `write_scatter`, `parse_obs` (`NLLOC_OBS`), `parse_hyp` (`.hyp`) and `parse_grid_header`/`format_grid_header`.
 
 ```python
 inputs = nll.control_inputs("nlloc.in")
-settings = dict(inputs["locate"])
-search_grid = (
-    settings.pop("search_shape"),
-    settings.pop("search_origin"),
-    settings.pop("search_spacing"),
+obs = nll.parse_obs("picks.obs", qual2err=inputs["qual2err"], phase_ids=inputs["phase_ids"])
+result = nll.locate_arrays(
+    obs["station"], obs["phase"], obs["time"], obs["error"], obs["offsets"], grids,
+    weight=obs["weight"], **inputs["locate"],
 )
 ```
 
 ### Arrays
 
-`locate_arrays(station, phase, time, error, offsets, grids, search_grid, ...)` takes one row per pick: `station` (grid label), `phase`, `time` (float seconds since 1970-01-01), `error` (s), and `offsets` (int64, length events + 1; picks `offsets[i]:offsets[i + 1]` belong to event `i`). `search_grid` is `(shape, origin, spacing)` in km. It also accepts per-pick a priori `weight`, `instrument` (a leading `*` marks a pick without absolute timing) and per-event random `stream` values, which `locate` does not expose. Without `projection` the frame is `TRANS NONE`, and `latitude` and `longitude` are then y and x in km.
+`locate_arrays(station, phase, time, error, offsets, grids, search_grid, ...)` takes one row per pick: `station` (grid label), `phase`, `time` (float seconds since 1970-01-01), `error` (s), and `offsets` (int64, length events + 1; picks `offsets[i]:offsets[i + 1]` belong to event `i`). `search_grid` is `(shape, origin, spacing)` in km. It also accepts per-pick a priori `weight`, `instrument` (a leading `*` marks a pick without absolute timing) and per-event random `stream` values, which `locate` does not expose. Without `projection` (None or `"NONE"`) the location is in the rectangular frame only: `latitude`, `longitude` and `expectation_latlon` are NaN (NLLoc's `TRANS NONE` writes y and x there), and the position is in `hypocenter` and `expectation`.
 
 ```python
 import numpy as np
@@ -185,7 +184,7 @@ These options belong to `travel_time_grids`. When `locate` computes grids from a
 | `top` | one node above the highest station | `VGGRID` `z_orig` | Raise the grid top to this depth (km below sea level, negative above); a deeper value has no effect. |
 | `mode` | `"2D"` | `GTMODE` `GRID2D`/`GRID3D` | `"2D"` distance-depth grids (enough for a 1D model) or `"3D"` grids. |
 | `angles` | `True` | `GTMODE` `ANGLES_YES`/`ANGLES_NO` | Also compute take-off angle grids (attached as `grid.angles`). |
-| `labels` | all stations | `GTSRCE` labels | Compute grids only for these `NET_STA_LOC` labels. |
+| `labels` | all stations | `GTSRCE` labels | Compute grids only for these `NET_STA_LOC` labels. The grids are still sized, and the default projection centered, from all `stations`, so they equal the grids of a call without `labels`. An unknown label raises `ValueError`. |
 | `directory` | `None` (in memory) | `GTFILES` output root | Write each grid as `<directory>/aseis.<phase>.<label>.time` (and `.angle`) as it finishes, and return the grids memory-mapped. |
 | `max_memory` | 2147483648 | none | Working memory (bytes) of the stations computed at the same time; at least one station runs. Finished grids are not counted. |
 | `solver` | `"fmm"` | none (`"plfd"` is the `GT_PLFD` method of Grid2Time) | Travel-time solver: `"fmm"` or `"plfd"`; see below. |
@@ -221,7 +220,7 @@ The automatic search grid starts one node above the highest station (and, with `
 |---|---|---|---|
 | `search` | `"octree"` | `LOCSEARCH` `OCT`/`GRID` | Oct-tree importance sampling or an exhaustive grid search over the search grid nodes. |
 | `octree` | `(10, 10, 5, 0.01, 20000, True)` | `LOCSEARCH OCT` `init_num_cells_x/y/z min_node_size max_num_nodes stop_on_min_node_size` | Initial cells along x, y, z; minimum cell side (km); maximum number of evaluated cells; stop when a cell smaller than the minimum is created (a bool). The scatter count is `num_scatter`. |
-| `num_scatter` | 1000 | `LOCSEARCH OCT` `num_scatter`, `LOCSEARCH GRID` `NumScatter` | Number of samples drawn from the pdf; they give the expectation, covariance and ellipsoid. |
+| `num_scatter` | 1000 | `LOCSEARCH OCT` `num_scatter`, `LOCSEARCH GRID` `NumScatter` | Number of samples requested from the pdf; they give the expectation, covariance and ellipsoid. As in NLLoc, each oct-tree leaf or grid node gets its share rounded at random, so the oct-tree returns at most `num_scatter` samples (typically a few fewer) and the grid search a few more or fewer. |
 | `method` | `"EDT_OT_WT"` | `LOCMETH` method | Likelihood: `"EDT"` (equal differential time), `"EDT_OT_WT"` (EDT weighted by the origin-time variance), `"EDT_OT_WT_ML"` (EDT weighted by the maximum-likelihood origin-time variance), `"GAU_ANALYTIC"` (L2 Gaussian with analytic origin time). |
 | `sigma_time` | 0.2 | `LOCGAU` `SigmaT` | Gaussian model (travel-time) error (s), added to the pick errors. |
 | `correlation_length` | 0.0 | `LOCGAU` `CorrLen` | Correlation length (km) of the model errors between stations for the same phase; 0 for uncorrelated errors. |
@@ -292,7 +291,7 @@ Azimuths of a rotated projection are converted to geographic azimuths in the cat
 
 `locate_arrays` (and the second value of `locate(..., return_arrays=True)`) returns a dictionary of numpy columns:
 
-- per event: `status`, `reason`, `failure_index` (offending pick or -1), `hypocenter` (x, y, z km), `origin_time`, `latitude`, `longitude`, `prob_max`, `misfit`, `misfit_max`, `rms`, phase and station counts, gaps, distances (km), `vp_vs` and `vp_vs_pairs`, `expectation` (km) and `expectation_latlon`, `covariance` (3 × 3, km²), `ellipsoid` (azimuth, dip and semi-axis of the three axes, shortest first, 68%), `ellipse`, `confidence_ellipsoid` (QuakeML form, km and degrees), and `search_info` (a pyarrow string array);
+- per event: `status`, `reason`, `failure_index` (offending pick or -1), `hypocenter` (x, y, z km), `origin_time`, `latitude`, `longitude` (NaN without a projection), `prob_max` (the pdf normalized to unit integral at the maximum-likelihood point, km⁻³), `misfit`, `misfit_max`, `rms`, phase and station counts, gaps, distances (km), `vp_vs` and `vp_vs_pairs`, `expectation` (km) and `expectation_latlon`, `covariance` (3 × 3, km²), `ellipsoid` (azimuth, dip and semi-axis of the three axes, shortest first, 68%), `ellipse`, `confidence_ellipsoid` (QuakeML form, km and degrees), and `search_info` (a pyarrow string array);
 - per arrival: `arrival_event`, `arrival_pick`, `arrival_ignored`, `arrival_travel_time`, `arrival_residual`, `arrival_weight`, `arrival_station_xyz`, `arrival_distance` (km), `arrival_azimuth`, `arrival_ray_azimuth`, `arrival_takeoff_angle`, `arrival_ray_quality`, `arrival_travel_time_error`, `arrival_delay`;
 - per dropped pick: `dropped_event`, `dropped_pick`, `dropped_reason`;
 - with `keep_scatter`: `scatter_event`, `scatter` (x, y, z km) and `scatter_ln_pdf` (ln pdf, not normalized; only differences within an event are meaningful);
@@ -303,7 +302,7 @@ Missing values are NaN. Status and reason codes map to names through these dicti
 | Dictionary | Column | Values |
 |---|---|---|
 | `STATUS` | `status` | `located`; `rejected` (maximum-likelihood point on the search grid boundary); `not_located`; `invalid` (an invalid pick). |
-| `REASONS` | `reason` | `none`, `no_picks`, `no_grid`, `too_few_phases`, `too_few_s_phases`, `no_travel_times` (no search point has times for all arrivals), `singular_covariance`, `origin_time` (the origin time cannot be formed), `invalid_pick` (a pick time, error or weight is not finite, or an error is negative). |
+| `REASONS` | `reason` | `none`, `no_picks`, `no_grid`, `too_few_phases`, `too_few_s_phases`, `no_travel_times` (no search point has times for all arrivals), `singular_covariance`, `origin_time` (the origin time cannot be formed), `grid_too_small` (every pick was dropped because its grid does not cover the search grid), `invalid_pick` (a pick time, error or weight is not finite, or an error is negative). |
 | `DROP_REASONS` | `dropped_reason` | `dollar_phase` (`$` phases), `duplicate`, `no_grid` (no grid for the station and phase), `grid_too_small` (the grid does not cover the search grid). |
 | `IGNORE_REASONS` | `arrival_ignored` | `used`, `zero_weight` (`*` phase, zero weight or an error of 9998 s or more), `distance` (outside the station distance limits), `relative_time` (no absolute timing with a non-EDT method), `max_phases`, `excluded`. |
 
@@ -319,7 +318,7 @@ nll.pdf_grid(arrays, 0, search_grid).write("event0.pdf")   # event0.pdf.hdr/.buf
 
 first = arrays["scatter_event"] == 0
 ln_pdf = arrays["scatter_ln_pdf"][first]
-pdf = np.exp(ln_pdf - ln_pdf.max())   # .scat files hold pdf values, scaled here to a maximum of 1
+pdf = np.exp(ln_pdf - ln_pdf.max())   # write_scatter takes pdf values; scaled here to a maximum of 1
 nll.write_scatter("event0.scat", np.column_stack([arrays["scatter"][first], pdf]))
 ```
 
@@ -342,10 +341,10 @@ The rewrite follows NonLinLoc's algorithms, in double precision, except where li
 
 - **Travel times.** Neither solver gives Grid2Time's numbers exactly (see [Travel-time solvers](#travel-time-solvers)). The `"plfd"` solver differs from Time_3d in four ways: nodes within 3 cells of the source are seeded with straight-ray times (Time_3d times only the source cell when the homogeneous box around the source is a single cell, which leaves gradient models late), the faces of the homogeneous box grow independently up to 21 cells, and rounding-level changes and stencil ties are ignored. Locations on `"plfd"` grids agree with NLLoc on Grid2Time grids within 5e-6 km and 0.003 s on the test events; on `"fmm"` grids within 0.044 km and 0.026 s.
 - **Missing values are NaN.** Take-off angles at grid-edge nodes (the original's null angles, azimuth 400° and dip 200°), interpolation outside the grid (where the original extrapolates or reads past the buffer), and arrivals without travel times report NaN. Packed angle grids and files keep the original's null words.
-- **Failures are per station and per event.** A station whose grid fails is left out with a warning; an event that cannot be located gets a status and reason; an invalid pick fails only its event. Oct-tree cells where an arrival has no travel time are not candidates, as in the grid search.
+- **Failures are per station and per event.** A station whose grid fails is left out with a warning; an event that cannot be located gets a status and reason; an invalid pick fails only its event; an event whose picks were all dropped because their grids do not cover the search grid gets the reason `grid_too_small`. Oct-tree cells where an arrival has no travel time are not candidates, as in the grid search.
 - **Random numbers.** Each event draws from its own random stream instead of the original's global `rand`, so scatter samples and the statistics computed from them differ from the original's in their random realization only.
 - **Fixes, always on.** The origin-time scan that could loop forever ends after 300 steps; an oct-tree search that never subdivides returns its best initial cell; `num_scatter=0` integrates the statistics over the oct-tree leaves; the azimuthal gap with fewer than two azimuths is 360°; ellipsoid axes are oriented with dip ≥ 0, so azimuths can differ by 180° from the original's; sorts are stable; pick sets may span any number of days.
-- **Fixes switched off by `legacy_nonlinloc=True`.** The grid search keeps the maximum-likelihood node (the original keeps the minimum-misfit node, which differs for `EDT_OT_WT` and for `GAU_ANALYTIC` with `LOCGAU2`); station counts and distances count distinct stations over all used arrivals (the original counts label changes in distance order); the QuakeML confidence ellipsoid uses an orthogonal rotation; the Vp/Vs estimate uses all P-S pairs and the variance of `ts − B·tp` (the original leaves out the first pair and mis-weights the sums). `legacy_nonlinloc=True` restores the original's behavior for all four.
+- **Fixes switched off by `legacy_nonlinloc=True`.** The grid search keeps the maximum-likelihood node (the original keeps the minimum-misfit node, which differs for `EDT_OT_WT` and for `GAU_ANALYTIC` with `LOCGAU2`); station counts and distances count distinct stations over all used arrivals (the original counts label changes in distance order); the QuakeML confidence ellipsoid uses an orthogonal rotation; the Vp/Vs estimate uses all P-S pairs and the variance of `ts − B·tp` (the original leaves out the first pair and mis-weights the sums); the oct-tree `prob_max` is the largest value of the pdf normalized to unit integral (km⁻³), as in the grid search (the original reports the unnormalized likelihood, which overflows in double precision for many precise picks). `legacy_nonlinloc=True` restores the original's behavior for all five.
 - **No fixed array limits.** NonLinLoc's compile-time limits are replaced by allocation limits checked before allocating: 2^27 grid nodes, 2^24 grid-search nodes, 2^22 oct-tree cells, 10^6 scatter samples, 2000 arrivals per event and 2^20 events per call (`DEFAULTS["limits"]`).
 - **Files.** Grid files are always little-endian; 2D grids are written with the size the header declares (Grid2Time writes two sheets); unknown grid types and non-finite numbers in grid headers and control files are errors.
 - **Catalog units.** The confidence ellipsoid and horizontal uncertainties are in meters and distances in degrees, as QuakeML requires (ObsPy's NonLinLoc reader leaves the ellipsoid in km).
