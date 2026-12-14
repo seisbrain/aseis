@@ -231,10 +231,13 @@ pub fn slice_range(seg: &Segment, start: i64, end: i64) -> Result<(i64, Range<us
         nearest_sample: true,
     };
     let plan = trim_plan(seg, false, &spec)?;
-    let range = match plan.pieces.as_slice() {
-        [] => 0..0,
-        [Piece::Src(r)] => r.clone(),
-        _ => unreachable!("trimming without padding keeps one run"),
+    debug_assert!(
+        plan.pieces.len() <= 1 && plan.pieces.iter().all(|p| matches!(p, Piece::Src(_))),
+        "trimming without padding keeps one run"
+    );
+    let range = match plan.pieces.first() {
+        Some(Piece::Src(r)) => r.clone(),
+        _ => 0..0,
     };
     Ok((plan.start, range))
 }
@@ -373,5 +376,25 @@ mod tests {
         assert_eq!((start, r), (S, 1..5));
         let (_, r) = slice_range(&seg(0), 0, S).unwrap();
         assert!(r.is_empty());
+    }
+
+    #[test]
+    fn start_after_a_single_sample_empties_the_masked_container() {
+        // ObsPy: Trace(masked [1.0])._ltrim(UTCDateTime(10.2)) leaves an
+        // empty plain array starting at 10 s.
+        let p = trim_plan(
+            &seg(1),
+            true,
+            &spec(Some(Bound::At(10_200_000_000)), None, false, true),
+        )
+        .unwrap();
+        assert!(p.pieces.is_empty() && !p.masked_container);
+        assert_eq!(p.start, 10 * S);
+    }
+
+    #[test]
+    fn huge_offsets_are_rejected() {
+        let s = spec(Some(Bound::Offset(1e30)), None, false, true);
+        assert!(trim_plan(&seg(3), false, &s).is_err());
     }
 }

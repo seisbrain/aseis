@@ -918,4 +918,1774 @@ mod tests {
         assert_eq!(f32::linspace_inner(0.0, 1.0, 1), vec![0.5]);
         assert!(f32::GAP.is_nan() && i16::GAP == i16::MIN);
     }
+
+    struct Input {
+        data: Vec<f64>,
+        mask: Option<Vec<bool>>,
+        masked: bool,
+        start: i64,
+    }
+
+    fn inp(data: Vec<f64>, mask: Option<Vec<bool>>, masked: bool, start: i64) -> Input {
+        Input {
+            data,
+            mask,
+            masked,
+            start,
+        }
+    }
+
+    fn sp(method: i64, fill: Fill<f64>, interpolation_samples: i64) -> MergeSpec<f64> {
+        MergeSpec {
+            method,
+            fill,
+            interpolation_samples,
+            misalignment_threshold: 0.01,
+        }
+    }
+
+    type Expected = Vec<(i64, Vec<f64>, Option<Vec<bool>>)>;
+
+    /// Merges ``inputs`` (one id, 1 Hz) and compares with ObsPy's result
+    /// (sorted by start; masked samples compare as 0).
+    fn check(inputs: &[Input], spec: MergeSpec<f64>, expected: Result<Expected>) {
+        let traces: Vec<MergeTrace<'_, f64>> = inputs
+            .iter()
+            .map(|i| MergeTrace {
+                data: &i.data,
+                mask: i.mask.as_deref(),
+                masked_container: i.masked,
+                start: i.start,
+                sampling_rate: 1.0,
+                group: 0,
+            })
+            .collect();
+        let mut got: Expected = merge(&traces, &spec)
+            .unwrap()
+            .into_iter()
+            .map(|m| {
+                let mask = m.mask.filter(|m| m.iter().any(|&x| x));
+                let data = m
+                    .data
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| {
+                        if mask.as_ref().is_some_and(|m| m[i]) {
+                            0.0
+                        } else {
+                            v
+                        }
+                    })
+                    .collect();
+                (m.start, data, mask)
+            })
+            .collect();
+        got.sort_by_key(|g| g.0);
+        assert_eq!(got, expected.unwrap());
+    }
+
+    /// Cases computed with ObsPy 1.5.2 ``Stream.merge``.
+    #[test]
+    fn merges_match_obspy() {
+        check(
+            &[
+                inp(vec![1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![10.0, 11.0, 12.0], None, false, 6000000000),
+                inp(vec![20.0, 21.0, 22.0, 23.0], None, false, 8000000000),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![
+                    1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 10.0, 11.0, 0.0, 21.0, 22.0, 23.0,
+                ],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, true, false, false, false,
+                ]),
+            )]),
+        ); // gap_then_overlap
+        check(
+            &[
+                inp(vec![1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![10.0, 11.0, 12.0], None, false, 6000000000),
+                inp(vec![20.0, 21.0, 22.0, 23.0], None, false, 8000000000),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(
+                0,
+                vec![
+                    1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 10.0, 11.0, 0.0, 21.0, 22.0, 23.0,
+                ],
+                None,
+            )]),
+        ); // gap_then_overlap
+        check(
+            &[
+                inp(vec![1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![10.0, 11.0, 12.0], None, false, 6000000000),
+                inp(vec![20.0, 21.0, 22.0, 23.0], None, false, 8000000000),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(
+                0,
+                vec![
+                    1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 10.0, 11.0, 12.0, 21.0, 22.0, 23.0,
+                ],
+                None,
+            )]),
+        ); // gap_then_overlap
+        check(
+            &[
+                inp(vec![1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![10.0, 11.0, 12.0], None, false, 6000000000),
+                inp(vec![20.0, 21.0, 22.0, 23.0], None, false, 8000000000),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(
+                0,
+                vec![
+                    1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 11.0, 16.0, 21.0, 22.0, 23.0,
+                ],
+                None,
+            )]),
+        ); // gap_then_overlap
+        check(
+            &[
+                inp(vec![1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![10.0, 11.0, 12.0], None, false, 6000000000),
+                inp(vec![20.0, 21.0, 22.0, 23.0], None, false, 8000000000),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![
+                    1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 10.0, 11.0, 20.0, 21.0, 22.0, 23.0,
+                ],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, false, false, false,
+                    false,
+                ]),
+            )]),
+        ); // gap_then_overlap
+        check(
+            &[
+                inp(vec![1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![10.0, 11.0, 12.0], None, false, 6000000000),
+                inp(vec![20.0, 21.0, 22.0, 23.0], None, false, 8000000000),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(
+                0,
+                vec![
+                    1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 11.0, 16.0, 21.0, 22.0, 23.0,
+                ],
+                None,
+            )]),
+        ); // gap_then_overlap
+        check(
+            &[
+                inp(vec![1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![10.0, 11.0, 12.0], None, false, 6000000000),
+                inp(vec![20.0, 21.0, 22.0, 23.0], None, false, 8000000000),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(
+                0,
+                vec![
+                    1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 10.0, 11.0, 16.0, 21.0, 22.0, 23.0,
+                ],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, false, false, false,
+                    false,
+                ]),
+            )]),
+        ); // gap_then_overlap
+        check(
+            &[
+                inp(vec![1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![10.0, 11.0, 12.0], None, false, 6000000000),
+                inp(vec![20.0, 21.0, 22.0, 23.0], None, false, 8000000000),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(
+                0,
+                vec![
+                    1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 10.0, 11.0, 16.0, 21.0, 22.0, 23.0,
+                ],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, false, false, false,
+                    false,
+                ]),
+            )]),
+        ); // gap_then_overlap
+        check(
+            &[
+                inp(vec![1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![10.0, 11.0, 12.0], None, false, 6000000000),
+                inp(vec![20.0, 21.0, 22.0, 23.0], None, false, 8000000000),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![
+                (0, vec![1.0, 2.0, 3.0, 4.0], None),
+                (6000000000, vec![10.0, 11.0, 12.0], None),
+                (8000000000, vec![20.0, 21.0, 22.0, 23.0], None),
+            ]),
+        ); // gap_then_overlap
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(
+                    vec![103.0, 104.0, 105.0, 106.0, 107.0, 108.0],
+                    None,
+                    false,
+                    3000000000,
+                ),
+                inp(
+                    vec![206.0, 207.0, 208.0, 209.0, 210.0],
+                    None,
+                    false,
+                    6000000000,
+                ),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 209.0, 210.0],
+                Some(vec![
+                    false, false, false, true, true, true, true, true, true, false, false,
+                ]),
+            )]),
+        ); // chained_overlaps
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(
+                    vec![103.0, 104.0, 105.0, 106.0, 107.0, 108.0],
+                    None,
+                    false,
+                    3000000000,
+                ),
+                inp(
+                    vec![206.0, 207.0, 208.0, 209.0, 210.0],
+                    None,
+                    false,
+                    6000000000,
+                ),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 209.0, 210.0],
+                None,
+            )]),
+        ); // chained_overlaps
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(
+                    vec![103.0, 104.0, 105.0, 106.0, 107.0, 108.0],
+                    None,
+                    false,
+                    3000000000,
+                ),
+                inp(
+                    vec![206.0, 207.0, 208.0, 209.0, 210.0],
+                    None,
+                    false,
+                    6000000000,
+                ),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(
+                0,
+                vec![
+                    0.0, 1.0, 2.0, 5.0, 5.0, 5.0, 108.0, 108.0, 108.0, 209.0, 210.0,
+                ],
+                None,
+            )]),
+        ); // chained_overlaps
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(
+                    vec![103.0, 104.0, 105.0, 106.0, 107.0, 108.0],
+                    None,
+                    false,
+                    3000000000,
+                ),
+                inp(
+                    vec![206.0, 207.0, 208.0, 209.0, 210.0],
+                    None,
+                    false,
+                    6000000000,
+                ),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(
+                0,
+                vec![
+                    0.0, 1.0, 2.0, 29.5, 54.0, 78.5, 132.5, 157.0, 181.5, 209.0, 210.0,
+                ],
+                None,
+            )]),
+        ); // chained_overlaps
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(
+                    vec![103.0, 104.0, 105.0, 106.0, 107.0, 108.0],
+                    None,
+                    false,
+                    3000000000,
+                ),
+                inp(
+                    vec![206.0, 207.0, 208.0, 209.0, 210.0],
+                    None,
+                    false,
+                    6000000000,
+                ),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![
+                    0.0, 1.0, 2.0, 103.0, 104.0, 105.0, 206.0, 207.0, 208.0, 209.0, 210.0,
+                ],
+                None,
+            )]),
+        ); // chained_overlaps
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(
+                    vec![103.0, 104.0, 105.0, 106.0, 107.0, 108.0],
+                    None,
+                    false,
+                    3000000000,
+                ),
+                inp(
+                    vec![206.0, 207.0, 208.0, 209.0, 210.0],
+                    None,
+                    false,
+                    6000000000,
+                ),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(
+                0,
+                vec![
+                    0.0, 1.0, 2.0, 28.0, 54.0, 80.0, 112.25, 144.5, 176.75, 209.0, 210.0,
+                ],
+                None,
+            )]),
+        ); // chained_overlaps
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(
+                    vec![103.0, 104.0, 105.0, 106.0, 107.0, 108.0],
+                    None,
+                    false,
+                    3000000000,
+                ),
+                inp(
+                    vec![206.0, 207.0, 208.0, 209.0, 210.0],
+                    None,
+                    false,
+                    6000000000,
+                ),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(
+                0,
+                vec![
+                    0.0,
+                    1.0,
+                    2.0,
+                    36.333333333333336,
+                    70.66666666666667,
+                    105.0,
+                    139.33333333333334,
+                    173.66666666666669,
+                    208.0,
+                    209.0,
+                    210.0,
+                ],
+                None,
+            )]),
+        ); // chained_overlaps
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(
+                    vec![103.0, 104.0, 105.0, 106.0, 107.0, 108.0],
+                    None,
+                    false,
+                    3000000000,
+                ),
+                inp(
+                    vec![206.0, 207.0, 208.0, 209.0, 210.0],
+                    None,
+                    false,
+                    6000000000,
+                ),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(
+                0,
+                vec![
+                    0.0, 1.0, 2.0, 28.0, 54.0, 80.0, 112.25, 144.5, 176.75, 209.0, 210.0,
+                ],
+                None,
+            )]),
+        ); // chained_overlaps
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(
+                    vec![103.0, 104.0, 105.0, 106.0, 107.0, 108.0],
+                    None,
+                    false,
+                    3000000000,
+                ),
+                inp(
+                    vec![206.0, 207.0, 208.0, 209.0, 210.0],
+                    None,
+                    false,
+                    6000000000,
+                ),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![
+                (0, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None),
+                (
+                    3000000000,
+                    vec![103.0, 104.0, 105.0, 106.0, 107.0, 108.0],
+                    None,
+                ),
+                (6000000000, vec![206.0, 207.0, 208.0, 209.0, 210.0], None),
+            ]),
+        ); // chained_overlaps
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    None,
+                    false,
+                    0,
+                ),
+                inp(vec![50.0, 51.0], None, false, 3000000000),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 0.0, 0.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, false, true, true, false, false, false, false, false,
+                ]),
+            )]),
+        ); // contained_differs
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    None,
+                    false,
+                    0,
+                ),
+                inp(vec![50.0, 51.0], None, false, 3000000000),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 0.0, 0.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // contained_differs
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    None,
+                    false,
+                    0,
+                ),
+                inp(vec![50.0, 51.0], None, false, 3000000000),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 9.0, 9.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // contained_differs
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    None,
+                    false,
+                    0,
+                ),
+                inp(vec![50.0, 51.0], None, false, 3000000000),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(
+                0,
+                vec![
+                    0.0,
+                    1.0,
+                    2.0,
+                    22.666666666666664,
+                    36.33333333333333,
+                    5.0,
+                    6.0,
+                    7.0,
+                    8.0,
+                    9.0,
+                ],
+                None,
+            )]),
+        ); // contained_differs
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    None,
+                    false,
+                    0,
+                ),
+                inp(vec![50.0, 51.0], None, false, 3000000000),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // contained_differs
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    None,
+                    false,
+                    0,
+                ),
+                inp(vec![50.0, 51.0], None, false, 3000000000),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // contained_differs
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    None,
+                    false,
+                    0,
+                ),
+                inp(vec![50.0, 51.0], None, false, 3000000000),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // contained_differs
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    None,
+                    false,
+                    0,
+                ),
+                inp(vec![50.0, 51.0], None, false, 3000000000),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // contained_differs
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    None,
+                    false,
+                    0,
+                ),
+                inp(vec![50.0, 51.0], None, false, 3000000000),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![
+                (
+                    0,
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    None,
+                ),
+                (3000000000, vec![50.0, 51.0], None),
+            ]),
+        ); // contained_differs
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![2.0, 3.0, 4.0], None, false, 2000000000),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, false, false, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![2.0, 3.0, 4.0], None, false, 2000000000),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, false, false, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![2.0, 3.0, 4.0], None, false, 2000000000),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, false, false, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![2.0, 3.0, 4.0], None, false, 2000000000),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, false, false, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![2.0, 3.0, 4.0], None, false, 2000000000),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, false, false, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![2.0, 3.0, 4.0], None, false, 2000000000),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, false, false, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![2.0, 3.0, 4.0], None, false, 2000000000),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, false, false, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![2.0, 3.0, 4.0], None, false, 2000000000),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, false, false, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![2.0, 3.0, 4.0], None, false, 2000000000),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, false, false, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![9.0, 9.0], Some(vec![true, true]), true, 7000000000),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 0.0, 0.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, true, true, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_both_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![9.0, 9.0], Some(vec![true, true]), true, 7000000000),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 0.0, 0.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, true, true, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_both_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![9.0, 9.0], Some(vec![true, true]), true, 7000000000),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 0.0, 0.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, true, true, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_both_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![9.0, 9.0], Some(vec![true, true]), true, 7000000000),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 0.0, 0.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, true, true, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_both_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![9.0, 9.0], Some(vec![true, true]), true, 7000000000),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 0.0, 0.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, true, true, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_both_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![9.0, 9.0], Some(vec![true, true]), true, 7000000000),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 0.0, 0.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, true, true, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_both_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![9.0, 9.0], Some(vec![true, true]), true, 7000000000),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 0.0, 0.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, true, true, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_both_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![9.0, 9.0], Some(vec![true, true]), true, 7000000000),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 0.0, 0.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                Some(vec![
+                    false, false, true, true, false, false, false, true, false, false,
+                ]),
+            )]),
+        ); // contained_both_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                    true,
+                    0,
+                ),
+                inp(vec![9.0, 9.0], Some(vec![true, true]), true, 7000000000),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![
+                (
+                    0,
+                    vec![0.0, 1.0, 0.0, 0.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0],
+                    Some(vec![
+                        false, false, true, true, false, false, false, true, false, false,
+                    ]),
+                ),
+                (7000000000, vec![0.0, 0.0], Some(vec![true, true])),
+            ]),
+        ); // contained_both_masked
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                    Some(vec![false, false, false, false, true, true]),
+                    true,
+                    0,
+                ),
+                inp(
+                    vec![4.0, 5.0, 6.0, 7.0],
+                    Some(vec![false, true, false, false]),
+                    true,
+                    4000000000,
+                ),
+                inp(vec![20.0, 21.0], None, false, 10000000000),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 6.0, 7.0, 0.0, 0.0, 20.0, 21.0],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, true, true, false, false,
+                ]),
+            )]),
+        ); // masked_overlap
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                    Some(vec![false, false, false, false, true, true]),
+                    true,
+                    0,
+                ),
+                inp(
+                    vec![4.0, 5.0, 6.0, 7.0],
+                    Some(vec![false, true, false, false]),
+                    true,
+                    4000000000,
+                ),
+                inp(vec![20.0, 21.0], None, false, 10000000000),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 6.0, 7.0, 0.0, 0.0, 20.0, 21.0],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, false, false, false,
+                    false,
+                ]),
+            )]),
+        ); // masked_overlap
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                    Some(vec![false, false, false, false, true, true]),
+                    true,
+                    0,
+                ),
+                inp(
+                    vec![4.0, 5.0, 6.0, 7.0],
+                    Some(vec![false, true, false, false]),
+                    true,
+                    4000000000,
+                ),
+                inp(vec![20.0, 21.0], None, false, 10000000000),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 6.0, 7.0, 7.0, 7.0, 20.0, 21.0],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, false, false, false,
+                    false,
+                ]),
+            )]),
+        ); // masked_overlap
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                    Some(vec![false, false, false, false, true, true]),
+                    true,
+                    0,
+                ),
+                inp(
+                    vec![4.0, 5.0, 6.0, 7.0],
+                    Some(vec![false, true, false, false]),
+                    true,
+                    4000000000,
+                ),
+                inp(vec![20.0, 21.0], None, false, 10000000000),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(
+                0,
+                vec![
+                    0.0,
+                    1.0,
+                    2.0,
+                    3.0,
+                    0.0,
+                    0.0,
+                    6.0,
+                    7.0,
+                    11.333333333333332,
+                    15.666666666666666,
+                    20.0,
+                    21.0,
+                ],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, false, false, false,
+                    false,
+                ]),
+            )]),
+        ); // masked_overlap
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                    Some(vec![false, false, false, false, true, true]),
+                    true,
+                    0,
+                ),
+                inp(
+                    vec![4.0, 5.0, 6.0, 7.0],
+                    Some(vec![false, true, false, false]),
+                    true,
+                    4000000000,
+                ),
+                inp(vec![20.0, 21.0], None, false, 10000000000),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 6.0, 7.0, 0.0, 0.0, 20.0, 21.0],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, true, true, false, false,
+                ]),
+            )]),
+        ); // masked_overlap
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                    Some(vec![false, false, false, false, true, true]),
+                    true,
+                    0,
+                ),
+                inp(
+                    vec![4.0, 5.0, 6.0, 7.0],
+                    Some(vec![false, true, false, false]),
+                    true,
+                    4000000000,
+                ),
+                inp(vec![20.0, 21.0], None, false, 10000000000),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(
+                0,
+                vec![
+                    0.0,
+                    1.0,
+                    2.0,
+                    3.0,
+                    0.0,
+                    0.0,
+                    6.0,
+                    7.0,
+                    11.333333333333332,
+                    15.666666666666666,
+                    20.0,
+                    21.0,
+                ],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, false, false, false,
+                    false,
+                ]),
+            )]),
+        ); // masked_overlap
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                    Some(vec![false, false, false, false, true, true]),
+                    true,
+                    0,
+                ),
+                inp(
+                    vec![4.0, 5.0, 6.0, 7.0],
+                    Some(vec![false, true, false, false]),
+                    true,
+                    4000000000,
+                ),
+                inp(vec![20.0, 21.0], None, false, 10000000000),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 6.0, 7.0, 0.0, 0.0, 20.0, 21.0],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, true, true, false, false,
+                ]),
+            )]),
+        ); // masked_overlap
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                    Some(vec![false, false, false, false, true, true]),
+                    true,
+                    0,
+                ),
+                inp(
+                    vec![4.0, 5.0, 6.0, 7.0],
+                    Some(vec![false, true, false, false]),
+                    true,
+                    4000000000,
+                ),
+                inp(vec![20.0, 21.0], None, false, 10000000000),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 6.0, 7.0, 0.0, 0.0, 20.0, 21.0],
+                Some(vec![
+                    false, false, false, false, true, true, false, false, true, true, false, false,
+                ]),
+            )]),
+        ); // masked_overlap
+        check(
+            &[
+                inp(
+                    vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                    Some(vec![false, false, false, false, true, true]),
+                    true,
+                    0,
+                ),
+                inp(
+                    vec![4.0, 5.0, 6.0, 7.0],
+                    Some(vec![false, true, false, false]),
+                    true,
+                    4000000000,
+                ),
+                inp(vec![20.0, 21.0], None, false, 10000000000),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![
+                (
+                    0,
+                    vec![0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 6.0, 7.0],
+                    Some(vec![false, false, false, false, true, true, false, false]),
+                ),
+                (10000000000, vec![20.0, 21.0], None),
+            ]),
+        ); // masked_overlap
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 5003000000),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_late
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 5003000000),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_late
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 5003000000),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_late
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 5003000000),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_late
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 5003000000),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_late
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 5003000000),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_late
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 5003000000),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_late
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 5003000000),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_late
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 5003000000),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_late
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4998000000),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_early
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4998000000),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_early
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4998000000),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_early
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4998000000),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_early
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4998000000),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_early
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4998000000),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_early
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4998000000),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_early
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4998000000),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_early
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4998000000),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // aligned_early
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4300000000),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // misaligned
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4300000000),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // misaligned
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4300000000),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // misaligned
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4300000000),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // misaligned
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4300000000),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // misaligned
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4300000000),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // misaligned
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4300000000),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // misaligned
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4300000000),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                None,
+            )]),
+        ); // misaligned
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0], None, false, 0),
+                inp(vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0], None, false, 4300000000),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![
+                (0, vec![0.0, 1.0, 2.0, 3.0, 4.0], None),
+                (4300000000, vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0], None),
+            ]),
+        ); // misaligned
+        check(
+            &[
+                inp(vec![1.0], None, false, 0),
+                inp(vec![1.0, 2.0, 3.0], None, false, 0),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(0, vec![1.0, 2.0, 3.0], None)]),
+        ); // short_overlap
+        check(
+            &[
+                inp(vec![1.0], None, false, 0),
+                inp(vec![1.0, 2.0, 3.0], None, false, 0),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(0, vec![1.0, 2.0, 3.0], None)]),
+        ); // short_overlap
+        check(
+            &[
+                inp(vec![1.0], None, false, 0),
+                inp(vec![1.0, 2.0, 3.0], None, false, 0),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(0, vec![1.0, 2.0, 3.0], None)]),
+        ); // short_overlap
+        check(
+            &[
+                inp(vec![1.0], None, false, 0),
+                inp(vec![1.0, 2.0, 3.0], None, false, 0),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(0, vec![1.0, 2.0, 3.0], None)]),
+        ); // short_overlap
+        check(
+            &[
+                inp(vec![1.0], None, false, 0),
+                inp(vec![1.0, 2.0, 3.0], None, false, 0),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(0, vec![1.0, 2.0, 3.0], None)]),
+        ); // short_overlap
+        check(
+            &[
+                inp(vec![1.0], None, false, 0),
+                inp(vec![1.0, 2.0, 3.0], None, false, 0),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(0, vec![1.0, 2.0, 3.0], None)]),
+        ); // short_overlap
+        check(
+            &[
+                inp(vec![1.0], None, false, 0),
+                inp(vec![1.0, 2.0, 3.0], None, false, 0),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(0, vec![1.0, 2.0, 3.0], None)]),
+        ); // short_overlap
+        check(
+            &[
+                inp(vec![1.0], None, false, 0),
+                inp(vec![1.0, 2.0, 3.0], None, false, 0),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(0, vec![1.0, 2.0, 3.0], None)]),
+        ); // short_overlap
+        check(
+            &[
+                inp(vec![1.0], None, false, 0),
+                inp(vec![1.0, 2.0, 3.0], None, false, 0),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![(0, vec![1.0, 2.0, 3.0], None)]),
+        ); // short_overlap
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(vec![70.0, 71.0], None, false, 4000000000),
+            ],
+            sp(0, Fill::Masked, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 0.0, 0.0],
+                Some(vec![false, false, false, false, true, true]),
+            )]),
+        ); // interp_beyond
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(vec![70.0, 71.0], None, false, 4000000000),
+            ],
+            sp(0, Fill::Value(0.0), 0),
+            Ok(vec![(0, vec![0.0, 1.0, 2.0, 3.0, 0.0, 0.0], None)]),
+        ); // interp_beyond
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(vec![70.0, 71.0], None, false, 4000000000),
+            ],
+            sp(0, Fill::Latest, 0),
+            Ok(vec![(0, vec![0.0, 1.0, 2.0, 3.0, 5.0, 5.0], None)]),
+        ); // interp_beyond
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(vec![70.0, 71.0], None, false, 4000000000),
+            ],
+            sp(0, Fill::Interpolate, 0),
+            Ok(vec![(
+                0,
+                vec![0.0, 1.0, 2.0, 3.0, 26.666666666666668, 48.333333333333336],
+                None,
+            )]),
+        ); // interp_beyond
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(vec![70.0, 71.0], None, false, 4000000000),
+            ],
+            sp(1, Fill::Masked, 0),
+            Ok(vec![(0, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None)]),
+        ); // interp_beyond
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(vec![70.0, 71.0], None, false, 4000000000),
+            ],
+            sp(1, Fill::Interpolate, -1),
+            Ok(vec![(0, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None)]),
+        ); // interp_beyond
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(vec![70.0, 71.0], None, false, 4000000000),
+            ],
+            sp(1, Fill::Masked, 2),
+            Ok(vec![(0, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None)]),
+        ); // interp_beyond
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(vec![70.0, 71.0], None, false, 4000000000),
+            ],
+            sp(1, Fill::Masked, 5),
+            Ok(vec![(0, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None)]),
+        ); // interp_beyond
+        check(
+            &[
+                inp(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None, false, 0),
+                inp(vec![70.0, 71.0], None, false, 4000000000),
+            ],
+            sp(-1, Fill::Masked, 0),
+            Ok(vec![
+                (0, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], None),
+                (4000000000, vec![70.0, 71.0], None),
+            ]),
+        ); // interp_beyond
+    }
+
+    #[test]
+    fn samples() {
+        assert!(f32::linspace_inner(0.0, 1.0, 0).is_empty());
+        assert_eq!(f32::linspace_inner(0.0, 4.0, 3), vec![1.0, 2.0, 3.0]);
+        assert_eq!(linspace32(2.0, 5.0, 1), vec![2.0]);
+        assert!(linspace32(2.0, 5.0, 0).is_empty());
+        assert_eq!(i32::linspace_inner(0, 10, 4), vec![2, 4, 6, 8]);
+        assert!(!1i16.is_nan() && !1i64.is_inf());
+        assert!(f32::NAN.is_nan() && Sample::is_inf(f32::INFINITY));
+        assert!(Sample::is_nan(f64::NAN) && Sample::is_inf(f64::NEG_INFINITY));
+    }
+
+    #[test]
+    fn invalid_specs_and_traces() {
+        let a = [1.0, 2.0];
+        let mut s = sp(1, Fill::Masked, -2);
+        assert!(merge(&[tr(&a, 0, 0)], &s).is_err());
+        s.interpolation_samples = 0;
+        s.misalignment_threshold = f64::NAN;
+        assert!(merge(&[tr(&a, 0, 0)], &s).is_err());
+        let s = sp(0, Fill::Masked, 0);
+        let mut bad = tr(&a, 0, 0);
+        bad.sampling_rate = 0.0;
+        assert!(merge(&[bad], &s).is_err());
+        let mask = [true];
+        let mut bad = tr(&a, 0, 0);
+        bad.mask = Some(&mask);
+        assert!(merge(&[bad], &s).is_err());
+        let mut other = tr(&a, 5 * S, 0);
+        other.sampling_rate = 2.0;
+        assert!(merge(&[tr(&a, 0, 0), other], &s).is_err());
+        // Too far apart for the sample count.
+        let far = tr(&a, i64::MAX / 2, 0);
+        assert!(merge(&[tr(&a, 0, 0), far], &s).is_err());
+        assert!(merge::<f64>(&[], &s).unwrap().is_empty());
+    }
 }

@@ -103,9 +103,7 @@ fn linear(data: &mut [f64], breakpoints: &[i64]) -> Result<()> {
 /// Subtracts the least-squares line in the sample index.
 fn remove_line(y: &mut [f64]) {
     let m = y.len();
-    if m == 0 {
-        return;
-    }
+    debug_assert!(m > 0, "breakpoint windows are not empty");
     let ym = mean(y);
     let tm = (m - 1) as f64 / 2.0;
     // Sum of (i - tm)^2 over the piece, exactly m (m^2 - 1) / 12.
@@ -265,5 +263,19 @@ mod tests {
         d.iter()
             .for_each(|x| assert_abs_diff_eq!(*x, 0.0, epsilon = 1e-14));
         assert!(detrend(&mut d, &Detrend::Polynomial { order: -1 }, false).is_err());
+    }
+
+    #[test]
+    fn negative_breakpoints_are_rejected() {
+        let mut d = vec![1.0, 2.0, 3.0];
+        let e = detrend(
+            &mut d,
+            &Detrend::Linear {
+                breakpoints: vec![-1],
+            },
+            false,
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("non-negative"));
     }
 }

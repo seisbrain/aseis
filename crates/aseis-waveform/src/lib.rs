@@ -25,13 +25,12 @@
 //!   [`taper::taper`], [`filter::filter`], [`calculus::differentiate`],
 //!   [`calculus::integrate`], [`normalize::normalize`].
 //! * [`trim::trim_plan`] computes ObsPy's trim on integer nanoseconds
-//!   ([`time`]); [`assemble::assemble`] writes the result for any dtype.
+//!   ([`time`]).
 //! * [`merge::merge`] runs ``Stream.merge`` for one dtype.
 //! * [`for_each`] runs a kernel over traces in parallel.
 //!
 //! See `PORTING.md` for the differences from ObsPy.
 
-pub mod assemble;
 pub mod calculus;
 pub mod complex;
 pub mod detrend;
