@@ -2,315 +2,79 @@
 title: "Hypoinverse"
 ---
 
-## Overview
+`aseis.hypoinverse` locates earthquakes from P and S arrival times in a one-dimensional velocity model by damped least squares. It is a Rust rewrite of the location engine of Hypoinverse-2000 version 1.41 by Fred Klein of the USGS [@klein2002], which is in the public domain. Magnitudes, multiple crust models and the command language are not ported. Configuration is done with keyword arguments in place of Hypoinverse commands. See the [API reference](../reference/index.qmd) for `locate_arrays`, the `CrustModel` types (CRH, CRT, CRL, CRV) and the readers and writers for Hypoinverse files.
 
-`aseis.hypoinverse` computes absolute earthquake locations from P and S arrival times in a one-dimensional velocity model. It is a Rust rewrite of the location engine of Hypoinverse-2000 version 1.41 by Fred Klein of the U.S. Geological Survey [@klein2002]. Each event is located on its own by iterative, damped least squares (singular value decomposition) from a trial hypocenter, with weights from pick quality, epicentral distance and residual size. The result contains the hypocenter, origin time, RMS residual, error ellipsoid, azimuthal gap and the HYPO71 quality letter.
-
-The port covers the location engine: the four crust model types CRH, CRT, CRL and CRV, station delays, weight codes, distance and residual weighting, damping, fixed depths and hypocenters, the depth datum and the error estimates. It does not port magnitudes, multiple crust models or model regions, first-motion handling, station history and calibration files, the command language, or the original's print, summary and archive output writers. Configuration is done with keyword arguments in place of Hypoinverse commands.
-
-Hypoinverse is a U.S. Government work in the public domain. The original Fortran source is kept in `vendor/hypoinverse` and is built only to serve as the reference for the differential tests. `aseis.reference.hypoinverse.locate` runs the compiled original (`hyp2000`) on the same inputs.
-
-## Quick start
-
-`locate` takes a catalog with picks, the stations and a velocity model. It returns the catalog with a new preferred origin for every located event ([Catalogs in, catalogs out](intro.qmd#catalogs-in-catalogs-out)):
+## Example
 
 ```python
-from aseis.testing import make_synthetic_dataset
+from aseis import examples
 import aseis.hypoinverse
 
-data = make_synthetic_dataset(n_events=4, pick_noise=0.02, seed=1)
-located = aseis.hypoinverse.locate(data.catalog, data.inventory, data.model)
-
+ex = examples.load()
+located = aseis.hypoinverse.locate(ex.catalog, ex.inventory, ex.model)
 origin = located[0].preferred_origin()
-print(origin.latitude, origin.longitude, origin.depth)
-# 39.988516547824126 -119.92053723414438 9880.62535146227
-print(origin.quality.standard_error, origin.quality.azimuthal_gap)
-# 0.018548335536185446 39.622302011103784
-print(origin.origin_uncertainty.horizontal_uncertainty, origin.depth_errors.uncertainty)
-# 126.69687600300809 314.3909523042203
-for comment in origin.comments:
-    print(comment.text)
-# Hypoinverse model depth 9.88 km, depth datum 0 m
-# Hypoinverse principal errors (azimuth, dip, size km): 190 85 0.32; 320 4 0.13; 50 4 0.11
-# Hypoinverse quality: A
+origin.latitude, origin.longitude, origin.depth  # (40.00274, -120.00060, 8384.6 m)
+origin.quality.standard_error                    # RMS residual: 0.00035 s
 ```
 
-The true hypocenter of this event is 39.98816, -119.92012 at 9.88 km. The new origin holds the depth in meters below sea level, ERH as the horizontal uncertainty and ERZ as the depth uncertainty (both in meters), and the RMS residual as `quality.standard_error`. Values that QuakeML has no field for are written as comments: the model depth and depth datum, the three principal axes of the error ellipsoid, the convergence remark (when it is not blank) and the quality letter. Every arrival links to its pick and holds the residual, the final weight, the distance, the azimuth and the takeoff angle. [Results](#results) lists every field.
-
-With `output="tables"` the result is a set of event tables ([Event tables](intro.qmd#event-tables)). The new origins are the rows of `tables.origins` with `preferred` set, and `tables.arrivals` holds their arrivals:
-
-```python
-tables = aseis.hypoinverse.locate(data.catalog, data.inventory, data.model, output="tables")
-new = tables.origins[tables.origins["preferred"]]
-new[["event_id", "latitude", "longitude", "depth", "standard_error"]]
-tables.arrivals[["pick_id", "phase", "time_residual", "time_weight", "takeoff_angle"]]
-```
-
-The options that are most often changed are the trial (where the iterations start), the reading error, the weighting, and the mapping from pick uncertainties to Hypoinverse weight codes:
-
-```python
-located = aseis.hypoinverse.locate(
-    data.catalog,
-    data.inventory,
-    data.model,
-    use_catalog_trial=False,                 # start below the first station, as Hypoinverse does
-    trial_depth=[3.0, 8.0, 15.0],            # ZTR; several depths: the best result is kept
-    reading_error=0.05,                      # ERR, s
-    min_stations=6,                          # MIN
-    distance_weighting=(4, 30.0, 1.5, 3.0),  # DIS
-    residual_weighting=(4, 0.10, 2.0, 3.0),  # RMS
-    weight_thresholds=(0.02, 0.05, 0.1, 0.2),
-)
-```
-
-## Inputs
-
-### Catalog
-
-`locate` reads the following from each event:
-
-- **Picks.** First-arrival P and S picks are used. The phase hints `P`, `p`, `S` and `s` count, and so do P or S followed by `g`, `n`, `b` or `*` (`Pg`, `Pn`, `Pb`, `P*`, `PG`, ..., see `aseis.core.select.FIRST_ARRIVALS`). A pick without a phase hint takes the phase of the arrival of the reference origin that uses it. Depth, reflected and core phases (`pP`, `sP`, `PcP`, `PKP`, ...) and other phases are not used. Picks on channels without coordinates and picks without a time are left out with a warning, and so is every P or S pick of a channel after the first.
-- **Pick uncertainties**, which set the Hypoinverse weight code of each pick. The uncertainty is `time_errors.uncertainty`. Where that is missing and a lower uncertainty is given, the mean of the lower and upper uncertainties is used, with a missing upper uncertainty counting as 0. An upper uncertainty alone is not used. Uncertainties at or below the four `weight_thresholds` get codes 0, 1, 2 and 3, larger (and infinite) uncertainties get code 4 and are not used, and picks without an uncertainty get code 0 (full weight). Codes 0-3 are weighted by `code_weights`.
-- **The reference origin** (the preferred origin, else the event's last origin), when `use_catalog_trial` is true. Its epicenter, depth and time are the trial. A latitude or longitude of exactly 0 counts as not given, as in Hypoinverse's phase files. The depth is converted to a model depth with the depth datum the event would have at that epicenter, so relocating a solution with its depth fixed does not drift. A depth at or above the model top counts as not given. Without an origin time, the earliest pick time is used.
-
-Polarities and onsets are not used.
-
-Each event's picks are read as the phase cards of a Hypoinverse phase file. There is one card per channel, holding its P and its S. The cards are in the order in which the channels first appear among the event's picks (for event tables, the row order of the picks table), and the P comes before the S. A card's time base is the minute of its first pick. An S goes on its P's card when its time after the P's minute, to the centisecond, fits the card's seconds field (-99.99 to 999.99 s). Otherwise the S gets a card of its own.
-
-The order of the cards matters, as it does in a Hypoinverse phase file. When there is no trial origin time, the six-minute window (see [Warnings](#warnings)) is anchored on the first card's minute, which is its P's minute when it has a P. The window keeps or skips whole cards. Of equally early weighted P picks, the trial epicenter starts below the last one. At equal distances, the depth datum takes the first channel. Listing an event's channels in a different order can therefore change its location. The order of picks across events does not matter.
-
-### Stations
-
-`stations` is an Inventory or a DataFrame ([Stations](intro.qmd#stations)). Station elevations (meters above sea level, at most 20 000 m in size) set the depth datum of layered and table models, and the ray start of gradient models that use station elevations. The channels of one network, station and location are a single site, which the depth datum counts once.
-
-### Velocity model
-
-`velocity_model` takes one of the following:
-
-- An `aseis.VelocityModel` ([Velocity models](intro.qmd#velocity-models)). It is converted to two CRH models, one from its P velocities and one from its S velocities (`aseis.hypoinverse.layered_model`). Hypoinverse measures CRH depths from the model top and places every station on that surface, so the first layer top of the model is the station datum, whatever its depth below sea level. S travel times come from the S velocities, so `s_velocity_model`, `vp_vs` and `s_offset` cannot be combined with this kind of model. The S model is built only when the catalog has S picks.
-- A `CrustModel` for P. S travel times then come from `s_velocity_model` (another `CrustModel`, as the Hypoinverse `SAL` command pairs an S model with a P model), or else from the P travel time times `vp_vs` plus `s_offset`.
-- The `(name, model)` pair that `read_crh` returns.
-
-The four `CrustModel` types are:
-
-| Constructor | Hypoinverse | Parameters | Depths are |
-|---|---|---|---|
-| `CrustModel.layered(velocity, top)` | CRH | layer velocities (km/s) and layer tops (km below the model top, starting at 0, increasing) | below the model top |
-| `CrustModel.table(...)` | CRT | travel-time table: name, reducing slowness, velocity points, grid spacings and counts, horizontal-ray distances and condensed times (normally from `read_crt`) | below the model top |
-| `CrustModel.linear_gradient(velocity, gradient, reference_elevation=..., use_station_elevation=...)` | CRL | velocity (km/s) at the reference elevation (km above sea level), gradient (1/s) | below sea level |
-| `CrustModel.gradient_over_halfspace(sea_level_velocity, gradient, thickness, halfspace_velocity, reference_elevation=..., use_station_elevation=...)` | CRV | sea-level velocity (km/s), gradient (1/s), gradient layer thickness (km), half-space velocity (km/s) | below sea level |
-
-Velocities must be at least 0.001 km/s. For the gradient models, `use_station_elevation=True` starts rays at the station elevations; otherwise they start at the reference elevation. `model.ray(distance, depth, elevation)` returns travel times, derivatives and takeoff angles, and `model.parameters()` returns the constructor arguments:
-
-```python
-p_model = aseis.hypoinverse.layered_model(data.model, "P")
-located = aseis.hypoinverse.locate(data.catalog, data.inventory, p_model, vp_vs=1.75)
-
-crv = aseis.hypoinverse.CrustModel.gradient_over_halfspace(5.0, 0.05, 20.0, 7.5)
-located = aseis.hypoinverse.locate(data.catalog, data.inventory, crv)
-```
-
-The catalog API has no station delays or station weights. To use them, read a Hypoinverse dataset and call `locate_arrays` (see [Working with Hypoinverse files](#working-with-hypoinverse-files)).
+`velocity_model` can be an `aseis.VelocityModel`, whose first layer top is the station datum, or a `CrustModel` for P. With a `CrustModel`, S travel times come from `s_velocity_model` or from `vp_vs` and `s_offset`. Pick uncertainties are converted to Hypoinverse weight codes 0-4 by `weight_thresholds`.
 
 ## Configuration
 
-Every option defaults to `None`, which takes the value in `aseis.hypoinverse.DEFAULTS`. These are the settings of the command file that the reference wrapper writes. They are Hypoinverse's built-in defaults except for two: `trial_depth` is 5 km (Hypoinverse 7 km) and `reading_error` is 0.10 s (Hypoinverse 0.15 s). `aseis.hypoinverse.HYPOINVERSE_DEFAULTS` holds the built-in values, and `locate_arrays(..., hypoinverse_defaults=True)` uses them. Invalid values raise `ValueError` before the catalog is read.
+Every option defaults to `None`, which takes the value in `aseis.hypoinverse.DEFAULTS`. These match Hypoinverse's built-in defaults (`HYPOINVERSE_DEFAULTS`) except for `trial_depth` (Hypoinverse: 7 km) and `reading_error` (Hypoinverse: 0.15 s). Trial depths are model depths, measured below the model top for layered and table models and below sea level for gradient models. For `output` and `inplace`, see [Output and inplace](intro.qmd#output-and-inplace).
 
-The "Original parameter" column names the Hypoinverse command that the option replaces (see the command descriptions in @klein2002).
-
-### Models and trial
-
-| Option | Default | Original parameter | Meaning |
+| Option | Default | Original | Meaning |
 |---|---|---|---|
-| `s_velocity_model` | none | `SAL` (with a second `CRH`/`CRT`/`CRL`/`CRV` model) | S model of a `CrustModel` P model. |
-| `vp_vs` | 1.73 | `POS` | S travel time = `vp_vs` × P travel time + `s_offset`, when there is no S model. Unitless, at most 100. |
-| `s_offset` | 0.0 | `PSM` (its constant `POSB`) | Constant added to S travel times computed from `vp_vs` (s), at most 3600 s in size. |
-| `use_catalog_trial` | True | trial on the phase file's header or terminator (`H71`) | Start each event from its reference origin. Otherwise start 0.005° north and west of the station with the earliest weighted P, 2 s before that arrival, at `trial_depth`. |
-| `trial_depth` | 5.0 | `ZTR` (first value) | Trial depth (km, model depth) of events without a catalog depth. May be a list of up to 100 depths: each free-depth event without its own depth is located from each one and the best result is kept (a full location before one with too few readings before a failure, then the lowest RMS). Not above the model top and at most 1000 km. |
-| `fix_depth` | False | `ZTR` (second value) | Hold each depth fixed at the trial depth: the catalog depth when one is used, else `trial_depth`. Needs a single trial depth. |
+| `s_velocity_model` | none | `SAL` | S `CrustModel` paired with a `CrustModel` P model. |
+| `vp_vs` | 1.73 | `POS` | S time = `vp_vs` × P time + `s_offset`, used when there is no S model. |
+| `s_offset` | 0.0 | `PSM` (`POSB`) | Constant added to S times computed from `vp_vs` (s). |
+| `use_catalog_trial` | True | trial in the phase file | Start from each event's reference origin. Otherwise start below the station with the earliest P. |
+| `weight_thresholds` | (0.05, 0.1, 0.2, 0.4) | none | Pick uncertainties (s) at or below which weight codes 0-3 are assigned. Larger ones get code 4 (unused). |
+| `trial_depth` | 5.0 | `ZTR` | Trial depth (km). With a list, each depth is tried and the best result is kept. |
+| `fix_depth` | False | `ZTR` (fix flag) | Hold each depth fixed at its trial depth. |
+| `min_stations` | 4 | `MIN` | Fewest weighted readings for a location. |
+| `reading_error` | 0.10 | `ERR` | Assumed reading and timing error (s). |
+| `rms_error_factor` | 1.0 | `ERC` | Weight of the RMS in the error estimates. |
+| `max_iterations` | 20 | `CON` | Iteration limit. |
+| `min_adjustment` | 0.04 | `CON` | Stop when the hypocentral step is smaller than this (km). |
+| `min_rms_change` | 0.001 | `CON` | Stop when the RMS changes by less than this (s). |
+| `dxfix` | 7.0 | `DAM` | Keep the depth fixed until the epicentral step is below this (km). |
+| `dzmax` | 30.0 | `DAM` | Damp depth steps larger than this (km). |
+| `dzair` | 0.5 | `DAM` | Fraction of the distance to the model top moved up in place of a step into the air. |
+| `damp` | 0.9 | `DAM` | Damping factor of the inversion. |
+| `eigtol` | 0.012 | `DAM` | Smallest singular value used in the inversion. |
+| `rback` | 0.02 | `DAM` | Move back when the RMS increases by more than this (s)... |
+| `bacfac` | 0.6 | `DAM` | ...by this fraction of the last step. |
+| `dxmax` | 50.0 | `DAM` | Largest hypocentral step per iteration (km). |
+| `d2far` | 250.0 | `DAM` | Stop when the second closest station is farther than this (km). |
+| `distance_weighting` | (4, 50.0, 1.0, 3.0) | `DIS` | (start iteration, minimum scale distance in km, taper start and end as multiples of the second closest station's distance). |
+| `initial_distance_weighting` | (100, 50.0, 3.0, 6.0) | `DI1` | The same, for the iterations before `distance_weighting` starts. The default start of 100 leaves it off. |
+| `residual_weighting` | (4, 0.16, 1.5, 3.0) | `RMS` | (start iteration, minimum RMS in s, taper start and end as multiples of the RMS). |
+| `keep_weak_events` | False | `JUN` | Drop distance and residual weighting when they would leave fewer than 4 readings. |
+| `s_weight` | 1.0 | `SWT` | Factor applied to all S weights. |
+| `code_weights` | (1.0, 0.75, 0.5, 0.25) | `WET` | Weights of codes 0-3. |
+| `min_datum_elevation` | -120.0 | `GEO` (`IELMIN`) | Lowest station elevation used for the depth datum (m). |
+| `legacy_hypoinverse141` | False | none | Reproduce Hypoinverse 1.41's precision accidents and bugs. |
 
-### Weights
-
-| Option | Default | Original parameter | Meaning |
-|---|---|---|---|
-| `weight_thresholds` | (0.05, 0.1, 0.2, 0.4) | none (weight codes are written on the phase cards) | Pick uncertainties (s) at or below which codes 0, 1, 2 and 3 are assigned. Larger uncertainties get code 4 (unused). |
-| `code_weights` | (1.0, 0.75, 0.5, 0.25) | `WET` | Weights of codes 0-3 (unitless). Codes 4-9 have zero weight. |
-| `s_weight` | 1.0 | `SWT` | Factor applied to all S weights (unitless). |
-| `distance_weighting` | (4, 50.0, 1.0, 3.0) | `DIS` | `(start_iteration, cutoff, factor1, factor2)`. With `d2` the distance to the second closest weighted station (but at least `cutoff`, km), readings closer than `factor1 * d2` keep full weight, readings beyond `factor2 * d2` get none, and a cosine taper is applied in between. Applied from `start_iteration` on. |
-| `initial_distance_weighting` | (100, 50.0, 3.0, 6.0) | `DI1` | Distance weighting of the first iterations, before `distance_weighting` starts; same fields. The default start of iteration 100 turns it off. |
-| `residual_weighting` | (4, 0.16, 1.5, 3.0) | `RMS` | `(start_iteration, cutoff, factor1, factor2)`. With `s` the weighted RMS (but at least `cutoff`, s), residuals smaller than `factor1 * s` keep full weight, residuals larger than `factor2 * s` get none, and a cosine taper is applied in between. |
-| `keep_weak_events` | False | `JUN` | When distance and residual weighting would leave fewer than 4 weighted readings, locate without them instead of abandoning the event. |
-
-### Iterations and damping
-
-| Option | Default | Original parameter | Meaning |
-|---|---|---|---|
-| `min_stations` | 4 | `MIN` | Fewest weighted readings for a location (at least 4). |
-| `max_iterations` | 20 | `CON` (first value) | Iteration limit (at most 10 000). Past it, iteration stops once the RMS is within `rback` of its minimum. A guard stops it 100 iterations later. |
-| `min_adjustment` | 0.04 | `CON` (second value) | Stop when the hypocentral adjustment is smaller than this (km). |
-| `min_rms_change` | 0.001 | `CON` (third value) | Stop when the RMS changes by less than this (s). |
-| `dxfix` | 7.0 | `DAM` (`DXFIX`) | Keep the depth fixed until the epicentral adjustment is smaller than this (km). |
-| `dzmax` | 30.0 | `DAM` (`DZMAX`) | Damp depth adjustments larger than this (km). |
-| `dzair` | 0.5 | `DAM` (`DZAIR`) | When a step would put the hypocenter above the model top, move up by this fraction of the distance to the top instead (unitless). |
-| `damp` | 0.9 | `DAM` (`DAMP`) | Damping factor of the inversion (unitless). |
-| `eigtol` | 0.012 | `DAM` (`EIGTOL`) | Smallest singular value used in the inversion. Smaller ones are dropped, and with fewer than 4 resolved parameters the remark is `-`. |
-| `rback` | 0.02 | `DAM` (`RBACK`) | If the RMS increases by more than this (s), move back... |
-| `bacfac` | 0.6 | `DAM` (`BACFAC`) | ...by this fraction of the last step (unitless). |
-| `dxmax` | 50.0 | `DAM` (`DXMAX`) | Largest hypocentral step per iteration (km). |
-| `d2far` | 250.0 | `DAM` (`D2FAR`) | Stop iterating when the second closest station is farther than this (km). `locate` leaves such events unchanged. |
-
-### Errors and depth datum
-
-| Option | Default | Original parameter | Meaning |
-|---|---|---|---|
-| `reading_error` | 0.10 | `ERR` | Assumed reading and timing error (s). The error estimates use the variance `reading_error**2 + rms_error_factor * rms**2`. |
-| `rms_error_factor` | 1.0 | `ERC` | Weight of the RMS in that variance (unitless). |
-| `min_datum_elevation` | -120.0 | `GEO` (second value, `IELMIN`) | Lowest station elevation (m) used for the depth datum. Deep borehole stations below it are not used. |
-
-### Behavior and output
-
-| Option | Default | Original parameter | Meaning |
-|---|---|---|---|
-| `legacy_hypoinverse141` | False | none | Reproduce the precision accidents and bugs of Hypoinverse 1.41 (see [Differences from the original](#differences-from-the-original)). |
-| `output` | None | none | `"obspy"`, `"pydantic"` or `"tables"`; `None` returns the kind that was passed in ([Output and inplace](intro.qmd#output-and-inplace)). |
-| `inplace` | False | none | Add the new origins to the input catalog and return it. |
-
-### Replaced keywords
-
-`locate` raises `TypeError` with a pointer to the replacement for these keywords of the reference wrapper `aseis.reference.hypoinverse.locate`:
-
-| Keyword | Replacement |
-|---|---|
-| `commands` | The keyword options above. For example, `commands=["DIS 4 50 1 3"]` is `distance_weighting=(4, 50, 1, 3)`. |
-| `workdir` | None: the rewrite runs in memory and writes no files. |
-| `timeout` | None: there is no external program to stop. |
+The keywords `commands`, `workdir` and `timeout` of the reference wrapper (`aseis.reference.hypoinverse.locate`) raise `TypeError`. Use the options above instead; for example, `commands=["DIS 4 50 1 3"]` becomes `distance_weighting=(4, 50, 1, 3)`.
 
 ## Results
 
-### Catalog output
-
-Every located event gets a new preferred origin with:
-
-| Field | Value |
-|---|---|
-| `time`, `latitude`, `longitude` | Origin time and epicenter (degrees, longitude in (-180, 180]). |
-| `depth`, `depth_type` | Depth in meters below sea level (the model depth minus the depth datum), `"from location"`. |
-| `origin_uncertainty.horizontal_uncertainty` | ERH (m), the largest horizontal projection of the principal standard errors. |
-| `depth_errors.uncertainty` | ERZ (m), the largest vertical projection. |
-| `quality.standard_error` | RMS residual (s). |
-| `quality.azimuthal_gap` | Largest azimuthal gap between stations with weights of 0.1 or more (degrees). |
-| `quality.minimum_distance` | Distance to the closest station with a weight of 0.1 or more (degrees). |
-| `quality.associated_phase_count`, `used_phase_count`, `associated_station_count`, `used_station_count` | Counts of the arrivals, and of those with a weight above 0. |
-| `comments` | Model depth (km) and depth datum (m); principal errors (azimuth, dip, length in km of the three axes); the remark when it is not blank; the quality letter. |
-
-Each arrival links to its pick and holds `phase`, `time_residual` (s), `time_weight` (the final weight), `distance` (degrees), `azimuth` (degrees clockwise from north, of the station seen from the epicenter) and `takeoff_angle` (degrees from the downward vertical). Arrivals are in the order the event lists its picks. Picks that were skipped have no arrival.
-
-The remark is blank for a normal solution. `#` marks convergence problems (the iteration limit was reached, a step was damped or moved back on the last iteration, or the weighting was cancelled), `-` a fixed depth or fewer than 4 resolved parameters, `X` a fixed hypocenter and `O` a fixed hypocenter and origin time. The quality letter is the HYPO71 quality, A (best) to D: the rounded mean of a solution grade (from RMS, ERH and ERZ) and a station geometry grade (from the number of weighted readings, the gap and the closest distance relative to the depth).
-
-### Depths
-
-Hypoinverse works with model depths: below the model top for CRH and CRT models, below sea level for CRL and CRV models. For CRH and CRT models the depth datum is the mean elevation of up to 5 stations within 100 km of the epicenter (a site counted once, elevations above `min_datum_elevation`); for the gradient models it is 0. The origin depth is the model depth minus the datum, so it is always below sea level. Trial depths (`trial_depth` and the `trial_model_depth` of `locate_arrays`) are model depths, as in the original.
-
-### Events that are not located
-
-Events whose location fails are returned unchanged and listed in one `LocationFailedWarning`, with the reason. Besides the failures of the `status` codes below, this includes events located with fewer than `min_stations` weighted readings (status 1) and events whose iterations stopped because the second closest station was beyond `d2far`.
-
-| Status | Meaning |
-|---|---|
-| 0 | located |
-| 1 | located, but with fewer weighted readings than `min_stations` |
-| 2 | not enough usable readings |
-| 3 | travel time could not be computed |
-| 4 | invalid pick or trial |
-
-`aseis.hypoinverse.STATUS` holds these descriptions.
-
-### Warnings
-
-| Warning | Meaning |
-|---|---|
-| `MissingStationWarning` | Channels without coordinates in `stations`; their picks are left out. |
-| `PickSkippedWarning` | Picks without a time, and the picks of phase cards whose minute is more than 6 minutes from the event's reference minute (the minute of the trial origin time, else of the first card), as Hypoinverse skips them. An S on its P's card is judged by the P's minute. |
-| `DuplicatePickWarning` | A second P or S pick on a channel; the first is used. |
-| `LocationFailedWarning` | Events that were not located (see above). |
-
-All four subclass `aseis.hypoinverse.HypoinverseWarning` and the shared kind of the same name in `aseis.core.warnings` ([Warnings](intro.qmd#warnings)). `DuplicatePickWarning` subclasses `PickSkippedWarning`. Reading the catalog can also emit the shared `DuplicateWarning` (an object listed twice under one resource id, which is used once) and `EventSkippedWarning`.
-
-## Locating arrays
-
-`aseis.hypoinverse.locate_arrays` is the array interface beneath `locate`. It takes stations as rows of `station_latitude`, `station_longitude` and `station_elevation`, and picks as rows of `pick_station` (a station row), `pick_phase` (0 for P, 1 for S), `pick_time` (absolute time, for example epoch seconds) and `pick_weight_code` (0-9). The picks of event `i` are rows `event_offsets[i]:event_offsets[i + 1]`, in the order of a phase file: they make phase cards as described under [Catalog](#catalog), with an S on the card of a P of the same station that it directly follows. Every other pick is a card of its own. The velocity model is given as `p_model` (a `CrustModel`) with `s_model` or `vp_vs` and `s_offset`. It takes every location setting of `locate` (not `use_catalog_trial`, `weight_thresholds`, `output` or `inplace`), plus:
-
-| Option | Original parameter | Meaning |
-|---|---|---|
-| `station_p_delay`, `station_s_delay` | `DEL` delay file | Station delays (s). Without an S delay, S readings use the P delay times `vp_vs` (or the P delay with an S model). |
-| `station_weight` | weight column of the station file | Station weights from 0 to 1. |
-| `station_site` | site codes of the station file | Rows with the same number are one site for the depth datum. |
-| `trial_latitude`, `trial_longitude`, `trial_model_depth`, `trial_origin_time` | trial on the phase file's header or terminator | One value per event, NaN where not given (all four or none). Depth in km, model depth. |
-| `trial_fix` | fix code on the terminator | 0 free, 1 fixed depth (`-`), 2 fixed hypocenter (`X`, needs a trial epicenter), 3 fixed hypocenter and origin time (`O`, needs a trial epicenter and time). Without the trial values that a code needs, it fixes only the depth. |
-| `hypoinverse_defaults` | Hypoinverse's built-in defaults | Use `HYPOINVERSE_DEFAULTS` instead of `DEFAULTS` for the settings left `None`. |
-
-It returns a dict of columns. Per event: `status`, `invalid_pick` (row of the first invalid pick, -1 for an invalid trial or none), `origin_time` (on the time scale of the picks), `latitude`, `longitude`, `depth` (km below sea level), `model_depth` (km), `depth_datum` (m), `datum_stations`, `rms` (s), `erh` and `erz` (km), `error_axis_length` (km), `error_axis_azimuth` and `error_axis_dip` (degrees, each `(n, 3)`), `covariance` (`(n, 4, 4)`, of origin time in s and north, east and depth in km), `singular_values` (`(n, 4)`), `n_weighted`, `n_s_weighted` (readings with weights above 0.1), `n_valid` (readings with codes below 4), `gap` (degrees), `min_distance` (km), `iterations`, `n_free` (resolved parameters), `remark`, `quality`, `stopped_far` and `trial_depth`. Per pick, in input order: `pick_skipped`, `pick_residual` (s), `pick_weight`, `pick_distance` (km), `pick_azimuth` and `pick_takeoff` (degrees), `pick_travel_time` (s), `pick_delay` (s) and `pick_importance` (the diagonal of the data resolution matrix). Unlike `locate`, it reports events with status 1 and `stopped_far` as the original does. Arrays of the right dtype (float64, int64) are used without copying.
-
-## Working with Hypoinverse files
-
-The readers take the text of a file and return a dict of columns: numbers as numpy arrays and text as pandas `str` arrays. The writers take the same columns and return the text of a file.
-
-| Function | File |
-|---|---|
-| `read_stations`, `write_stations` | Station file in format #2: station, network, component, channel, location, latitude and longitude (degrees), elevation (m) and weight (0 to 1). |
-| `read_delays`, `write_delays` | Station delay file: station, network and delay (s). |
-| `read_crh`, `write_crh` | CRH layered model. `read_crh` returns `(name, model)`. |
-| `read_crt`, `write_crt` | CRT travel-time table, as a `CrustModel`. |
-| `read_archive`, `write_archive` | Y2000 archive (phase) file: per event `header_*` and `terminator_*` columns, per station line `phase_*`, `p_*` and `s_*` columns, with times as epoch seconds. `write_archive` writes only the input fields, as a phase file for locating. |
-| `read_dataset` | A station file, an archive file and an optional delay file, matched as Hypoinverse matches them, as the arrays of `locate_arrays`. |
-
-`read_dataset` takes `letters`, the number of letters of the station, network, component and channel codes to match (as the `LET` command; default `(5, 2, 3, 2)`), and `trials`, which reads trials from `"terminator"` lines (default), `"header"` lines or `"none"`. As in the original, fix codes on terminators are honored only with terminator trials. It also returns `pick_line`, `skipped_event` and `skipped_line`, which `locate_arrays` does not take.
-
-This locates the example event shipped with Hypoinverse with the settings of its command file `testone.hyp`:
-
-```python
-from pathlib import Path
-import aseis.hypoinverse as hp
-
-folder = Path("vendor/hypoinverse/testone")
-data = hp.read_dataset(
-    (folder / "allseed.sta").read_text(),
-    (folder / "testone.phs").read_text(),
-    delays=(folder / "gey4.del").read_text(),
-)
-name, model = hp.read_crh((folder / "gey.crh").read_text())
-arrays = {k: v for k, v in data.items() if k not in ("pick_line", "skipped_event", "skipped_line")}
-out = hp.locate_arrays(
-    **arrays,
-    p_model=model,
-    vp_vs=1.78,                                      # POS 1.78
-    reading_error=0.10,                              # ERR .10
-    residual_weighting=(4, 0.10, 2.0, 3.0),          # RMS 4 .10 2 3
-    initial_distance_weighting=(1, 50.0, 3.0, 6.0),  # DI1 1 50 3 6
-    distance_weighting=(4, 15.0, 3.5, 7.0),          # DIS 4 15 3.5 7
-    code_weights=(1.0, 0.5, 0.2, 0.1),               # WET 1. .5 .2 .1
-)
-out["latitude"], out["longitude"], out["model_depth"], out["depth"], out["quality"][0]
-# (array([38.81362398]), array([-122.81615182]), array([2.44524604]), array([1.73524604]), 'A')
-```
-
-The original's archive for this event (`testone.arc2`) gives 38.81367, -122.81617, a model depth of 2.45 km and a geoid depth of 1.74 km.
+- Each located event gets a new preferred origin. Its depth is in meters below sea level, ERH and ERZ are the horizontal and depth uncertainties (m), and the RMS is in `quality.standard_error`. The quality also holds the gap, the closest distance and the phase and station counts.
+- Comments hold the model depth and depth datum, the error ellipsoid axes, the convergence remark (`#`, `-`, `X` or `O`) and the HYPO71 quality letter (A to D).
+- Arrivals link to the picks and hold the residual, final weight, distance, azimuth and takeoff angle.
+- Each event's picks are read as Hypoinverse phase cards: one per channel, in order of the channel's first pick, with its P before its S. The order affects the six-minute window and the trial station.
+- Events that fail, are located with fewer than `min_stations` readings, or stop beyond `d2far` are left unchanged.
+- Warnings: `MissingStationWarning`, `PickSkippedWarning` (no time, or more than 6 minutes from the event's reference minute), `DuplicatePickWarning` and `LocationFailedWarning` ([Warnings](intro.qmd#warnings)).
 
 ## Differences from the original
 
-The rewrite uses double precision throughout and is tested against the compiled original on the shipped example and on synthetic datasets. Where it deliberately differs, `crates/aseis-hypoinverse/PORTING.md` records the original routine, the reason and the test. The user-visible differences:
+- Arithmetic is in double precision. Travel times are not truncated to 0.01 s, azimuths are not rounded to whole degrees, station coordinates are not rounded to 0.01 minutes, and the depth datum is not rounded to whole meters.
+- Bugs fixed: CRL source depths are measured from the reference elevation, CRT depth interpolation uses the depth grid, layered-model direct rays are found to the station, and a station due south of the epicenter gets an azimuth of 180°.
+- There are no fixed array limits. A travel time that cannot be computed, or bad data, fails one event instead of stopping the run, and iterations always end.
+- Several trial depths per call and networks across the antimeridian are supported.
+- `legacy_hypoinverse141=True` restores the truncation and rounding and the three travel-time bugs.
 
-- **Precision.** Calculated travel times are not truncated to 0.01 s (the original's truncation makes residuals about 0.005 s larger on average). Azimuths are not truncated to whole degrees, station coordinates are not rounded to 0.01 minutes, and the depth datum is not rounded to whole meters.
-- **Bug fixes.** CRL source depths are measured below the reference elevation, as the model definition intends (the original shifts the model by the reference elevation). CRT depth interpolation tests the depth grid, not the distance grid. The direct-ray search in layered models continues by bisection when the original's 25 rays leave it short of the station (in one test case, the original's ray arrived 0.08 s early). A station due north or south of the epicenter gets its true azimuth, not 0. A second closest station distance and a trial station that the original leaves undefined are given defined values. When two channels are equally distant, the depth datum takes the first one; the original's choice depends on its unstable heapsort (`SORT4`).
-- **Removed limits.** There are no fixed array limits on stations, readings, layers or table sizes; inputs are checked against documented limits and fail with `ValueError`. Several trial depths per call are an extension (the original takes one). Longitudes may use any convention, and networks may cross the antimeridian.
-- **Failures.** A travel time that cannot be computed fails one event (status 3) instead of stopping the program, and bad picks or trials fail only their event (status 4). Iterations are guaranteed to end. Picks outside the six-minute window are skipped as in the original, but named in a warning.
-- **Depths.** Both depths are reported: the origin depth below sea level and the model depth in a comment. The `GEO` switch between them is not ported.
-- **Catalog results.** `locate` does not write origins for events located with too few readings or stopped far from the stations; the original lists them in its output files.
-
-`legacy_hypoinverse141=True` restores the truncation of travel times, integer azimuths, rounded station coordinates, the rounded depth datum and the three travel-time bugs (CRL depths, CRT interpolation and the direct-ray midpoint), for comparison with the original or with old catalogs. It does not restore the inexact angle constants or the undefined values.
-
-## Performance and reproducibility
-
-Events are located in parallel on the aseis thread pool, and the GIL is released while they run ([Threads and reproducibility](intro.qmd#threads-and-reproducibility)). Hypoinverse uses no random numbers and has no `seed`. The results are bit-for-bit identical for any number of threads, which the tests check with `RAYON_NUM_THREADS` set to 1 and 4. Each extra trial depth adds another location of every free-depth event without its own trial depth.
+The full list, with tests, is in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-hypoinverse/PORTING.md).
 
 ## References

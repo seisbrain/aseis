@@ -107,8 +107,9 @@ reference:
         - aseis.core.station_table
         - aseis.core.channel_table
         - aseis.core.pick_table
-    - title: Testing
-      desc: Synthetic datasets with known truth.
+    - title: Examples
+      desc: Example datasets for trying out the programs.
       contents:
+        - aseis.examples.load
+        - aseis.examples.Example
         - aseis.testing.make_synthetic_dataset
-        - aseis.testing.SyntheticDataset

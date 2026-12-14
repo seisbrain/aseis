@@ -16,171 +16,90 @@ aseis rewrites five established seismology programs in Rust and runs them from P
 | [GrowClust](growclust.qmd) | `aseis.growclust` | relative relocations by hierarchical clustering of differential times |
 | [HypoDD](hypodd.qmd) | `aseis.hypodd` | double-difference relative relocations |
 
-The rewrites are tested against the original programs on the same inputs. Where aseis deliberately differs from an original (a bug fix, a removed array limit, a different random number generator), the program's page says so, and HASH, Hypoinverse and NonLinLoc have a `legacy_*` option that restores the original behavior.
+The rewrites are tested against the original programs. Where aseis deliberately differs (a bug fix, a removed limit), the program's page says so.
 
 ## Installation
-
-aseis needs Python 3.14 or 3.15. Wheels for Linux, macOS and Windows include the compiled extension, so nothing else needs to be installed:
 
 ```bash
 pip install aseis
 ```
 
-To build from source you need a Rust toolchain and [maturin](https://www.maturin.rs):
+aseis needs Python 3.14 or newer. Wheels for Linux, macOS and Windows include the compiled code; the original programs are not needed.
 
-```bash
-git clone https://github.com/seisbrain/aseis
-cd aseis
-pip install -e .
-```
+## Quick tour
 
-The original programs are not part of aseis and are not needed to use it.
-
-## A tour of the five programs
-
-Every program follows the same pattern: one function call per step, with a catalog, the stations and a velocity model as its main inputs. The example below uses a small synthetic dataset from `aseis.testing`. It contains six events recorded at sixteen stations, with exact P and S picks and P polarities. The starting origins are a few kilometers off the true locations.
+`aseis.examples.load()` returns a small synthetic dataset (12 events, 16 stations) with everything the programs take:
 
 ```python
-import aseis.growclust
-import aseis.hash
-import aseis.hypodd
-import aseis.hypoinverse
-import aseis.nonlinloc
-from aseis.core.relative import catalog_differential_times
-from aseis.testing import make_synthetic_dataset
+import aseis.growclust, aseis.hash, aseis.hypodd, aseis.hypoinverse, aseis.nonlinloc
+from aseis import examples
 
-data = make_synthetic_dataset(n_events=6, n_stations=16, seed=1)
-catalog = data.catalog      # obspy.Catalog with picks and starting origins
-inventory = data.inventory  # obspy.Inventory with the station coordinates
-model = data.model          # aseis.VelocityModel, four layers
+ex = examples.load()  # ex.catalog, ex.inventory, ex.model, ex.differential_times
 
-# Absolute locations
-located = aseis.hypoinverse.locate(catalog, inventory, model)
-probabilistic = aseis.nonlinloc.locate(catalog, inventory, model)
+located = aseis.hypoinverse.locate(ex.catalog, ex.inventory, ex.model)
+probabilistic = aseis.nonlinloc.locate(ex.catalog, ex.inventory, ex.model)
+mechanisms = aseis.hash.focal_mechanisms(located, ex.inventory, ex.model)
+clustered = aseis.growclust.relocate(located, ex.inventory, ex.differential_times, ex.model)
+double_difference = aseis.hypodd.relocate(located, ex.inventory, ex.model, catalog_dt=ex.differential_times)
 
-# Focal mechanisms of the located events
-mechanisms = aseis.hash.focal_mechanisms(located, inventory, model)
-
-# Relative relocation from differential times between event pairs
-dt = catalog_differential_times(located)
-clustered = aseis.growclust.relocate(located, inventory, dt, model)
-double_difference = aseis.hypodd.relocate(located, inventory, model, catalog_dt=dt)
+located.events[0].preferred_origin().depth  # 8385 m; the true depth is 8387 m
 ```
 
-Each call returns a new catalog with the program's results added as the preferred origin or preferred focal mechanism of each event:
-
-```python
-origin = located.events[0].preferred_origin()
-origin.latitude, origin.longitude, origin.depth
-# (39.98815636325772, -119.92012506243404, 9881.028789425747)
-
-mechanisms.events[0].preferred_focal_mechanism().nodal_planes.nodal_plane_1
-# NodalPlane(strike=207.28, dip=35.73, rake=100.02)
-```
-
-The true depth of this event is 9.882 km, and the mechanism's first plane is the auxiliary plane of the true (30°, 60°, 90°) double couple.
+Each call returns a new catalog with the results added as each event's preferred origin or focal mechanism.
 
 ## Catalogs in, catalogs out
 
-Every program takes the catalog as its first argument and returns the same kind of object it was given:
+The first argument is an ObsPy `Catalog` or `Event` [@beyreuther2010], an obsplus pydantic catalog, or event tables (`aseis.core.EventTables`). The result is the same kind, or the kind named by `output` (`"obspy"`, `"pydantic"` or `"tables"`).
 
-- an ObsPy `Catalog` or `Event` [@beyreuther2010];
-- an obsplus pydantic `Catalog` or `Event`;
-- event tables (`aseis.core.EventTables`, see [Event tables](#event-tables)).
-
-The programs read what QuakeML already holds. They read picks (time, phase hint, polarity, onset, time uncertainty), each event's reference origin (the preferred origin, else the last one) and its arrivals and their weights. Only first arrivals count as P or S: a phase hint of `P`, `S`, or `Pg`, `Pn`, `Pb`, `P*` and the same for S (`aseis.core.select.FIRST_ARRIVALS`). Depth, reflected and core phases such as `pP`, `PcP` or `PKP` are not used. Results are written back into the same structure: origins with their arrivals, uncertainties and quality, focal mechanisms, and comments for values that QuakeML has no field for. Each program page lists exactly what it reads and what it writes.
+The programs read picks, each event's preferred origin (else its last) and the origin's arrivals. Only first arrivals count as P or S: `P`, `Pg`, `Pn`, `Pb`, `P*` and the same for S (`aseis.core.select.FIRST_ARRIVALS`); depth and core phases such as `pP` or `PKP` are not used.
 
 ## Configuration
 
-There is no separate control file or control object. Each program is configured with keyword arguments on its main function. The arguments correspond to the parameters of the original program's control file, so each program page has a table that maps every option to the original parameter it replaces:
+Each program is configured with keyword arguments on its main function; there is no control file. Each program page maps every option to the original program's parameter:
 
 ```python
-located = aseis.hypoinverse.locate(
-    catalog, inventory, model,
-    trial_depth=8.0,       # Hypoinverse ZTR
-    min_stations=6,        # MIN
-    max_iterations=20,
-)
+aseis.hypoinverse.locate(ex.catalog, ex.inventory, ex.model, trial_depth=8.0, min_stations=6)
 ```
 
-Every option defaults to `None`, which means the program's default. Each program lists its defaults in a `DEFAULTS` mapping:
-
-```python
-aseis.hash.DEFAULTS["n_trials"]
-# 30
-```
-
-To reuse a set of options, keep them in a dictionary and pass it with `**`:
-
-```python
-settings = {"max_azimuthal_gap": 60.0, "n_trials": 50, "seed": 7}
-aseis.hash.focal_mechanisms(located, inventory, model, **settings)
-```
-
-An invalid value raises `ValueError` with a message naming the option.
+An option left at `None` takes the program's default, listed in its `DEFAULTS` (e.g. `aseis.hash.DEFAULTS["n_trials"]` is 30). Invalid values raise `ValueError`.
 
 ## Stations
 
-`stations` is an ObsPy `Inventory` or a pandas DataFrame with one row per channel or per station. The columns are `network`, `station`, `latitude`, `longitude` (degrees) and `elevation` (meters above sea level), and optionally `location`, `channel` and `depth` (meters below the surface). A pick is matched to its channel when the channel is listed, and otherwise to the first channel listed for the station. `aseis.core.channel_table` and `aseis.core.station_table` show the table that the programs actually use. Each program reports picks at unknown stations with a `MissingStationWarning` instead of failing.
+`stations` is an ObsPy `Inventory`, or a DataFrame with `network`, `station`, `latitude`, `longitude` and `elevation` (m) columns, and optionally `location`, `channel` and `depth`. Picks at unknown stations are left out with a `MissingStationWarning`.
 
 ## Velocity models
 
-`aseis.VelocityModel` is a 1D model of constant-velocity layers over a half-space. Depths are the tops of the layers in kilometers below sea level, and velocities are in km/s:
+`aseis.VelocityModel` is a 1D model of constant-velocity layers: layer tops in km below sea level and velocities in km/s.
 
 ```python
 from aseis import VelocityModel
 
-model = VelocityModel(
-    depth=[0.0, 4.0, 15.0, 30.0],
-    vp=[5.0, 6.0, 6.6, 8.0],
-    vs=[2.86, 3.43, 3.77, 4.57],
-    name="regional",
-)
+model = VelocityModel.from_vp_vs_ratio(depth=[0.0, 4.0, 15.0, 30.0], vp=[5.0, 6.0, 6.6, 8.0], vp_vs=1.75)
 ```
 
-All programs accept this model. Some also take their own model forms: Hypoinverse a `CrustModel` (its CRH, CRT, CRV and CRL model types), NonLinLoc and GrowClust travel-time grids. Those forms are described on the program pages. Programs differ in where a model's depth zero sits: Hypoinverse, for example, hangs the model from the station datum as the original does. Each program page says how it treats depths.
-
-Catalog depths follow QuakeML: origins in meters below sea level, and station elevations in meters above sea level.
+Hypoinverse also takes its own `CrustModel`, and NonLinLoc and GrowClust travel-time grids; see their pages.
 
 ## Output and inplace
 
-`output` chooses the kind of object that is returned: `"obspy"`, `"pydantic"` or `"tables"`. The default, `None`, returns the kind that was passed in.
-
-```python
-tables = aseis.hypoinverse.locate(catalog, inventory, model, output="tables")
-tables.origins[["event_id", "time", "latitude", "longitude", "depth"]]
-```
-
-By default the input catalog is not changed. The returned catalog shares the objects that did not change (picks, earlier origins) with the input, which avoids copying large catalogs. Use `copy.deepcopy` before editing those objects. With `inplace=True` the results are added to the input catalog itself, and that catalog is returned.
+By default the input catalog is not changed: the result shares unchanged objects (picks, earlier origins) with it, so deep-copy before editing those. `inplace=True` adds the results to the input catalog and returns it.
 
 ## Warnings
 
-Problems with individual events or picks never stop a run. Each kind of problem produces one warning per call, which lists the events affected: events skipped for lack of an origin, locations that failed, picks at unknown stations, duplicate picks. All warnings subclass `aseis.core.warnings.AseisWarning`. Each program also has its own base class (`HashWarning`, `HypoinverseWarning`, `NonLinLocWarning`, `GrowClustWarning`, `HypoddWarning`), and shared kinds such as `EventSkippedWarning` and `LocationFailedWarning` can be filtered across all programs:
-
-```python
-import warnings
-from aseis.core.warnings import AseisWarning, PickSkippedWarning
-
-warnings.simplefilter("ignore", PickSkippedWarning)  # one kind, every program
-warnings.simplefilter("error", AseisWarning)         # make every aseis warning an error
-```
+Problems with single events or picks never stop a run. Each kind of problem gives one warning per call listing what was affected. All subclass `aseis.core.warnings.AseisWarning`, so `warnings.simplefilter("error", AseisWarning)` turns them into errors.
 
 ## Threads and reproducibility
 
-The Rust code runs independent work (events, grid nodes, bootstrap samples) in parallel on a thread pool owned by aseis. The pool uses all available CPUs by default; set `RAYON_NUM_THREADS` before starting Python to use fewer. The Python interpreter lock is released while the Rust code runs.
-
-Results do not depend on the number of threads. Programs that use random numbers (HASH's trial perturbations, NonLinLoc's searches, GrowClust's bootstrap) take a `seed`. Each independent unit of work, such as an event or a bootstrap sample, draws from its own random stream derived from the seed, so the same seed gives the same result on any machine and with any number of threads. Each program page says how its streams are assigned.
+The Rust code runs events, grid nodes and bootstrap samples in parallel on all CPUs; set `RAYON_NUM_THREADS` to use fewer. Results do not depend on the number of threads, and programs with random steps take a `seed`.
 
 ## Event tables
 
-Internally every catalog is converted once into columnar tables: events, origins, picks, arrivals, magnitudes, focal mechanisms and more, all pandas DataFrames with one row per object. The Rust code reads numpy views of these columns without copying them. To work with tables directly, or to run several programs without converting back and forth each time, use `aseis.core.to_tables` and `aseis.core.from_tables`:
+Catalogs are converted once into pandas tables (events, origins, picks, arrivals, ...). To chain programs without converting back and forth, pass tables:
 
 ```python
 from aseis.core import from_tables, to_tables
 
-tables = to_tables(catalog)
-located = aseis.hypoinverse.locate(tables, inventory, model)  # tables in, tables out
-obspy_catalog = from_tables(located, "obspy")
+tables = aseis.hypoinverse.locate(to_tables(ex.catalog), ex.inventory, ex.model)
+catalog = from_tables(tables, "obspy")
 ```
 
 ## References
