@@ -158,7 +158,11 @@ def _ar_cases(n_cases: int):
         s = p + 300 + int(rng.integers(0, 500))
         z, north, east = three_component(int(rng.integers(1 << 30)), n=3000, p=p, s=s)
         scale = 10.0 ** rng.uniform(-2, 4)
-        yield p, s, [(v * scale).astype(np.float32).astype(float) for v in (z, north, east)]
+        yield (
+            p,
+            s,
+            [(v * scale).astype(np.float32).astype(float) for v in (z, north, east)],
+        )
 
 
 def test_ar_aic_legacy_matches_obspy_and_fix_is_closer():
@@ -201,7 +205,11 @@ def test_filterpicker_legacy_matches_filterpicker110(seed, config):
     from aseis._aseis import pick as _pick
 
     mine = _pick.filterpicker(
-        [x], np.array([RATE]), legacy_filterpicker110=True, characteristic=True, **config
+        [x],
+        np.array([RATE]),
+        legacy_filterpicker110=True,
+        characteristic=True,
+        **config,
     )["characteristic"][0]
     np.testing.assert_allclose(mine, cf, rtol=1e-12, atol=1e-12)
     assert len(theirs["index"]) > 0
@@ -234,7 +242,7 @@ def test_filterpicker_original_test_data(name, dt, thresholds, times, bands):
     ours = ap.filterpicker_arrays(y, 1 / dt, legacy_filterpicker110=True, **config)
     np.testing.assert_allclose(ours["index"] * dt, times, atol=1e-9)
     assert (ours["band"] + 1).tolist() == bands
-    theirs, cf = ref.filterpicker110(y, 1 / dt, **config)
+    theirs, _ = ref.filterpicker110(y, 1 / dt, **config)
     np.testing.assert_array_equal(ours["index"], theirs["index"])
 
 

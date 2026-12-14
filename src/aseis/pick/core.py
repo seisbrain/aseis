@@ -157,10 +157,14 @@ def _table(
         station=codes("station"),
         location=codes("location"),
         channel=codes("channel"),
-        phase_hint=list(phase_hint) if not isinstance(phase_hint, str) else [phase_hint] * n,
+        phase_hint=list(phase_hint)
+        if not isinstance(phase_hint, str)
+        else [phase_hint] * n,
         polarity=[None] * n if polarity is None else list(polarity),
         onset=[None] * n if onset is None else list(onset),
-        uncertainty=nan if uncertainty is None else np.asarray(uncertainty, dtype=float),
+        uncertainty=nan
+        if uncertainty is None
+        else np.asarray(uncertainty, dtype=float),
         evaluation_mode=["automatic"] * n,
         evaluation_status=["preliminary"] * n,
         method_id=[f"smi:local/aseis/method/pick/{method}"] * n,
@@ -261,7 +265,12 @@ def trigger_arrays(
         arrays, _rates(sampling_rate, len(arrays)), method, on=on, off=off, **kw
     )
     return pd.DataFrame(
-        {"trace": r["trace"], "index": r["on"], "end_index": r["off"], "strength": r["strength"]}
+        {
+            "trace": r["trace"],
+            "index": r["on"],
+            "end_index": r["off"],
+            "strength": r["strength"],
+        }
     )
 
 
@@ -352,7 +361,9 @@ def filterpicker_arrays(data, sampling_rate, **config) -> pd.DataFrame:
     return pd.DataFrame({k: r[k] for k in r})
 
 
-def filterpicker(stream, *, phases: Mapping[str, str] | None = None, **config) -> pd.DataFrame:
+def filterpicker(
+    stream, *, phases: Mapping[str, str] | None = None, **config
+) -> pd.DataFrame:
     """
     Pick onsets with FilterPicker (Lomax, Satriano & Vassallo, 2012).
 
@@ -474,7 +485,9 @@ def ar_aic_arrays(z, n, e, sampling_rate, **config) -> pd.DataFrame:
     (samples, -1 for none) and ``s_component`` (1 for ``n``, 2 for ``e``).
     """
     zs, ns, es = _array_traces(z), _array_traces(n), _array_traces(e)
-    r = _pick.ar_aic(zs, ns, es, _rates(sampling_rate, len(zs)), **_given("ar_aic", config))
+    r = _pick.ar_aic(
+        zs, ns, es, _rates(sampling_rate, len(zs)), **_given("ar_aic", config)
+    )
     return pd.DataFrame({k: r[k] for k in r})
 
 
@@ -549,7 +562,9 @@ def ar_aic(stream, **config) -> pd.DataFrame:
     rates = np.array([g[0].stats.sampling_rate for g in groups], dtype=np.float64)
     for g in groups:
         if len({tr.stats.sampling_rate for tr in g}) > 1:
-            raise ValueError(f"{g[0].id} and its horizontals have different sampling rates")
+            raise ValueError(
+                f"{g[0].id} and its horizontals have different sampling rates"
+            )
     r = _pick.ar_aic(
         [_data(g[0]) for g in groups],
         [_data(g[1]) for g in groups],
@@ -627,7 +642,9 @@ def refine(stream, picks: pd.DataFrame, *, window: Sequence[float] | None = None
     times = out["time"].to_numpy(dtype="datetime64[ns]").astype(np.int64)
     rows, trace, index, missing = [], [], [], []
     for row, key in enumerate(
-        zip(out["network"], out["station"], out["location"], out["channel"], strict=True)
+        zip(
+            out["network"], out["station"], out["location"], out["channel"], strict=True
+        )
     ):
         found = None
         for i in by_id.get(tuple(key), []):
@@ -643,7 +660,10 @@ def refine(stream, picks: pd.DataFrame, *, window: Sequence[float] | None = None
         trace.append(found[0])
         index.append(found[1])
     aw.warn_events(
-        PickSkippedWarning, "kept unchanged: no trace holds them", missing, noun="pick(s)"
+        PickSkippedWarning,
+        "kept unchanged: no trace holds them",
+        missing,
+        noun="pick(s)",
     )
     new = _pick.refine(
         [_data(tr) for tr in traces],

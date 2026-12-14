@@ -207,8 +207,14 @@ def test_array_forms():
     assert set(trig["trace"]) == {0, 1}
     fp = ap.filterpicker_arrays(x, RATE)
     assert list(fp.columns) == [
-        "trace", "index", "trigger", "uncertainty", "polarity", "strength",
-        "band", "period",
+        "trace",
+        "index",
+        "trigger",
+        "uncertainty",
+        "polarity",
+        "strength",
+        "band",
+        "period",
     ]
     assert np.isclose(fp["index"], 3000, atol=3).any()
     assert ap.baer_arrays(x, RATE)["index"].tolist() == [3001]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 
 import numpy as np
@@ -93,8 +94,8 @@ def filterpicker110(x, sampling_rate: float, **config):
     ``index``, ``uncertainty`` (s) and ``band`` (zero-based, as aseis
     counts it) arrays and ``cf`` the summary characteristic function.
     """
-    from filterpicker.filterpicker import FilterPicker  # ty: ignore[unresolved-import]
-
+    # Imported by name: it is an optional, locally installed oracle.
+    FilterPicker = importlib.import_module("filterpicker.filterpicker").FilterPicker
     p = {**DEFAULTS["filterpicker"], **config}
     dt = 1.0 / sampling_rate
     fp = FilterPicker(
