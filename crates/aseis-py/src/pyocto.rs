@@ -88,10 +88,12 @@ impl PyTable {
 
     /// First-arrival times through a laterally homogeneous model: ``vp``
     /// and ``vs`` (km/s) are the velocities of the ``nz - 1`` cells
-    /// between consecutive depth nodes; ``solver`` is ``"plfd"``
-    /// (Podvin-Lecomte) or ``"fmm"`` (fast marching).
+    /// between consecutive depth nodes; the station is at distance 0 and
+    /// depth node ``source``; ``solver`` is ``"plfd"`` (Podvin-Lecomte) or
+    /// ``"fmm"`` (fast marching).
     #[staticmethod]
-    #[pyo3(signature = (vp, vs, delta, nx, nz, *, solver="plfd"))]
+    #[pyo3(signature = (vp, vs, delta, nx, nz, *, source=0, solver="plfd"))]
+    #[allow(clippy::too_many_arguments)]
     fn from_velocities(
         py: Python<'_>,
         vp: PyReadonlyArray1<'_, f64>,
@@ -99,13 +101,19 @@ impl PyTable {
         delta: f64,
         nx: usize,
         nz: usize,
+        source: usize,
         solver: &str,
     ) -> PyResult<Self> {
         let solver = self::solver(solver)?;
-        let vp = view(&vp, "vp")?.to_vec();
-        let vs = view(&vs, "vs")?.to_vec();
+        // (contiguous arrays are read in place)
+        let (vp, vs) = (view(&vp, "vp")?, view(&vs, "vs")?);
+        let (vp, vs) = (vp.as_standard_layout(), vs.as_standard_layout());
+        let (vp, vs) = (
+            vp.as_slice().expect("standard layout"),
+            vs.as_slice().expect("standard layout"),
+        );
         let t = detach(py, || {
-            TravelTimeTable::from_velocities(&vp, &vs, delta, nx, nz, solver)
+            TravelTimeTable::from_velocities(vp, vs, delta, (nx, nz), source, solver)
         })?
         .map_err(value_error)?;
         Ok(Self(Arc::new(t)))

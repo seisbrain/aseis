@@ -119,12 +119,14 @@ def table_of(
     *,
     solver: str = "plfd",
     shift: float = 0.0,
+    source: int = 0,
 ) -> TravelTimeTable:
     """
     The travel-time table of ``model`` (a layered aseis ``VelocityModel`` or
     a PyOcto DataFrame, see :func:`travel_time_table`) on nodes spaced
-    ``delta`` km up to ``xdist`` (epicentral) and ``zdist`` (depth) km, for
-    a station ``shift`` km below the table's top.
+    ``delta`` km up to ``xdist`` (epicentral) and ``zdist`` (depth) km, with
+    model depth ``z - shift`` at table depth ``z`` and the station at depth
+    node ``source``.
     """
     nx, nz = _shape(delta, xdist, zdist)
     vp, vs = _cell_velocities(model, delta, nz, shift)
@@ -134,6 +136,7 @@ def table_of(
         delta,
         nx,
         nz,
+        source=source,
         solver=solver,
     )
 
@@ -333,7 +336,9 @@ class StationSpecificVelocityModel1D:
         zdist = zdist + n_padding * delta
         for sid, elevation in zip(station["id"], station["elevation"], strict=True):
             shift = elevation / 1000.0 + n_padding * delta
-            table = table_of(model, delta, xdist, zdist, solver=solver, shift=shift)
+            table = table_of(
+                model, delta, xdist, zdist, solver=solver, shift=shift, source=n_padding
+            )
             table.write(str(path / f"{sid}.pyocto"))
         (path / "n_padding").write_bytes(struct.pack("<i", n_padding))
 

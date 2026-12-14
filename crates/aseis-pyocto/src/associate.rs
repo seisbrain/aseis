@@ -634,41 +634,63 @@ impl Search<'_> {
         if n == 0 {
             return f64::INFINITY;
         }
-        let pairs = ((n * (n - 1)) / 2) as f64;
         if c.exponential_edt {
-            let double_sigma_squared = 2.0 * c.edt_pick_std * c.edt_pick_std;
-            let mut sum = 0.0;
-            for i in 0..n {
-                for j in 0..i {
-                    let d = (tts[i] - tts[j]) - (arrivals[i] - arrivals[j]);
-                    sum += (-(d * d) / double_sigma_squared).exp();
-                }
-            }
-            return -sum / pairs;
+            exponential_edt(tts, arrivals, c.edt_pick_std)
+        } else if c.legacy_pyocto {
+            pairwise_edt(tts, arrivals)
+        } else {
+            centred_edt(tts, arrivals)
         }
-        if c.legacy_pyocto {
-            let mut sum = 0.0;
-            for i in 0..n {
-                for j in 0..i {
-                    let d = (tts[i] - tts[j]) - (arrivals[i] - arrivals[j]);
-                    sum += d * d;
-                }
-            }
-            return sum / pairs;
-        }
-        // Deviation 2: sum over pairs (d_i - d_j)^2 = n * sum (d_i - mean)^2
-        // with d_i = tt_i - (t_i - t_0); t_i - t_0 is exact for the times
-        // of one slice (Sterbenz), so d_i keeps full precision.
-        let t0 = arrivals[0];
-        let mut mean = 0.0;
-        for (tt, t) in tts.iter_mut().zip(arrivals.iter()) {
-            *tt -= t - t0;
-            mean += *tt;
-        }
-        mean /= n as f64;
-        let ss: f64 = tts.iter().map(|d| (d - mean) * (d - mean)).sum();
-        (n as f64 * ss) / pairs
     }
+}
+
+/// Minus the mean over pick pairs of the Gaussian (standard deviation
+/// `std`) of the difference between predicted (`tts`) and observed
+/// (`arrivals`) arrival-time differences.
+fn exponential_edt(tts: &[f64], arrivals: &[f64], std: f64) -> f64 {
+    let n = tts.len();
+    let double_sigma_squared = 2.0 * std * std;
+    let mut sum = 0.0;
+    for i in 0..n {
+        for j in 0..i {
+            let d = (tts[i] - tts[j]) - (arrivals[i] - arrivals[j]);
+            sum += (-(d * d) / double_sigma_squared).exp();
+        }
+    }
+    -sum / ((n * (n - 1)) / 2) as f64
+}
+
+/// The mean over pick pairs of the squared difference between predicted
+/// and observed arrival-time differences, summed pair by pair as PyOcto
+/// 0.2.2 does (O(n^2)).
+fn pairwise_edt(tts: &[f64], arrivals: &[f64]) -> f64 {
+    let n = tts.len();
+    let mut sum = 0.0;
+    for i in 0..n {
+        for j in 0..i {
+            let d = (tts[i] - tts[j]) - (arrivals[i] - arrivals[j]);
+            sum += d * d;
+        }
+    }
+    sum / ((n * (n - 1)) / 2) as f64
+}
+
+/// [`pairwise_edt`] in O(n) (deviation 2): the sum over pairs of
+/// `(d_i - d_j)^2` is `n * sum (d_i - mean)^2` with
+/// `d_i = tt_i - (t_i - t_0)`; `t_i - t_0` is exact for the times of one
+/// slice (Sterbenz), so `d_i` keeps full precision. Overwrites `tts` with
+/// the `d_i`.
+fn centred_edt(tts: &mut [f64], arrivals: &[f64]) -> f64 {
+    let n = tts.len();
+    let t0 = arrivals[0];
+    let mut mean = 0.0;
+    for (tt, t) in tts.iter_mut().zip(arrivals) {
+        *tt -= t - t0;
+        mean += *tt;
+    }
+    mean /= n as f64;
+    let ss: f64 = tts.iter().map(|d| (d - mean) * (d - mean)).sum();
+    (n as f64 * ss) / ((n * (n - 1)) / 2) as f64
 }
 
 /// `deduplicate_events`: of two events sharing more than
@@ -735,4 +757,44 @@ fn output(events: Vec<Event>) -> Association {
         out.assignment_residual.extend(ev.residuals);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// The O(n) EDT loss equals PyOcto's pairwise sum up to rounding.
+        #[test]
+        fn centred_edt_is_the_pairwise_sum(
+            rows in prop::collection::vec((0.0..120.0f64, -2.0..2.0f64), 2..60),
+            t0 in 0.0..2e9f64,
+        ) {
+            let tts: Vec<f64> = rows.iter().map(|r| r.0).collect();
+            let arrivals: Vec<f64> = rows.iter().map(|r| t0 + r.0 + r.1).collect();
+            let pairwise = pairwise_edt(&tts, &arrivals);
+            let centred = centred_edt(&mut tts.clone(), &arrivals);
+            prop_assert!((pairwise - centred).abs() <= 1e-9 * (1.0 + pairwise), "{pairwise} {centred}");
+        }
+    }
+
+    #[test]
+    fn edt_examples() {
+        // one pick: no pairs
+        assert!(pairwise_edt(&[1.0], &[2.0]).is_nan());
+        assert!(centred_edt(&mut [1.0], &[2.0]).is_nan());
+        // consistent picks: zero loss, the exponential loss is -1
+        let tts = [1.0, 2.0, 4.0];
+        let arrivals = [11.0, 12.0, 14.0];
+        assert_eq!(pairwise_edt(&tts, &arrivals), 0.0);
+        assert_eq!(centred_edt(&mut tts.clone(), &arrivals), 0.0);
+        assert_eq!(exponential_edt(&tts, &arrivals, 1.0), -1.0);
+        // one pick 1 s late: two pairs off by 1 s of three
+        let late = [11.0, 12.0, 15.0];
+        assert!((pairwise_edt(&tts, &late) - 2.0 / 3.0).abs() < 1e-12);
+        assert!((centred_edt(&mut tts.clone(), &late) - 2.0 / 3.0).abs() < 1e-12);
+        let e = exponential_edt(&tts, &late, 1.0);
+        assert!((e + (1.0 + 2.0 * (-0.5f64).exp()) / 3.0).abs() < 1e-12);
+    }
 }

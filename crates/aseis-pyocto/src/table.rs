@@ -94,21 +94,27 @@ impl TravelTimeTable {
         Self::from_times(nx, nz, delta, times(vp), times(vs))
     }
 
-    /// First-arrival times from a station at the top-left node through a
-    /// laterally homogeneous model with `vp[k]` and `vs[k]` (km/s) the
-    /// velocities of the cells between depth nodes `k` and `k + 1`
-    /// (`nz - 1` values each), by the 2D eikonal `solver` (P and S in
-    /// parallel). Times are computed in double precision and stored by the
-    /// solvers in single precision.
+    /// First-arrival times from a station at distance 0 and depth node
+    /// `source` (0 for the top; station-specific tables put the station
+    /// below padding nodes) through a laterally homogeneous model with
+    /// `vp[k]` and `vs[k]` (km/s) the velocities of the cells between
+    /// depth nodes `k` and `k + 1` (`nz - 1` values each), by the 2D
+    /// eikonal `solver` (P and S in parallel). Times are computed in
+    /// double precision and stored by the solvers in single precision.
     pub fn from_velocities(
         vp: &[f64],
         vs: &[f64],
         delta: f64,
-        nx: usize,
-        nz: usize,
+        (nx, nz): (usize, usize),
+        source: usize,
         solver: Solver,
     ) -> Result<Self> {
         check_shape(nx, nz, delta)?;
+        if source >= nz {
+            return Err(PyOctoError::Table(format!(
+                "the source node {source} is not one of the {nz} depth nodes"
+            )));
+        }
         if vp.len() != nz - 1 || vs.len() != nz - 1 {
             return Err(PyOctoError::Table(format!(
                 "{nz} depth nodes need {} cell velocities, not {} (P) and {} (S)",
@@ -124,12 +130,11 @@ impl TravelTimeTable {
         }
         let solve = |v: &[f64]| -> Result<Vec<f64>> {
             let hs = Array2::from_shape_fn((nx, nz), |(_, k)| delta / v[k.min(nz - 2)]);
+            let src = [0.0, source as f64];
             let t = match solver {
-                Solver::PodvinLecomte => {
-                    aseis_nonlinloc::plfd::podvin_lecomte_2d(hs.view(), [0.0, 0.0])?
-                }
+                Solver::PodvinLecomte => aseis_nonlinloc::plfd::podvin_lecomte_2d(hs.view(), src)?,
                 Solver::FastMarching => {
-                    aseis_nonlinloc::fmm::fast_marching_2d(hs.view(), [0.0, 0.0], true)?
+                    aseis_nonlinloc::fmm::fast_marching_2d(hs.view(), src, true)?
                 }
             };
             Ok(t.iter().map(|&t| f64::from(t)).collect())
@@ -428,24 +433,59 @@ mod tests {
         assert!(TravelTimeTable::homogeneous(0.0, 3.0, 1.0, 3, 3).is_err());
         assert!(TravelTimeTable::homogeneous(5.0, 3.0, 1.0, 3, 1).is_err());
         assert!(
-            TravelTimeTable::from_velocities(&[5.0], &[3.0, 3.0], 1.0, 3, 3, Solver::PodvinLecomte)
-                .is_err()
+            TravelTimeTable::from_velocities(
+                &[5.0],
+                &[3.0, 3.0],
+                1.0,
+                (3, 3),
+                0,
+                Solver::PodvinLecomte
+            )
+            .is_err()
         );
         assert!(
             TravelTimeTable::from_velocities(
                 &[5.0, 0.0],
                 &[3.0, 3.0],
                 1.0,
-                3,
-                3,
+                (3, 3),
+                0,
                 Solver::PodvinLecomte
             )
             .is_err()
         );
         assert!(
-            TravelTimeTable::from_velocities(&[5.0], &[3.0], 1.0, 3, 1, Solver::PodvinLecomte)
+            TravelTimeTable::from_velocities(&[5.0], &[3.0], 1.0, (3, 1), 0, Solver::PodvinLecomte)
                 .is_err()
         );
+        assert!(
+            TravelTimeTable::from_velocities(&[5.0], &[3.0], 1.0, (3, 2), 2, Solver::PodvinLecomte)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_buried_source_is_at_its_node() {
+        let (nx, nz) = (31, 21);
+        for solver in [Solver::PodvinLecomte, Solver::FastMarching] {
+            let t = TravelTimeTable::from_velocities(
+                &vec![5.0; nz - 1],
+                &vec![3.0; nz - 1],
+                1.0,
+                (nx, nz),
+                4,
+                solver,
+            )
+            .unwrap();
+            for (i, k) in [(0, 4), (10, 4), (0, 0), (12, 20), (30, 0)] {
+                let exact = (i as f64).hypot(k as f64 - 4.0) / 5.0;
+                let got = t.p_times()[i * nz + k];
+                assert!(
+                    (got - exact).abs() < 1e-3,
+                    "{solver:?} ({i}, {k}): {got} {exact}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -457,8 +497,8 @@ mod tests {
                 &vec![6.0; nz - 1],
                 &vec![3.5; nz - 1],
                 delta,
-                nx,
-                nz,
+                (nx, nz),
+                0,
                 solver,
             )
             .unwrap();

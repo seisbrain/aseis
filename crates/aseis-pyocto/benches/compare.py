@@ -191,9 +191,7 @@ def run_one(
         "events": len(events),
         "assignments": len(assignments),
         "true_assignments": int(true.sum()),
-        "digest": float(events["time"].sum() + events["x"].sum())
-        if len(events)
-        else 0.0,
+        "events_table": {c: events[c].tolist() for c in ("time", "x", "y", "z")},
         "pairs": sorted(
             zip(
                 assignments["event_idx"].tolist(),
@@ -270,6 +268,20 @@ def main():
                             )
                             / max(len(ref["pairs"]), 1)
                         )
+                        dloc = "-"
+                        if (
+                            ref is not None
+                            and impl != "orig"
+                            and (res["events"] == ref["events"])
+                        ):
+                            a, b = res["events_table"], ref["events_table"]
+                            dloc = max(
+                                (
+                                    float(np.max(np.abs(np.subtract(a[c], b[c]))))
+                                    for c in ("time", "x", "y", "z")
+                                ),
+                                default=0.0,
+                            )
                         row = dict(
                             network=name,
                             events=n,
@@ -282,6 +294,7 @@ def main():
                             assignments=res["assignments"],
                             true_assignments=res["true_assignments"],
                             shared_with_orig=same if same == "-" else round(same, 4),
+                            max_diff_txyz=dloc,
                         )
                         rows.append(row)
                         print(json.dumps(row), flush=True)

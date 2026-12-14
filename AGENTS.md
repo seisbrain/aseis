@@ -9,6 +9,7 @@ aseis rewrites established seismology programs in Rust, exposes them to Python t
 | Hypoinverse 1.41 | `crates/aseis-hypoinverse` | `aseis.hypoinverse` | `vendor/hypoinverse` (Fortran, public domain) |
 | NonLinLoc | `crates/aseis-nonlinloc` | `aseis.nonlinloc` | `vendor/nonlinloc` (C, GPL-3) |
 | HypoDD | `crates/aseis-hypodd` | `aseis.hypodd` | not vendored; black-box binary only (see Licensing) |
+| PyOcto 0.2.2 | `crates/aseis-pyocto` | `aseis.pyocto` | not vendored; the PyPI package `pyocto==0.2.2` (MIT), installed locally for tests |
 
 ## Layout
 

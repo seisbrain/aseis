@@ -16,7 +16,6 @@ from aseis.core.checks import as_1d, require_columns
 from aseis.core.geo import gps2dist_azimuth, wrap_longitude
 from aseis.core.params import Defaults
 from aseis.core.proj import Projection, as_projection
-from aseis.core.schema import SCHEMAS
 from aseis.core.select import join_stations, phase_kind
 from aseis.core.stations import StationsLike
 from aseis.core.times import from_seconds, seconds_since, to_datetime64
@@ -602,7 +601,6 @@ def _time_before(model, sx, sy, sz, xlim, ylim, zlim) -> float:
 def _tables(out, picks, ns, reference, projection, kind, joined) -> T.EventTables:
     """The event tables of the associated events."""
     n = len(out["time"])
-    event_ids = T.new_ids("pyocto", "event", n)
     lat, lon = projection.to_latlon(out["x"], out["y"])
     lon = wrap_longitude(lon)
     rows = out["assignment_pick"]
@@ -611,7 +609,6 @@ def _tables(out, picks, ns, reference, projection, kind, joined) -> T.EventTable
     origins = T.new_rows(
         "origins",
         "pyocto",
-        event_id=event_ids,
         time=from_seconds(out["time"], reference),
         latitude=lat,
         longitude=lon,
@@ -621,41 +618,20 @@ def _tables(out, picks, ns, reference, projection, kind, joined) -> T.EventTable
         used_phase_count=out["n_picks"].astype(float),
         associated_station_count=np.asarray(n_stations, dtype=float),
     )
-    events = pd.DataFrame(
-        {
-            "event_id": event_ids,
-            "source_id": event_ids,
-            "preferred_origin_id": origins["resource_id"].to_numpy(),
-        }
-    )
-    cols = [c for c in SCHEMAS["picks"] if c in picks.columns and c != "event_id"]
-    pick_rows = picks.iloc[rows][cols].reset_index(drop=True)
-    pick_rows["time"] = ns[rows]
-    if "resource_id" not in pick_rows.columns or (pick_rows["resource_id"] == "").any():
-        base = T.new_ids("pyocto", "pick", len(picks))
-        given = picks["resource_id"].astype(str) if "resource_id" in picks else None
-        rid = np.array(base, dtype=object)
-        if given is not None:
-            rid = np.where(given.to_numpy() != "", given.to_numpy(dtype=object), rid)
-        pick_rows["resource_id"] = rid[rows]
-    pick_rows["event_id"] = np.asarray(event_ids, dtype=object)[ev]
     dist_m, az, _ = gps2dist_azimuth(
         np.asarray(lat)[ev],
         np.asarray(lon)[ev],
         joined["latitude"].to_numpy(dtype=float)[rows],
         joined["longitude"].to_numpy(dtype=float)[rows],
     )
-    arrivals = T.new_rows(
-        "arrivals",
+    return T.new_events(
         "pyocto",
-        event_id=pick_rows["event_id"].to_numpy(),
-        origin_id=origins["resource_id"].to_numpy()[ev],
-        pick_id=pick_rows["resource_id"].to_numpy(),
+        origins,
+        picks.assign(time=ns),
+        arrival_origin=ev,
+        arrival_pick=rows,
         phase=kind[rows],
         time_residual=out["assignment_residual"],
         distance=kilometers2degrees(np.asarray(dist_m) / 1000.0),
         azimuth=np.asarray(az, dtype=float),
-    )
-    return T.EventTables(
-        events=events, origins=origins, picks=pick_rows, arrivals=arrivals
     )

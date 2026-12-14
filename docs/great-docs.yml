@@ -18,6 +18,7 @@ bibliography:
   - bib/nonlinloc.bib
   - bib/growclust.bib
   - bib/hypodd.bib
+  - bib/pyocto.bib
 
 homepage: user_guide
 
@@ -33,6 +34,7 @@ user_guide:
       - nonlinloc.qmd
       - growclust.qmd
       - hypodd.qmd
+      - pyocto.qmd
 
 reference:
   title: API Reference
@@ -97,6 +99,18 @@ reference:
         - aseis.hypodd.catalog_differential_times
         - aseis.hypodd.ph2dt
         - aseis.hypodd.travel_times
+    - title: PyOcto
+      desc: Phase association by octree space-time partitioning.
+      contents:
+        - aseis.pyocto.associate
+        - aseis.pyocto.associate_df
+        - aseis.pyocto.associate_arrays
+        - aseis.pyocto.resolve_model
+        - aseis.pyocto.travel_time_table
+        - aseis.pyocto.OctoAssociator
+        - aseis.pyocto.VelocityModel0D
+        - aseis.pyocto.VelocityModel1D
+        - aseis.pyocto.StationSpecificVelocityModel1D
     - title: Shared tables and models
       desc: Event and station tables, velocity models and differential times shared by every program.
       contents:
