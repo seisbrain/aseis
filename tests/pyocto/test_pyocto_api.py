@@ -16,7 +16,7 @@ from aseis.core import tables as T
 from aseis.core.proj import Projection
 from aseis.core.velocity import VelocityModel
 from aseis.pyocto import compat
-from aseis.pyocto.models import _adjust_depth_velocity, table_of
+from aseis.pyocto.models import _adjust_depth_velocity, _node_velocities, table_of
 from aseis.testing import make_synthetic_dataset
 
 
@@ -85,6 +85,24 @@ class TestTables:
     def test_bad_extent(self):
         with pytest.raises(ValueError, match="delta"):
             table_of(pd.DataFrame({"depth": [0.0], "vp": [6.0], "vs": [3.5]}), 0, 5, 5)
+
+    def test_profile_nodes_are_pyoctos(self):
+        """create_model's node sampling, quirks included: node 2 (2 km)
+        takes the next interval's first velocity, the last fills below."""
+        nodes = _node_velocities(
+            np.array([0.0, 2.5, 5.0]), np.array([5.0, 6.0, 6.0]), 1.0, 7, 6.0
+        )
+        np.testing.assert_array_equal(nodes, [5.0, 5.5, 6.0, 6.0, 6.0, 6.0, 6.0])
+        # a deeper first row fills above; a step has no slope; clipped
+        # profiles end at zdist's velocity
+        nodes = _node_velocities(
+            np.array([2.0, 4.0, 4.0, 20.0]), np.array([5.0, 6.0, 7.0, 9.0]), 1.0, 7, 6.0
+        )
+        np.testing.assert_allclose(nodes, [5.0, 5.0, 5.0, 5.5, 7.0, 7.125, 7.25])
+        assert (
+            _node_velocities(np.array([3.0]), np.array([4.0]), 1.0, 3, 2.0).tolist()
+            == [4.0] * 3
+        )
 
     def test_adjust_depth_velocity_is_pyoctos(self):
         assert _adjust_depth_velocity(-10.0, 10.0, 4.0, 6.0, 2.0, 3.0, 5.0) == (
@@ -187,6 +205,28 @@ class TestResolveModel:
 
 
 class TestArraysAndFrames:
+    def test_associate_df_with_a_layered_model(self, case):
+        stations, picks, truth = case
+        layered = VelocityModel(depth=[0.0], vp=[VP], vs=[VS])
+        events, _ = po.associate_df(
+            picks,
+            stations,
+            layered,
+            location_model=layered,
+            tolerance=1.0,
+            **limits(stations),
+            **SMALL,
+        )
+        assert (match(events, truth) >= 0).all() and len(events) == len(truth)
+
+    def test_table_extent(self):
+        """From every station to the farthest corner, plus the margin."""
+        xdist, zdist = po.core.table_extent(
+            [0.0, 5.0], [0.0, 0.0], (100.0, 110.0), (100.0, 110.0), (0.0, 30.0), 5.0
+        )
+        assert xdist == pytest.approx(np.hypot(110.0, 110.0) + 5.0)
+        assert zdist == 35.0
+
     def test_associate_df(self, case):
         stations, picks, truth = case
         events, assignments = po.associate_df(
@@ -378,6 +418,17 @@ class TestCatalog:
         )
         assert len(cat) == len(dataset.truth)
 
+    def test_automatic_overlap_within_cutoffs(self):
+        """Every corner of the volume is beyond the location cutoff; the
+        overlap comes from points inside it."""
+        model = po.TravelTimeModel.homogeneous(
+            6.0, 3.5, 1.0, location_cutoff_distance=20.0
+        )
+        zero = np.zeros(1)
+        lim = (-30.0, 30.0)
+        overlap = po.core._time_before(model, zero, zero, zero, lim, lim, (0.0, 10.0))
+        assert 10 / 3.5 < overlap <= 20 / 3.5
+
     def test_skips_and_warns(self, dataset):
         picks = _unassociated(dataset, 0)
         picks = picks.reset_index(drop=True)
@@ -407,7 +458,7 @@ class TestCatalog:
             po.TravelTimeTable.homogeneous(6.0, 3.5, 1.0, 3, 3), 1.0
         )
         with pytest.raises(ValueError, match="time_before"):
-            po.associate(picks, dataset.inventory, far)
+            po.associate(picks, dataset.inventory, far, zlim=(10, 30))
 
     def test_station_projection_antimeridian(self):
         p = po.station_projection([0.0, 2.0], [179.0, -179.0])
@@ -499,6 +550,8 @@ class TestOctoAssociator:
                 "elevation": [1000.0, 0.0],
             }
         )
+        across = po.OctoAssociator.from_area((-1, 1), (179, -179), (0, 30), None, 60)
+        np.testing.assert_allclose(across.xlim, (-111.3, 111.3), atol=0.5)
         assoc = po.OctoAssociator.from_area(
             (-22.0, -20.0), (-70.0, -68.0), (0, 50), po.VelocityModel0D(6, 3.5, 1), 60
         )

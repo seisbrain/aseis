@@ -68,6 +68,8 @@ impl PyTable {
             )));
         }
         let (nx, nz) = p.dim();
+        // (before gathering the times: broadcast arrays can be huge)
+        TravelTimeTable::check_dims(nx, nz, delta).map_err(value_error)?;
         let t = TravelTimeTable::from_times(
             nx,
             nz,
@@ -107,6 +109,16 @@ impl PyTable {
         let solver = self::solver(solver)?;
         // (contiguous arrays are read in place)
         let (vp, vs) = (view(&vp, "vp")?, view(&vs, "vs")?);
+        // (sizes before any copy of a strided array)
+        TravelTimeTable::check_dims(nx, nz, delta).map_err(value_error)?;
+        if vp.len() != nz - 1 || vs.len() != nz - 1 {
+            return Err(value_error(format!(
+                "{nz} depth nodes need {} cell velocities, not {} (P) and {} (S)",
+                nz - 1,
+                vp.len(),
+                vs.len()
+            )));
+        }
         let (vp, vs) = (vp.as_standard_layout(), vs.as_standard_layout());
         let (vp, vs) = (
             vp.as_slice().expect("standard layout"),

@@ -553,10 +553,13 @@ class OctoAssociator:
 def _bounds(crs: LocalCRS, lat, lon, n: int = 21) -> tuple[tuple, tuple]:
     """The projected bounds of a latitude and longitude box, densified
     along its edges (as pyproj's ``transform_bounds``)."""
+    lon0, lon1 = lon
+    if lon1 < lon0:  # across the antimeridian
+        lon1 += 360.0
     la = np.linspace(lat[0], lat[1], n)
-    lo = np.linspace(lon[0], lon[1], n)
+    lo = np.linspace(lon0, lon1, n)
     edge_lat = np.concatenate([la, la, np.full(n, lat[0]), np.full(n, lat[1])])
-    edge_lon = np.concatenate([np.full(n, lon[0]), np.full(n, lon[1]), lo, lo])
+    edge_lon = np.concatenate([np.full(n, lon0), np.full(n, lon1), lo, lo])
     x, y = crs.to_xy(edge_lat, edge_lon)
     return (float(x.min()), float(x.max())), (float(y.min()), float(y.max()))
 

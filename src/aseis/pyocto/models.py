@@ -77,16 +77,19 @@ def _adjust_depth_velocity(depth1, depth2, vp1, vp2, vs1, vs2, zdist):
 
 
 def _cell_velocities(
-    model: pd.DataFrame | VelocityModel, delta: float, nz: int, shift: float = 0.0
+    model: pd.DataFrame | VelocityModel,
+    delta: float,
+    nz: int,
+    zdist: float,
+    shift: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     P and S velocities of the ``nz - 1`` cells between the depth nodes of
     a table whose depth ``z`` is model depth ``z - shift``. A layered aseis
     model gives the velocity at each cell's centre. A PyOcto DataFrame
-    (``depth``, ``vp``, ``vs``) is a profile linear between its rows and
-    constant beyond the first and last, sampled at the nodes as
-    ``create_model`` does; a cell takes the harmonic mean of its two nodes
-    (their mean slowness).
+    (``depth``, ``vp``, ``vs``) gives node velocities as PyOcto's
+    ``create_model`` samples it (:func:`_node_velocities`), and a cell
+    takes the harmonic mean of its two nodes (their mean slowness).
     """
     if isinstance(model, VelocityModel):
         centres = (np.arange(nz - 1) + 0.5) * delta - shift
@@ -99,16 +102,42 @@ def _cell_velocities(
     missing = {"depth", "vp", "vs"} - set(model.columns)
     if missing:
         raise ValueError(f"velocity model is missing columns {sorted(missing)}")
-    depth = model["depth"].to_numpy(float)
+    depth = model["depth"].to_numpy(float) + shift
     if len(depth) == 0 or np.any(np.diff(depth) < 0):
         raise ValueError("velocity model depths must be given and not decrease")
-    nodes = np.arange(nz) * delta - shift
 
-    def cells(v):
-        at = np.interp(nodes, depth, model[v].to_numpy(float))
+    def cells(v: str) -> np.ndarray:
+        at = _node_velocities(depth, model[v].to_numpy(float), delta, nz, zdist)
         return 2.0 / (1.0 / at[:-1] + 1.0 / at[1:])
 
     return cells("vp"), cells("vs")
+
+
+def _node_velocities(depth, values, delta: float, nz: int, zdist: float):
+    """
+    Velocities at ``nz`` depth nodes ``delta`` km apart of a profile linear
+    between rows (``depth`` in table depth), sampled as PyOcto's
+    ``create_model`` does: each interval, clipped to ``[0, zdist]``, fills
+    nodes ``int(top / delta)`` to ``int(bottom / delta)`` (exclusive) with
+    evenly spaced values, and the last value fills the nodes below. Nodes
+    the original leaves at its initial 1 km/s (above the first row in
+    ``VelocityModel1D.create_model``, and its last node when the profile
+    reaches below ``zdist``) take the nearest sampled velocity instead.
+    """
+    nodes = np.full(nz, np.nan)
+    for i in range(len(depth) - 1):
+        d1, d2, v1, v2 = depth[i], depth[i + 1], values[i], values[i + 1]
+        if d2 > d1:
+            d1, d2, v1, v2, _, _ = _adjust_depth_velocity(d1, d2, v1, v2, 0, 0, zdist)
+        else:  # a step: no nodes inside, nor a slope
+            d1 = d2 = min(max(d1, 0.0), zdist)
+        k1, k2 = int(d1 / delta), int(d2 / delta)
+        nodes[k1:k2] = np.linspace(v1, v2, k2 - k1, endpoint=False)
+        if i == len(depth) - 2:
+            nodes[k2:] = v2
+    if len(depth) == 1:
+        nodes[:] = values[0]
+    return pd.Series(nodes).bfill().ffill().to_numpy()
 
 
 def table_of(
@@ -129,7 +158,7 @@ def table_of(
     node ``source``.
     """
     nx, nz = _shape(delta, xdist, zdist)
-    vp, vs = _cell_velocities(model, delta, nz, shift)
+    vp, vs = _cell_velocities(model, delta, nz, zdist, shift)
     return TravelTimeTable.from_velocities(
         np.ascontiguousarray(vp, dtype=float),
         np.ascontiguousarray(vs, dtype=float),

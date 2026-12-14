@@ -213,6 +213,18 @@ def resolve_model(
     )
 
 
+def table_extent(sx, sy, xlim, ylim, zlim, margin: float) -> tuple[float, float]:
+    """
+    The epicentral distance and depth (km) a travel-time table needs: from
+    every station to the farthest corner of the search area, and to the
+    bottom of the search volume, each plus ``margin``.
+    """
+    sx, sy = np.asarray(sx, dtype=float), np.asarray(sy, dtype=float)
+    dx = np.maximum(np.abs(sx - xlim[0]), np.abs(sx - xlim[1]))
+    dy = np.maximum(np.abs(sy - ylim[0]), np.abs(sy - ylim[1]))
+    return float(np.hypot(dx, dy).max()) + margin, float(zlim[1]) + margin
+
+
 EVENT_COLUMNS = ["idx", "time", "x", "y", "z", "picks"]
 
 
@@ -354,12 +366,21 @@ def associate_df(
     _settings(settings)
     require_columns(stations, ("id", "x", "y", "z"), "stations")
     ids = stations["id"].astype(str).tolist()
-    assoc = resolve_model(model, ids, **model_kw)
+    xdist, zdist = table_extent(
+        stations["x"],
+        stations["y"],
+        xlim,
+        ylim,
+        zlim,
+        2 * float(DEFAULTS.value("padding", None)),
+    )
+    assoc = resolve_model(model, ids, xdist=xdist, zdist=zdist, **model_kw)
     loc = (
         None
         if location_model is None
-        else resolve_model(location_model, ids, **model_kw)
+        else resolve_model(location_model, ids, xdist=xdist, zdist=zdist, **model_kw)
     )
+
     limits = {"xlim": xlim, "ylim": ylim, "zlim": zlim, "time_before": time_before}
     events, assignments = run_df(picks, stations, assoc, loc, limits | settings)
     return events, merge_picks(assignments, picks)
@@ -524,8 +545,7 @@ def associate(
     xlim = xlim or (float(sx.min()) - pad, float(sx.max()) + pad)
     ylim = ylim or (float(sy.min()) - pad, float(sy.max()) + pad)
     zlim = tuple(DEFAULTS.value("zlim", zlim))
-    xdist = float(np.hypot(xlim[1] - xlim[0], ylim[1] - ylim[0]) + 2 * pad)
-    zdist = float(zlim[1] + 2 * pad)
+    xdist, zdist = table_extent(sx, sy, xlim, ylim, zlim, 2 * pad)
 
     def resolve(m) -> TravelTimeModel:
         return resolve_model(
@@ -570,11 +590,14 @@ def associate(
 
 
 def _time_before(model, sx, sy, sz, xlim, ylim, zlim) -> float:
-    """The longest S travel time of ``model`` from a corner of the search
-    volume to a station (P where S is not defined)."""
+    """The longest S travel time of ``model`` to a station from points of
+    the search volume (a 9 x 9 x 5 grid, which also finds points within
+    cutoff distances; P where S is not defined)."""
     best = np.nan
-    corners = [(x, y, z) for x in xlim for y in ylim for z in zlim]
-    cx, cy, cz = (np.array(c, dtype=float) for c in zip(*corners, strict=True))
+    grid = np.meshgrid(
+        np.linspace(*xlim, 9), np.linspace(*ylim, 9), np.linspace(*zlim, 5)
+    )
+    cx, cy, cz = (np.ascontiguousarray(g.ravel(), dtype=float) for g in grid)
     for i in range(len(sx)):
         for phase in ("S", "P"):
             tt = model.travel_time(

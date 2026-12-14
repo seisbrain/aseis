@@ -34,8 +34,9 @@ DATA = Path(SDIST) / "tests" / "data"
 
 
 def _compare(orig, port, *, exact: bool):
-    """Legacy mode: identical. Default mode: the same events, and at least
-    99.5% of the assignments (deviation 1 changes a few groups)."""
+    """Legacy mode: identical. Default mode: nearly the same number of
+    events, at least 95% of them with the same picks (deviation 1 changes
+    a few groups), and those with the same origins and residuals."""
     (e0, a0), (e1, a1) = orig, port
     assert list(e0.columns) == list(e1.columns)
     assert list(a0.columns) == list(a1.columns)
@@ -49,9 +50,26 @@ def _compare(orig, port, *, exact: bool):
         np.testing.assert_array_equal(a0["residual"], a1["residual"])
         return
     assert abs(len(e0) - len(e1)) <= max(1, len(e0) // 100)
-    pairs0 = set(zip(a0["event_idx"], a0["pick_idx"], strict=True))
-    pairs1 = set(zip(a1["event_idx"], a1["pick_idx"], strict=True))
-    assert len(pairs0 & pairs1) >= 0.995 * max(len(pairs0), len(pairs1))
+    groups0 = _groups(e0, a0)
+    groups1 = _groups(e1, a1)
+    shared = groups0.keys() & groups1.keys()
+    assert len(shared) >= 0.95 * max(len(groups0), len(groups1))
+    # events of the same picks: the same origin (the O(n) EDT loss can
+    # only break ties between search cells differently, which these
+    # inputs do not reach) and residuals
+    for picks in shared:
+        (r0, res0), (r1, res1) = groups0[picks], groups1[picks]
+        np.testing.assert_allclose(r0, r1, rtol=0, atol=1e-6)
+        np.testing.assert_allclose(res0, res1, rtol=0, atol=1e-6)
+
+
+def _groups(events, assignments) -> dict:
+    """Each event's pick rows -> (time, x, y, z) and residuals by pick."""
+    out = {}
+    for idx, a in assignments.sort_values("pick_idx").groupby("event_idx"):
+        row = events.loc[events["idx"] == idx, ["time", "x", "y", "z"]]
+        out[tuple(a["pick_idx"])] = (row.to_numpy()[0], a["residual"].to_numpy())
+    return out
 
 
 def _port(picks, stations, model, legacy, **config):

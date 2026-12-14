@@ -103,6 +103,14 @@ class TestTable:
         with pytest.raises(ValueError, match=match):
             R.TravelTimeTable.read(path)
 
+    def test_huge_broadcast_inputs_are_rejected_before_copying(self):
+        huge = np.broadcast_to(np.zeros(1), (2**27, 2))
+        with pytest.raises(ValueError, match="nodes"):
+            R.TravelTimeTable.from_times(huge, huge, 1.0)
+        v = np.broadcast_to(np.ones(1), (2**40,))
+        with pytest.raises(ValueError, match="cell velocities"):
+            R.TravelTimeTable.from_velocities(v, v, 1.0, 3, 3)
+
     def test_read_missing_file(self, tmp_path):
         with pytest.raises(ValueError):
             R.TravelTimeTable.read(tmp_path / "nope")

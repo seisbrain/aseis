@@ -143,6 +143,13 @@ impl TravelTimeTable {
         Self::from_times(nx, nz, delta, p?, s?)
     }
 
+    /// Whether `nx` x `nz` nodes spaced `delta` km make a table (at least
+    /// 2 per axis, at most [`MAX_TABLE_NODES`], `delta` positive and
+    /// finite): check before gathering times.
+    pub fn check_dims(nx: usize, nz: usize, delta: f64) -> Result<()> {
+        check_shape(nx, nz, delta)
+    }
+
     /// Nodes along distance.
     pub fn nx(&self) -> usize {
         self.nx
@@ -425,6 +432,8 @@ mod tests {
 
     #[test]
     fn checks_shapes_and_values() {
+        assert!(TravelTimeTable::check_dims(2, 2, 1.0).is_ok());
+        assert!(TravelTimeTable::check_dims(1 << 27, 2, 1.0).is_err());
         assert!(TravelTimeTable::from_times(1, 3, 1.0, vec![0.0; 3], vec![0.0; 3]).is_err());
         assert!(TravelTimeTable::from_times(2, 2, 0.0, vec![0.0; 4], vec![0.0; 4]).is_err());
         assert!(TravelTimeTable::from_times(2, 2, 1.0, vec![0.0; 3], vec![0.0; 4]).is_err());
