@@ -58,7 +58,6 @@ pub mod locate;
 pub mod obs;
 pub mod plfd;
 pub mod projection;
-pub mod time;
 pub mod velocity;
 
 #[cfg(test)]

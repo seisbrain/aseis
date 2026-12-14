@@ -68,8 +68,9 @@ def test_locate_inputs_reach_rust_without_copies(grids, picks):
         assert a["offsets"] == _nll._data_address(p["offsets"])
         assert a["weight"] == _nll._data_address(kw["weight"])
         assert a["stream"] == _nll._data_address(kw["stream"])
-        assert a["grid_times"] == [_nll._data_address(x.data) for x in g]
-        assert a["grid_angles"] == [x.angles.data.ctypes.data for x in g]
+        for i, x in enumerate(g):
+            assert a[f"grid_times[{i}]"] == _nll._data_address(x.data)
+            assert a[f"grid_angles[{i}]"] == x.angles.data.ctypes.data
         assert list(out["status"]) == [0, 0, 0]
 
 
@@ -90,7 +91,10 @@ def test_memory_mapped_float32_grids_are_borrowed(grids, picks, tmp_path):
     out = nll.locate_arrays(
         **picks, grids=mapped, search_grid=SEARCH, _debug_input_addresses=True
     )
-    assert out["_input_addresses"]["grid_times"] == [g.data.ctypes.data for g in mapped]
+    a = out["_input_addresses"]
+    assert [a[f"grid_times[{i}]"] for i in range(len(mapped))] == [
+        g.data.ctypes.data for g in mapped
+    ]
     ref = nll.locate_arrays(**picks, grids=grids, search_grid=SEARCH)
     # float32 times: same cells, hypocenters within the oct-tree cell size
     np.testing.assert_allclose(out["hypocenter"], ref["hypocenter"], atol=0.05)
@@ -109,8 +113,10 @@ def test_grid2time_inputs_are_borrowed():
         _debug_input_addresses=True,
     )
     assert out[-1] == {
-        "model": [_nll._data_address(model)],
-        "station_xyz": _nll._data_address(xyz),
+        "_input_addresses": {
+            "model[0]": _nll._data_address(model),
+            "station_xyz": _nll._data_address(xyz),
+        }
     }
     assert len(out) == 3 and out[0]["times"].shape == (1, 21, 15)
     # one model per phase, all borrowed
@@ -124,7 +130,10 @@ def test_grid2time_inputs_are_borrowed():
         phase=["P", "S"],
         _debug_input_addresses=True,
     )
-    assert out[-1]["model"] == [_nll._data_address(m) for m in (model, s_model)]
+    a = out[-1]["_input_addresses"]
+    assert [a["model[0]"], a["model[1]"]] == [
+        _nll._data_address(m) for m in (model, s_model)
+    ]
 
 
 def test_grid2time_phases_and_solvers(tmp_path):
@@ -422,7 +431,7 @@ def test_low_level_grid_functions():
             np.zeros(1),
             mode="3D",
         )
-    with pytest.raises(ValueError, match="same length"):
+    with pytest.raises(ValueError, match="y has 2 elements but x has 1"):
         _nll.interpolate(
             np.zeros((2, 2, 2)), [0] * 3, [1] * 3, np.zeros(1), np.zeros(2), np.zeros(1)
         )

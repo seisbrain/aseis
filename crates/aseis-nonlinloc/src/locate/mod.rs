@@ -460,17 +460,8 @@ impl Events<'_> {
     }
 
     fn validate(&self, n_picks: usize) -> Result<()> {
-        let o = &self.offsets;
-        if self.len() > MAX_EVENTS {
-            return invalid(format!("at most {MAX_EVENTS} events per call"));
-        }
-        let ok = !o.is_empty()
-            && o[0] == 0
-            && o[o.len() - 1] == n_picks as i64
-            && o.windows(2).into_iter().all(|w| w[0] <= w[1]);
-        if !ok {
-            return invalid("event offsets must rise from 0 to the number of picks");
-        }
+        aseis_core::limits::check_offsets(self.offsets.iter().copied(), n_picks, MAX_EVENTS)
+            .map_err(|e| crate::error::NllError::InvalidParameter(e.to_string()))?;
         if self.stream.is_some_and(|s| s.len() != self.len()) {
             return invalid("stream must have one value per event");
         }

@@ -332,42 +332,9 @@ fn deterministic_across_thread_counts_and_batches() {
         assert_eq!(a.hypocenter, b.hypocenter);
         assert_eq!(a.covariance, b.covariance);
     }
-    // golden values (`crate::testutil`): the digest of every location
-    // (hypocentre, covariance, scatter; floats as their shortest
-    // round-trip text) with `ASEIS_GOLDEN_EXACT` on the reference
-    // platform, and always the hypocentres, the covariance diagonals and the scatter samples'
-    // sums to `PIN_TOL`. A change of any value is a deliberate change of
-    // the golden values here.
-    let text = format!(
-        "{:?}",
-        one.iter()
-            .map(|l| (&l.hypocenter, &l.covariance, &l.scatter))
-            .collect::<Vec<_>>()
-    );
-    let pinned: Vec<f64> = one
-        .iter()
-        .flat_map(|l| {
-            let sums: [f64; 4] = std::array::from_fn(|c| l.scatter.iter().map(|s| s[c]).sum());
-            l.hypocenter
-                .into_iter()
-                .chain((0..3).map(|a| l.covariance[a][a]))
-                .chain(sums)
-        })
-        .collect();
-    // Measured: with the math library replaced (`LD_PRELOAD` of functions
-    // computed in extended precision and rounded toward zero, a valid
-    // last bit that often differs from glibc's) the digest changes and 3
-    // of these values move, by 1.2e-16 relative at most; with glibc's
-    // functions without FMA (`GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA`) the
-    // digest changes and none of them.
-    const PIN_TOL: f64 = 1e-10;
-    crate::testutil::check_pinned("locations", &pinned, &PINNED_LOCATIONS, PIN_TOL);
-    // the digest last: a math library change fails only the digest
-    crate::testutil::check_digest(
-        "locations",
-        crate::testutil::fnv1a(text.bytes()),
-        0x8ab3_a0ee_5620_e100,
-    );
+    // golden values (`crate::testutil`): fixture pins always, the digest
+    // with `ASEIS_GOLDEN_EXACT`
+    location_golden(&one).check("locations", &location_tol);
     // an event with its own stream id gives the same result alone
     let alone = run_events(&events[3..4], g, &cfg, Some(&[3])).unwrap();
     assert_eq!(alone[0].scatter, one[3].scatter);
@@ -515,12 +482,23 @@ fn parameter_errors() {
     let obs = Observations::single(arr.clone());
     let cols = obs.picks();
     let views: Vec<TravelTimeGrid> = g.iter().map(TimeGrid::view).collect();
-    let bad_off = Array1::from(vec![0i64, 3]);
-    let ev = Events {
-        offsets: bad_off.view(),
-        stream: None,
-    };
-    assert!(locate(&cols.view(), &ev, &views, &cfg).is_err());
+    // offsets are checked by aseis_core::limits::check_offsets
+    for (bad, want) in [
+        (vec![0i64, 3], "must end at"),
+        (vec![1i64, cols.view().len() as i64], "must start at 0"),
+        (vec![], "at least one element"),
+    ] {
+        let bad_off = Array1::from(bad);
+        let ev = Events {
+            offsets: bad_off.view(),
+            stream: None,
+        };
+        let msg = locate(&cols.view(), &ev, &views, &cfg)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(msg.contains(want), "{msg}");
+    }
     let off = obs.offsets();
     let stream = Array1::from(vec![1i64, 2]);
     let ev = Events {
@@ -929,14 +907,96 @@ fn octree_skips_cells_without_times() {
     );
 }
 
-/// Pinned values of `deterministic_across_thread_counts_and_batches`: per
-/// event the hypocentre, the covariance diagonal and the scatter sums.
-#[rustfmt::skip]
-const PINNED_LOCATIONS: [f64; 60] = [
-    -3.0078125, 1.9921875, 2.9296875, 0.04654595981687053, 0.06245205134309713, 1.4751316860669563, -2962.631397891971, 1979.4188736873587, 2607.129025115239, 61686.742269651586,
-    -1.9921875, 1.5234375, 3.9453125, 0.05346083362274071, 0.07934218043170137, 1.0283026751283897, -2013.9417728432452, 1516.814842677664, 3749.821576370338, 62361.62093101523,
-    -0.99609375, 0.99609375, 4.98046875, 0.05551031158362336, 0.06296459778274889, 0.5746810052202982, -1006.2615754075698, 1008.5782153373963, 4932.003259858003, 62411.40311670972,
-    -0.01953125, 0.48828125, 5.99609375, 0.06585671804377935, 0.0732562945986954, 0.38790448038102016, -5.666082934150978, 501.6186348944579, 5968.822132252982, 62018.800465486675,
-    0.99609375, 0.01953125, 6.97265625, 0.05963380877910558, 0.07830870863886692, 0.3256104780777071, 1002.7852456006035, 0.7161031858827586, 7026.031827449234, 62331.749828889486,
-    2.01171875, -0.48828125, 7.98828125, 0.07094793004186045, 0.09202930996869817, 0.32602414388599277, 1944.6170110710163, -486.1993385742189, 7798.971640463471, 60599.78370464266,
-];
+/// A named value of a location.
+type Field = (&'static str, fn(&EventLocation) -> f64);
+
+/// The golden columns of located events: per event the status, counts,
+/// hypocentre, origin time, quality values, covariance, expectation and
+/// ellipsoid; per arrival its values; per scatter sample its point and
+/// value.
+fn location_golden(locs: &[EventLocation]) -> crate::testutil::Golden {
+    let mut out = crate::testutil::Golden::default();
+    out.int("status", locs.iter().map(|l| l.status as i64));
+    out.int("nphs", locs.iter().map(|l| l.nphs as i64));
+    out.int("arrivals", locs.iter().map(|l| l.arrivals.len() as i64));
+    out.int("scatter", locs.iter().map(|l| l.scatter.len() as i64));
+    let per_event: [Field; 15] = [
+        ("x", |l| l.hypocenter[0]),
+        ("y", |l| l.hypocenter[1]),
+        ("z", |l| l.hypocenter[2]),
+        ("origin_time", |l| l.origin_time),
+        ("prob_max", |l| l.prob_max),
+        ("misfit", |l| l.misfit),
+        ("rms", |l| l.rms),
+        ("gap", |l| l.gap),
+        ("gap_secondary", |l| l.gap_secondary),
+        ("min_distance", |l| l.min_distance),
+        ("median_distance", |l| l.median_distance),
+        ("vp_vs", |l| l.vp_vs),
+        ("ellipsoid_len1", |l| l.ellipsoid.len1),
+        ("ellipsoid_len2", |l| l.ellipsoid.len2),
+        ("ellipsoid_len3", |l| l.ellipsoid.len3),
+    ];
+    for (name, f) in per_event {
+        out.float(name, locs.iter().map(f));
+    }
+    for a in 0..3 {
+        out.float(
+            &format!("expectation{a}"),
+            locs.iter().map(|l| l.expectation[a]),
+        );
+        for b in 0..3 {
+            out.float(
+                &format!("covariance{a}{b}"),
+                locs.iter().map(|l| l.covariance[a][b]),
+            );
+        }
+    }
+    let arrivals = || locs.iter().flat_map(|l| &l.arrivals);
+    out.float("residual", arrivals().map(|a| a.residual));
+    out.float("weight", arrivals().map(|a| a.weight));
+    out.float("travel_time", arrivals().map(|a| a.travel_time));
+    out.float("ray_dip", arrivals().map(|a| a.ray_dip));
+    for c in 0..4 {
+        out.float(
+            &format!("scatter{c}"),
+            locs.iter()
+                .flat_map(|l| l.scatter.iter().map(move |s| s[c])),
+        );
+    }
+    out
+}
+
+/// Tolerance of a pinned location value `want`: 1e-12 plus 1e-10 of its
+/// size. Other math libraries moved values by at most 1.2e-16 relative
+/// (PORTING.md, "Golden values"); a relative change of 1e-6 exceeds it.
+fn location_tol(want: f64) -> f64 {
+    1e-12 + 1e-10 * want.abs()
+}
+
+/// The location pins catch a relative change of 1e-6 of one value and
+/// reordered scatter samples.
+#[test]
+fn location_pins_catch_changes() {
+    let g = grids(TimeGridMode::Grid2D);
+    let events: Vec<Vec<Arrival>> = (0..6)
+        .map(|k| {
+            let truth = [k as f64 - 3.0, 2.0 - k as f64 * 0.5, 3.0 + k as f64];
+            synthetic(g, truth, 10.0 + k as f64, 18000 + k)
+        })
+        .collect();
+    let mut cfg = config(oct(), Method::EdtOtWt);
+    cfg.keep_scatter = true;
+    let locs = run_events(&events, g, &cfg, None).unwrap();
+    assert!(!location_golden(&locs).caught_prefix("locations", &location_tol));
+    let changed = |name: &str, f: &dyn Fn(&mut Vec<f64>)| {
+        let mut gold = location_golden(&locs);
+        f(gold.column_mut(name));
+        gold.caught_prefix("locations", &location_tol)
+    };
+    assert!(changed("z", &|v| v[2] *= 1.0 + 1e-6));
+    assert!(changed("covariance01", &|v| v[4] *= 1.0 + 1e-6));
+    assert!(changed("scatter2", &|v| v[400] *= 1.0 + 1e-6));
+    assert!(changed("scatter3", &|v| v.reverse()));
+    assert!(changed("residual", &|v| v.swap(0, 1)));
+}

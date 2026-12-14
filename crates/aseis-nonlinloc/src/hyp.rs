@@ -6,7 +6,7 @@ use crate::cfmt::{e, lg};
 use crate::geometry::GridGeometry;
 use crate::locate::{EventLocation, Status, stats::qml_confidence_ellipsoid};
 use crate::obs::Arrival;
-use crate::time::{day_time, epoch_time};
+use aseis_core::time::{CivilTime, days_from_civil};
 
 /// Run metadata written to a hyp file.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,7 +71,7 @@ pub fn format_hyp(loc: &EventLocation, picks: &[Arrival], meta: &HypMeta, legacy
     );
     s += &format!("SEARCH {}\n", loc.search.text());
     let [x, y, z] = loc.hypocenter;
-    let ot = epoch_time(loc.origin_time);
+    let ot = CivilTime::from_epoch(loc.origin_time);
     // grid search: the node; oct-tree: -1
     let node: [i64; 3] = match loc.search {
         crate::locate::SearchInfo::Grid { .. } => std::array::from_fn(|a| {
@@ -84,14 +84,14 @@ pub fn format_hyp(loc: &EventLocation, picks: &[Arrival], meta: &HypMeta, legacy
         lg(x),
         lg(y),
         lg(z),
-        lg(ot.sec),
+        lg(ot.second),
         node[0],
         node[1],
         node[2]
     );
     s += &format!(
         "GEOGRAPHIC  OT {:04} {:02} {:02}  {:02} {:02} {:.6}  Lat {:.6} Long {:.6} Depth {:.6}\n",
-        ot.year, ot.month, ot.day, ot.hour, ot.minute, ot.sec, loc.latitude, loc.longitude, z
+        ot.year, ot.month, ot.day, ot.hour, ot.minute, ot.second, loc.latitude, loc.longitude, z
     );
     s += &format!(
         "QUALITY  Pmax {} MFmin {} MFmax {} RMS {} Nphs {} Gap {} Dist {} Mamp -9.90 0 Mdur -9.90 0\n",
@@ -178,7 +178,7 @@ pub fn format_hyp(loc: &EventLocation, picks: &[Arrival], meta: &HypMeta, legacy
     s += "PHASE ID Ins Cmp On Pha  FM Date     HrMn   Sec     Err  ErrMag    Coda      Amp       Per       PriorWt  >   TTpred    Res       Weight    StaLoc(X  Y         Z)        SDist    SAzim  RAz  RDip RQual    Tcorr       TTerr\n";
     for a in &loc.arrivals {
         let o = &picks[a.pick];
-        let t = day_time(o.day, o.second);
+        let t = CivilTime::from_day_offset(o.day, o.second);
         s += &format!(
             "{:<12} {:<4} {:<4} {:<1} {:<6} {:<1} {:08} {:04} {:>9} {:<3} {:>9} {:>9} {:>9} {:>9} {:>9}",
             o.station,
@@ -187,9 +187,9 @@ pub fn format_hyp(loc: &EventLocation, picks: &[Arrival], meta: &HypMeta, legacy
             o.onset,
             o.phase,
             o.first_motion,
-            t.year * 10000 + i64::from(t.month) * 100 + i64::from(t.day),
+            t.year * 10000 + t.month * 100 + t.day,
             t.hour * 100 + t.minute,
-            fixed(t.sec, 4),
+            fixed(t.second, 4),
             o.error_type,
             e(o.error, 2),
             e(o.coda_duration, 2),
@@ -356,7 +356,7 @@ pub fn parse_hyp(text: &str) -> crate::Result<Vec<HypEvent>> {
                     {
                         return Err(err(n, format!("bad date in {t:?}")));
                     }
-                    let day = crate::time::days_from_civil(y, mo as u32, d as u32);
+                    let day = days_from_civil(y, mo, d);
                     ev.origin_time = day as f64 * 86400.0 + (h * 3600 + mi * 60) as f64 + s;
                 }
                 key_values(ev, "GEOGRAPHIC", &w[8.min(w.len())..]);

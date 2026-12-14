@@ -325,23 +325,7 @@ pub fn angles_from_times(times: ArrayView3<f32>, spacing: [f64; 3], two_d: bool)
     AngleGrid { packed }
 }
 
-/// Bring an angle within one turn of `[0, 360)` into it: `+ 360` below 0,
-/// `- 360` at or above 360.
-pub(crate) fn wrap360(a: f64) -> f64 {
-    if a < 0.0 {
-        a + 360.0
-    } else if a >= 360.0 {
-        a - 360.0
-    } else {
-        a
-    }
-}
-
-/// [`wrap360`], then `- 180` at or above 180 (axis direction).
-pub(crate) fn fold180(a: f64) -> f64 {
-    let a = wrap360(a);
-    if a >= 180.0 { a - 180.0 } else { a }
-}
+pub(crate) use aseis_core::geo::{fold180, wrap360};
 
 fn is_reversed(az: f64) -> bool {
     !(0.0..=ANGLES_DIP_MAX).contains(&az)

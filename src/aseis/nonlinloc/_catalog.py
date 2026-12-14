@@ -1,8 +1,9 @@
 """
 The catalog API of :mod:`aseis.nonlinloc` (:func:`locate`): picks and
-station coordinates in, new preferred origins out. All ObsPy event
-handling of the module lives here, so it can move to the shared event
-tables of :mod:`aseis.core` in one swap.
+station coordinates in, new preferred origins out. Catalogs are read and
+results returned through the shared event tables
+(:mod:`aseis.core.tables`), so ObsPy and obsplus pydantic catalogs and
+event tables are all accepted.
 """
 
 from __future__ import annotations
@@ -12,24 +13,14 @@ import math
 from collections.abc import Sequence
 
 import numpy as np
-from obspy import Catalog, UTCDateTime
-from obspy.core.event import (
-    Comment,
-    ConfidenceEllipsoid,
-    Event,
-    OriginQuality,
-    OriginUncertainty,
-    QuantityError,
-)
+import pandas as pd
 from obspy.geodetics import kilometers2degrees
 
-from aseis.core.events import (
-    attach_origin,
-    make_arrival,
-    make_origin,
-    pick_table,
-)
-from aseis.core.stations import StationLookup, StationsLike
+from aseis.core import tables as T
+from aseis.core.geo import EARTH_RADIUS_KM
+from aseis.core.select import join_stations, phase_picks
+from aseis.core.stations import StationsLike
+from aseis.core.times import epoch_seconds, to_datetime64
 from aseis.core.velocity import VelocityModel
 from aseis.nonlinloc._grid import Grid, Projection, as_projection
 from aseis.nonlinloc.core import (
@@ -38,8 +29,10 @@ from aseis.nonlinloc.core import (
     PROGRAM,
     REASONS,
     STATUS,
+    DuplicatePickWarning,
     EventSkippedWarning,
     LocationFailedWarning,
+    MissingStationWarning,
     PickSkippedWarning,
     _centre_projection,
     _default,
@@ -48,11 +41,12 @@ from aseis.nonlinloc.core import (
     _warn,
     locate_arrays,
     station_label,
-    stream_id,
     travel_time_grids,
 )
 
-KM_PER_DEG = 111.19492664455873
+#: Kilometres per degree of the arrival and quality distances (ObsPy's
+#: ``kilometers2degrees``, a 6371 km sphere).
+KM_PER_DEG = math.pi * EARTH_RADIUS_KM / 180.0
 
 #: Keywords of :func:`aseis.reference.nonlinloc.locate` and their names here.
 RENAMED = {
@@ -139,65 +133,101 @@ def _check_parameters(search_grid, params: dict) -> None:
     locate_arrays([], [], empty, empty, np.zeros(1, np.int64), [], grid, **params)
 
 
-def _event_copy(event: Event) -> Event:
-    """
-    A new Event sharing every child object (picks, magnitudes...) with
-    ``event``, with its own ``origins`` list. ``copy.copy`` would re-scope
-    every resource id of the event (milliseconds per event), which shared
-    children do not need.
-    """
-    new = Event.__new__(type(event))
-    new.__dict__.update(event.__dict__)
-    new.__dict__["origins"] = list(event.origins)
-    return new
+NSLC = ["network", "station", "location", "channel"]
 
 
-def _copy_catalog(catalog: Catalog) -> Catalog:
-    return Catalog(
-        events=[_event_copy(e) for e in catalog],
-        resource_id=catalog.resource_id,
-        description=catalog.description,
-        comments=list(catalog.comments),
-        creation_info=catalog.creation_info,
+def _uncertainty(tables: T.EventTables, picks: pd.DataFrame) -> np.ndarray:
+    """
+    The time uncertainty (s) of each pick, from the raw pick table: its
+    ``uncertainty``, else the mean of its lower and upper uncertainties
+    (the one given when only one is), else NaN. Infinities stay.
+    """
+    raw = tables.picks
+    key = ["event_id", "resource_id"]
+    pos = pd.MultiIndex.from_frame(raw[key]).get_indexer(
+        pd.MultiIndex.from_frame(picks[key])
     )
+    assert (pos >= 0).all(), "picks not in the pick table"
+    unc, lo, hi = (
+        raw[c].to_numpy(dtype=np.float64)[pos]
+        for c in ("uncertainty", "lower_uncertainty", "upper_uncertainty")
+    )
+    sides = np.where(np.isnan(lo), hi, np.where(np.isnan(hi), lo, 0.5 * (lo + hi)))
+    return np.where(np.isnan(unc), sides, unc)
 
 
-def _collect(catalog: Catalog, stations: StationsLike, uncertainty: float):
-    """Usable picks per event position, station coordinates and skips."""
-    picks = pick_table(catalog)
-    lookup = StationLookup(stations)
-    rows, labels, missing = [], {}, []
-    for r in picks.itertuples(index=False):
-        if r.time is None:
-            missing.append(f"{r.pick_id} (no time)")
-            continue
-        c = lookup.get(r.network, r.station, r.location, r.channel)
-        if c is None:
-            missing.append(
-                f"{r.network}.{r.station}.{r.location}.{r.channel} (no coordinates)"
+def _collect(tables: T.EventTables, stations: StationsLike, uncertainty: float):
+    """
+    The usable P and S picks of the events of ``tables``
+    (:func:`aseis.core.select.phase_picks`), in event order and, within an
+    event, in pick order, with ``event`` (row of ``tables.events``),
+    ``label`` (the station's grid label) and ``error`` (s): the pick's
+    uncertainty when finite and above 0, ``uncertainty`` when missing or
+    0. Picks without a time, on channels without coordinates or with an
+    infinite or negative uncertainty are left out with a warning each.
+    """
+    ev = tables.events
+    picks = phase_picks(tables, ("P", "S"), arrivals=False)
+    picks["event"] = pd.Index(ev["event_id"]).get_indexer(picks["event_id"])
+    # to_tables gives every pick an event row
+    assert (picks["event"] >= 0).all(), "picks without an event row"
+    # Tables given as such may list picks in any order.
+    order = np.argsort(picks["event"].to_numpy(), kind="stable")
+    picks = picks.iloc[order].reset_index(drop=True)
+    timed = picks["time"].notna().to_numpy()
+    joined = join_stations(picks[NSLC], stations, how="left")
+    found = joined["latitude"].notna().to_numpy()
+    unc = _uncertainty(tables, picks)
+    # NaN (not given) and 0 take the default; infinite or negative values
+    # are errors of the pick.
+    bad = ~np.isnan(unc) & ~(np.isfinite(unc) & (unc >= 0))
+    _warn(
+        PickSkippedWarning,
+        "pick(s) without a time left out",
+        picks.loc[~timed, "resource_id"].tolist(),
+    )
+    lost = picks[timed & ~found]
+    _warn(
+        MissingStationWarning,
+        "pick(s) on channels without coordinates left out",
+        (
+            lost["network"]
+            + "."
+            + lost["station"]
+            + "."
+            + lost["location"]
+            + "."
+            + lost["channel"]
+        ).tolist(),
+    )
+    _warn(
+        PickSkippedWarning,
+        "pick(s) with an infinite or negative time uncertainty left out",
+        [
+            f"{r} ({u})"
+            for r, u in zip(
+                picks.loc[timed & found & bad, "resource_id"],
+                unc[timed & found & bad],
+                strict=True,
             )
-            continue
-        label = station_label(r.network, r.station, r.location)
-        labels.setdefault(
-            label,
-            (
-                float(c.latitude),
-                float(c.longitude),
-                -(float(c.elevation) - float(c.depth or 0.0)) / 1000.0,
-            ),
+        ],
+    )
+    use = timed & found & ~bad
+    picks = picks[use].reset_index(drop=True)
+    unc = unc[use]
+    picks["error"] = np.where(unc > 0, unc, uncertainty)
+    picks["label"] = [
+        station_label(n, s, loc)
+        for n, s, loc in zip(
+            picks["network"], picks["station"], picks["location"], strict=True
         )
-        u = r.uncertainty
-        error = u if u is not None and np.isfinite(u) and u > 0 else uncertainty
-        rows.append((r, label, error))
-    events = {}
-    for row in rows:
-        events.setdefault(row[0].event_index, []).append(row)
-    return events, labels, sorted(set(missing))
+    ]
+    return picks
 
 
 @_renamed_keywords
 def locate(
-    catalog: Catalog,
+    catalog,
     stations: StationsLike,
     velocity_model: VelocityModel | None = None,
     *,
@@ -231,6 +261,7 @@ def locate(
     keep_scatter: bool | None = None,
     keep_pdf: bool | None = None,
     legacy_nonlinloc: bool | None = None,
+    output: str | None = None,
     inplace: bool = False,
     return_arrays: bool = False,
 ):
@@ -252,7 +283,9 @@ def locate(
     Parameters
     ----------
     catalog
-        Events with P and S picks (phase hints P, Pg, Pn, S, ...).
+        Events with P and S picks (phase hints P, Pg, Pn, S, ...): an
+        ObsPy or obsplus pydantic catalog or event, or event tables
+        (anything :func:`aseis.core.tables.to_tables` reads).
     stations
         Inventory or DataFrame with the coordinates of the picked channels.
     velocity_model
@@ -289,19 +322,24 @@ gau2, min_phases, max_phases, min_s_phases, max_station_distance, \
 min_station_distance, duplicates, angles, phase_ids, delays, exclude, \
 seed, keep_scatter, keep_pdf, legacy_nonlinloc
         Location parameters, as in :func:`locate_arrays`. The random
-        stream of each event is :func:`stream_id` of its resource id.
+        stream of each event is :func:`aseis.core.tables.stream_ids` of
+        its row of the event tables: of its resource id (a repeat shares
+        the stream of the first), or of its content when it has none.
+    output
+        ``"obspy"``, ``"pydantic"`` or ``"tables"``; by default the kind of
+        ``catalog`` (:func:`aseis.core.tables.check_output`).
     inplace
-        Add the origins to the events of ``catalog`` instead of to
-        copies. The copies are shallow: they share picks, magnitudes and
-        other children with the input, and only their origin lists differ.
+        Add the origins to the events of ``catalog`` instead of to copies
+        (needs ``output`` of the input's kind); the copies are made by
+        :func:`aseis.core.tables.output_results`.
     return_arrays
         Also return the result of :func:`locate_arrays` (pdf, scatter...).
 
     Returns
     -------
-    The catalog (a new one unless ``inplace``) in which each located event
-    has a new preferred origin: time, latitude, longitude and depth (m) of
-    the maximum-likelihood point; errors from the covariance; the 68%
+    The catalog, as ``output``, in which each located event has a new
+    preferred origin: time, latitude, longitude and depth (m) of the
+    maximum-likelihood point; errors from the covariance; the 68%
     confidence ellipsoid (m); quality (phase and station counts, RMS,
     gaps, distances in degrees); arrivals linked to the picks (residual,
     posterior weight, distance in degrees, azimuth, take-off angle from
@@ -309,7 +347,19 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
     the rectangular coordinates. Events not located keep their origins
     and are listed in one :class:`LocationFailedWarning`. With
     ``return_arrays`` returns ``(catalog, arrays)``;
-    ``arrays["event_index"]`` maps result rows to catalog positions.
+    ``arrays["event_index"]`` maps result rows to rows of the event tables
+    (``aseis.core.tables.to_tables(catalog).events``), which are the
+    catalog's positions when every event converts.
+
+    Picks left out (no time, an infinite or negative uncertainty, or
+    dropped by the location) are listed in one :class:`PickSkippedWarning`
+    per reason, picks on channels without coordinates in one
+    :class:`MissingStationWarning`, picks dropped as duplicates in one
+    :class:`DuplicatePickWarning`, events without usable picks in one
+    :class:`EventSkippedWarning`. All subclass :class:`NonLinLocWarning`
+    and, where one exists, the shared kind of :mod:`aseis.core.warnings`.
+    Events that the event tables leave out are unchanged too, with the
+    shared warnings of :mod:`aseis.core.tables`.
     """
     # parameters first, so errors come before any work on the catalog
     params = {
@@ -335,8 +385,7 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
         "keep_pdf": keep_pdf,
         "legacy_nonlinloc": legacy_nonlinloc,
     }
-    if not isinstance(catalog, Catalog):
-        raise TypeError("catalog must be an obspy Catalog")
+    output = T.check_output(output, source=catalog, inplace=inplace)
     if grids is None and velocity_model is None:
         raise ValueError("give a velocity_model or grids")
     uncertainty = _positive(
@@ -353,12 +402,18 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
     projection = _projection(grids, as_projection(projection))
     _check_parameters(search_grid, params)
 
-    events, labels, missing = _collect(catalog, stations, uncertainty)
-    skipped = [str(e.resource_id) for i, e in enumerate(catalog) if i not in events]
-    _warn(EventSkippedWarning, "event(s) without usable picks skipped", skipped)
-    out = catalog if inplace else _copy_catalog(catalog)
-    if not events:
-        _warn(PickSkippedWarning, "pick(s) not used", missing)
+    tables = T.to_tables(catalog)
+    ev = tables.events
+    picks = _collect(tables, stations, uncertainty)
+    order = np.unique(picks["event"].to_numpy(dtype=np.int64))
+    skipped = np.setdiff1d(np.arange(len(ev)), order)
+    _warn(
+        EventSkippedWarning,
+        "event(s) without usable picks skipped",
+        ev["event_id"].to_numpy(dtype=object)[skipped].tolist(),
+    )
+    if not len(order):
+        out = T.output_results(catalog, tables, {}, output=output, inplace=inplace)
         return (out, None) if return_arrays else out
 
     # The projection, search grid and depths come from the stations and
@@ -369,7 +424,7 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
     lon = np.array([v[1] for v in every.values()])
     if projection is None:
         projection = _centre_projection(lat, lon)
-    lab = list(labels)
+    lab = list(dict.fromkeys(picks["label"]))
     ax, ay = projection.to_xy(lat, lon)
     az = np.array([v[2] for v in every.values()])
     if max_depth is None:
@@ -417,147 +472,168 @@ seed, keep_scatter, keep_pdf, legacy_nonlinloc
             solver=solver,
         )
 
-    order = sorted(events)
     known = _known_phases(grids, phase_ids)
-    station, phase, time, error, offsets, pick_rows = [], [], [], [], [0], []
-    for i in order:
-        for r, label, err in events[i]:
-            station.append(label)
-            # the pick's own phase code (Pn, Pg...) selects grids, phase
-            # ids, delays and exclusions, unless only its P/S is known
-            hint = (r.phase_hint or "").strip()
-            phase.append(hint if hint in known else r.phase)
-            time.append(r.time.timestamp)
-            error.append(err)
-            pick_rows.append(r)
-        offsets.append(len(station))
-    stream = [stream_id(catalog[i].resource_id) for i in order]
+    # the pick's own phase code (Pn, Pg...) selects grids, phase ids,
+    # delays and exclusions, unless only its P/S is known
+    hint = picks["phase_hint"].astype(str).str.strip().to_numpy(dtype=object)
+    phase = np.where(
+        np.isin(hint, list(known)), hint, picks["phase"].to_numpy(dtype=object)
+    )
+    event = picks["event"].to_numpy(dtype=np.int64)
+    offsets = np.append(np.searchsorted(event, order), len(picks))
+    stream = T.stream_ids(ev)[order]
     result = locate_arrays(
-        station,
-        phase,
-        np.array(time),
-        np.array(error),
-        np.array(offsets, dtype=np.int64),
+        picks["label"].tolist(),
+        phase.tolist(),
+        epoch_seconds(picks["time"].to_numpy()),
+        picks["error"].to_numpy(dtype=np.float64),
+        offsets.astype(np.int64),
         grids,
         search_grid,
-        stream=np.array(stream, dtype=np.int64),
+        stream=stream,
         projection=projection,
         **params,
     )
-    result["event_index"] = np.array(order, dtype=np.int64)
+    result["event_index"] = order
     dropped = [
-        f"{pick_rows[int(k)].pick_id} ({DROP_REASONS[int(r)]})"
+        (int(k), DROP_REASONS[int(r)])
         for k, r in zip(result["dropped_pick"], result["dropped_reason"], strict=True)
     ]
-    _warn(PickSkippedWarning, "pick(s) not used", missing + dropped)
-    _add_origins(out, order, result, pick_rows, projection)
+    ids = picks["resource_id"].to_numpy(dtype=object)
+    _warn(
+        DuplicatePickWarning,
+        "pick(s) dropped as duplicates",
+        [str(ids[k]) for k, r in dropped if r == "duplicate"],
+    )
+    _warn(
+        PickSkippedWarning,
+        "pick(s) not used",
+        [f"{ids[k]} ({r})" for k, r in dropped if r != "duplicate"],
+    )
+    results = _results(tables, picks, order, result, projection)
+    out = T.output_results(catalog, tables, results, output=output, inplace=inplace)
     return (out, result) if return_arrays else out
 
 
-def _add_origins(catalog, order, res, pick_rows, projection: Projection) -> None:
+def _results(
+    tables: T.EventTables,
+    picks: pd.DataFrame,
+    order: np.ndarray,
+    res: dict,
+    projection: Projection,
+) -> dict[str, pd.DataFrame]:
+    """
+    New ``origins`` and ``arrivals`` rows (:func:`aseis.core.tables.new_rows`)
+    of the located events (rows ``order`` of ``tables.events``, the
+    results ``res`` of :func:`locate_arrays`), and one
+    :class:`LocationFailedWarning` for the others.
+    """
+    ids = tables.events["event_id"].to_numpy(dtype=object)[order]
+    status = np.array([STATUS[int(v)] for v in res["status"]], dtype=object)
+    located = status == "located"
     failed = []
-    by_event = {}
-    for k, e in enumerate(res["arrival_event"]):
-        by_event.setdefault(int(e), []).append(k)
+    for k in np.flatnonzero(~located):
+        reason = REASONS[int(res["reason"][k])]
+        why = status[k] if reason == "none" else f"{status[k]}, {reason}"
+        failed.append(f"{ids[k]} ({why})")
+    _warn(LocationFailedWarning, "event(s) not located", failed)
+    rows = np.flatnonzero(located)
+    n = len(rows)
+    origin_ids = np.asarray(T.new_ids(PROGRAM, "origin", n), dtype=object)
     # covariance in the east-north frame: the rectangular frame is rotated
     # clockwise by the projection's rotation, and rectangular azimuths are
     # geographic ones plus the rotation
-    rot_deg = projection.rotation
-    c, s = math.cos(math.radians(rot_deg)), math.sin(math.radians(rot_deg))
+    rot = projection.rotation
+    c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
     r2 = np.array([[c, -s], [s, c]])
-    for row, i in enumerate(order):
-        event = catalog[i]
-        status = STATUS[int(res["status"][row])]
-        if status != "located":
-            reason = REASONS[int(res["reason"][row])]
-            why = status if reason == "none" else f"{status}, {reason}"
-            failed.append(f"{event.resource_id} ({why})")
-            continue
-        x, y, z = res["hypocenter"][row]
-        lat, lon = float(res["latitude"][row]), float(res["longitude"][row])
-        cov = res["covariance"][row]
-        h = r2 @ cov[:2, :2] @ r2.T
-        ce = res["confidence_ellipsoid"][row]
-        origin = make_origin(
-            PROGRAM,
-            time=UTCDateTime(float(res["origin_time"][row])),
-            latitude=lat,
-            longitude=lon,
-            depth_km=float(z),
-            comments=[
-                f"NonLinLoc (aseis): {res['search_info'][row]}; prob_max "
-                f"{res['prob_max'][row]:.6g}; Vp/Vs {res['vp_vs'][row]:.4g} "
-                f"({int(res['vp_vs_pairs'][row])} pairs)"
-            ],
+    cov = res["covariance"][rows]
+    h = r2 @ cov[:, :2, :2] @ r2.T
+    lat = res["latitude"][rows]
+    hypo = res["hypocenter"][rows]
+    ce = res["confidence_ellipsoid"][rows]
+    ellipse = res["ellipse"][rows]
+    has_ce = np.isfinite(ce).all(axis=1)
+
+    def ce_col(values) -> np.ndarray:
+        return np.where(has_ce, values, np.nan)
+
+    info = np.asarray(res["search_info"], dtype=object)[rows]
+    comments = [
+        (
+            f"NonLinLoc (aseis): {info[j]}; prob_max {res['prob_max'][k]:.6g}; "
+            f"Vp/Vs {res['vp_vs'][k]:.4g} ({int(res['vp_vs_pairs'][k])} pairs)",
+            f"rectangular x {hypo[j, 0]:.4f} y {hypo[j, 1]:.4f} km "
+            f"({projection.trans})",
         )
-        origin.latitude_errors = QuantityError(
-            uncertainty=math.sqrt(max(h[1, 1], 0.0)) / KM_PER_DEG
-        )
-        origin.longitude_errors = QuantityError(
-            uncertainty=math.sqrt(max(h[0, 0], 0.0))
-            / (KM_PER_DEG * math.cos(math.radians(lat)))
-        )
-        origin.depth_errors = QuantityError(
-            uncertainty=1000.0 * math.sqrt(max(cov[2, 2], 0.0))
-        )
-        origin.depth_errors.confidence_level = 68.3
-        if np.all(np.isfinite(ce)):
-            ellipse = res["ellipse"][row]
-            origin.origin_uncertainty = OriginUncertainty(
-                min_horizontal_uncertainty=1000.0 * float(ellipse[1]),
-                max_horizontal_uncertainty=1000.0 * float(ellipse[2]),
-                azimuth_max_horizontal_uncertainty=float(
-                    (ellipse[0] + 90.0 - rot_deg) % 180.0
-                ),
-                confidence_ellipsoid=ConfidenceEllipsoid(
-                    semi_major_axis_length=1000.0 * float(ce[0]),
-                    semi_minor_axis_length=1000.0 * float(ce[1]),
-                    semi_intermediate_axis_length=1000.0 * float(ce[2]),
-                    major_axis_plunge=float(ce[3]),
-                    major_axis_azimuth=float((ce[4] - rot_deg) % 360.0),
-                    major_axis_rotation=float(ce[5]),
-                ),
-                preferred_description="confidence ellipsoid",
-                confidence_level=68.3,
-            )
-        rows = by_event.get(row, [])
-        for k in rows:
-            p = pick_rows[int(res["arrival_pick"][k])]
-            used = int(res["arrival_ignored"][k]) == 0
-            origin.arrivals.append(
-                make_arrival(
-                    PROGRAM,
-                    p.pick_id,
-                    p.phase_hint or p.phase,
-                    time_residual=float(res["arrival_residual"][k]),
-                    time_weight=float(res["arrival_weight"][k]) if used else 0.0,
-                    distance=kilometers2degrees(float(res["arrival_distance"][k])),
-                    azimuth=float(res["arrival_azimuth"][k]),
-                    takeoff_angle=float(res["arrival_takeoff_angle"][k]),
-                    time_correction=float(res["arrival_delay"][k]) or None,
-                )
-            )
-        stations = {
-            (
-                pick_rows[int(res["arrival_pick"][k])].network,
-                pick_rows[int(res["arrival_pick"][k])].station,
-            )
-            for k in rows
-        }
-        origin.quality = OriginQuality(
-            associated_phase_count=int(res["associated_phase_count"][row]),
-            used_phase_count=int(res["used_phase_count"][row]),
-            associated_station_count=len(stations),
-            used_station_count=int(res["used_station_count"][row]),
-            standard_error=float(res["rms"][row]),
-            azimuthal_gap=float(res["azimuthal_gap"][row]),
-            secondary_azimuthal_gap=float(res["secondary_azimuthal_gap"][row]),
-            minimum_distance=kilometers2degrees(float(res["minimum_distance"][row])),
-            maximum_distance=kilometers2degrees(float(res["maximum_distance"][row])),
-            median_distance=kilometers2degrees(float(res["median_distance"][row])),
-        )
-        origin.comments.append(
-            Comment(text=f"rectangular x {x:.4f} y {y:.4f} km ({projection.trans})")
-        )
-        attach_origin(event, origin)
-    _warn(LocationFailedWarning, "event(s) not located", failed)
+        for j, k in enumerate(rows)
+    ]
+    # arrivals of the located events, in the order of the results
+    arrival_row = np.full(len(order), -1, dtype=np.int64)
+    arrival_row[rows] = np.arange(n)
+    a_event = res["arrival_event"].astype(np.int64)
+    keep = located[a_event]
+    a_origin = arrival_row[a_event[keep]]
+    a_pick = res["arrival_pick"][keep].astype(np.int64)
+    used = res["arrival_ignored"][keep] == 0
+    delay = res["arrival_delay"][keep]
+    net = picks["network"].to_numpy(dtype=object)[a_pick]
+    sta = picks["station"].to_numpy(dtype=object)[a_pick]
+    stations = pd.DataFrame({"o": a_origin, "n": net, "s": sta}).drop_duplicates()
+    hint = picks["phase_hint"].astype(str).to_numpy(dtype=object)[a_pick]
+    a_phase = np.where(hint != "", hint, picks["phase"].to_numpy(dtype=object)[a_pick])
+    origins = T.new_rows(
+        "origins",
+        PROGRAM,
+        event_id=ids[rows],
+        resource_id=origin_ids,
+        time=to_datetime64(res["origin_time"][rows]),
+        latitude=lat,
+        longitude=res["longitude"][rows],
+        depth=hypo[:, 2] * 1000.0,
+        latitude_uncertainty=np.sqrt(np.maximum(h[:, 1, 1], 0.0)) / KM_PER_DEG,
+        longitude_uncertainty=np.sqrt(np.maximum(h[:, 0, 0], 0.0))
+        / (KM_PER_DEG * np.cos(np.radians(lat))),
+        depth_uncertainty=1000.0 * np.sqrt(np.maximum(cov[:, 2, 2], 0.0)),
+        depth_confidence_level=68.3,
+        min_horizontal_uncertainty=ce_col(1000.0 * ellipse[:, 1]),
+        max_horizontal_uncertainty=ce_col(1000.0 * ellipse[:, 2]),
+        azimuth_max_horizontal_uncertainty=ce_col((ellipse[:, 0] + 90.0 - rot) % 180.0),
+        semi_major_axis_length=ce_col(1000.0 * ce[:, 0]),
+        semi_minor_axis_length=ce_col(1000.0 * ce[:, 1]),
+        semi_intermediate_axis_length=ce_col(1000.0 * ce[:, 2]),
+        major_axis_plunge=ce_col(ce[:, 3]),
+        major_axis_azimuth=ce_col((ce[:, 4] - rot) % 360.0),
+        major_axis_rotation=ce_col(ce[:, 5]),
+        preferred_description=np.where(has_ce, "confidence ellipsoid", "").astype(
+            object
+        ),
+        confidence_level=ce_col(np.full(n, 68.3)),
+        associated_phase_count=res["associated_phase_count"][rows].astype(np.float64),
+        used_phase_count=res["used_phase_count"][rows].astype(np.float64),
+        associated_station_count=np.bincount(
+            stations["o"].to_numpy(dtype=np.int64), minlength=n
+        ).astype(np.float64),
+        used_station_count=res["used_station_count"][rows].astype(np.float64),
+        standard_error=res["rms"][rows],
+        azimuthal_gap=res["azimuthal_gap"][rows],
+        secondary_azimuthal_gap=res["secondary_azimuthal_gap"][rows],
+        minimum_distance=kilometers2degrees(res["minimum_distance"][rows]),
+        maximum_distance=kilometers2degrees(res["maximum_distance"][rows]),
+        median_distance=kilometers2degrees(res["median_distance"][rows]),
+        comments=comments,
+    )
+    arrivals = T.new_rows(
+        "arrivals",
+        PROGRAM,
+        event_id=ids[rows][a_origin],
+        origin_id=origin_ids[a_origin],
+        pick_id=picks["resource_id"].to_numpy(dtype=object)[a_pick],
+        phase=a_phase,
+        time_residual=res["arrival_residual"][keep],
+        time_weight=np.where(used, res["arrival_weight"][keep], 0.0),
+        distance=kilometers2degrees(res["arrival_distance"][keep]),
+        azimuth=res["arrival_azimuth"][keep],
+        takeoff_angle=res["arrival_takeoff_angle"][keep],
+        time_correction=np.where(delay != 0.0, delay, np.nan),
+    )
+    return {"origins": origins, "arrivals": arrivals}

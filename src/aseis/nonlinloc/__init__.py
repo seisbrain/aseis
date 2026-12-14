@@ -2,7 +2,7 @@
 NonLinLoc (Lomax) probabilistic, non-linear earthquake location, computed
 by the Rust rewrite: travel-time grids (Vel2Grid, Grid2Time with
 fast-marching or Podvin-Lecomte solvers), location (NLLoc oct-tree and grid search)
-and NonLinLoc file formats. See :func:`locate` for ObsPy catalogs,
+and NonLinLoc file formats. See :func:`locate` for catalogs,
 :func:`locate_arrays` for plain arrays and :class:`Grid` for grids.
 """
 
@@ -33,9 +33,11 @@ from aseis.nonlinloc.core import (
     IGNORE_REASONS,
     REASONS,
     STATUS,
+    DuplicatePickWarning,
     EventSkippedWarning,
     GridFailedWarning,
     LocationFailedWarning,
+    MissingStationWarning,
     NonLinLocWarning,
     PickSkippedWarning,
     locate_arrays,
@@ -53,10 +55,12 @@ __all__ = [
     "IGNORE_REASONS",
     "REASONS",
     "STATUS",
+    "DuplicatePickWarning",
     "EventSkippedWarning",
     "Grid",
     "GridFailedWarning",
     "LocationFailedWarning",
+    "MissingStationWarning",
     "NonLinLocWarning",
     "PickSkippedWarning",
     "Projection",

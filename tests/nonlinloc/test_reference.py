@@ -286,8 +286,8 @@ def test_locations_with_the_original_files_match_the_hyp_files(run):
         **kw,
     )
     addresses = res.pop("_input_addresses")
-    for g, address in zip(grids, addresses["grid_times"], strict=True):
-        assert address == _nll._data_address(g.data)
+    for i, g in enumerate(grids):
+        assert addresses[f"grid_times[{i}]"] == _nll._data_address(g.data)
     assert list(res["status"]) == [0] * 6
     for row, path in enumerate(hyp_files(wd)):
         (h,) = nll.parse_hyp(path)

@@ -3,10 +3,8 @@
 
 use crate::error::{Result, invalid};
 
-/// Mean Earth radius of the GMT "Sphere" (km), `AVG_ERAD`.
-pub const AVG_ERAD: f64 = 6371.0087714;
-/// Kilometres per degree, `DEG2KM` (`c111`).
-pub const DEG2KM: f64 = std::f64::consts::PI * AVG_ERAD / 180.0;
+use aseis_core::geo::{KM_PER_DEG_NONLINLOC as DEG2KM, wrap180_single_turn as wrap180};
+
 const RPD: f64 = std::f64::consts::PI / 180.0;
 const SDC_DRLT: f64 = 0.99330647;
 const SDC_ERAD: f64 = 6378.135;
@@ -321,16 +319,6 @@ impl MapProjection {
             ),
         }
     }
-}
-
-fn wrap180(mut d: f64) -> f64 {
-    if d > 180.0 {
-        d -= 360.0;
-    }
-    if d < -180.0 {
-        d += 360.0;
-    }
-    d
 }
 
 /// `azeqdist`: forward azimuthal equidistant projection (metres).

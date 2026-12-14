@@ -686,42 +686,35 @@ mod tests {
         );
     }
 
-    /// FNV-1a digest of the times' and angles' bits.
-    fn digest(g: &TimeGrid) -> u64 {
-        let angles = g
-            .angles
-            .as_ref()
-            .map(|a| a.packed.iter().map(|v| v.to_bits()));
-        crate::testutil::fnv1a(
-            g.times
-                .iter()
-                .map(|v| v.to_bits())
-                .chain(angles.into_iter().flatten())
-                .flat_map(u32::to_le_bytes),
-        )
+    /// The golden columns of the grids of one case: per station, the times
+    /// and the unpacked take-off azimuth, dip and quality of every node.
+    pub(crate) fn golden(grids: &[TimeGrid]) -> crate::testutil::Golden {
+        let mut out = crate::testutil::Golden::default();
+        for (i, g) in grids.iter().enumerate() {
+            out.float(&format!("time{i}"), g.times.iter().map(|&t| f64::from(t)));
+            let packed = g.angles.as_ref().expect("angles").packed.view();
+            let (az, dip, q) = crate::angles::unpack_split(packed);
+            out.float(&format!("azimuth{i}"), az.iter().copied());
+            out.float(&format!("dip{i}"), dip.iter().copied());
+            out.float(&format!("quality{i}"), q.iter().map(|&v| v as f64));
+        }
+        out
     }
 
-    /// Summaries of a grid pinned on every platform: the sum of the times
-    /// and the mean (non-null) take-off azimuth and dip (deg).
-    fn summary(g: &TimeGrid) -> [f64; 3] {
-        let (az, dip, _) = crate::angles::unpack_split(g.angles.as_ref().unwrap().packed.view());
-        let mean = |a: &Array3<f64>| {
-            let v: Vec<f64> = a.iter().copied().filter(|v| v.is_finite()).collect();
-            v.iter().sum::<f64>() / v.len() as f64
-        };
-        [
-            g.times.iter().map(|&t| f64::from(t)).sum(),
-            mean(&az),
-            mean(&dip),
-        ]
+    /// Tolerance of a pinned grid value `want` (s or deg): 1e-9 plus 2e-7
+    /// of its size, three float32 steps of a time. Other math libraries
+    /// moved no value (PORTING.md, "Golden values"); a relative change of
+    /// 1e-6 of the times exceeds it, and any change of a stored angle (a
+    /// 0.1 deg step) or quality.
+    pub(crate) fn grid_tol(want: f64) -> f64 {
+        1e-9 + 2e-7 * want.abs()
     }
 
-    /// Golden digests of grids (times and angles) of a layered model with
-    /// a gradient, for every solver and mode, the same on any number of
-    /// threads (`crate::testutil`: the digests with `ASEIS_GOLDEN_EXACT`
-    /// on the reference platform, the summed times and angles to
-    /// [`PIN_TOL`] always). A change of
-    /// any value is a deliberate change of the golden values here.
+    /// Golden grids (times and angles) of a layered model with a gradient,
+    /// for every solver and mode, the same on any number of threads
+    /// (`crate::testutil`: fixture pins always, digests with
+    /// `ASEIS_GOLDEN_EXACT`). A change of any value is a deliberate change
+    /// of the fixtures.
     #[test]
     fn golden_digests_on_any_thread_count() {
         let stas: Vec<Station> = (0..5)
@@ -745,7 +738,6 @@ mod tests {
             Layer::constant(2.0, 6.0, 3.5),
             Layer::constant(5.5, 6.8, 3.9),
         ];
-        let mut k = 0;
         for (mode, shape) in [
             (TimeGridMode::Grid2D, [2, 61, 31]),
             (TimeGridMode::Grid3D, [25, 21, 19]),
@@ -772,17 +764,70 @@ mod tests {
                 let one = run(1);
                 let case = format!("{mode:?} {solver:?}");
                 assert_eq!(one, run(4), "{case}");
-                let d = one.iter().fold(0u64, |h, g| h.rotate_left(7) ^ digest(g));
-                let sums: Vec<[f64; 3]> = one.iter().map(summary).collect();
-                let times: Vec<f64> = sums.iter().map(|s| s[0]).collect();
-                let angles: Vec<f64> = sums.iter().flat_map(|s| [s[1], s[2]]).collect();
-                crate::testutil::check_pinned(&case, &times, PINNED_TIMES[k], PIN_TOL);
-                crate::testutil::check_pinned(&case, &angles, PINNED_ANGLES[k], ANGLE_TOL);
-                // the digest last: a math library change fails only the digest
-                crate::testutil::check_digest(&case, d, GOLDEN[k]);
-                k += 1;
+                golden(&one).check(&format!("grids {case}"), &grid_tol);
             }
         }
+    }
+
+    /// The grid pins catch a relative change of 1e-6 of the times, a
+    /// reordered or transposed grid, and a double swap of node values that
+    /// leaves the plain and the index-weighted sums unchanged.
+    #[test]
+    fn grid_pins_catch_changes() {
+        let stas = vec![Station {
+            label: "S0".into(),
+            x: 0.7,
+            y: 2.3,
+            z: 0.0,
+        }];
+        let layers = [
+            Layer {
+                depth: -1.0,
+                vp: 4.5,
+                vp_grad: 0.2,
+                vs: 2.6,
+                vs_grad: 0.1,
+                density: 2.5,
+                density_grad: 0.0,
+            },
+            Layer::constant(2.0, 6.0, 3.5),
+            Layer::constant(5.5, 6.8, 3.9),
+        ];
+        let g = GridGeometry::new([25, 21, 19], [0.0, 0.0, -1.0], [0.5; 3]).unwrap();
+        let m = vel2grid(&layers, &g, WaveType::P, ModelGridType::SlowLen).unwrap();
+        let opts = TimeGridOptions {
+            mode: TimeGridMode::Grid3D,
+            solver: Solver::PodvinLecomte,
+            ..Default::default()
+        };
+        let grids: Vec<TimeGrid> = grid2time(m.view(), &g, "P", &stas, &opts)
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        let case = "grids Grid3D PodvinLecomte";
+        // the first station of the golden case
+        let mut base = golden(&grids);
+        assert!(!base.caught_prefix(case, &grid_tol));
+        let changed = |f: &dyn Fn(&mut Vec<f64>)| {
+            let mut gold = golden(&grids);
+            f(gold.column_mut("time0"));
+            gold.caught_prefix(case, &grid_tol)
+        };
+        assert!(changed(&|t| t.iter_mut().for_each(|v| *v *= 1.0 + 1e-6)));
+        assert!(changed(&|t| t.reverse()));
+        assert!(changed(&|t| {
+            let a = Array3::from_shape_vec((25, 21, 19), t.clone()).unwrap();
+            *t = a.permuted_axes([1, 0, 2]).iter().copied().collect();
+        }));
+        assert!(changed(&|t| assert!(
+            crate::testutil::cancelling_double_swap(t)
+        )));
+        assert!(!base.caught_prefix(case, &grid_tol));
+        assert!(crate::testutil::cancelling_double_swap(
+            base.column_mut("quality0")
+        ));
+        assert!(base.caught_prefix(case, &grid_tol));
     }
 
     /// Several phases in one call give the grids of one call per phase, in
@@ -826,112 +871,4 @@ mod tests {
         let none = grid2time_phases_each(&[], &g, &stas, &opts, |_, _, r| r).unwrap();
         assert!(none.is_empty());
     }
-
-    /// Digests of [`golden_digests_on_any_thread_count`]: 2D PLFD, 2D FMM,
-    /// 3D PLFD, 3D FMM.
-    const GOLDEN: [u64; 4] = [
-        0x7b55_0a16_c5cb_19cf,
-        0x4f1f_1bd6_1e5f_1364,
-        0x4ba6_d317_6a19_0a8d,
-        0x5359_7a9e_2377_d03f,
-    ];
-
-    /// Pinned summaries of [`golden_digests_on_any_thread_count`] (per
-    /// station: summed times; mean azimuth and dip), in the order of
-    /// [`GOLDEN`].
-    const PINNED_TIMES: [&[f64]; 4] = [
-        &[
-            5621.141806483269,
-            5535.003106847405,
-            5451.90551498346,
-            5369.8606211375445,
-            5289.602238509804,
-        ],
-        &[
-            5601.994506321847,
-            5515.454781413078,
-            5429.679363666102,
-            5348.241008793935,
-            5271.460844956338,
-        ],
-        &[
-            15488.032919544727,
-            13634.257059689611,
-            12603.94106287323,
-            12393.399581048638,
-            12956.10864315182,
-        ],
-        &[
-            15365.59840189293,
-            13527.617529880255,
-            12479.193327015266,
-            12269.299556847662,
-            12853.847905248404,
-        ],
-    ];
-    const PINNED_ANGLES: [&[f64]; 4] = [
-        &[
-            1.0,
-            105.25096434833435,
-            1.0,
-            104.42741087083581,
-            1.0,
-            103.54482758620702,
-            1.0,
-            102.66879018118054,
-            1.0,
-            101.85879602571607,
-        ],
-        &[
-            1.0,
-            105.17773232028043,
-            1.0,
-            104.31016949152544,
-            1.0,
-            103.45254237288145,
-            1.0,
-            102.55628287551133,
-            1.0,
-            101.77422559906476,
-        ],
-        &[
-            240.19907120743093,
-            107.48876026383088,
-            217.12626194642615,
-            109.88026652308508,
-            195.3731727015745,
-            108.9528469511373,
-            176.31040516893265,
-            105.53246735765234,
-            157.66749226006252,
-            100.6494413783819,
-        ],
-        &[
-            239.99947503028488,
-            107.44409745591642,
-            217.06042536007547,
-            109.71708170682463,
-            195.36224256292826,
-            108.92934446089666,
-            176.31759321577533,
-            105.54039574639917,
-            157.59578678153267,
-            100.60671692017821,
-        ],
-    ];
-
-    /// Relative tolerance of [`PINNED_TIMES`]. Measured: with the math
-    /// library replaced (`LD_PRELOAD` of functions computed in extended
-    /// precision and rounded toward zero, a valid last bit that often
-    /// differs from glibc's) neither the digests nor the summaries change.
-    /// A time rounded to the other float32 neighbour moves a sum of 5e3 to
-    /// 2e4 s by about 1e-11 relative: the tolerance allows 100 of those.
-    const PIN_TOL: f64 = 1e-9;
-
-    /// Relative tolerance of [`PINNED_ANGLES`] (mean angles of 100-180
-    /// deg): 1e-3 to 2e-3 deg, which 1-2% of the nodes changing their
-    /// angle by one stored step (0.1 deg, `atan2` rounding at a step
-    /// boundary) stay within, while a change of the angles' method moves
-    /// the means by more.
-    const ANGLE_TOL: f64 = 1e-5;
 }

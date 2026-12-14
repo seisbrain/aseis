@@ -25,42 +25,19 @@ use aseis_nonlinloc::{
     OctTreeParams, PhaseIds, Picks, Search, Station, StationDelay, TimeGridMode, TimeGridOptions,
     TravelTimeGrid, WaveType,
 };
-use numpy::ndarray::{Array1, Array2, ArrayView, ArrayView3, Dimension};
-use numpy::{
-    Element, IntoPyArray, PyArray1, PyReadonlyArray, PyReadonlyArray1, PyReadonlyArray2,
-    PyReadonlyArray3, PyUntypedArrayMethods,
-};
+use numpy::ndarray::{Array1, Array2, ArrayView, ArrayView1, ArrayView3};
+use numpy::{Element, IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyList};
 use rayon::prelude::*;
 
-fn value_error(e: NllError) -> PyErr {
-    PyValueError::new_err(e.to_string())
-}
+use crate::common::{
+    Addresses, Columns, MAX_ROWS, count, detach, limit, same_len, value_error, view,
+};
 
-fn err<T>(msg: impl Into<String>) -> PyResult<T> {
-    Err(PyValueError::new_err(msg.into()))
-}
-
-/// View of a borrowed array after checking that its data is aligned and
-/// its strides are whole items (``as_array`` misreads e.g. a field of a
-/// structured array).
-fn view<'a, T: Element, D: Dimension>(
-    name: &str,
-    array: &'a PyReadonlyArray<'_, T, D>,
-) -> PyResult<ArrayView<'a, T, D>> {
-    let item = std::mem::size_of::<T>() as isize;
-    if !array.is_aligned() || array.strides().iter().any(|s| s % item != 0) {
-        return err(format!(
-            "{name} is not an aligned array of whole items; pass np.ascontiguousarray({name})"
-        ));
-    }
-    Ok(array.as_array())
-}
-
-fn count(name: &str, v: i64) -> PyResult<usize> {
-    usize::try_from(v).or_else(|_| err(format!("{name} must not be negative, got {v}")))
+fn err<T>(msg: impl std::fmt::Display) -> PyResult<T> {
+    Err(value_error(msg))
 }
 
 fn arr3<T: Copy>(name: &str, v: Vec<T>) -> PyResult<[T; 3]> {
@@ -99,8 +76,8 @@ impl<'py> Grid3<'py> {
 
     fn values(&self, name: &str) -> PyResult<GridValues<'_>> {
         Ok(match self {
-            Self::F32(a) => GridValues::F32(view(name, a)?),
-            Self::F64(a) => GridValues::F64(view(name, a)?),
+            Self::F32(a) => GridValues::F32(view(a, name)?),
+            Self::F64(a) => GridValues::F64(view(a, name)?),
         })
     }
 }
@@ -109,28 +86,27 @@ fn shape_of(v: &GridValues) -> [usize; 3] {
     v.shape()
 }
 
-/// Largest number of points of one call (each gets output values):
-/// [`MAX_GRID_NODES`], checked before allocating (a broadcast input can
-/// have any length without memory).
-fn check_points(n: usize) -> PyResult<()> {
-    if n > MAX_GRID_NODES {
-        return err(format!(
-            "{n} points is more than {MAX_GRID_NODES}; split the call"
-        ));
+/// Rows of an element-wise function: the common length of `arrays`, at
+/// most `MAX_ROWS` when all of them are broadcast (zero strides take no
+/// memory however long they claim to be). A real array already bounds the
+/// per-row outputs, so it is not limited.
+fn rows(arrays: &[(&str, &ArrayView1<'_, f64>)]) -> PyResult<usize> {
+    let lens: Vec<(&str, usize)> = arrays.iter().map(|(name, a)| (*name, a.len())).collect();
+    let n = same_len(&lens, usize::MAX)?;
+    if n > 1 && arrays.iter().all(|(_, a)| a.strides()[0] == 0) {
+        limit("the number of rows of broadcast inputs", n, MAX_ROWS)?;
     }
-    Ok(())
+    Ok(n)
 }
 
+/// The points `x`, `y` and `z` of an element-wise function ([`rows`]).
 fn points<'a>(
     x: &'a PyReadonlyArray1<'_, f64>,
     y: &'a PyReadonlyArray1<'_, f64>,
     z: &'a PyReadonlyArray1<'_, f64>,
-) -> PyResult<[numpy::ndarray::ArrayView1<'a, f64>; 3]> {
-    let (x, y, z) = (view("x", x)?, view("y", y)?, view("z", z)?);
-    if x.len() != y.len() || x.len() != z.len() {
-        return err("x, y and z must have the same length");
-    }
-    check_points(x.len())?;
+) -> PyResult<[ArrayView1<'a, f64>; 3]> {
+    let (x, y, z) = (view(x, "x")?, view(y, "y")?, view(z, "z")?);
+    rows(&[("x", &x), ("y", &y), ("z", &z)])?;
     Ok([x, y, z])
 }
 
@@ -151,7 +127,7 @@ fn vel2grid<'py>(
     wave: &str,
     grid_type: Option<&str>,
 ) -> PyResult<Bound<'py, numpy::PyArray3<f64>>> {
-    let l = view("layers", &layers)?;
+    let l = view(&layers, "layers")?;
     if l.ncols() != 7 {
         return err("layers must have 7 columns");
     }
@@ -240,9 +216,11 @@ fn grid2time<'py>(
             phases.len()
         ));
     }
+    let mut addresses = Addresses::new(_debug_input_addresses);
     let views = arrays
         .iter()
-        .map(|a| view("model", a))
+        .enumerate()
+        .map(|(i, a)| addresses.view(a, &format!("model[{i}]")))
         .collect::<PyResult<Vec<_>>>()?;
     let Some(first) = views.first() else {
         return err("no models");
@@ -254,7 +232,7 @@ fn grid2time<'py>(
         .map(String::as_str)
         .zip(views.iter().cloned())
         .collect();
-    let xyz = view("station_xyz", &station_xyz)?;
+    let xyz = addresses.view(&station_xyz, "station_xyz")?;
     if xyz.dim() != (station.len(), 3) {
         return err("station_xyz must be (len(station), 3)");
     }
@@ -289,9 +267,9 @@ fn grid2time<'py>(
                      dyn Fn(usize, usize, NllResult<aseis_nonlinloc::TimeGrid>) -> NllResult<Out>
                          + Sync
                  )| {
-        py.detach(|| {
+        detach(py, || {
             aseis_nonlinloc::grid2time::grid2time_phases_each(&models, &g, &stations, &opts, sink)
-        })
+        })?
         .map_err(value_error)
     };
     let out: Vec<NllResult<Out>> = match &directory {
@@ -364,9 +342,7 @@ fn grid2time<'py>(
     }
     if _debug_input_addresses {
         let d = PyDict::new(py);
-        let addresses: Vec<usize> = views.iter().map(|m| m.as_ptr() as usize).collect();
-        d.set_item("model", addresses)?;
-        d.set_item("station_xyz", xyz.as_ptr() as usize)?;
+        addresses.attach(&d)?;
         list.append(d)?;
     }
     Ok(list)
@@ -397,12 +373,12 @@ fn interpolate<'py>(
     let s = shape_of(&v);
     let g = geometry(s.iter().map(|&n| n as i64).collect(), origin, spacing)?;
     let [x, y, z] = points(&x, &y, &z)?;
-    let out: Vec<f64> = py.detach(|| {
+    let out: Vec<f64> = detach(py, || {
         (0..x.len())
             .into_par_iter()
             .map(|i| interp_value(&g, |n| v.get(n), [x[i], y[i], z[i]]))
             .collect()
-    });
+    })?;
     Ok(out.into_pyarray(py))
 }
 
@@ -434,7 +410,7 @@ fn travel_times<'py>(
     let g = geometry(s.iter().map(|&n| n as i64).collect(), origin, spacing)?;
     let src = arr3("source", source)?;
     let av = match &angles {
-        Some(a) => Some(AngleValues::Packed(view("angles", a)?)),
+        Some(a) => Some(AngleValues::Packed(view(a, "angles")?)),
         None => None,
     };
     let grid = TravelTimeGrid::new(
@@ -454,7 +430,7 @@ fn travel_times<'py>(
     let [x, y, z] = points(&x, &y, &z)?;
     let n = x.len();
     let two_d = grid.mode == TimeGridMode::Grid2D;
-    let res: Vec<(f64, TakeOff)> = py.detach(|| {
+    let res: Vec<(f64, TakeOff)> = detach(py, || {
         (0..n)
             .into_par_iter()
             .map(|i| {
@@ -471,36 +447,15 @@ fn travel_times<'py>(
                 (t, a)
             })
             .collect()
-    });
-    let d = PyDict::new(py);
-    d.set_item(
-        "time",
-        res.iter().map(|r| r.0).collect::<Vec<_>>().into_pyarray(py),
-    )?;
+    })?;
+    let d = Columns::new(py);
+    d.put("time", res.iter().map(|r| r.0).collect())?;
     if grid.angles.is_some() {
-        d.set_item(
-            "ray_azimuth",
-            res.iter()
-                .map(|r| r.1.azimuth)
-                .collect::<Vec<_>>()
-                .into_pyarray(py),
-        )?;
-        d.set_item(
-            "takeoff_angle",
-            res.iter()
-                .map(|r| r.1.dip)
-                .collect::<Vec<_>>()
-                .into_pyarray(py),
-        )?;
-        d.set_item(
-            "ray_quality",
-            res.iter()
-                .map(|r| r.1.quality)
-                .collect::<Vec<_>>()
-                .into_pyarray(py),
-        )?;
+        d.put("ray_azimuth", res.iter().map(|r| r.1.azimuth).collect())?
+            .put("takeoff_angle", res.iter().map(|r| r.1.dip).collect())?
+            .put("ray_quality", res.iter().map(|r| r.1.quality).collect())?;
     }
-    Ok(d)
+    Ok(d.into_dict())
 }
 
 /// Unpack a NonLinLoc angle grid (float32 words) into ``ray_azimuth``,
@@ -516,7 +471,7 @@ fn unpack_angles<'py>(
     Bound<'py, numpy::PyArray3<f64>>,
     Bound<'py, numpy::PyArray3<i64>>,
 )> {
-    let p = view("packed", &packed)?;
+    let p = view(&packed, "packed")?;
     let (nx, ny, nz) = p.dim();
     check_alloc([nx, ny, nz], "angle").map_err(value_error)?;
     let (a, d, q) = py.detach(|| angles::unpack_split(p));
@@ -533,9 +488,9 @@ fn pack_angles<'py>(
     ray_quality: PyReadonlyArray3<'py, i64>,
 ) -> PyResult<Bound<'py, numpy::PyArray3<f32>>> {
     let (a, d, q) = (
-        view("ray_azimuth", &ray_azimuth)?,
-        view("takeoff_angle", &takeoff_angle)?,
-        view("ray_quality", &ray_quality)?,
+        view(&ray_azimuth, "ray_azimuth")?,
+        view(&takeoff_angle, "takeoff_angle")?,
+        view(&ray_quality, "ray_quality")?,
     );
     let (nx, ny, nz) = a.dim();
     check_alloc([nx, ny, nz], "angle").map_err(value_error)?;
@@ -736,25 +691,26 @@ fn locate<'py>(
     c.validate().map_err(value_error)?;
 
     // Picks and events.
+    let mut addresses = Addresses::new(_debug_input_addresses);
     let picks = Picks {
         station: &station,
         phase: &phase,
-        time: view("time", &time)?,
-        error: view("error", &error)?,
-        weight: weight.as_ref().map(|w| view("weight", w)).transpose()?,
+        time: addresses.view(&time, "time")?,
+        error: addresses.view(&error, "error")?,
+        weight: addresses.view_opt(&weight, "weight")?,
         instrument: instrument.as_deref(),
     };
     let events = Events {
-        offsets: view("offsets", &offsets)?,
-        stream: stream.as_ref().map(|s| view("stream", s)).transpose()?,
+        offsets: addresses.view(&offsets, "offsets")?,
+        stream: addresses.view_opt(&stream, "stream")?,
     };
 
     // Grids.
     let k = grid_times.len();
     let (go, gs, gx) = (
-        view("grid_origin", &grid_origin)?,
-        view("grid_spacing", &grid_spacing)?,
-        view("grid_source", &grid_source)?,
+        view(&grid_origin, "grid_origin")?,
+        view(&grid_spacing, "grid_spacing")?,
+        view(&grid_source, "grid_source")?,
     );
     let angles_in = grid_angles.unwrap_or_default();
     if grid_station.len() != k
@@ -778,6 +734,10 @@ fn locate<'py>(
     for i in 0..k {
         let name = format!("grid_times[{i}]");
         let times = arrays[i].values(&name)?;
+        match times {
+            GridValues::F32(v) => addresses.record(&name, v.as_ptr()),
+            GridValues::F64(v) => addresses.record(&name, v.as_ptr()),
+        }
         let s = shape_of(&times);
         let geo = GridGeometry::new(
             s,
@@ -786,7 +746,9 @@ fn locate<'py>(
         )
         .map_err(|e| PyValueError::new_err(format!("{name}: {e}")))?;
         let ang = match angles_in.get(i) {
-            Some(Some(a)) => Some(AngleValues::Packed(view(&format!("grid_angles[{i}]"), a)?)),
+            Some(Some(a)) => Some(AngleValues::Packed(
+                addresses.view(a, &format!("grid_angles[{i}]"))?,
+            )),
             _ => None,
         };
         let g = TravelTimeGrid::new(
@@ -806,48 +768,21 @@ fn locate<'py>(
         grids.push(g);
     }
     let legacy = c.legacy_nonlinloc;
-    let result = py
-        .detach(|| aseis_nonlinloc::locate_events(&picks, &events, &grids, &c))
-        .map_err(value_error)?;
+    let result = detach(py, || {
+        aseis_nonlinloc::locate_events(&picks, &events, &grids, &c)
+    })?
+    .map_err(value_error)?;
     let out = py.detach(|| Locations::from_events(&result, legacy));
     let d = columns(py, out)?;
-    if _debug_input_addresses {
-        let a = PyDict::new(py);
-        a.set_item("time", picks.time.as_ptr() as usize)?;
-        a.set_item("error", picks.error.as_ptr() as usize)?;
-        a.set_item("offsets", events.offsets.as_ptr() as usize)?;
-        if let Some(w) = picks.weight {
-            a.set_item("weight", w.as_ptr() as usize)?;
-        }
-        if let Some(s) = events.stream {
-            a.set_item("stream", s.as_ptr() as usize)?;
-        }
-        let gp: Vec<usize> = grids
-            .iter()
-            .map(|g| match g.times {
-                GridValues::F32(v) => v.as_ptr() as usize,
-                GridValues::F64(v) => v.as_ptr() as usize,
-            })
-            .collect();
-        a.set_item("grid_times", gp)?;
-        let ap: Vec<Option<usize>> = grids
-            .iter()
-            .map(|g| match g.angles {
-                Some(AngleValues::Packed(v)) => Some(v.as_ptr() as usize),
-                _ => None,
-            })
-            .collect();
-        a.set_item("grid_angles", ap)?;
-        d.set_item("_input_addresses", a)?;
-    }
+    addresses.attach(&d)?;
     Ok(d)
 }
 
 fn columns(py: Python<'_>, o: Locations) -> PyResult<Bound<'_, PyDict>> {
-    let d = PyDict::new(py);
+    let d = Columns::new(py);
     macro_rules! put {
         ($($name:literal => $v:expr),* $(,)?) => {
-            $( d.set_item($name, $v.into_pyarray(py))?; )*
+            $( d.put_array($name, $v)?; )*
         };
     }
     put!(
@@ -900,9 +835,8 @@ fn columns(py: Python<'_>, o: Locations) -> PyResult<Bound<'_, PyDict>> {
         "pdf_event" => Array1::from(o.pdf_event),
         "pdf" => o.pdf,
     );
-    let info = numpy::ndarray::Array1::from(o.search_info);
-    d.set_item("search_info", info.to_vec())?;
-    Ok(d)
+    d.put_str("search_info", &o.search_info)?;
+    Ok(d.into_dict())
 }
 
 // ---------------------------------------------------------------- files
@@ -1072,7 +1006,7 @@ fn format_scatter<'py>(
     prob_max: f64,
     samples: PyReadonlyArray2<'py, f64>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let s = view("samples", &samples)?;
+    let s = view(&samples, "samples")?;
     let b = aseis_nonlinloc::io::format_scatter(prob_max, s).map_err(value_error)?;
     Ok(PyBytes::new(py, &b))
 }
@@ -1466,17 +1400,14 @@ fn project<'py>(
     longitude: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
     let p = MapProjection::parse(projection).map_err(value_error)?;
-    let (la, lo) = (view("latitude", &latitude)?, view("longitude", &longitude)?);
-    if la.len() != lo.len() {
-        return err("latitude and longitude must have the same length");
-    }
-    check_points(la.len())?;
-    let xy: Vec<(f64, f64)> = py.detach(|| {
+    let (la, lo) = (view(&latitude, "latitude")?, view(&longitude, "longitude")?);
+    rows(&[("latitude", &la), ("longitude", &lo)])?;
+    let xy: Vec<(f64, f64)> = detach(py, || {
         (0..la.len())
             .into_par_iter()
             .map(|i| p.to_xy(la[i], lo[i]))
             .collect()
-    });
+    })?;
     let (x, y): (Vec<f64>, Vec<f64>) = xy.into_iter().unzip();
     Ok((x.into_pyarray(py), y.into_pyarray(py)))
 }
@@ -1492,17 +1423,14 @@ fn unproject<'py>(
     y: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
     let p = MapProjection::parse(projection).map_err(value_error)?;
-    let (x, y) = (view("x", &x)?, view("y", &y)?);
-    if x.len() != y.len() {
-        return err("x and y must have the same length");
-    }
-    check_points(x.len())?;
-    let ll: Vec<(f64, f64)> = py.detach(|| {
+    let (x, y) = (view(&x, "x")?, view(&y, "y")?);
+    rows(&[("x", &x), ("y", &y)])?;
+    let ll: Vec<(f64, f64)> = detach(py, || {
         (0..x.len())
             .into_par_iter()
             .map(|i| p.to_latlon(x[i], y[i]))
             .collect()
-    });
+    })?;
     let (la, lo): (Vec<f64>, Vec<f64>) = ll.into_iter().unzip();
     Ok((la.into_pyarray(py), lo.into_pyarray(py)))
 }
@@ -1536,13 +1464,13 @@ fn _data_address(array: &Bound<'_, PyAny>) -> PyResult<usize> {
     macro_rules! try_dims {
         ($t:ty) => {
             if let Ok(a) = array.extract::<PyReadonlyArray1<'_, $t>>() {
-                return Ok(view("array", &a)?.as_ptr() as usize);
+                return Ok(view(&a, "array")?.as_ptr() as usize);
             }
             if let Ok(a) = array.extract::<PyReadonlyArray2<'_, $t>>() {
-                return Ok(view("array", &a)?.as_ptr() as usize);
+                return Ok(view(&a, "array")?.as_ptr() as usize);
             }
             if let Ok(a) = array.extract::<PyReadonlyArray3<'_, $t>>() {
-                return Ok(view("array", &a)?.as_ptr() as usize);
+                return Ok(view(&a, "array")?.as_ptr() as usize);
             }
         };
     }

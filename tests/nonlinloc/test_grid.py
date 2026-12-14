@@ -277,12 +277,14 @@ def test_projection_helpers():
 
 
 def test_point_counts_are_bounded_before_allocating():
-    """Broadcast inputs of any length cost no memory; more points than a
-    grid has nodes raise instead of allocating the outputs."""
+    """Inputs that are all broadcast cost no memory, so their length is
+    bounded before the outputs are allocated: by the bindings (``MAX_ROWS``)
+    and, before broadcasting into real arrays, by the Python layer
+    (``MAX_POINTS``)."""
     big = np.broadcast_to(np.float64(0.0), (MAX_POINTS + 1,))
     g = linear_grid()
     (t,) = [g for g in small_grids() if g.phase == "P"][:1]
-    for call in (
+    raw = (
         lambda: _nll.interpolate(
             g.data, list(g.origin), list(g.spacing), big, big, big
         ),
@@ -291,13 +293,20 @@ def test_point_counts_are_bounded_before_allocating():
         ),
         lambda: _nll.project(PROJECTION.trans, big, big),
         lambda: _nll.unproject(PROJECTION.trans, big, big),
+    )
+    wrapped = (
         lambda: g.interpolate(big, 0.0, 0.0),
         lambda: t.travel_time(0.0, big, 0.0),
         lambda: PROJECTION.to_xy(big, 0.0),
         lambda: PROJECTION.to_latlon(0.0, big),
+    )
+    for calls, match in (
+        (raw, "broadcast inputs is .* more than the limit"),
+        (wrapped, "points is more than"),
     ):
-        with pytest.raises(ValueError, match="points is more than"):
-            call()
+        for call in calls:
+            with pytest.raises(ValueError, match=match):
+                call()
     # at the limit nothing is refused; broadcasting scalars still works
     x, _ = PROJECTION.to_xy(40.0, [-120.0, -119.0])
     assert x.shape == (2,) and x[0] == pytest.approx(0.0, abs=1e-9)

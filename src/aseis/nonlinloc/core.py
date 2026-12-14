@@ -11,37 +11,41 @@ z depth below sea level) and float seconds since 1970-01-01.
 
 from __future__ import annotations
 
-import hashlib
 import math
-import warnings
 from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
 
 from aseis._aseis import nonlinloc as _nll
+from aseis.core import tables as T
+from aseis.core import warnings as aw
+from aseis.core.params import Defaults
 from aseis.core.stations import StationsLike, channel_table
 from aseis.core.velocity import VelocityModel
 from aseis.nonlinloc._grid import Grid, Projection, as_projection, read_grid
 
 PROGRAM = "nonlinloc"
 
-#: Defaults of every parameter that is None in a signature. The location
-#: and grid parameters come from the Rust crate; the grid sizing and pick
-#: values are those of this Python layer.
-DEFAULTS = {
-    **_nll.DEFAULTS,
-    # node spacing (km) of the velocity and travel-time grids
-    "grid_spacing": 0.5,
-    # node spacing (km) of the search grid
-    "search_spacing": 1.0,
-    # horizontal margin (km) around the stations and epicentres
-    "margin": 30.0,
-    # bottom of the grids and search grid (km below sea level)
-    "max_depth": 40.0,
-    # error (s) of picks without a time uncertainty
-    "pick_uncertainty": 0.05,
-}
+#: Defaults of every parameter that is None in a signature (read-only;
+#: ``dict(DEFAULTS)`` for a copy). The location and grid parameters come
+#: from the Rust crate; the grid sizing and pick values are those of this
+#: Python layer, which only it uses.
+DEFAULTS = Defaults(
+    {
+        **_nll.DEFAULTS,
+        # node spacing (km) of the velocity and travel-time grids
+        "grid_spacing": 0.5,
+        # node spacing (km) of the search grid
+        "search_spacing": 1.0,
+        # horizontal margin (km) around the stations and epicentres
+        "margin": 30.0,
+        # bottom of the grids and search grid (km below sea level)
+        "max_depth": 40.0,
+        # error (s) of picks without a time uncertainty
+        "pick_uncertainty": 0.05,
+    }
+)
 
 #: Names of the location status codes (``status`` column).
 STATUS = dict(_nll.STATUS)
@@ -52,27 +56,35 @@ DROP_REASONS = dict(_nll.DROP_REASONS)
 #: Names of the reasons an arrival was not used (``arrival_ignored``).
 IGNORE_REASONS = dict(_nll.IGNORE_REASONS)
 
-#: Event ids listed in one warning; the count covers all of them.
-MAX_LISTED = 20
 
-
-class NonLinLocWarning(UserWarning):
+class NonLinLocWarning(aw.AseisWarning):
     """Base class of the warnings of :mod:`aseis.nonlinloc`."""
 
 
-class LocationFailedWarning(NonLinLocWarning):
+class LocationFailedWarning(NonLinLocWarning, aw.LocationFailedWarning):
     """Events not located (rejected on the grid boundary, too few phases...)."""
 
 
-class EventSkippedWarning(NonLinLocWarning):
+class EventSkippedWarning(NonLinLocWarning, aw.EventSkippedWarning):
     """Events left out: no usable picks."""
+
+
+class MissingStationWarning(NonLinLocWarning, aw.MissingStationWarning):
+    """Picks on channels without coordinates (left out)."""
+
+
+class DuplicatePickWarning(NonLinLocWarning, aw.DuplicatePickWarning):
+    """
+    Picks dropped by the location as duplicates of another pick of the same
+    station and phase (``duplicates``).
+    """
 
 
 class PickSkippedWarning(NonLinLocWarning):
     """
-    Picks not used, with the reason: no time, no station coordinates, or
-    dropped by the location (``DROP_REASONS``: duplicate, no grid, grid
-    too small for the search grid...).
+    Picks not used, with the reason: no time, an invalid uncertainty, or
+    dropped by the location (``DROP_REASONS``: no grid, grid too small for
+    the search grid...).
     """
 
 
@@ -81,21 +93,17 @@ class GridFailedWarning(NonLinLocWarning):
 
 
 def _warn(category: type[NonLinLocWarning], what: str, items: Sequence[str]) -> None:
-    if not items:
-        return
-    listed = ", ".join(items[:MAX_LISTED])
-    more = f" and {len(items) - MAX_LISTED} more" if len(items) > MAX_LISTED else ""
-    warnings.warn(f"{len(items)} {what}: {listed}{more}", category, stacklevel=3)
+    """
+    One warning of ``category``: ``"<n> <what>: a, b and <m> more"``,
+    counting every item (:func:`aseis.core.warnings.warn_events`).
+    """
+    noun, _, rest = what.partition(" ")
+    aw.warn_events(category, rest, items, noun=noun, count=len(items))
 
 
-def stream_id(resource_id) -> int:
-    """
-    Random stream of an event: the first 8 bytes of the BLAKE2b hash of its
-    resource id as a signed 64-bit integer, independent of the event's
-    position in the catalog.
-    """
-    digest = hashlib.blake2b(str(resource_id).encode(), digest_size=8).digest()
-    return int.from_bytes(digest, "little", signed=True)
+#: Random stream of an event from its resource id
+#: (:func:`aseis.core.tables.stream_id`).
+stream_id = T.stream_id
 
 
 def station_label(network: str, station: str, location: str = "") -> str:
@@ -114,7 +122,7 @@ def _centre_projection(lat: np.ndarray, lon: np.ndarray) -> Projection:
 
 
 def _default(name: str, value):
-    return DEFAULTS[name] if value is None else value
+    return DEFAULTS.value(name, value)
 
 
 def _solver(solver: str | None) -> str:
@@ -542,7 +550,7 @@ def locate_arrays(
     and ellipsoid azimuths are in the rectangular frame (clockwise from
     its y axis), whereas ``arrival_azimuth`` and ``arrival_ray_azimuth``
     are geographic;
-    ``search_info`` (list of str). Per arrival: ``arrival_event``,
+    ``search_info`` (pyarrow string array). Per arrival: ``arrival_event``,
     ``arrival_pick`` (input row), ``arrival_ignored``
     (:data:`IGNORE_REASONS`), ``arrival_travel_time``,
     ``arrival_residual``, ``arrival_weight``, ``arrival_station_xyz``,

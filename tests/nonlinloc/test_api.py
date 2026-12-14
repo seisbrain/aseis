@@ -24,6 +24,7 @@ from obspy.core.event import Event, Pick, QuantityError, WaveformStreamID
 from obspy.geodetics import gps2dist_azimuth
 
 from aseis import nonlinloc as nll
+from aseis.core import warnings as aw
 from aseis.core.velocity import VelocityModel
 from aseis.testing import make_synthetic_dataset
 
@@ -250,14 +251,31 @@ def test_warnings_and_skipped_data(synthetic):
     )
     with pytest.warns(nll.NonLinLocWarning) as record:
         out, res = nll.locate(cat, ds.inventory, ds.model, return_arrays=True)
-    kinds = {type(w.message): str(w.message) for w in record}
+    kinds: dict[type, str] = {}
+    for w in record:
+        kinds[type(w.message)] = kinds.get(type(w.message), "") + str(w.message)
     assert set(kinds) == {
         nll.PickSkippedWarning,
+        nll.MissingStationWarning,
         nll.EventSkippedWarning,
         nll.LocationFailedWarning,
     }
-    assert "ZZ.NOPE..HHZ (no coordinates)" in kinds[nll.PickSkippedWarning]
-    assert "smi:x/notime (no time)" in kinds[nll.PickSkippedWarning]
+    assert (
+        "1 pick(s) on channels without coordinates left out: ZZ.NOPE..HHZ"
+        in (kinds[nll.MissingStationWarning])
+    )
+    assert (
+        "1 pick(s) without a time left out: smi:x/notime"
+        in (kinds[nll.PickSkippedWarning])
+    )
+    # the shared kinds catch them too; pick and grid warnings are ours alone
+    assert issubclass(nll.MissingStationWarning, aw.MissingStationWarning)
+    assert issubclass(nll.EventSkippedWarning, aw.EventSkippedWarning)
+    assert issubclass(nll.LocationFailedWarning, aw.LocationFailedWarning)
+    assert issubclass(nll.DuplicatePickWarning, aw.DuplicatePickWarning)
+    assert issubclass(nll.NonLinLocWarning, aw.AseisWarning)
+    for own in (nll.PickSkippedWarning, nll.GridFailedWarning):
+        assert own.__mro__[1:] == (nll.NonLinLocWarning, *aw.AseisWarning.__mro__)
     assert out[1].preferred_origin() is not cat[1].preferred_origin()
     assert "smi:x/empty" in kinds[nll.EventSkippedWarning]
     assert "smi:x/nostation" in kinds[nll.EventSkippedWarning]
@@ -268,13 +286,15 @@ def test_warnings_and_skipped_data(synthetic):
 
 
 def test_long_warning_lists_are_cut():
-    with pytest.warns(nll.LocationFailedWarning, match="25 things: e0, .* and 5 more"):
+    with pytest.warns(
+        nll.LocationFailedWarning, match="25 things failed: e0, .* and 5 more"
+    ):
         nll.core._warn(
-            nll.LocationFailedWarning, "things", [f"e{i}" for i in range(25)]
+            nll.LocationFailedWarning, "things failed", [f"e{i}" for i in range(25)]
         )
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        nll.core._warn(nll.LocationFailedWarning, "things", [])
+        nll.core._warn(nll.LocationFailedWarning, "things failed", [])
 
 
 def test_nothing_to_locate(synthetic):
@@ -811,7 +831,7 @@ def test_station_frame_dataframe():
 
 def test_copy_or_inplace(synthetic):
     """Without ``inplace`` the input is untouched and the result's events
-    are new objects sharing the picks; with it the input gets the origins."""
+    are new objects; with it the input gets the origins."""
     ds = synthetic
     cat = Catalog([e.copy() for e in ds.catalog[:2]])
     before = [(len(e.origins), e.preferred_origin_id) for e in cat]
@@ -819,7 +839,7 @@ def test_copy_or_inplace(synthetic):
     assert out is not cat and out.resource_id == cat.resource_id
     assert [(len(e.origins), e.preferred_origin_id) for e in cat] == before
     for new, old in zip(out, cat, strict=True):
-        assert new is not old and new.picks is old.picks
+        assert new is not old
         assert len(new.origins) == len(old.origins) + 1
         assert new.preferred_origin() is new.origins[-1]
         assert old.preferred_origin() is old.origins[-1]
@@ -855,7 +875,7 @@ def test_parameters_are_checked_before_the_catalog(synthetic, monkeypatch):
     for kwargs in bad:
         with pytest.raises(ValueError):
             nll.locate(ds.catalog, ds.inventory, ds.model, **kwargs)
-    with pytest.raises(TypeError, match="obspy Catalog"):
+    with pytest.raises(TypeError, match="ObsPy or obsplus pydantic Catalog"):
         nll.locate(list(ds.catalog), ds.inventory, ds.model)
 
 

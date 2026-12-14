@@ -6,7 +6,7 @@ use ndarray::Array1;
 
 use crate::error::{NllError, Result};
 use crate::locate::Picks;
-use crate::time::days_from_civil;
+use aseis_core::time::days_from_civil;
 
 /// Null string field (`ARRIVAL_NULL_STR`).
 pub const NULL_STR: &str = "?";
@@ -324,7 +324,7 @@ pub fn parse_phase_line(line: &str, opts: &ObsOptions) -> Result<Option<Arrival>
         onset: null(t[3]),
         phase: null(t[4]),
         first_motion: null(t[5]),
-        day: days_from_civil(year, month as u32, dom as u32),
+        day: days_from_civil(year, month, dom),
         second: (hour * 3600 + minute * 60) as f64 + sec,
         error_type: t[9].to_string(),
         error: err,
