@@ -14,6 +14,8 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 from _rich import lost_fields, rich_catalog
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from obsplus.events import schema as sc
 from obspy import UTCDateTime
 from obspy.core import event as ev
@@ -2583,3 +2585,129 @@ def test_inplace_rebinds_the_callers_objects():
         assert held.pick_id.get_referred_object() is mine
     assert f.amplitudes[1] is not both and e.amplitudes[0] is both
     assert both.pick_id.get_referred_object() is pick
+
+
+def test_inplace_copies_a_nested_object_shared_between_events():
+    # e and f share an id-less pick (so f gets a copy and is relinked) and,
+    # through their distinct focal mechanisms, one moment tensor whose
+    # reference names their origins' common id, bound to e's origin.
+    rid = ev.ResourceIdentifier
+    pick = _idless(ev.Pick(time=T0, waveform_id=_wid("A")))
+    origins = [ev.Origin(resource_id=rid("smi:r6/o"), time=T0 + i) for i in range(2)]
+    derived = rid("smi:r6/o")
+    derived.set_referred_object(origins[0], warn=False)
+    tensor = ev.MomentTensor(derived_origin_id=derived)
+    e, f = (
+        ev.Event(
+            resource_id=rid(f"smi:r6/{x}"),
+            picks=[pick],
+            origins=[origin],
+            focal_mechanisms=[ev.FocalMechanism(moment_tensor=tensor)],
+        )
+        for x, origin in zip("ef", origins, strict=True)
+    )
+    cat = ev.Catalog(events=[e, f])
+    # (After the events, which scope their references to themselves.)
+    derived.set_referred_object(origins[0], warn=False)
+    T.output_results(cat, T.to_tables(cat), {}, inplace=True)
+    assert e.focal_mechanisms[0].moment_tensor is tensor
+    assert tensor.derived_origin_id.get_referred_object() is e.origins[0]
+    mine = f.focal_mechanisms[0].moment_tensor
+    assert mine is not tensor
+    assert mine.derived_origin_id.get_referred_object() is f.origins[0]
+
+
+def _random_shared_catalog(rnd):
+    """
+    Events sharing an id-less pick, each with its own origin (all with one
+    id), and focal mechanisms, moment tensors, arrivals and amplitudes made
+    for an event (referring to its pick and origin) or shared with an
+    earlier event at random; and the ``id()`` of the objects so shared.
+    """
+    rid = ev.ResourceIdentifier
+    pick = _idless(ev.Pick(time=T0, waveform_id=_wid("A")))
+    pools = {name: [] for name in ("tensor", "mechanism", "arrival", "amplitude")}
+    events, reused, bindings = [], set(), []
+    for i in range(rnd.randint(2, 4)):
+        origin = ev.Origin(resource_id=rid("smi:h/o"), time=T0 + i)
+
+        def bound(name, obj):
+            r = rid(name)
+            bindings.append((r, obj))
+            return r
+
+        def get(slot, make):
+            if pools[slot] and rnd.random() < 0.5:
+                obj = rnd.choice(pools[slot])
+                reused.add(id(obj))
+                return obj
+            obj = make()
+            pools[slot].append(obj)
+            return obj
+
+        pick_id = f"smi:h/{i}/pick/0"  # (the event's id of the shared pick)
+        tensor = get(
+            "tensor",
+            lambda o=origin: ev.MomentTensor(derived_origin_id=bound("smi:h/o", o)),
+        )
+        mechanism = get(
+            "mechanism",
+            lambda o=origin, t=tensor: ev.FocalMechanism(
+                triggering_origin_id=bound("smi:h/o", o), moment_tensor=t
+            ),
+        )
+        arrival = get("arrival", lambda p=pick_id: ev.Arrival(pick_id=bound(p, pick)))
+        origin.arrivals = [arrival]
+        amplitude = get(
+            "amplitude", lambda p=pick_id: ev.Amplitude(pick_id=bound(p, pick))
+        )
+        events.append(
+            ev.Event(
+                resource_id=rid(f"smi:h/{i}"),
+                picks=[pick],
+                origins=[origin],
+                focal_mechanisms=[mechanism],
+                amplitudes=[amplitude],
+            )
+        )
+    cat = ev.Catalog(events=events)
+    # (After the events, which scope their references to themselves.)
+    for r, obj in bindings:
+        r.set_referred_object(obj, warn=False)
+    return cat, reused
+
+
+@settings(max_examples=60, deadline=None)
+@given(st.randoms(use_true_random=False))
+def test_inplace_relink_with_random_sharing(rnd):
+    """In place, every event's references to its own ids resolve within
+    the event, at any depth, whatever is shared between events."""
+    cat, reused = _random_shared_catalog(rnd)
+    t = T.to_tables(cat)
+    before = [
+        (e.focal_mechanisms[0], e.amplitudes[0], e.origins[0].arrivals[0]) for e in cat
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # (ObsPy's "object no longer exists")
+        T.output_results(cat, t, {}, inplace=True)
+        for event, handles in zip(cat, before, strict=True):
+            lists = {
+                "picks": {p.resource_id.id: p for p in event.picks},
+                "origins": {o.resource_id.id: o for o in event.origins},
+            }
+            mechanism = event.focal_mechanisms[0]
+            refs = [
+                (mechanism.triggering_origin_id, "origins"),
+                (mechanism.moment_tensor.derived_origin_id, "origins"),
+                (event.origins[0].arrivals[0].pick_id, "picks"),
+                (event.amplitudes[0].pick_id, "picks"),
+            ]
+            for ref, name in refs:
+                target = lists[name].get(ref.id)
+                if target is not None:  # (an id of the event's own)
+                    assert ref.get_referred_object() is target
+            # Objects of the event alone stay the caller's objects.
+            now = (mechanism, event.amplitudes[0], event.origins[0].arrivals[0])
+            for old, new in zip(handles, now, strict=True):
+                if id(old) not in reused:
+                    assert new is old

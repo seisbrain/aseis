@@ -1186,20 +1186,32 @@ def _plan(cls, _outer: tuple = ()) -> tuple:
     return plan
 
 
-def _walk_references(obj, bind) -> None:
-    """``bind(rid, event list)`` for every reference within ``obj``."""
-    refs, nested, containers = _plan(type(obj))
+def _parts(obj):
+    """
+    ``(attribute, index, object)`` for each object nested in an ObsPy
+    ``obj`` that may hold references (``index`` None for a nested
+    attribute, else the position in a container): the one traversal that
+    walking, sharing and relinking all follow (see :func:`_plan`).
+    """
+    _, nested, containers = _plan(type(obj))
     d = obj.__dict__
-    for name in refs:
-        bind(d.get(name), _REFERENCE_TARGETS[name])
     for name in nested:
         value = d.get(name)
         if value is not None:
-            _walk_references(value, bind)
+            yield name, None, value
     for name in containers:
-        for value in d.get(name) or ():
+        for i, value in enumerate(d.get(name) or ()):
             if hasattr(value, "_properties"):
-                _walk_references(value, bind)
+                yield name, i, value
+
+
+def _walk_references(obj, bind) -> None:
+    """``bind(rid, event list)`` for every reference within ``obj``."""
+    d = obj.__dict__
+    for name in _plan(type(obj))[0]:
+        bind(d.get(name), _REFERENCE_TARGETS[name])
+    for _, _, part in _parts(obj):
+        _walk_references(part, bind)
 
 
 def _event_references(event, visit) -> None:
@@ -1251,46 +1263,49 @@ def _relinked(obj, lookup: dict, shared: set | None):
     nested objects) when ``shared`` (in place) does not hold its ``id()``,
     else on a shallow copy (with copies of the nested objects on the way).
     """
-    refs, nested, containers = _plan(type(obj))
     if shared is not None and id(obj) in shared:
         shared = None  # (its nested objects are shared too: copies)
     d = obj.__dict__
     changes = {}
-    for name in refs:
+    for name in _plan(type(obj))[0]:
         rid = d.get(name)
         target = None if rid is None else lookup[_REFERENCE_TARGETS[name]].get(rid.id)
         if target is not None and rid.get_referred_object() is not target:
             changes[name] = _ev.ResourceIdentifier(rid.id)
             changes[name].set_referred_object(target, warn=False)
-    for name in nested:
-        value = d.get(name)
-        if value is not None:
-            new = _relinked(value, lookup, shared)
-            if new is not value:
-                changes[name] = new
-    for name in containers:
-        values = d.get(name) or []
-        new = [
-            _relinked(v, lookup, shared) if hasattr(v, "_properties") else v
-            for v in values
-        ]
-        if any(a is not b for a, b in zip(new, values, strict=True)):
+    for name, i, part in _parts(obj):
+        new = _relinked(part, lookup, shared)
+        if new is part:
+            continue
+        if i is None:
             changes[name] = new
+        else:
+            if name not in changes:
+                changes[name] = list(d[name])
+            changes[name][i] = new
     if not changes:
         return obj
     return _objects.updated(obj, changes, shared is not None)
 
 
 def _shared_objects(events) -> set:
-    """The ``id()`` of the objects (and arrivals) held by more than one event."""
+    """
+    The ``id()`` of the objects reachable (at any depth, by :func:`_parts`)
+    from the lists of more than one event.
+    """
     seen, shared = set(), set()
     for event in events:
         mine = set()
+
+        def reach(obj, mine=mine):
+            if id(obj) not in mine:
+                mine.add(id(obj))
+                for _, _, part in _parts(obj):
+                    reach(part)
+
         for attr in _RELINK_ORDER:
-            for o in getattr(event, attr):
-                mine.add(id(o))
-                if attr == "origins":
-                    mine.update(id(a) for a in o.arrivals)
+            for obj in getattr(event, attr):
+                reach(obj)
         shared |= seen & mine
         seen |= mine
     return shared
