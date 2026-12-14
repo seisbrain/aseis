@@ -451,8 +451,12 @@ impl Search<'_> {
         let mut windows = Windows::new(n_stations);
         let mut events = Vec::new();
 
-        let by_picks = |a: &Node, b: &Node| a.picks.len() < b.picks.len();
-        let mut queue: StdHeap<Node> = StdHeap::new();
+        // The queue orders (pick count, slot) keys by count only, as the
+        // original orders nodes; the nodes wait in `slots`.
+        let by_picks = |a: &(u32, u32), b: &(u32, u32)| a.0 < b.0;
+        let mut queue: StdHeap<(u32, u32)> = StdHeap::new();
+        let mut slots: Vec<Option<Node>> = Vec::new();
+        let mut free: Vec<u32> = Vec::new();
         let mut dfs: VecDeque<Node> = VecDeque::new();
         let mut next = Some(Node {
             volume,
@@ -463,8 +467,9 @@ impl Search<'_> {
                 n
             } else if let Some(n) = dfs.pop_front() {
                 n
-            } else if let Some(n) = queue.pop(by_picks) {
-                n
+            } else if let Some((_, slot)) = queue.pop(by_picks) {
+                free.push(slot);
+                slots[slot as usize].take().expect("a queued node")
             } else {
                 break;
             };
@@ -520,7 +525,15 @@ impl Search<'_> {
                 if maxw > self.config.dfs_node_size
                     && queue.len() < self.config.queue_memory_protection_dfs_size as usize
                 {
-                    queue.push(child, by_picks);
+                    let count = child.picks.len() as u32;
+                    let slot = if let Some(slot) = free.pop() {
+                        slots[slot as usize] = Some(child);
+                        slot
+                    } else {
+                        slots.push(Some(child));
+                        (slots.len() - 1) as u32
+                    };
+                    queue.push((count, slot), by_picks);
                 } else {
                     dfs.push_front(child);
                 }
