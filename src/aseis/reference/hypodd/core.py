@@ -157,18 +157,23 @@ def _weight_text(w: float, width: int) -> str:
 
 def _phase_file(events, objects, codes) -> tuple[str, int]:
     """phase.dat of the first P and S pick per event, station and phase at
-    the known stations, read from the ObsPy events: a pick without a phase
-    hint takes the phase of the last arrival of the reference origin that
-    names it, and every pick that arrival's time_weight (1 without one);
-    and the number of picks written."""
+    the known stations, read from the ObsPy events: a repeated pick
+    resource id keeps its first pick (before any selection), a pick without
+    a phase hint takes the phase of the last arrival of the reference origin
+    that names it, and every pick that arrival's time_weight (1 without
+    one); and the number of picks written."""
     text, written = [], 0
     for e in events.itertuples():
         text.append(_phase_header(e))
         event, origin = objects[e.Index]
         arrivals = {_rid(a.pick_id): a for a in origin.arrivals}
-        seen = set()
+        seen, ids = set(), set()
         for pick in event.picks:
-            arrival = arrivals.get(_rid(pick.resource_id))
+            rid = _rid(pick.resource_id)
+            if rid in ids:
+                continue
+            ids.add(rid)
+            arrival = arrivals.get(rid)
             hint = pick.phase_hint or (arrival.phase if arrival else None) or ""
             phase = hint.strip()[:1].upper()
             wid = pick.waveform_id
@@ -448,7 +453,9 @@ def relocate(
         "iterations": iterations,
     }
     datum = float(velocity_model.depth[0])
-    tables = T.to_tables(catalog)
+    # For the output only: the picks are read from the objects, and the
+    # output (of the catalog's object kind) keeps the catalog's.
+    tables = T.to_tables(catalog, read_picks=False)
     numbers = event_numbers(catalog)
     events, objects = _events(catalog, numbers, datum)
     n = len(events)

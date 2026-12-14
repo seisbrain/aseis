@@ -1031,3 +1031,42 @@ def test_pick_weight_change_is_announced_once(dataset, monkeypatch):
         hypodd.relocate(weighted, *args, **SMALL)
     assert {w.filename for w in record} == {__file__}
     assert "time_weight of its arrival" in str(record[0].message)
+
+
+def test_picks_are_read_only_where_needed(dataset, monkeypatch):
+    """With a catalog_dt (or without catalog data) the picks are not read,
+    except for an output built from the tables, which carries them: every
+    output keeps the catalog's picks either way."""
+    from aseis.core import tables as T
+
+    dt = hypodd.catalog_differential_times(
+        dataset.catalog,
+        dataset.inventory,
+        dataset.model,
+        min_links=2,
+        min_observations=4,
+        max_distance=200.0,
+    )
+    tables = T.to_tables(dataset.catalog)
+    read = []
+    to_tables = T.to_tables
+
+    def recording(obj, **kw):
+        read.append(kw.get("read_picks", True))
+        return to_tables(obj, **kw)
+
+    monkeypatch.setattr(T, "to_tables", recording)
+    kw = dict(catalog_dt=dt, iterations=PLAIN, **SMALL)
+    args = (dataset.inventory, dataset.model)
+    hypodd.relocate_df(dataset.catalog, *args, **kw)
+    out = hypodd.relocate(dataset.catalog, *args, **kw)
+    assert read == [False, False]
+    assert [len(e.picks) for e in out] == [len(e.picks) for e in dataset.catalog]
+    for source, output in ((dataset.catalog, "tables"), (tables, None)):
+        read.clear()
+        out = hypodd.relocate(source, *args, output=output, **kw)
+        assert read == [True]
+        assert len(out.picks) == len(tables.picks) > 0
+    read.clear()
+    hypodd.relocate_df(dataset.catalog, *args, iterations=PLAIN, **SMALL)
+    assert read == [True]

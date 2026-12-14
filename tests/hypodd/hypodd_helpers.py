@@ -59,11 +59,12 @@ def noisy_dataset():
 
 @cache
 def synthetic_arrays():
-    """Event, station and pick columns of :func:`exact_dataset`."""
+    """Event, station and pick columns of :func:`exact_dataset`, and the
+    picks' rows."""
     dataset = exact_dataset()
     inputs = collect(dataset.catalog, dataset.inventory, dataset.model)
-    picks, pick_ids = catalog_picks(inputs)
-    return inputs, picks, pick_ids
+    picks, rows = catalog_picks(inputs)
+    return inputs, picks, rows
 
 
 #: Arrival weights of :func:`with_arrivals`, by pick: ph2dt's flag of a

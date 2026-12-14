@@ -20,9 +20,20 @@ import pandas as pd
 
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.relative import DT_ALL_COLUMNS, check_differential_times, station_codes
-from aseis.core.select import phase_picks, preferred_origins, relative_seconds
+from aseis.core.relative import (
+    check_differential_times,
+    dt_events,
+    dt_table,
+    station_codes,
+)
+from aseis.core.select import (
+    phase_picks,
+    pick_weights,
+    preferred_origins,
+    relative_seconds,
+)
 from aseis.core.stations import StationsLike, channel_table, first_channels
+from aseis.core.times import epoch_seconds
 from aseis.core.velocity import VelocityModel
 from aseis.hypodd.io import _phase_codes
 
@@ -62,9 +73,10 @@ class MissingStationWarning(HypoddWarning, aw.MissingStationWarning):
 class PickWeightChangeWarning(HypoddWarning, FutureWarning):
     """
     Shown once per session: pick weights now follow aseis's catalog rule
-    (:func:`pick_weights`), and some picks of the catalog weigh otherwise
-    than under the rule before (1 up to 0.05 s of pick uncertainty, then
-    ``(0.05 / uncertainty)**2``; the ``reference_uncertainty`` keyword).
+    (:func:`aseis.core.select.pick_weights`), and some picks of the
+    catalog weigh otherwise than under the rule before (1 up to 0.05 s of
+    pick uncertainty, then ``(0.05 / uncertainty)**2``; the
+    ``reference_uncertainty`` keyword).
     """
 
 
@@ -84,19 +96,6 @@ def warn(
     ``count`` (default: the number of distinct ``items``) ``noun`` ``what``,
     listing the ``items``."""
     aw.warn_events(category, what, items, noun=noun, count=count)
-
-
-def pick_weights(time_weight) -> np.ndarray:
-    """
-    A-priori weights of picks, by aseis's catalog rule
-    (:func:`aseis.core.relative.catalog_differential_times`): the
-    ``time_weight`` of the pick's arrival at its event's reference origin
-    where that is finite, else 1.0. A negative weight is passed on, and
-    ph2dt reads it as its flag of a pick to use always (with the absolute
-    value as its weight; a pair weighs (|w1| + |w2|) / 2).
-    """
-    w = np.asarray(time_weight, dtype=np.float64)
-    return np.where(np.isfinite(w), w, 1.0)
 
 
 #: Whether :class:`PickWeightChangeWarning` was shown.
@@ -144,14 +143,6 @@ def model_columns(model: VelocityModel) -> tuple[np.ndarray, np.ndarray, np.ndar
         np.ascontiguousarray(model.vp, dtype=np.float64),
         np.ascontiguousarray(model.vs, dtype=np.float64),
     )
-
-
-def epoch_seconds(ns: np.ndarray) -> np.ndarray:
-    """Seconds since 1970 of int64 nanoseconds, the whole seconds and the
-    fraction converted separately (to well below a nanosecond;
-    ``ns / 1e9`` rounds ``ns`` to 64 ns first beyond 2**53 ns)."""
-    ns = np.asarray(ns, dtype=np.int64)
-    return (ns // 1_000_000_000) + (ns % 1_000_000_000) / 1e9
 
 
 def _preferred_magnitudes(tables: T.EventTables) -> pd.Series:
@@ -236,15 +227,19 @@ def _station_rows(stations: StationsLike, datum: float):
     return keys, [codes[k] for k in keys], columns
 
 
-def collect(catalog, stations: StationsLike, model: VelocityModel) -> Inputs:
+def collect(
+    catalog, stations: StationsLike, model: VelocityModel, read_picks: bool = True
+) -> Inputs:
     """
     The events of ``catalog`` (anything :func:`aseis.core.tables.to_tables`
     reads) whose reference origin (preferred, else last) has a time,
     latitude, longitude and depth, and the stations, in HypoDD's terms;
     the other events are skipped with an :class:`EventSkippedWarning`.
+    Without ``read_picks`` the picks and arrivals are not read
+    (:func:`catalog_picks` then finds none).
     """
     datum = float(model.depth[0])
-    tables = T.to_tables(catalog)
+    tables = T.to_tables(catalog, read_picks=read_picks)
     ev = tables.events
     ids = ev["event_id"].to_numpy(dtype=object)
     origins = preferred_origins(tables)
@@ -286,7 +281,7 @@ def collect(catalog, stations: StationsLike, model: VelocityModel) -> Inputs:
     keys, codes, station_columns = _station_rows(stations, datum)
     cols = {
         "id": rows.astype(np.int64) + 1,
-        "time": epoch_seconds(ns[rows]),
+        "time": epoch_seconds(ns[rows].astype("datetime64[ns]")),
         "latitude": lat[rows],
         "longitude": lon[rows],
         "depth": depth[rows] - datum,
@@ -311,12 +306,13 @@ def collect(catalog, stations: StationsLike, model: VelocityModel) -> Inputs:
     )
 
 
-def catalog_picks(inputs: Inputs) -> tuple[dict[str, np.ndarray], np.ndarray]:
+def catalog_picks(inputs: Inputs) -> tuple[dict[str, np.ndarray], pd.DataFrame]:
     """
     The P and S picks (:func:`aseis.core.select.phase_picks`) of the
     events of ``inputs``, the first per event, station and phase, as pick
     columns (time: travel time in s from the event's reference origin;
-    weight: :func:`pick_weights`), and their pick ids. Picks without a
+    weight: :func:`aseis.core.select.pick_weights`), and their rows of
+    :func:`aseis.core.select.phase_picks`. Picks without a
     time are left out, and picks at stations without coordinates with one
     :class:`MissingStationWarning`. A :class:`PickWeightChangeWarning` is
     shown once per session when weights differ from the rule before.
@@ -357,7 +353,7 @@ def catalog_picks(inputs: Inputs) -> tuple[dict[str, np.ndarray], np.ndarray]:
         "weight": weight,
         "phase": _phase_codes(table["phase"].to_numpy()),
     }
-    return out, rows["resource_id"].to_numpy(dtype=object)
+    return out, rows.reset_index(drop=True)
 
 
 @dataclass
@@ -414,24 +410,13 @@ class Dropped:
 _SEP = "\x1f"
 
 
-def _lookup(values: pd.Series, known) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    The row in ``known`` of each of ``values`` (-1 where none), looked up
-    once per distinct value; and the code of each value (its position
-    among the distinct values) and the distinct values.
-    """
-    codes, uniques = pd.factorize(values)
-    uniques = np.asarray(uniques, dtype=object)
-    at = pd.Index(list(known), dtype=object).get_indexer(uniques)
-    rows = np.full(len(codes), -1, dtype=np.int64)
-    ok = codes >= 0
-    rows[ok] = at[codes[ok]]
-    return rows, codes, uniques
-
-
-def _named(codes: np.ndarray, uniques: np.ndarray, rows: np.ndarray) -> np.ndarray:
-    """The distinct values of the ``rows`` (a mask) of factorized values."""
-    return uniques[np.unique(codes[rows & (codes >= 0)])]
+def _station_rows_of(table: pd.DataFrame, keys: list) -> np.ndarray:
+    """The row in ``keys`` ((network, station) pairs) of the station of each
+    row of ``table`` (-1 where none), looked up once per distinct station."""
+    pairs = table["network"].astype("str") + _SEP + table["station"].astype("str")
+    codes, uniques = pd.factorize(pairs)
+    known = pd.Index([f"{n}{_SEP}{c}" for n, c in keys], dtype=object)
+    return known.get_indexer(np.asarray(uniques, dtype=object))[codes].astype(np.int64)
 
 
 def differential_time_columns(
@@ -450,19 +435,18 @@ def differential_time_columns(
     as the original does. Returns the columns and what was dropped.
     """
     table = check_differential_times(dt)
-    e1, c1, u1 = _lookup(table["event_id_1"], inputs.event_ids)
-    e2, c2, u2 = _lookup(table["event_id_2"], inputs.event_ids)
-    keys = [f"{n}{_SEP}{c}" for n, c in inputs.station_keys]
-    pairs = table["network"].astype("str") + _SEP + table["station"].astype("str")
-    sta, cs, us = _lookup(pairs, keys)
-    events_ok = (e1 >= 0) & (e2 >= 0)
+    events = dt_events(table, inputs.event_ids)
+    e1, e2, events_ok = events.event_1, events.event_2, events.known
+    sta = _station_rows_of(table, inputs.station_keys)
     keep = events_ok & (sta >= 0)
     no_station = events_ok & (sta < 0)
+    unknown = table.loc[no_station, ["network", "station"]].drop_duplicates()
+    stations = sorted(f"{n}.{c}" for n, c in unknown.itertuples(index=False))
     weight = table["weight"].to_numpy(np.float64)
     dropped = Dropped(
-        events=sorted({*_named(c1, u1, e1 < 0), *_named(c2, u2, e2 < 0)}),
+        events=events.unknown,
         event_rows=int((~events_ok).sum()),
-        stations=sorted(k.replace(_SEP, ".") for k in _named(cs, us, no_station)),
+        stations=stations,
         station_rows=int(no_station.sum()),
         negative=int((keep & (weight < 0)).sum()),
     )
@@ -496,31 +480,20 @@ def differential_time_columns(
     return out, dropped
 
 
-def dt_frame(dt: dict, inputs: Inputs, pick_ids: np.ndarray) -> pd.DataFrame:
-    """The differential time table (:data:`aseis.core.relative.
-    DT_ALL_COLUMNS`, ``cc`` NaN) of ph2dt's ``dt`` columns, with pick_id_1,
-    pick_id_2, travel_time_1 and travel_time_2 added."""
-    keys = np.array(inputs.station_keys, dtype=object).reshape(-1, 2)
-    sta = dt["station"]
-    frame = pd.DataFrame(
-        {
-            "event_id_1": inputs.event_ids[dt["event_1"]],
-            "event_id_2": inputs.event_ids[dt["event_2"]],
-            "network": keys[sta, 0],
-            "station": keys[sta, 1],
-            "phase": np.where(dt["phase"] == 1, "S", "P").astype(object),
-            "dt": dt["travel_time_1"] - dt["travel_time_2"],
-            "weight": dt["weight"],
-            "cc": np.full(len(sta), np.nan),
-            "pick_id_1": pick_ids[dt["pick_1"]],
-            "pick_id_2": pick_ids[dt["pick_2"]],
-            "travel_time_1": dt["travel_time_1"],
-            "travel_time_2": dt["travel_time_2"],
-        }
+def dt_frame(dt: dict, picks: pd.DataFrame, travel_times) -> pd.DataFrame:
+    """The differential time table (:func:`aseis.core.relative.dt_table`)
+    of ph2dt's ``dt`` columns, whose ``pick_1`` and ``pick_2`` are rows of
+    ``picks`` (:func:`catalog_picks`) with ``travel_times``, and their
+    weights; with pick_id_1, pick_id_2, travel_time_1 and travel_time_2
+    added."""
+    p1, p2 = dt["pick_1"], dt["pick_2"]
+    ids = picks["resource_id"].to_numpy(dtype=object)
+    return dt_table(picks, travel_times, p1, p2, weight=dt["weight"]).assign(
+        pick_id_1=ids[p1],
+        pick_id_2=ids[p2],
+        travel_time_1=dt["travel_time_1"],
+        travel_time_2=dt["travel_time_2"],
     )
-    return frame[
-        [*DT_ALL_COLUMNS, "pick_id_1", "pick_id_2", "travel_time_1", "travel_time_2"]
-    ]
 
 
 def _comment(row) -> str:
@@ -607,9 +580,7 @@ __all__ = [
     "collect",
     "differential_time_columns",
     "dt_frame",
-    "epoch_seconds",
     "model_columns",
-    "pick_weights",
     "results",
     "warn",
 ]

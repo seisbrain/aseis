@@ -20,7 +20,8 @@
 //!   ``ASEIS_HYPODD_GOLDEN_DIR``, else `build/reference/golden/hypodd/` of
 //!   the workspace (ignored by git), and written there by
 //!   ``ASEIS_GOLDEN_PRINT``. When they are missing, a note says the
-//!   example pins were skipped: the example cases then check only that
+//!   example pins were skipped (with ``ASEIS_REQUIRE_REFERENCE`` it is an
+//!   error instead: the examples are there, so their pins must be too): the example cases then check only that
 //!   one thread gives the same as four (their digests are compared, but a
 //!   mismatch fails only with ``ASEIS_GOLDEN_EXACT``), and the oracle
 //!   tests cover the examples at their tolerances. What only the examples
@@ -396,6 +397,40 @@ fn read_fixture(path: &Path) -> String {
     text
 }
 
+/// What to say of the missing pins at `path` of example case `name`: a
+/// note (`Ok`), or an error (`Err`) when the reference is `required`
+/// (``ASEIS_REQUIRE_REFERENCE``), since the examples are then present but
+/// their pins are not.
+fn missing_pins(name: &str, path: &Path, required: bool) -> Result<String, String> {
+    let fix = format!(
+        "write it with ASEIS_GOLDEN_PRINT=1 (from a trusted build), or copy the \
+         pins into {} (ASEIS_HYPODD_GOLDEN_DIR sets the directory)",
+        path.parent().unwrap_or(path).display()
+    );
+    if required {
+        return Err(format!(
+            "{name}: the example pins {} are missing and ASEIS_REQUIRE_REFERENCE is \
+             set; {fix}",
+            path.display()
+        ));
+    }
+    Ok(format!(
+        "{name}: pins skipped, {} is missing ({fix}); only its thread check ran, \
+         and its digest was compared but fails only with ASEIS_GOLDEN_EXACT",
+        path.display()
+    ))
+}
+
+#[test]
+fn missing_example_pins_fail_when_the_reference_is_required() {
+    let path = Path::new("/nowhere/hypodd_example.txt.gz");
+    let note = missing_pins("example", path, false).unwrap();
+    assert!(note.contains("pins skipped") && note.contains("ASEIS_GOLDEN_PRINT=1"));
+    let error = missing_pins("example", path, true).unwrap_err();
+    assert!(error.contains("ASEIS_REQUIRE_REFERENCE"), "{error}");
+    assert!(error.contains("ASEIS_GOLDEN_PRINT=1") && error.contains("/nowhere"));
+}
+
 /// A computed case: its pins and those of its fixture (written first with
 /// ``ASEIS_GOLDEN_PRINT``; `None` for an example case whose pins are
 /// missing, which is skipped with a note).
@@ -418,12 +453,10 @@ impl Run {
             write_fixture(&path, &text);
         }
         let want = if from_examples(name) && !path.exists() {
-            note(&format!(
-                "{name}: pins skipped, {} is missing (write it with ASEIS_GOLDEN_PRINT=1); \
-                 only its thread check ran, and its digest was compared but fails \
-                 only with ASEIS_GOLDEN_EXACT",
-                path.display()
-            ));
+            match missing_pins(name, &path, common::require_reference()) {
+                Ok(text) => note(&text),
+                Err(text) => panic!("{text}"),
+            }
             None
         } else {
             Some(Pins::read(&read_fixture(&path)))

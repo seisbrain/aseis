@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 import numpy as np
 import pandas as pd
+from numpy.lib.array_utils import byte_bounds
 
 from aseis._aseis import hypodd as _hypodd
 from aseis.core import tables as T
@@ -124,13 +125,16 @@ def ph2dt(
     differences at common stations within ``max_distance`` km of the pair:
     those with a pick flagged by a negative weight always, the others from
     the station nearest the pair up to ``max_observations``. Pairs with
-    fewer than ``min_observations`` are dropped. Picks with weights below
-    ``min_weight`` (but not negative) are not used. Following the user
-    guide, delay times larger than the inter-event travel time at 4 km/s
-    (P) or 2.3 km/s (S) plus 0.5 s are removed as outliers. At most
-    :data:`MAX_DIFF_TIMES` differential times and outliers are kept (a
-    ValueError beyond).
-    ``None`` takes the value of ``DEFAULTS["ph2dt"]``.
+    fewer than ``min_observations`` are dropped. As in the original, both
+    counts are of the observations a pair could take before the
+    ``max_observations`` cap, so with ``min_observations`` above
+    ``max_observations`` pairs keep fewer than ``min_observations``. Picks
+    with weights below ``min_weight`` (but not negative) are not used.
+    Following the user guide, delay times larger than the inter-event
+    travel time at 4 km/s (P) or 2.3 km/s (S) plus 0.5 s are removed as
+    outliers. At most :data:`MAX_DIFF_TIMES` differential times and
+    outliers are kept (a ValueError beyond). ``None`` takes the value of
+    ``DEFAULTS["ph2dt"]``.
 
     Returns a dict with ``dt`` (columns event_1, event_2, station,
     travel_time_1, travel_time_2, weight, phase, and pick_1 and pick_2:
@@ -287,28 +291,35 @@ def relocate_arrays(
 MAX_BROADCAST_RAYS = _hypodd.MAX_BROADCAST_RAYS
 
 
-def _stored(a: np.ndarray) -> int:
-    """Number of values ``a`` holds in memory: the product of its axes
-    with a stride (a broadcast axis has stride 0)."""
-    return math.prod(n for n, s in zip(a.shape, a.strides, strict=True) if s)
+def _holds_every_ray(a: np.ndarray, n: int) -> bool:
+    """Whether ``a`` holds a value for each of ``n`` rays in memory of its
+    own: at least ``n`` values spanning at least ``n`` items of bytes
+    (:func:`numpy.lib.array_utils.byte_bounds`). Broadcast axes, and
+    overlapping windows such as those of ``sliding_window_view``, span
+    less memory than they have values."""
+    if a.size < n:
+        return False
+    low, high = byte_bounds(a)
+    return high - low >= n * a.itemsize
 
 
 def _ray_shape(arrays: list[np.ndarray]) -> tuple[int, ...]:
     """
-    The broadcast shape of the :func:`travel_times` inputs, checked before
-    anything is broadcast, flattened or allocated: more than
+    The broadcast shape of the :func:`travel_times` inputs (as given, before
+    any conversion of their dtype), checked before anything is converted,
+    broadcast, flattened or allocated: more than
     :data:`MAX_BROADCAST_RAYS` rays are a ValueError unless an input holds
-    a value for every ray, so that the outputs are bounded by the memory
-    of the inputs (a grid of 2**13 sources by 2**13 receivers is 2**26
-    rays from 2**14 values).
+    a value for every ray in memory of its own, so that the outputs are
+    bounded by the memory of the inputs (a grid of 2**13 sources by 2**13
+    receivers is 2**26 rays from 2**14 values).
     """
     shape = np.broadcast_shapes(*(a.shape for a in arrays))
     n = math.prod(shape)
-    if n > MAX_BROADCAST_RAYS and max(_stored(a) for a in arrays) < n:
+    if n > MAX_BROADCAST_RAYS and not any(_holds_every_ray(a, n) for a in arrays):
         raise ValueError(
             f"the inputs broadcast to {n} rays ({shape}), more than "
-            f"MAX_BROADCAST_RAYS ({MAX_BROADCAST_RAYS}) and more values than "
-            "any input holds; trace them in chunks"
+            f"MAX_BROADCAST_RAYS ({MAX_BROADCAST_RAYS}), and no input holds a "
+            "value for every ray; trace them in chunks"
         )
     return shape
 
@@ -341,7 +352,9 @@ def travel_times(
     (a source grid against a receiver grid, say), and the results are
     flat, in C order of the broadcast shape. More than
     :data:`MAX_BROADCAST_RAYS` rays are a ValueError unless an input holds
-    a value for every ray; this is checked before anything is broadcast.
+    a value for every ray in memory of its own (broadcast and overlapping
+    window views do not); this is checked on the inputs as given, before
+    anything is converted or broadcast.
     Returns a dict of ``time`` (s), ``dtdx``, ``dtdy``,
     ``dtdz`` (derivatives of the time with respect to the source position,
     s/km), ``takeoff`` (degrees from the downward vertical), ``azimuth``
@@ -350,12 +363,12 @@ def travel_times(
     """
     if not isinstance(velocity_model, VelocityModel):
         raise TypeError("velocity_model must be an aseis VelocityModel")
-    coords = [
-        np.asarray(c, dtype=np.float64)
-        for c in (source_x, source_y, source_z, receiver_x, receiver_y, receiver_z)
-    ]
-    ph = np.asarray(phase)
+    # As given (no dtype conversion, so no copy of an array): the check
+    # comes first.
+    given = (source_x, source_y, source_z, receiver_x, receiver_y, receiver_z)
+    *coords, ph = (np.asarray(v) for v in (*given, phase))
     shape = _ray_shape([*coords, ph])
+    coords = [c.astype(np.float64, copy=False) for c in coords]
     if ph.dtype.kind in "UST" or ph.dtype == object:
         ph = io._phase_codes(ph.ravel()).reshape(ph.shape)
     else:
@@ -472,9 +485,9 @@ def catalog_differential_times(
     model_columns(model)
     _check_ph2dt(options)
     inputs = collect(catalog, stations, model)
-    cols, pick_ids = catalog_picks(inputs)
+    cols, picks = catalog_picks(inputs)
     out = ph2dt(inputs.events, inputs.stations, cols, **options)
-    return dt_frame(out["dt"], inputs, pick_ids)
+    return dt_frame(out["dt"], picks, cols["time"])
 
 
 #: Columns of :func:`relocate_df` (the names of the origins table of
@@ -600,12 +613,22 @@ def _hypodd_options(opt: dict, solver: str | None) -> dict:
     }
 
 
-def _run(catalog, stations: StationsLike, velocity_model, options: dict):
+def _run(
+    catalog,
+    stations: StationsLike,
+    velocity_model,
+    options: dict,
+    keep_picks: bool = False,
+):
     """Collect, relocate and tabulate; see :func:`relocate_df`. Returns the
-    inputs and the table."""
+    inputs and the table. The picks are read only for ph2dt, or when
+    ``keep_picks`` (an output built from the tables)."""
     opt = dict.fromkeys(RELOCATE_KEYWORDS) | options
     use_catalog = _check(opt, velocity_model)
-    inputs = collect(catalog, stations, velocity_model)
+    ph2dt_picks = use_catalog and opt["catalog_dt"] is None
+    inputs = collect(
+        catalog, stations, velocity_model, read_picks=ph2dt_picks or keep_picks
+    )
     n = len(inputs.event_ids)
     solver = opt["solver"]
     if solver is None:
@@ -618,7 +641,7 @@ def _run(catalog, stations: StationsLike, velocity_model, options: dict):
         )
     dropped = Dropped()
     catalog_dt = None
-    if use_catalog and opt["catalog_dt"] is None:
+    if ph2dt_picks:
         cols, _ = catalog_picks(inputs)
         out = ph2dt(
             inputs.events,
@@ -933,7 +956,10 @@ def relocate(
     output = T.check_output(output, source=catalog, inplace=inplace)
     check_keywords("relocate", removed)
     options = {k: v for k, v in locals().items() if k in RELOCATE_KEYWORDS}
-    inputs, frame = _run(catalog, stations, velocity_model, options)
+    # An output built from the tables carries their picks; an object output
+    # keeps the source's.
+    from_tables = output == "tables" or T.object_kind(catalog) == "tables"
+    inputs, frame = _run(catalog, stations, velocity_model, options, from_tables)
     return T.output_results(
         catalog, inputs.tables, results(frame), output=output, inplace=inplace
     )

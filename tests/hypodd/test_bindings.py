@@ -518,11 +518,19 @@ def test_broadcast_tables_are_bounded():
     assert len(r["time"]) == 7
 
 
+def _window(n_values: int, width: int) -> np.ndarray:
+    """Overlapping windows: (n_values - width + 1) x width values from
+    n_values stored ones."""
+    return np.lib.stride_tricks.sliding_window_view(np.zeros(n_values), width)
+
+
 @pytest.mark.parametrize(
     ("name", "inputs"),
     [
         # 2**32 rays from one broadcast value (32 GiB per output).
         ("broadcast", lambda: (np.broadcast_to(np.zeros(1), 2**32), 0.0)),
+        # The same of float32: no float64 copy before the check.
+        ("float32", lambda: (np.broadcast_to(np.float32(0), 2**32), 0.0)),
         # One more ray than the limit, from one value.
         ("limit + 1", lambda: (np.broadcast_to(np.zeros(1), 2**25 + 1), 0.0)),
         # A grid of 2**13 sources by 2**13 receivers: 2**26 rays from 2**14
@@ -533,12 +541,19 @@ def test_broadcast_tables_are_bounded():
         ),
         # Two stored values broadcast over 2**25 + 1 rows.
         ("rows", lambda: (np.broadcast_to([0.0, 1.0], (2**25 + 1, 2)), 0.0)),
+        # Overlapping windows: 2**26 values with strides, over 128 KiB.
+        ("windows", lambda: (_window(2**14 - 1, 2**13), 0.0)),
+        # The same reversed (negative strides).
+        ("reversed windows", lambda: (_window(2**14 - 1, 2**13)[::-1, ::-1], 0.0)),
+        # A 0-d input against a broadcast one.
+        ("0-d", lambda: (np.float64(0.0), np.broadcast_to(np.zeros(1), 2**26))),
     ],
 )
 def test_broadcast_rays_are_bounded_before_any_copy(name, inputs):
     """More than MAX_BROADCAST_RAYS rays are a ValueError unless an input
-    holds a value per ray; it is raised from the shapes, before anything
-    is broadcast, flattened or allocated."""
+    holds a value for every ray in memory of its own; it is raised from
+    the inputs as given, before anything is converted, broadcast,
+    flattened or allocated."""
     import tracemalloc
 
     source_x, receiver_x = inputs()
@@ -550,6 +565,44 @@ def test_broadcast_rays_are_bounded_before_any_copy(name, inputs):
     finally:
         tracemalloc.stop()
     assert peak < 1 << 20, (name, peak)
+
+
+@pytest.mark.parametrize(
+    ("name", "source_x", "exempt"),
+    [
+        # Stored values, not contiguous: every other value of real storage.
+        ("strided slice", lambda: np.linspace(0.0, 1.0, 4000)[::2], True),
+        ("negative strides", lambda: np.linspace(0.0, 1.0, 4000)[::-2], True),
+        ("float32 slice", lambda: np.zeros(4000, np.float32)[::2], True),
+        # Values overlapping by half (a stride of half an item).
+        (
+            "overlapping",
+            lambda: np.lib.stride_tricks.as_strided(
+                np.zeros(1001), shape=(2000,), strides=(4,)
+            ),
+            False,
+        ),
+        ("2-d windows", lambda: _window(1009, 200), False),
+        ("broadcast", lambda: np.broadcast_to(np.zeros(1), 2000), False),
+        ("0-d", lambda: np.float64(0.0), False),
+    ],
+)
+def test_the_ray_limit_counts_stored_memory(monkeypatch, name, source_x, exempt):
+    """Which inputs lift the limit, with the limit lowered to 1,000 rays: an
+    input holding a value for every ray in memory of its own (any strides,
+    any dtype), but not broadcast or overlapping-window views."""
+    from aseis.hypodd import core
+
+    monkeypatch.setattr(core, "MAX_BROADCAST_RAYS", 1000)
+    x = source_x()
+    receiver_x = 10.0 if np.ndim(x) else np.broadcast_to(10.0, 2000)
+    args = (MODEL, "P", x, 0.0, 5.0, receiver_x, 0.0, 0.0)
+    if exempt:
+        r = hypodd.travel_times(*args)
+        assert len(r["time"]) == np.size(x) > 1000
+    else:
+        with pytest.raises(ValueError, match="no input holds a value for every"):
+            hypodd.travel_times(*args)
 
 
 def test_broadcast_grids_are_traced_flat():

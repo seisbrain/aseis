@@ -168,6 +168,8 @@ def test_arrival_weights_match_the_reference(noisy, tmp_path):
     kw = dict(SMALL, solver="lsqr")
     ours = hypodd.relocate(*args, **kw)
     theirs = reference.relocate(*args, workdir=tmp_path, **kw)
+    # (Its tables are read without picks; the output keeps the catalog's.)
+    assert [len(e.picks) for e in theirs] == [len(e.picks) for e in data.catalog]
     # Measured 2.01 m horizontally and 1.35 m in depth.
     compare(ours, theirs, h_max=2.7, z_max=2.1)
     dt = hypodd.catalog_differential_times(
@@ -203,6 +205,50 @@ def test_tiny_negative_weights_keep_their_flag(tmp_path):
     flagged = merged[merged["id_1"] == 1]
     assert flagged.groupby("id_2").size().min() > 20
     assert (merged[merged["id_1"] > 1].groupby(["id_1", "id_2"]).size() == 2).all()
+
+
+def test_reference_keeps_the_first_of_repeated_pick_ids(tmp_path):
+    """A pick repeated under the same resource id, moved to another station
+    0.5 s after that station's real P pick and listed before it, is
+    ignored by the port and the oracle alike (a repeated pick id keeps its
+    first pick, before any station or phase selection): both read the
+    real pick at that station."""
+    from copy import deepcopy
+
+    data = make_synthetic_dataset(n_events=12, seed=3)
+    event = data.catalog[0]
+    picks = event.picks
+    first = picks[0]
+    j = next(
+        i
+        for i, p in enumerate(picks)
+        if i > 0
+        and p.phase_hint == "P"
+        and p.waveform_id.station_code != first.waveform_id.station_code
+    )
+    real = picks[j]
+    copy = deepcopy(first)
+    copy.resource_id = first.resource_id
+    copy.waveform_id = deepcopy(real.waveform_id)
+    copy.phase_hint = "P"
+    copy.time = real.time + 0.5
+    picks.insert(j, copy)
+    args = (data.catalog, data.inventory, data.model)
+    ph = dict(min_links=2, min_observations=4, max_distance=200)
+    reference.relocate(*args, workdir=tmp_path, solver="lsqr", **ph)
+    stations = io.read_stations(tmp_path / "station.dat")
+    _, oracle = io.read_phase(tmp_path / "phase.dat", stations)
+    origin = event.preferred_origin().time
+    expected = real.time - origin
+    code = real.waveform_id.station_code
+    at = oracle[(oracle["event_id"] == 1) & (oracle["phase"] == "P")]
+    at = at[at["station"].str.endswith(code)]
+    np.testing.assert_allclose(at["time"], [expected], atol=5e-5)
+    dt = hypodd.catalog_differential_times(*args, **ph)
+    mine = dt[(dt["event_id_1"] == str(event.resource_id)) & (dt["phase"] == "P")]
+    mine = mine[mine["station"] == code]
+    assert len(mine)
+    np.testing.assert_allclose(mine["travel_time_1"], expected, atol=1e-6)
 
 
 def test_reference_reads_travel_time_columns(noisy, tmp_path):

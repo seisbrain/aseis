@@ -8,7 +8,9 @@
 //! increasingly distant stations until `max_obs` are reached; picks with a
 //! negative weight are always taken in addition. Picks lighter than
 //! `min_weight` (but not negative) are ignored, and pairs with fewer than
-//! `min_obs` observations are dropped. Delay times larger than the
+//! `min_obs` observations are dropped. As in the original (probed, see
+//! PORTING.md), both counts are of the observations a pair could take
+//! before the `max_obs` cap. Delay times larger than the
 //! inter-event travel time at 4 km/s (P) or 2.3 km/s (S) plus 0.5 s are
 //! removed as outliers.
 //!
@@ -215,6 +217,9 @@ type PairObs = (usize, Phase, Pick, Pick, f64);
 #[derive(Clone, Debug, Default)]
 struct PairSel {
     obs: Vec<PairObs>,
+    /// Observations the pair could take before the MAXOBS cap (within
+    /// MAXDIST, outliers removed): MINOBS is tested on these.
+    n_cand: usize,
     /// (station, phase, pick of a, pick of b).
     outliers: Vec<(usize, Phase, Pick, Pick)>,
     n_p: usize,
@@ -664,6 +669,7 @@ fn select_pair(prep: &Prepared, a: usize, b: usize, sep: f64, config: &Ph2dtConf
             // when MAXOBS falls between them).
             .then(q.3.cmp(&p.3))
     });
+    sel.n_cand = cand.len();
     let mut unflagged = 0;
     for c in cand {
         if !c.0 {
@@ -698,7 +704,7 @@ fn scan(prep: &Prepared, grid: &Grid, i: usize, config: &Ph2dtConfig) -> Scan {
             break;
         }
         let sel = select_pair(prep, i.min(j), i.max(j), sep, config);
-        if sel.obs.len() >= strong_count(config) {
+        if sel.n_cand >= strong_count(config) {
             out.strong += 1;
         }
         out.last = Some((sep, j));
@@ -834,7 +840,7 @@ fn ph2dt_limited(
                 own.n_p += sel.n_p;
                 own.n_s += sel.n_s;
                 own.n_far += sel.n_far;
-                let written = sel.obs.len() >= config.min_obs && !sel.obs.is_empty();
+                let written = sel.n_cand >= config.min_obs && !sel.obs.is_empty();
                 let new = sel.outliers.len() + if written { sel.obs.len() } else { 0 };
                 if rows.fetch_add(new, Ordering::Relaxed) + new > max_rows {
                     continue;
@@ -1050,6 +1056,24 @@ mod tests {
         pairs.dedup();
         assert!(pairs.contains(&(0, 2)) && pairs.contains(&(5, 7)));
         assert!(r.stats.max_offset_strong <= 2.0 + 1e-6);
+        // MINOBS above MAXOBS: as in the original ph2dt, MINOBS and the
+        // strong-neighbour count apply to the 20 observations a pair could
+        // take, not to the 3 it keeps, so each event still finds its two
+        // strong neighbours and the same 9 pairs keep 3 observations each.
+        let r3 = ph2dt(
+            ev.view(),
+            st.view(),
+            pk.view(),
+            &Ph2dtConfig {
+                min_obs: 12,
+                max_obs: 3,
+                ..cfg.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(r3.stats.linked_pairs, 9);
+        assert_eq!(r3.stats.weakly_linked_events, 0);
+        assert_eq!(r3.dt.len(), 9 * 3);
         // MINOBS above the available count drops every pair.
         let cfg2 = Ph2dtConfig {
             min_obs: 30,
@@ -1114,17 +1138,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r2.dt.len(), 2);
-        let r3 = ph2dt(
-            ev.view(),
-            st.view(),
-            pk.view(),
-            &Ph2dtConfig {
-                min_obs: 3,
-                ..cfg.clone()
-            },
-        )
-        .unwrap();
-        assert!(r3.dt.is_empty());
+        // MINOBS is tested on the 6 observations the pair could take (the
+        // 8 common ones less the outlier and the light pick), not on the 2
+        // it keeps.
+        for (min_obs, kept) in [(3, 2), (6, 2), (7, 0)] {
+            let r3 = ph2dt(
+                ev.view(),
+                st.view(),
+                pk.view(),
+                &Ph2dtConfig {
+                    min_obs,
+                    ..cfg.clone()
+                },
+            )
+            .unwrap();
+            assert_eq!(r3.dt.len(), kept, "MINOBS {min_obs}");
+        }
         // MAXDIST excludes every station.
         let cfg2 = Ph2dtConfig {
             max_dist: 1.0,

@@ -522,10 +522,11 @@ fn example_ph2dt_matches_oracle() {
     }
 }
 
-/// Flagged picks let a pair hold more than MAXOBS observations, so MINOBS
-/// above MAXOBS can still keep pairs. Every second pick of example 1 is
-/// flagged; MAXOBS is 5. (From MINOBS 20 on the oracle keeps pairs with
-/// fewer observations than MINOBS and drops some with more; PORTING.md.)
+/// MINOBS above MAXOBS with flagged picks, which let a pair hold more than
+/// MAXOBS observations. Every second pick of example 1 is flagged; MAXOBS
+/// is 5. MINOBS counts the observations a pair could take before the cap,
+/// so pairs may keep fewer than MINOBS. (From MINOBS 18 to 22 a few pairs
+/// at near-tied separations differ; PORTING.md.)
 #[test]
 fn ph2dt_min_obs_above_max_obs_matches_oracle() {
     require!(binary("ph2dt"), "ph2dt binary");
@@ -549,7 +550,13 @@ fn ph2dt_min_obs_above_max_obs_matches_oracle() {
         .collect();
     write_file(dir.join("flag.pha"), &flagged).unwrap();
     // (MINOBS, pairs, observations) of the oracle.
-    for (min_obs, pairs, obs) in [(4, 101, 1925), (6, 101, 1925), (8, 101, 1925)] {
+    for (min_obs, pairs, obs) in [
+        (4, 101, 1925),
+        (6, 101, 1925),
+        (8, 101, 1925),
+        (25, 26, 716),
+        (30, 12, 373),
+    ] {
         let inp = format!("p{min_obs}.inp");
         write_file(
             dir.join(&inp),
@@ -582,6 +589,85 @@ fn ph2dt_min_obs_above_max_obs_matches_oracle() {
             "MINOBS {min_obs}"
         );
         assert_eq!(stats.linked_pairs, pairs);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// MINOBS above MAXOBS without flagged picks, and its strong neighbours:
+/// the original tests MINOBS, and counts strong neighbours, on the
+/// observations a pair could take before the MAXOBS cap. Ten events on a
+/// north-south line (irregular spacing, so no separations tie), with P
+/// picks at the first 1 to 8 of 8 stations along an east-west line; a pair
+/// shares as many as the poorer event has.
+#[test]
+fn ph2dt_min_obs_counts_observations_before_max_obs() {
+    require!(binary("ph2dt"), "ph2dt binary");
+    let dir = scratch("ph2dt-min-obs");
+    let lon_scale = 111.19 * 35f64.to_radians().cos();
+    let stations: String = (0..8)
+        .map(|s| {
+            format!(
+                "S{s:02} 35.00000 {:.5}\n",
+                -118.0 + 5.0 * (s + 1) as f64 / lon_scale
+            )
+        })
+        .collect();
+    write_file(dir.join("station.dat"), &stations).unwrap();
+    let mut phase = String::new();
+    for (i, k) in [1, 2, 3, 4, 5, 6, 8, 8, 3, 4].into_iter().enumerate() {
+        let lat = 35.0 + 0.1 * (i as f64).powf(1.37) / 111.19;
+        phase += &format!(
+            "# 2020 1 1 0 0 {i:.2} {lat:.5} -118.00000 5.0 1.0 0.1 0.1 0.1 {}\n",
+            i + 1
+        );
+        for s in 0..k {
+            let tt = 5.0 * (s + 1) as f64 / 6.0 + 0.003 * i as f64;
+            phase += &format!("S{s:02} {tt:.4} 1.0 P\n");
+        }
+    }
+    write_file(dir.join("phase.dat"), &phase).unwrap();
+    // (MINOBS, MAXOBS, MAXNGH, pairs and observations of the oracle).
+    for (min_obs, max_obs, max_ngh, pairs, obs) in [
+        (4, 2, 20, 15, 30),
+        (6, 3, 20, 3, 9),
+        (8, 3, 20, 1, 3),
+        (2, 1, 20, 36, 36),
+        (4, 2, 1, 5, 10),
+        (4, 2, 2, 8, 16),
+        (3, 3, 1, 7, 21),
+    ] {
+        let inp = format!("p{min_obs}_{max_obs}_{max_ngh}.inp");
+        write_file(
+            dir.join(&inp),
+            &format_ph2dt_inp(&Ph2dtControl {
+                station_file: "station.dat".into(),
+                phase_file: "phase.dat".into(),
+                config: Ph2dtConfig {
+                    min_weight: 0.0,
+                    max_dist: 200.0,
+                    max_sep: 20.0,
+                    max_ngh,
+                    min_lnk: 1,
+                    min_obs,
+                    max_obs,
+                },
+            }),
+        )
+        .unwrap();
+        let (cmp, unexplained, stats) = ph2dt_both(&dir, &inp);
+        let case = format!("MINOBS {min_obs}, MAXOBS {max_obs}, MAXNGH {max_ngh}");
+        assert!(unexplained.is_empty(), "{case}: {unexplained:?}");
+        assert_eq!(
+            cmp,
+            DtComparison {
+                common: obs,
+                only_a: 0,
+                only_b: 0,
+                value_mismatches: 0
+            },
+            "{case}"
+        );
+        assert_eq!(stats.linked_pairs, pairs, "{case}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
