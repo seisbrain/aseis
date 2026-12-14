@@ -205,12 +205,54 @@ def finite_or_nan(x):
     return st.one_of(x, st.just(np.nan), st.just(np.inf))
 
 
+class Draws:
+    """
+    The choices of a fuzz case builder: from hypothesis (``draw``) for the
+    robustness properties, or from a seeded numpy ``rng`` for the
+    statistics tests, whose samples must not depend on hypothesis's example
+    sequence (which mixes in constants from local modules, so it differs
+    between an editable install and a wheel, and with the modules imported).
+    """
+
+    def __init__(self, draw=None, rng=None):
+        self.draw, self.rng = draw, rng
+
+    def integer(self, lo: int, hi: int) -> int:
+        if self.draw is not None:
+            return self.draw(st.integers(lo, hi))
+        return int(self.rng.integers(lo, hi, endpoint=True))
+
+    def choice(self, items):
+        if self.draw is not None:
+            return self.draw(st.sampled_from(items))
+        return items[int(self.rng.integers(len(items)))]
+
+    def real(self, lo: float, hi: float) -> float:
+        if self.draw is not None:
+            return self.draw(st.floats(lo, hi))
+        return float(self.rng.uniform(lo, hi))
+
+    def real_or_nonfinite(self, lo: float, hi: float) -> float:
+        """A real in [lo, hi], NaN or inf."""
+        if self.draw is not None:
+            return self.draw(finite_or_nan(st.floats(lo, hi)))
+        return self.choice([self.real(lo, hi), np.nan, np.inf])
+
+
+#: Seed of the fixed samples of the statistics tests.
+SAMPLE_SEED = 20261214
+
+
 @st.composite
 def ph2dt_inputs(draw):
+    return build_ph2dt_case(Draws(draw=draw))
+
+
+def build_ph2dt_case(d: Draws):
     """Valid small inputs with occasional bad values or parameters."""
-    n_ev = draw(st.integers(0, 8))
-    n_st = draw(st.integers(0, 6))
-    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    n_ev = d.integer(0, 8)
+    n_st = d.integer(0, 6)
+    rng = np.random.default_rng(d.integer(0, 2**32 - 1))
     events = {
         "id": np.arange(1, n_ev + 1, dtype=np.int64),
         "time": rng.uniform(0, 1e9, n_ev),
@@ -228,7 +270,7 @@ def ph2dt_inputs(draw):
     ev, sta, ph = (
         a.ravel() for a in np.meshgrid(np.arange(n_ev), np.arange(n_st), [0, 1])
     )
-    keep = rng.uniform(size=len(ev)) < draw(st.floats(0.0, 1.0))
+    keep = rng.uniform(size=len(ev)) < d.real(0.0, 1.0)
     order = rng.permutation(int(keep.sum()))
     ev, sta, ph = ev[keep][order], sta[keep][order], ph[keep][order]
     dist = np.hypot(
@@ -244,22 +286,21 @@ def ph2dt_inputs(draw):
         "phase": ph.astype(np.int64),
     }
     n_pk = len(ev)
-    perturb = draw(st.sampled_from(["none"] * 4 + ["value", "index", "phase", "param"]))
+    perturb = d.choice(["none"] * 4 + ["value", "index", "phase", "param"])
     if perturb == "value" and n_ev:
-        events[draw(st.sampled_from(["latitude", "depth", "time"]))][0] = draw(
-            finite_or_nan(st.floats(-1e300, 1e300))
-        )
+        column = d.choice(["latitude", "depth", "time"])
+        events[column][0] = d.real_or_nonfinite(-1e300, 1e300)
     elif perturb == "index" and n_pk:
-        picks["event"][0] = draw(st.integers(-5, 20))
+        picks["event"][0] = d.integer(-5, 20)
     elif perturb == "phase" and n_pk:
-        picks["phase"][0] = draw(st.integers(-2, 3))
+        picks["phase"][0] = d.integer(-2, 3)
     params = dict(
-        min_links=draw(st.integers(0, 4)),
-        min_observations=draw(st.integers(0, 6)),
-        max_observations=draw(st.integers(0, 10)),
+        min_links=d.integer(0, 4),
+        min_observations=d.integer(0, 6),
+        max_observations=d.integer(0, 10),
     )
     if perturb == "param":
-        params["max_separation"] = draw(finite_or_nan(st.floats(-10, 1e6)))
+        params["max_separation"] = d.real_or_nonfinite(-10, 1e6)
     return events, stations, picks, params
 
 
@@ -295,26 +336,19 @@ def test_fuzz_ph2dt_and_relocate(case):
 
 
 def test_fuzzing_reaches_the_success_paths():
-    """The strategy (derandomized: the same 150 cases every run) mostly
-    produces valid inputs, and some relocate events. Measured: 116 of 150
-    pass ph2dt and 16 relocate events."""
+    """The case builder, over a fixed sample of 150 cases (a seeded numpy
+    generator, so the same in every run, install and test selection; not
+    hypothesis's example sequence), mostly produces valid inputs, and some
+    relocate events (``pytest -s`` prints the counts). Measured: 118 of
+    150 pass ph2dt (32 errors), and 35 relocate events."""
     outcomes = Counter()
-
-    @settings(
-        max_examples=150,
-        deadline=None,
-        derandomize=True,
-        database=None,
-        suppress_health_check=[HealthCheck.too_slow],
-    )
-    @given(ph2dt_inputs())
-    def run(case):
-        outcomes[ph2dt_and_relocate(case)] += 1
-
-    run()
+    rng = np.random.default_rng(SAMPLE_SEED)
+    for _ in range(150):
+        outcomes[ph2dt_and_relocate(build_ph2dt_case(Draws(rng=rng)))] += 1
+    print(dict(outcomes))
     assert sum(outcomes.values()) == 150, outcomes
-    assert outcomes["ph2dt error"] <= 40, outcomes
-    assert outcomes["relocated"] >= 12, outcomes
+    assert 10 <= outcomes["ph2dt error"] <= 50, outcomes
+    assert outcomes["relocated"] >= 20, outcomes
 
 
 #: Ways :func:`relocate_inputs` breaks a valid table.
@@ -335,14 +369,18 @@ PERTURBATIONS = (
 
 @st.composite
 def relocate_inputs(draw):
+    return build_relocate_case(Draws(draw=draw))
+
+
+def build_relocate_case(d: Draws):
     """Arbitrary event, station and differential time tables for the
     relocate binding: valid ones with exact data for a few events, broken
     in one way (:data:`PERTURBATIONS`)."""
-    perturb = draw(st.sampled_from(PERTURBATIONS))
-    empty = draw(st.sampled_from(["events", "stations", "rows"]))
-    n_ev = 0 if perturb == "empty" and empty == "events" else draw(st.integers(2, 7))
-    n_st = 0 if perturb == "empty" and empty == "stations" else draw(st.integers(1, 6))
-    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    perturb = d.choice(PERTURBATIONS)
+    empty = d.choice(["events", "stations", "rows"])
+    n_ev = 0 if perturb == "empty" and empty == "events" else d.integer(2, 7)
+    n_st = 0 if perturb == "empty" and empty == "stations" else d.integer(1, 6)
+    rng = np.random.default_rng(d.integer(0, 2**32 - 1))
     events = {
         "id": np.arange(1, n_ev + 1, dtype=np.int64),
         "time": rng.uniform(0, 1e9, n_ev),
@@ -355,7 +393,7 @@ def relocate_inputs(draw):
         "longitude": -120 + rng.normal(0, 0.3, n_st),
         "elevation": rng.uniform(0, 2000, n_st),
     }
-    n = 0 if perturb == "empty" and empty != "stations" else draw(st.integers(1, 80))
+    n = 0 if perturb == "empty" and empty != "stations" else d.integer(1, 80)
     e1 = rng.integers(0, max(n_ev, 1), n)
     e2 = (e1 + rng.integers(1, max(n_ev, 2), n)) % max(n_ev, 1)
     table = {
@@ -366,38 +404,36 @@ def relocate_inputs(draw):
         "weight": rng.uniform(0.1, 1, n),
     }
     tt = rng.uniform(1, 10, n)
-    kind = draw(st.sampled_from(["ct", "cc", "both"]))
+    kind = d.choice(["ct", "cc", "both"])
     ct = {**table, "travel_time_1": tt, "travel_time_2": tt - rng.normal(0, 0.1, n)}
     cc = {**table, "dt": rng.normal(0, 0.1, n), "origin_time_correction": np.zeros(n)}
     target = ct if kind != "cc" else cc
     params = {}
     if perturb == "nan time":
         key = "travel_time_1" if target is ct else "dt"
-        target[key][0] = draw(st.sampled_from([np.nan, np.inf, -np.inf]))
+        target[key][0] = d.choice([np.nan, np.inf, -np.inf])
     elif perturb == "inf weight":
-        target["weight"][0] = draw(st.sampled_from([np.nan, np.inf]))
+        target["weight"][0] = d.choice([np.nan, np.inf])
     elif perturb == "event index":
-        target["event_1"][0] = draw(st.sampled_from([-1, n_ev, 2**40]))
+        target["event_1"][0] = d.choice([-1, n_ev, 2**40])
     elif perturb == "station index":
-        target["station"][0] = draw(st.sampled_from([-3, n_st]))
+        target["station"][0] = d.choice([-3, n_st])
     elif perturb == "phase":
-        target["phase"][0] = draw(st.integers(2, 5))
+        target["phase"][0] = d.integer(2, 5)
     elif perturb == "length":
         target["weight"] = np.append(target["weight"], 1.0)
     elif perturb == "nan event":
-        events["latitude"][0] = draw(st.sampled_from([np.nan, 200.0]))
+        events["latitude"][0] = d.choice([np.nan, 200.0])
     elif perturb == "unknown otc":
         cc["origin_time_correction"][0] = np.nan
     elif perturb == "parameter":
-        params = draw(
-            st.sampled_from(
-                [
-                    dict(max_distance=np.nan),
-                    dict(min_obs_ct=-1),
-                    dict(phases="X"),
-                    dict(iterations=np.full((1, 10), 1.5)),
-                ]
-            )
+        params = d.choice(
+            [
+                dict(max_distance=np.nan),
+                dict(min_obs_ct=-1),
+                dict(phases="X"),
+                dict(iterations=np.full((1, 10), 1.5)),
+            ]
         )
     data = {
         "catalog_dt": ct if kind != "cc" else None,
@@ -433,35 +469,31 @@ def test_fuzz_relocate(case):
 
 
 def test_relocate_fuzzing_reaches_validation_and_success():
-    """Derandomized (the same 300 cases every run): every perturbation is
-    reached, the invalid indices, phase codes, lengths and parameters are
-    errors, the bad values fail only their events, and clean tables
-    relocate. Measured: at least 6 errors per invalid kind, 54 of 58
-    clean tables relocate."""
+    """Over a fixed sample of 300 cases (seeded as above): every
+    perturbation is reached, the invalid indices, phase codes, lengths and
+    parameters are errors, the bad values fail only their events, and
+    clean tables relocate (``pytest -s`` prints the counts). Measured:
+    25 to 32 errors per invalid kind and no success; 25 to 28 successes
+    per bad-value kind and no error; 31 of 32 clean tables relocate (one
+    runs without relocating); of 21 empty cases 18 run and 3 (no
+    stations) are errors."""
     outcomes = Counter()
-
-    @settings(
-        max_examples=300,
-        deadline=None,
-        derandomize=True,
-        database=None,
-        suppress_health_check=[HealthCheck.too_slow],
-    )
-    @given(relocate_inputs())
-    def run(case):
-        outcomes[relocate_outcome(case)] += 1
-
-    run()
+    rng = np.random.default_rng(SAMPLE_SEED)
+    for _ in range(300):
+        outcomes[relocate_outcome(build_relocate_case(Draws(rng=rng)))] += 1
+    print(dict(sorted(outcomes.items())))
     assert sum(outcomes.values()) == 300, outcomes
     for p in ("event index", "station index", "phase", "length", "parameter"):
-        assert outcomes[f"{p}: error"] >= 5, (p, outcomes)
+        assert outcomes[f"{p}: error"] >= 15, (p, outcomes)
         assert outcomes[f"{p}: relocated"] + outcomes[f"{p}: ok"] == 0, (p, outcomes)
     for p in ("nan time", "inf weight", "nan event", "unknown otc"):
         assert outcomes[f"{p}: error"] == 0, (p, outcomes)
-        assert outcomes[f"{p}: relocated"] + outcomes[f"{p}: ok"] >= 5, (p, outcomes)
-    assert outcomes["none: relocated"] >= 40 and outcomes["none: error"] == 0, outcomes
+        assert outcomes[f"{p}: relocated"] + outcomes[f"{p}: ok"] >= 15, (p, outcomes)
+    clean = outcomes["none: relocated"] + outcomes["none: ok"]
+    assert clean >= 20 and outcomes["none: error"] == 0, outcomes
+    assert outcomes["none: relocated"] >= 0.8 * clean, outcomes
     # Empty events or rows run; no stations leave the station rows invalid.
-    assert outcomes["empty: ok"] >= 5 and outcomes["empty: error"] >= 5, outcomes
+    assert outcomes["empty: ok"] >= 10 and outcomes["empty: error"] >= 1, outcomes
 
 
 def test_broadcast_tables_are_bounded():
