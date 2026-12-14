@@ -2451,3 +2451,100 @@ class TestNeedOrigin:
         assert t.events["event_id"].tolist() == ["a", "b"]
         assert t.origins["resource_id"].tolist() == ["oa"]
         assert len(t.arrivals) == 0 and len(t.picks) == 1
+
+
+def _notes(*event_ids) -> dict:
+    """Results that add a comment to each of the events."""
+    return {
+        "events": pd.DataFrame(
+            {"event_id": list(event_ids), "comments": [("note",)] * len(event_ids)}
+        )
+    }
+
+
+class TestReferencesToCopies:
+    """References in the output resolve to the output's objects, the first
+    of a repeated id, wherever with_ids made copies."""
+
+    def test_unchanged_first_origin_wins(self):
+        # Only the second origin is copied (its arrival gets an id); the
+        # magnitude, which resolved to it, binds to the first, unchanged.
+        rid = ev.ResourceIdentifier
+        first = ev.Origin(resource_id=rid("smi:r1/o"), time=T0)
+        second = ev.Origin(resource_id=rid("smi:r1/o"), time=T0 + 5)
+        second.arrivals = [_idless(ev.Arrival(phase="P"))]
+        magnitude = ev.Magnitude(mag=1.0, origin_id=rid("smi:r1/o"))
+        event = ev.Event(
+            resource_id=rid("smi:r1/e"),
+            origins=[first, second],
+            magnitudes=[magnitude],
+        )
+        assert magnitude.origin_id.get_referred_object() is second
+        with pytest.warns(aw.DuplicateWarning):
+            t = T.to_tables(event)
+        out = T.output_results(event, t, _notes("smi:r1/e"), output="obspy")
+        assert out.magnitudes[0].origin_id.get_referred_object() is out.origins[0]
+        assert out.origins[0].time == T0
+        assert magnitude.origin_id.get_referred_object() is second  # the caller's
+
+    @pytest.mark.parametrize("inplace", [False, True])
+    def test_existing_references_follow_copies(self, inplace):
+        # e and f share an id-less pick and origin; f's amplitude and focal
+        # mechanism name (and are bound to) them by f's ids of the tables.
+        rid = ev.ResourceIdentifier
+        pick = _idless(ev.Pick(time=T0, waveform_id=_wid("A")))
+        origin = _idless(ev.Origin(time=T0, latitude=1.0))
+        e, f = (ev.Event(resource_id=rid(f"smi:r2/{x}")) for x in "ef")
+        for event in (e, f):
+            event.picks, event.origins = [pick], [origin]
+        pick_id, origin_id = rid("smi:r2/f/pick/0"), rid("smi:r2/f/origin/0")
+        pick_id.set_referred_object(pick, warn=False)
+        origin_id.set_referred_object(origin, warn=False)
+        f.amplitudes = [ev.Amplitude(pick_id=pick_id)]
+        f.focal_mechanisms = [ev.FocalMechanism(triggering_origin_id=origin_id)]
+        cat = ev.Catalog(events=[e, f])
+        t = T.to_tables(cat)
+        out = T.output_results(cat, t, _notes("smi:r2/e", "smi:r2/f"), inplace=inplace)
+        g = out.events[1]
+        assert g.picks[0].resource_id.id == pick_id.id
+        assert g.amplitudes[0].pick_id.get_referred_object() is g.picks[0]
+        mechanism = g.focal_mechanisms[0]
+        assert mechanism.triggering_origin_id.get_referred_object() is g.origins[0]
+
+    @pytest.mark.parametrize("inplace", [False, True])
+    def test_events_without_results_carry_their_ids(self, inplace):
+        pick = _idless(ev.Pick(time=T0, waveform_id=_wid("A")))
+        events = [
+            ev.Event(resource_id=ev.ResourceIdentifier(f"smi:r3/{x}"), picks=[pick])
+            for x in "ef"
+        ]
+        cat = ev.Catalog(events=events)
+        t = T.to_tables(cat)
+        out = T.output_results(cat, t, _notes("smi:r3/e"), inplace=inplace)
+        assert [e.picks[0].resource_id.id for e in out] == [
+            "smi:r3/e/pick/0",
+            "smi:r3/f/pick/0",
+        ]
+        back = T.to_tables(out).picks["resource_id"].tolist()
+        assert back == t.picks["resource_id"].tolist()
+
+
+def test_alien_arrival_of_a_dropped_pick_skips_the_event():
+    # The arrival names a pick left out for its time and an origin the
+    # event does not have: the bad origin reference still skips the event.
+    frames = {
+        "origins": pd.DataFrame({"event_id": ["e"], "resource_id": ["o"], "time": 0.0}),
+        "picks": pd.DataFrame(
+            {
+                "event_id": ["e"],
+                "resource_id": ["p"],
+                "time": np.array(["2500-01-01"], dtype="datetime64[us]"),
+            }
+        ),
+        "arrivals": pd.DataFrame(
+            {"event_id": ["e"], "origin_id": ["alien"], "pick_id": ["p"]}
+        ),
+    }
+    with pytest.warns(aw.EventSkippedWarning, match="not the event's"):
+        t = T.to_tables(frames)
+    assert len(t.events) == 0
