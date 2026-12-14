@@ -453,6 +453,7 @@ def test_same_results_for_any_thread_count():
     assert all(len(r["time"]) > 30 for r in runs[0].values())
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc")
 def test_runs_on_aseis_pool():
     here = os.path.dirname(__file__)
     assert_runs_on_aseis_pool(
