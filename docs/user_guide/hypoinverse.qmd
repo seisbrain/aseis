@@ -29,7 +29,7 @@ print(f"RMS residual {o.quality.standard_error:.4f} s")
 
 ## From Hypoinverse files
 
-Hypoinverse's station, archive (phase), delay and CRH model files are read with `read_dataset` and `read_crh`, and located with `locate_arrays`, which takes the same options as `locate`. This runs Hypoinverse's own test event (`testone`, with its station and delay files cut to the stations it uses) with the settings of its command file `testone.hyp`:
+Hypoinverse's station, archive (phase), delay and CRH model files are read with `read_dataset` and `read_crh`, and located with `locate_arrays`, which takes the `read_dataset` result as it is and the same options as `locate`. This runs Hypoinverse's own test event (`testone`, with its station and delay files cut to the stations it uses) with the settings of its command file `testone.hyp`:
 
 ```{python}
 #| echo: false
@@ -45,14 +45,9 @@ read = lambda name: Path(name).read_text()
 data = aseis.hypoinverse.read_dataset(
     read("testone.sta"), read("testone.phs"), delays=read("testone.del")
 )
-arrays = {
-    k: v
-    for k, v in data.items()
-    if not k.startswith(("skipped", "pick_line"))
-}
 _, crh = aseis.hypoinverse.read_crh(read("gey.crh"))
 out = aseis.hypoinverse.locate_arrays(
-    **arrays,
+    **data,
     p_model=crh,
     vp_vs=1.78,  # the commands POS, RMS, DIS, DI1 and WET
     residual_weighting=(4, 0.1, 2, 3),
@@ -79,10 +74,10 @@ Every option defaults to `None`, which takes the value in `aseis.hypoinverse.DEF
 
 | Option | Default | Original | Meaning |
 |---|---|---|---|
-| `trial_depth` | 5.0 | `ZTR` | Trial depth (km). With a list, each depth is tried and the best result is kept. |
+| `trial_depth` | 5.0 | `ZTR` | Trial depth (km, model depth); with several, the best result is kept. |
 | `fix_depth` | False | `ZTR` (fix flag) | Hold each depth fixed at its trial depth. |
 | `min_stations` | 4 | `MIN` | Fewest weighted readings for a location. |
-| `vp_vs`{.gd-no-link} | 1.73 | `POS` | S time = `vp_vs`{.gd-no-link} × P time + `s_offset`, used when there is no S model. |
+| `vp_vs`{.gd-no-link} | 1.73 | `POS` | S time = `vp_vs`{.gd-no-link} times the P time plus `s_offset`, for a `CrustModel` P model without `s_velocity_model`. |
 | `weight_thresholds` | (0.05, 0.1, 0.2, 0.4) | none | Pick uncertainties (s) at or below which weight codes 0-3 are assigned. Larger ones get code 4 (unused). |
 
 ::: {.callout-note collapse="true" title="All 30 options"}
@@ -90,20 +85,20 @@ Trial depths are model depths, measured below the model top for layered and tabl
 
 | Option | Default | Original | Meaning |
 |---|---|---|---|
-| `s_velocity_model` | none | `SAL` | S `CrustModel` paired with a `CrustModel` P model. |
-| `vp_vs`{.gd-no-link} | 1.73 | `POS` | S time = `vp_vs`{.gd-no-link} × P time + `s_offset`, used when there is no S model. |
-| `s_offset` | 0.0 | `PSM` (`POSB`) | Constant added to S times computed from `vp_vs`{.gd-no-link} (s). |
-| `use_catalog_trial` | True | trial in the phase file | Start from each event's reference origin. Otherwise start below the station with the earliest P. |
+| `s_velocity_model` | none | `SAL` | S model for a `CrustModel` P model. |
+| `vp_vs`{.gd-no-link} | 1.73 | `POS` | S time = `vp_vs`{.gd-no-link} times the P time plus `s_offset`, for a `CrustModel` P model without `s_velocity_model`. |
+| `s_offset` | 0.0 | `PSM` (`POSB`) | Added to the S times computed from `vp_vs`{.gd-no-link} (s). |
+| `use_catalog_trial` | True | trial in the phase file | Start from each event's reference origin. Otherwise start below the station with the earliest weighted P. |
 | `weight_thresholds` | (0.05, 0.1, 0.2, 0.4) | none | Pick uncertainties (s) at or below which weight codes 0-3 are assigned. Larger ones get code 4 (unused). |
-| `trial_depth` | 5.0 | `ZTR` | Trial depth (km). With a list, each depth is tried and the best result is kept. |
+| `trial_depth` | 5.0 | `ZTR` | Trial depth (km, model depth); with several, the best result is kept. |
 | `fix_depth` | False | `ZTR` (fix flag) | Hold each depth fixed at its trial depth. |
 | `min_stations` | 4 | `MIN` | Fewest weighted readings for a location. |
 | `reading_error` | 0.10 | `ERR` | Assumed reading and timing error (s). |
 | `rms_error_factor` | 1.0 | `ERC` | Weight of the RMS in the error estimates. |
 | `distance_weighting` | (4, 50.0, 1.0, 3.0) | `DIS` | (start iteration, minimum scale distance in km, taper start and end as multiples of the second closest station's distance). |
-| `initial_distance_weighting` | (100, 50.0, 3.0, 6.0) | `DI1` | The same, for the iterations before `distance_weighting` starts. The default start of 100 leaves it off. |
+| `initial_distance_weighting` | (100, 50.0, 3.0, 6.0) | `DI1` | The same, for the iterations before `distance_weighting` starts; the default start of 100 leaves it off. |
 | `residual_weighting` | (4, 0.16, 1.5, 3.0) | `RMS` | (start iteration, minimum RMS in s, taper start and end as multiples of the RMS). |
-| `keep_weak_events` | False | `JUN` | Drop distance and residual weighting when they would leave fewer than 4 readings. |
+| `keep_weak_events` | False | `JUN` | Drop distance and residual weighting when they would leave fewer than 4 weighted readings. |
 | `s_weight` | 1.0 | `SWT` | Factor applied to all S weights. |
 | `code_weights` | (1.0, 0.75, 0.5, 0.25) | `WET` | Weights of codes 0-3. |
 | `min_datum_elevation` | -120.0 | `GEO` (`IELMIN`) | Lowest station elevation used for the depth datum (m). |
@@ -126,8 +121,8 @@ Trial depths are model depths, measured below the model top for layered and tabl
 | `dzair` | 0.5 | `DAM` | Fraction of the distance to the model top moved up in place of a step into the air. |
 | `damp` | 0.9 | `DAM` | Damping factor of the inversion. |
 | `eigtol` | 0.012 | `DAM` | Smallest singular value used in the inversion. |
-| `rback` | 0.02 | `DAM` | Move back when the RMS increases by more than this (s)... |
-| `bacfac` | 0.6 | `DAM` | ...by this fraction of the last step. |
+| `rback` | 0.02 | `DAM` | Move back when the RMS increases by more than this (s). |
+| `bacfac` | 0.6 | `DAM` | Fraction of the last step moved back when the RMS increases. |
 | `dxmax` | 50.0 | `DAM` | Largest hypocentral step per iteration (km). |
 | `d2far` | 250.0 | `DAM` | Stop when the second closest station is farther than this (km). |
 :::
