@@ -293,7 +293,20 @@ fn event_line(events: &EventsRef<'_>, i: usize, decimals: u32) -> Result<EventLi
     })
 }
 
+/// A pick weight as phase.dat text: `{:8.4}`, unless that would print a
+/// weight that is not 0 as 0, losing ph2dt's flag of a negative weight
+/// (a pick to use always) or the weight itself; those are written in full
+/// (ph2dt reads the file in free format).
+fn pick_weight_text(w: f64) -> String {
+    if w == 0.0 || w.abs() >= 5e-5 {
+        format!("{w:8.4}")
+    } else {
+        format!("{w:>8}")
+    }
+}
+
 /// Write phase.dat; `codes` are the station codes the picks refer to.
+/// Weights keep their sign (see [`pick_weight_text`]).
 pub fn format_phase(
     events: EventsRef<'_>,
     picks: PicksRef<'_>,
@@ -325,10 +338,10 @@ pub fn format_phase(
         for &k in rows {
             let _ = writeln!(
                 out,
-                "{:<7} {:10.4} {:8.4}   {}",
+                "{:<7} {:10.4} {}   {}",
                 codes[picks.station[k] as usize],
                 required("picks", "time", k, picks.time[k])?,
-                required("picks", "weight", k, picks.weight[k])?,
+                pick_weight_text(required("picks", "weight", k, picks.weight[k])?),
                 phase_at(&picks.phase, k).label()
             );
         }
@@ -765,6 +778,25 @@ AAA       2.920   0.500   P
         assert!(format_phase(p.events.view(), pk.view(), &c).is_err());
         pk.station[2] = 7;
         assert!(format_phase(p.events.view(), pk.view(), &c).is_err());
+    }
+
+    #[test]
+    fn phase_weights_keep_their_sign() {
+        // ph2dt's flag (a negative weight) and a small weight survive the
+        // round trip; four decimals would print -0.00001 as -0.0000, which
+        // reads back as an unflagged 0.
+        let c = codes();
+        let mut p = parse_phase(PHA, &c).unwrap();
+        p.picks.weight = vec![-0.00001, 0.00002, -0.25];
+        let text = format_phase(p.events.view(), p.picks.view(), &c).unwrap();
+        let q = parse_phase(&text, &c).unwrap();
+        assert_eq!(q.picks.weight, p.picks.weight, "{text}");
+        assert!(
+            text.contains(" -0.00001   P") && text.contains("-0.2500"),
+            "{text}"
+        );
+        assert_eq!(pick_weight_text(0.0), "  0.0000");
+        assert_eq!(pick_weight_text(-0.0), " -0.0000");
     }
 
     #[test]

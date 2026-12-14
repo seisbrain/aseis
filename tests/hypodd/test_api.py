@@ -185,9 +185,9 @@ def test_renamed_keywords_are_errors(dataset, old, new):
 @pytest.mark.parametrize(
     ("function", "keyword", "match"),
     [
-        ("relocate", "picks", "picks in the catalog's tables"),
-        ("relocate_df", "picks", "picks in the catalog's tables"),
-        ("catalog_differential_times", "picks", "picks in the catalog's tables"),
+        ("relocate", "picks", "picks within the catalog.*'arrivals'"),
+        ("relocate_df", "picks", "picks within the catalog.*'arrivals'"),
+        ("catalog_differential_times", "picks", "picks within the catalog"),
         ("relocate", "reference_uncertainty", "time_weight of their arrival"),
         ("catalog_differential_times", "reference_uncertainty", "time_weight"),
         ("catalog_differential_times", "solver", "unexpected keyword"),
@@ -242,8 +242,8 @@ def test_skipped_events_dropped_data_and_failures(dataset):
     assert skipped.startswith("2 event(s)")
     assert f"{catalog[12].resource_id} (no origin)" in skipped
     assert f"{no_depth.resource_id} (no depth in its origin)" in skipped
-    assert messages[hypodd.DataDroppedWarning].startswith("1 pick(s)")
-    assert "XX.NOPE" in messages[hypodd.DataDroppedWarning]
+    assert messages[hypodd.MissingStationWarning].startswith("1 pick(s)")
+    assert "XX.NOPE" in messages[hypodd.MissingStationWarning]
     assert "smi:local/far" in messages[hypodd.NotRelocatedWarning]
     # Skipped events stay in the catalog, unchanged; the unlinked one gets
     # a comment.
@@ -452,19 +452,62 @@ def test_unknown_differential_time_rows_are_dropped(dataset):
             dt,
             dt.head(3).assign(event_id_1="smi:local/unknown"),
             dt.head(2).assign(station="NOPE"),
+            dt.head(1).assign(event_id_2="smi:local/other", station="NOPE"),
         ]
     )
-    with pytest.warns(hypodd.DataDroppedWarning) as record:
+    cc = dt.head(4).assign(weight=-0.5)
+    with pytest.warns(hypodd.HypoddWarning) as record:
         hypodd.relocate(
             dataset.catalog,
             dataset.inventory,
             dataset.model,
             catalog_dt=bad,
+            cross_dt=cc,
             **SMALL,
         )
-    (w,) = record
-    assert str(w.message).startswith("5 differential time(s)")
-    assert "smi:local/unknown" in str(w.message) and "XX.NOPE" in str(w.message)
+    by_kind = {str(w.message).split()[3]: str(w.message) for w in record}
+    events, stations, negative = by_kind["of"], by_kind["at"], by_kind["with"]
+    assert [w.category for w in record].count(hypodd.DataDroppedWarning) == 2
+    # A row of an unknown event at an unknown station counts once, as of an
+    # unknown event.
+    assert events.startswith("4 differential time(s) of unknown (or skipped)")
+    assert "smi:local/unknown" in events and "smi:local/other" in events
+    assert stations.startswith("2 differential time(s) at stations without")
+    assert "XX.NOPE" in stations
+    assert negative.startswith("4 differential time(s) with a negative weight")
+    (missing,) = [w for w in record if w.category is hypodd.MissingStationWarning]
+    assert str(missing.message) == stations
+
+
+@pytest.mark.filterwarnings("ignore::aseis.hypodd.PickWeightChangeWarning")
+def test_negative_weights_of_the_core_table_are_named(dataset):
+    """aseis.core.relative.catalog_differential_times averages negative
+    pick weights with their sign; hypoDD does not use a negative weight
+    (none below 1e-5, as the original). The rows are not dropped silently:
+    a DataDroppedWarning names them and the difference to ph2dt's
+    (|w1| + |w2|) / 2."""
+    from obspy.core.event import Arrival
+
+    catalog = dataset.catalog.copy()
+    for event in catalog:
+        origin = event.preferred_origin()
+        for pick in event.picks:
+            origin.arrivals.append(Arrival(pick_id=pick.resource_id, time_weight=-0.5))
+    args = (catalog, dataset.inventory, dataset.model)
+    ph2dt = hypodd.relocate_df(*args, **SMALL)
+    assert ph2dt["relocated"].all()
+    table = core_dt(catalog)
+    assert (table["weight"] == -0.5).all()
+    with pytest.warns(hypodd.HypoddWarning) as record:
+        frame = hypodd.relocate_df(*args, catalog_dt=table, **SMALL)
+    assert not frame["relocated"].any()
+    (dropped,) = [w for w in record if w.category is hypodd.DataDroppedWarning]
+    text = str(dropped.message)
+    assert text.startswith(f"{len(table)} differential time(s) with a negative weight")
+    assert "(|w1| + |w2|) / 2" in text and "abs(weight)" in text
+    # abs(weight) uses them.
+    fixed = hypodd.relocate_df(*args, catalog_dt=table.assign(weight=0.5), **SMALL)
+    assert fixed["relocated"].all()
 
 
 def test_empty_and_unusable_catalogs(dataset):
@@ -789,6 +832,12 @@ def test_warnings_subclass_the_shared_kinds():
     assert issubclass(hypodd.DataDroppedWarning, hypodd.HypoddWarning)
     # Data dropped is HypoDD's own kind only (no shared kind matches it).
     assert not issubclass(hypodd.DataDroppedWarning, aw.PickSkippedWarning)
+    assert not issubclass(hypodd.DataDroppedWarning, aw.MissingStationWarning)
+    # Stations without coordinates are the shared kind.
+    assert issubclass(hypodd.MissingStationWarning, hypodd.HypoddWarning)
+    assert issubclass(hypodd.MissingStationWarning, aw.MissingStationWarning)
+    assert issubclass(hypodd.PickWeightChangeWarning, hypodd.HypoddWarning)
+    assert issubclass(hypodd.PickWeightChangeWarning, FutureWarning)
 
 
 def test_repeated_events_are_numbered(dataset):
@@ -936,13 +985,49 @@ def test_magnitudes_preferred_else_last(dataset):
 
 def test_result_columns_shared_with_growclust(dataset):
     """``depth_uncertainty`` and the all-data counts ``n_dt_p``/``n_dt_s``
-    are named as in GrowClust's results; the counts by kind add up."""
+    are named as in GrowClust's results; the counts by kind add up, with
+    catalog and cross-correlation data."""
+    args = (dataset.catalog, dataset.inventory, dataset.model)
+    cc = hypodd.catalog_differential_times(*args, **PH)[DT_COLUMNS]
     frame = hypodd.relocate_df(
-        dataset.catalog, dataset.inventory, dataset.model, **SMALL
+        *args, cross_dt=cc.assign(weight=0.8), min_obs_cc=4, **SMALL
     )
     assert "vertical_uncertainty" not in frame.columns
     assert frame["depth_uncertainty"].gt(0).all()
     for phase in ("p", "s"):
         total = frame[f"n_cc_{phase}"] + frame[f"n_ct_{phase}"]
         assert (frame[f"n_dt_{phase}"] == total).all()
-        assert frame[f"n_dt_{phase}"].gt(0).all()
+        assert frame[f"n_cc_{phase}"].gt(0).all() and frame[f"n_ct_{phase}"].gt(0).all()
+
+
+def test_pick_weight_change_is_announced_once(dataset, monkeypatch):
+    """Upgraders learn, once per session, that pick weights follow the
+    shared rule now: when some pick weighs otherwise than under the rule
+    before (its uncertainty, through reference_uncertainty)."""
+    from obspy.core.event import Arrival, QuantityError
+
+    from aseis.hypodd import _catalog
+
+    monkeypatch.setattr(_catalog, "_weight_change_shown", False)
+    args = (dataset.inventory, dataset.model)
+    # Uncertainties of 0.02 s and no arrivals: 1 by both rules.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        hypodd.catalog_differential_times(dataset.catalog, *args, **PH)
+    # 0.1 s weighed (0.05 / 0.1)**2 = 0.25 before, 1 now.
+    uncertain = dataset.catalog.copy()
+    uncertain[3].picks[0].time_errors = QuantityError(uncertainty=0.1)
+    with pytest.warns(hypodd.PickWeightChangeWarning, match="1 of 384 picks"):
+        hypodd.catalog_differential_times(uncertain, *args, **PH)
+    weighted = dataset.catalog.copy()
+    origin = weighted[0].preferred_origin()
+    for pick in weighted[0].picks:
+        origin.arrivals.append(Arrival(pick_id=pick.resource_id, time_weight=0.5))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        hypodd.relocate_df(weighted, *args, **SMALL)
+    monkeypatch.setattr(_catalog, "_weight_change_shown", False)
+    with pytest.warns(hypodd.PickWeightChangeWarning, match="32 of 384") as record:
+        hypodd.relocate(weighted, *args, **SMALL)
+    assert {w.filename for w in record} == {__file__}
+    assert "time_weight of its arrival" in str(record[0].message)

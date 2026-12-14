@@ -25,7 +25,7 @@ import pandas as pd
 import pytest
 from aseis._aseis import hypodd as _hypodd
 from conftest import requires_reference
-from hypodd_helpers import SMALL, noisy_dataset, slow
+from hypodd_helpers import SMALL, noisy_dataset, slow, with_arrivals
 from obspy import UTCDateTime
 from obspy.geodetics import gps2dist_azimuth
 
@@ -130,6 +130,103 @@ def test_catalog_relocation_matches(noisy, solver, tmp_path):
     assert len(merged) == len(mine)
     # dt.ct prints travel times to 1 ms.
     np.testing.assert_allclose(merged["dt"], merged["dt_oracle"], atol=1.1e-3)
+
+
+def _ph2dt_rows(tmp_path, ours, catalog):
+    """The port's differential time table ``ours`` merged with the oracle's
+    dt.ct (in ``tmp_path``) on event numbers, station and phase; asserts
+    that both chose the same rows."""
+    events = io.read_events(tmp_path / "event.dat")
+    stations = io.read_stations(tmp_path / "station.dat")
+    oracle = io.read_dt_ct(tmp_path / "dt.ct", events, stations)
+    position = {str(e.resource_id): i + 1 for i, e in enumerate(catalog)}
+    mine = pd.DataFrame(
+        {
+            "id_1": ours["event_id_1"].map(position),
+            "id_2": ours["event_id_2"].map(position),
+            "station": ours["station"],
+            "phase": ours["phase"],
+            "weight": ours["weight"],
+        }
+    )
+    merged = mine.merge(
+        oracle, on=["id_1", "id_2", "station", "phase"], suffixes=("", "_oracle")
+    )
+    assert len(merged) == len(mine) == len(oracle)
+    return merged
+
+
+@pytest.mark.filterwarnings("ignore::aseis.hypodd.PickWeightChangeWarning")
+def test_arrival_weights_match_the_reference(noisy, tmp_path):
+    """Picks weighted by their arrivals (some flagged negative, some named
+    by two arrivals, some without a phase hint, and a later origin with
+    arrivals of weight 0), read by the port through the shared core and
+    by the oracle from the ObsPy objects: ph2dt makes the same pairs with
+    the same weights, and the relocations agree."""
+    data = with_arrivals(noisy)
+    args = (data.catalog, data.inventory, data.model)
+    kw = dict(SMALL, solver="lsqr")
+    ours = hypodd.relocate(*args, **kw)
+    theirs = reference.relocate(*args, workdir=tmp_path, **kw)
+    # Measured 2.01 m horizontally and 1.35 m in depth.
+    compare(ours, theirs, h_max=2.7, z_max=2.1)
+    dt = hypodd.catalog_differential_times(
+        *args, min_links=2, min_observations=4, max_distance=200.0
+    )
+    merged = _ph2dt_rows(tmp_path, dt, data.catalog)
+    assert merged["weight"].nunique() > 10
+    # dt.ct prints weights to 1e-4.
+    np.testing.assert_allclose(merged["weight"], merged["weight_oracle"], atol=5.1e-5)
+
+
+@pytest.mark.filterwarnings("ignore::aseis.hypodd.PickWeightChangeWarning")
+def test_tiny_negative_weights_keep_their_flag(tmp_path):
+    """All picks of one event weigh -0.00001: ph2dt's flag of picks to use
+    always, beyond max_observations. The oracle's phase.dat keeps the sign
+    (four decimals would print -0.0000, an unflagged 0), so both programs
+    keep every flagged pair."""
+    from obspy.core.event import Arrival
+
+    data = make_synthetic_dataset(n_events=12, seed=3)
+    first = data.catalog[0]
+    origin = first.preferred_origin()
+    for pick in first.picks:
+        origin.arrivals.append(
+            Arrival(pick_id=pick.resource_id, phase=pick.phase_hint, time_weight=-1e-5)
+        )
+    args = (data.catalog, data.inventory, data.model)
+    ph = dict(min_links=2, min_observations=2, max_observations=2, max_distance=200)
+    reference.relocate(*args, workdir=tmp_path, min_obs_ct=2, solver="lsqr", **ph)
+    assert " -0.00001   P" in (tmp_path / "phase.dat").read_text()
+    dt = hypodd.catalog_differential_times(*args, **ph)
+    merged = _ph2dt_rows(tmp_path, dt, data.catalog)
+    flagged = merged[merged["id_1"] == 1]
+    assert flagged.groupby("id_2").size().min() > 20
+    assert (merged[merged["id_1"] > 1].groupby(["id_1", "id_2"]).size() == 2).all()
+
+
+def test_reference_reads_travel_time_columns(noisy, tmp_path):
+    """A catalog table with travel_time_1 and travel_time_2 is written to
+    dt.ct with those travel times (not dt and 0); times that disagree with
+    dt are an error, as in the port."""
+    args = (noisy.catalog, noisy.inventory, noisy.model)
+    dt = hypodd.catalog_differential_times(
+        *args, min_links=2, min_observations=4, max_distance=200.0
+    )
+    kw = dict(SMALL, solver="lsqr", catalog_dt=dt)
+    reference.relocate(*args, workdir=tmp_path, **kw)
+    merged = _ph2dt_rows(tmp_path, dt, noisy.catalog)
+    assert dt["travel_time_2"].min() > 1.0
+    events = io.read_events(tmp_path / "event.dat")
+    stations = io.read_stations(tmp_path / "station.dat")
+    written = io.read_dt_ct(tmp_path / "dt.ct", events, stations)
+    # dt.ct prints travel times to 1 ms; the rows are in the table's order.
+    np.testing.assert_allclose(written["travel_time_1"], dt["travel_time_1"], atol=6e-4)
+    np.testing.assert_allclose(written["travel_time_2"], dt["travel_time_2"], atol=6e-4)
+    assert len(merged) == len(dt)
+    bad = dt.assign(travel_time_2=dt["travel_time_2"] + 0.01)
+    with pytest.raises(ValueError, match="travel_time_1 - travel_time_2"):
+        reference.relocate(*args, **{**kw, "catalog_dt": bad})
 
 
 def test_cross_correlation_and_datum_match(noisy, tmp_path):

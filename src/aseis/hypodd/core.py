@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import numpy as np
@@ -16,7 +17,7 @@ from aseis.core.velocity import VelocityModel
 from aseis.hypodd import io
 from aseis.hypodd._catalog import (
     SKIPPED,
-    DataDroppedWarning,
+    Dropped,
     Inputs,
     NotRelocatedWarning,
     catalog_picks,
@@ -51,8 +52,7 @@ DEFAULTS = Defaults(
 #: Largest tables per call (more rows are a ValueError, checked before
 #: anything is allocated): events, stations, picks, and differential
 #: times of each kind (also the rows ph2dt keeps). :func:`travel_times`
-#: has no limit of its own: its inputs bound its outputs, and only inputs
-#: that are all broadcast are limited (to ``2**25`` rays).
+#: has :data:`MAX_BROADCAST_RAYS`.
 MAX_EVENTS = _hypodd.MAX_EVENTS
 MAX_STATIONS = _hypodd.MAX_STATIONS
 MAX_PICKS = _hypodd.MAX_PICKS
@@ -245,7 +245,11 @@ def relocate_arrays(
     down from the cluster centroid) and their initial values; errors
     ``x_error``, ``y_error``, ``z_error`` (m) and ``time_error`` (s); the
     numbers of differential times used and their RMS residuals (s);
-    NaN for events not relocated), ``clusters``, ``stations`` (residuals
+    NaN for events not relocated), ``clusters`` (its ``message`` is a
+    pyarrow string array, as text is in every aseis array result:
+    ``pd.array(m, dtype="str")`` gives pandas strings, ``m.to_pylist()`` a
+    list and ``m[i].as_py()`` one ``str``; a pyarrow scalar never equals a
+    ``str``), ``stations`` (residuals
     per station), ``residuals`` (per differential time of the last
     iteration, with ``input_row`` the row of its input table and ``kind``
     1 to 4 for cc P, cc S, ct P and ct S), ``iterations`` (the iteration
@@ -278,6 +282,37 @@ def relocate_arrays(
     )
 
 
+#: Most rays of a :func:`travel_times` call unless an input holds a value
+#: for every ray (broadcast inputs describe many rays in little memory).
+MAX_BROADCAST_RAYS = _hypodd.MAX_BROADCAST_RAYS
+
+
+def _stored(a: np.ndarray) -> int:
+    """Number of values ``a`` holds in memory: the product of its axes
+    with a stride (a broadcast axis has stride 0)."""
+    return math.prod(n for n, s in zip(a.shape, a.strides, strict=True) if s)
+
+
+def _ray_shape(arrays: list[np.ndarray]) -> tuple[int, ...]:
+    """
+    The broadcast shape of the :func:`travel_times` inputs, checked before
+    anything is broadcast, flattened or allocated: more than
+    :data:`MAX_BROADCAST_RAYS` rays are a ValueError unless an input holds
+    a value for every ray, so that the outputs are bounded by the memory
+    of the inputs (a grid of 2**13 sources by 2**13 receivers is 2**26
+    rays from 2**14 values).
+    """
+    shape = np.broadcast_shapes(*(a.shape for a in arrays))
+    n = math.prod(shape)
+    if n > MAX_BROADCAST_RAYS and max(_stored(a) for a in arrays) < n:
+        raise ValueError(
+            f"the inputs broadcast to {n} rays ({shape}), more than "
+            f"MAX_BROADCAST_RAYS ({MAX_BROADCAST_RAYS}) and more values than "
+            "any input holds; trace them in chunks"
+        )
+    return shape
+
+
 def travel_times(
     velocity_model: VelocityModel,
     phase,
@@ -302,29 +337,33 @@ def travel_times(
     Sources and receivers are given by east and north offsets (km) and
     depths (km below sea level, as the model's depths; a receiver at
     elevation e m is at depth -e/1000). ``phase`` is "P" or "S", or an
-    array of them (or of the codes 0 and 1). The arrays broadcast to a
-    common length. Returns a dict of ``time`` (s), ``dtdx``, ``dtdy``,
+    array of them (or of the codes 0 and 1). The arrays broadcast together
+    (a source grid against a receiver grid, say), and the results are
+    flat, in C order of the broadcast shape. More than
+    :data:`MAX_BROADCAST_RAYS` rays are a ValueError unless an input holds
+    a value for every ray; this is checked before anything is broadcast.
+    Returns a dict of ``time`` (s), ``dtdx``, ``dtdy``,
     ``dtdz`` (derivatives of the time with respect to the source position,
     s/km), ``takeoff`` (degrees from the downward vertical), ``azimuth``
     (degrees clockwise from north, from source to receiver) and
     ``refracted`` (True for a head wave).
     """
+    if not isinstance(velocity_model, VelocityModel):
+        raise TypeError("velocity_model must be an aseis VelocityModel")
     coords = [
         np.asarray(c, dtype=np.float64)
         for c in (source_x, source_y, source_z, receiver_x, receiver_y, receiver_z)
     ]
     ph = np.asarray(phase)
+    shape = _ray_shape([*coords, ph])
     if ph.dtype.kind in "UST" or ph.dtype == object:
         ph = io._phase_codes(ph.ravel()).reshape(ph.shape)
     else:
         ph = ph.astype(np.int64, copy=False)
-    *coords, ph = np.broadcast_arrays(*coords, ph)
-    if ph.ndim != 1:
-        # A reshape of a broadcast array copies it (a view where it can).
-        coords = [c.reshape(-1) for c in coords]
-        ph = ph.reshape(-1)
-    if not isinstance(velocity_model, VelocityModel):
-        raise TypeError("velocity_model must be an aseis VelocityModel")
+    # Flattened as views where the strides allow (a 1-D or fully broadcast
+    # input); otherwise copied, which _ray_shape bounded.
+    coords = [np.broadcast_to(c, shape).reshape(-1) for c in coords]
+    ph = np.broadcast_to(ph, shape).reshape(-1)
     return _hypodd.travel_times(
         np.ascontiguousarray(velocity_model.depth, dtype=np.float64),
         np.ascontiguousarray(velocity_model.vp, dtype=np.float64),
@@ -394,10 +433,12 @@ def catalog_differential_times(
     first per event, station and phase) of events with a complete
     reference origin (preferred, else last) at known stations are paired
     as :func:`ph2dt` does (see there for the parameters; ``None`` takes
-    the value of ``DEFAULTS["ph2dt"]``). A pick's a-priori weight is the
-    ``time_weight`` of its arrival at the reference origin where that is
-    finite, else 1 (the rule of :mod:`aseis.core.relative`; a negative
-    weight is ph2dt's flag of a pick to use always). Only the top of
+    the value of ``DEFAULTS["ph2dt"]``). A pick's a-priori weight w is
+    the ``time_weight`` of its arrival at the reference origin where that
+    is finite, else 1 (the rule of :mod:`aseis.core.relative`). As in
+    ph2dt (OFR 01-113), a negative weight flags a pick to use always, with
+    the weight |w|. A :class:`PickWeightChangeWarning` says once per
+    session that weights differ from the rule before. Only the top of
     ``velocity_model`` is used, as the datum of the depths; by default sea
     level.
 
@@ -405,12 +446,15 @@ def catalog_differential_times(
     (:data:`aseis.core.relative.DT_ALL_COLUMNS`: ``event_id_1``,
     ``event_id_2`` (the event ids of :func:`aseis.core.tables.to_tables`),
     ``network``, ``station``, ``phase``, ``dt`` (travel time at event 1
-    minus at event 2, s), ``weight`` (the mean a-priori weight of the two
-    picks) and ``cc`` (NaN: no correlation)) with the columns
+    minus at event 2, s), ``weight`` (ph2dt's (|w1| + |w2|) / 2 of the two
+    picks: never negative, unlike the (w1 + w2) / 2 of
+    :func:`aseis.core.relative.catalog_differential_times`, which is the
+    same without negative weights) and ``cc`` (NaN: no correlation)) with
+    the columns
     ``pick_id_1``, ``pick_id_2``, ``travel_time_1`` and ``travel_time_2``
     (s) added. Events without a complete origin are skipped with an
     ``EventSkippedWarning``; picks at stations not in ``stations`` are
-    dropped with a ``DataDroppedWarning``.
+    dropped with a ``MissingStationWarning``.
 
     Parameters are checked before the catalog is read.
     """
@@ -435,7 +479,8 @@ def catalog_differential_times(
 
 #: Columns of :func:`relocate_df` (the names of the origins table of
 #: :mod:`aseis.core.tables` where they exist; depths and spatial
-#: uncertainties in m).
+#: uncertainties in m; the uncertainties are 95% half-widths, see
+#: :func:`relocate_df`).
 ORIGIN_COLUMNS = (
     "event_id",
     "time",
@@ -492,8 +537,10 @@ _REPLACED = {
     "times; catalog_dt: catalog differential times)",
     "reference_uncertainty": "was removed: picks weigh the time_weight of their "
     "arrival at the reference origin, else 1 (the rule of aseis.core.relative)",
-    "picks": "was removed: give the picks in the catalog's tables, e.g. "
-    "{'events': events, 'picks': picks} (see aseis.core.tables.to_tables)",
+    "picks": "was removed: pass the picks within the catalog (an ObsPy or "
+    "pydantic catalog with its picks and arrivals, or tables with 'picks' and "
+    "'arrivals' tables, e.g. aseis.core.tables.to_tables(catalog)); the "
+    "time_weight of a pick's arrival at the reference origin weighs it",
 }
 
 
@@ -569,7 +616,7 @@ def _run(catalog, stations: StationsLike, velocity_model, options: dict):
             f"(its time grows with the cube of the number of events); there "
             f"are {n}: use solver='lsqr'"
         )
-    unknown, dropped = [], 0
+    dropped = Dropped()
     catalog_dt = None
     if use_catalog and opt["catalog_dt"] is None:
         cols, _ = catalog_picks(inputs)
@@ -583,19 +630,13 @@ def _run(catalog, stations: StationsLike, velocity_model, options: dict):
             k: v for k, v in out["dt"].items() if k not in ("pick_1", "pick_2")
         }
     elif use_catalog:
-        catalog_dt, u, d = differential_time_columns(opt["catalog_dt"], inputs, "ct")
-        unknown, dropped = unknown + u, dropped + d
+        catalog_dt, d = differential_time_columns(opt["catalog_dt"], inputs, "ct")
+        dropped = dropped.add(d)
     cross_dt = None
     if opt["cross_dt"] is not None:
-        cross_dt, u, d = differential_time_columns(opt["cross_dt"], inputs, "cc")
-        unknown, dropped = unknown + u, dropped + d
-    warn(
-        DataDroppedWarning,
-        "of unknown (or skipped) events or stations dropped",
-        unknown,
-        noun="differential time(s)",
-        count=dropped,
-    )
+        cross_dt, d = differential_time_columns(opt["cross_dt"], inputs, "cc")
+        dropped = dropped.add(d)
+    dropped.warn()
     result = relocate_arrays(
         inputs.events,
         inputs.stations,
@@ -711,7 +752,9 @@ _PARAMETERS = """
         :func:`aseis.core.relative.catalog_differential_times`: event_id_1,
         event_id_2, network, station, phase, dt, weight). ``dt`` and
         ``weight`` are used; optional travel_time_1 and travel_time_2
-        columns must agree with dt. By default they are made from the
+        columns must agree with dt. Rows with a weight below 1e-5 are not
+        used, negative ones with a warning (the core table averages
+        negative pick weights with their sign). By default they are made from the
         picks with :func:`catalog_differential_times` and the ph2dt
         parameters below.
     cross_dt
@@ -746,13 +789,18 @@ _PARAMETERS = """
 
     ``None`` takes the value of :data:`DEFAULTS`. Parameters are checked
     before the catalog is read. Events without a complete origin are
-    skipped (named in one ``EventSkippedWarning``); data at unknown
-    stations or events are dropped with a ``DataDroppedWarning``; events
-    HypoDD does not relocate are listed in one
-    :class:`NotRelocatedWarning`. The location errors are 1.96 sigma (95%
-    confidence) relative errors within the cluster. All warnings subclass
-    :class:`HypoddWarning`; the skipped and not-relocated kinds also the
-    shared kinds of :mod:`aseis.core.warnings`. Objects that
+    skipped (named in one ``EventSkippedWarning``); picks and differential
+    times at stations without coordinates are dropped with a
+    ``MissingStationWarning``, differential times of unknown events with a
+    ``DataDroppedWarning``, which also counts the differential times of
+    ``catalog_dt`` and ``cross_dt`` with a negative weight (hypoDD uses no
+    weight below 1e-5, as the original does); events HypoDD does not
+    relocate are listed in one :class:`NotRelocatedWarning`. The location
+    errors are 1.96 sigma (95% confidence) relative errors within the
+    cluster. All warnings subclass :class:`HypoddWarning`; the skipped,
+    missing-station and not-relocated kinds also the shared kinds of
+    :mod:`aseis.core.warnings`, and :class:`PickWeightChangeWarning` (once
+    per session) ``FutureWarning``. Objects that
     :func:`aseis.core.tables.to_tables` leaves out (repeated resource ids
     within an event, times out of range) are reported with its shared
     warnings, which are not :class:`HypoddWarning`.
@@ -800,11 +848,19 @@ def relocate_df(
     :func:`aseis.core.tables.to_tables` gives it); the ``time``,
     ``latitude``, ``longitude`` and ``depth`` (m below sea level),
     relocated where ``relocated`` is True and the reference origin's
-    otherwise (missing without one); the relative location errors (m;
-    ``horizontal_uncertainty`` is the larger of the east and north errors,
-    ``depth_uncertainty`` as in the origins table of :mod:`aseis.core.tables`)
-    and ``time_uncertainty`` (s) when the solver gives them (SVD, or LSQR
-    with ``lsqr_errors``); ``relocated``, ``status`` (see
+    otherwise (missing without one); the location errors when the solver
+    gives them (SVD, or LSQR with ``lsqr_errors``), each 1.96 standard
+    deviations, the half-width of a 95% confidence interval (HypoDD's EX,
+    EY, EZ: the diagonal of the solution covariance times the variance of
+    the weighted residuals, 1.96 found by black-box comparison; with LSQR
+    its standard errors times 1.96, which the user guide calls not
+    meaningful), relative to the other events of the cluster, not
+    absolute: ``horizontal_uncertainty`` (m, the larger of the east and
+    north errors, with the min, max and azimuth of the max),
+    ``depth_uncertainty`` (m) and ``time_uncertainty`` (s). The same
+    column of :mod:`aseis.growclust` holds a bootstrap MAD, not a 95%
+    half-width; :func:`relocate` writes these errors with
+    ``confidence_level`` 95. Then ``relocated``, ``status`` (see
     :data:`EVENT_STATUS`; -1 for events skipped for an incomplete origin)
     and ``reason`` (empty for relocated events); the ``cluster`` (-1 when
     none); the numbers of P and S differential times used, all data

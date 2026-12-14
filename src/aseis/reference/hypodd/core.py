@@ -1,10 +1,14 @@
 """Double-difference relocation with a locally built HypoDD (Waldhauser).
 
-The run files are built here from the shared event tables
-(:mod:`aseis.core`), independently of the aseis.hypodd port, so that
-the original programs check the port's reading of the catalog as well as
-its algorithms. Only the defaults (:data:`aseis.hypodd.DEFAULTS`) are
-shared, so that both programs get the same parameters.
+The run files are built here from the catalog's ObsPy objects (events,
+reference origins, picks and their arrivals, magnitudes) and the station
+table, independently of the aseis.hypodd port and of the shared readers
+of :mod:`aseis.core.select`, so that the original programs check the
+port's reading of the catalog as well as its algorithms. Shared are the
+defaults (:data:`aseis.hypodd.DEFAULTS`), so that both programs get the
+same parameters, the event and station numbering of
+:mod:`aseis.core.relative`, the checks of differential time tables, and
+:mod:`aseis.core.tables` for the output.
 """
 
 from __future__ import annotations
@@ -20,7 +24,6 @@ import pandas as pd
 from aseis.core import tables as T
 from aseis.core.programs import ProgramError, run_program
 from aseis.core.relative import check_differential_times, event_numbers, station_codes
-from aseis.core.select import phase_picks, preferred_origins, relative_seconds
 from aseis.core.stations import StationsLike, station_table
 from aseis.core.velocity import VelocityModel
 from aseis.core.workdir import working_directory
@@ -55,36 +58,73 @@ def _value(v) -> float:
     return float(v) if np.isfinite(v) else 0.0
 
 
-def _events(tables: T.EventTables, numbers: dict[str, int], datum: float):
-    """The events with a complete reference origin: a DataFrame indexed by
-    event id with number, time (int64 ns), latitude, longitude, depth (km
-    below the datum), magnitude, errors (km) and rms (s)."""
-    origins = preferred_origins(tables)
-    ev = pd.DataFrame(
-        {
-            "number": [numbers[e] for e in origins.index],
-            "time": origins["time"].to_numpy(dtype="datetime64[ns]").astype(np.int64),
-            "latitude": origins["latitude"].to_numpy(dtype=np.float64),
-            "longitude": origins["longitude"].to_numpy(dtype=np.float64),
-            "depth": origins["depth"].to_numpy(dtype=np.float64) / 1000.0 - datum,
-            "eh": origins["horizontal_uncertainty"].to_numpy(dtype=np.float64) / 1e3,
-            "ez": origins["depth_uncertainty"].to_numpy(dtype=np.float64) / 1e3,
-            "rms": origins["standard_error"].to_numpy(dtype=np.float64),
-        },
-        index=pd.Index(origins.index, name="event_id"),
-    )
-    complete = ~np.isnat(
-        origins["time"].to_numpy(dtype="datetime64[ns]")
-    ) & np.isfinite(ev[["latitude", "longitude", "depth"]].to_numpy()).all(axis=1)
-    ev = ev[complete]
-    # The preferred magnitude, else the last.
-    mags = tables.magnitudes
-    mag = {}
-    for row in mags.itertuples(index=False):
-        if row.event_id not in mag or row.preferred or not mag[row.event_id][1]:
-            mag[row.event_id] = (row.mag, bool(row.preferred))
-    ev["magnitude"] = [mag.get(e, (np.nan,))[0] for e in ev.index]
-    return ev.sort_values("number"), origins.loc[ev.index]
+def _rid(value) -> str:
+    """The id string of an ObsPy resource identifier ("" for None)."""
+    return "" if value is None else str(getattr(value, "id", value))
+
+
+def _finite(value) -> float:
+    """A float, NaN for None."""
+    return np.nan if value is None else float(value)
+
+
+def _reference_origin(event):
+    """The preferred origin of an ObsPy event, else its last one."""
+    pid = _rid(event.preferred_origin_id)
+    for o in event.origins:
+        if pid and _rid(o.resource_id) == pid:
+            return o
+    return event.origins[-1] if event.origins else None
+
+
+def _magnitude(event) -> float:
+    pid = _rid(event.preferred_magnitude_id)
+    for m in event.magnitudes:
+        if pid and _rid(m.resource_id) == pid:
+            return _finite(m.mag)
+    return _finite(event.magnitudes[-1].mag) if event.magnitudes else np.nan
+
+
+def _events(catalog, numbers: dict[str, int], datum: float):
+    """
+    The events with a complete reference origin (preferred, else last),
+    read from the ObsPy objects (other catalogs converted to ObsPy): a
+    DataFrame indexed by event id with number, time (int64 ns), latitude,
+    longitude, depth (km below the datum), magnitude (preferred, else
+    last), errors (km) and rms (s); and the ObsPy events and reference
+    origins by event id.
+    """
+    if T.object_kind(catalog) != "obspy":
+        catalog = T.convert(catalog, "obspy")
+    rows, objects = [], {}
+    # event_numbers lists the events in catalog order.
+    for event_id, event in zip(numbers, T.events_of(catalog), strict=True):
+        o = _reference_origin(event)
+        if o is None or o.time is None:
+            continue
+        values = [_finite(o.latitude), _finite(o.longitude), _finite(o.depth)]
+        if not np.isfinite(values).all():
+            continue
+        unc, z_err, quality = o.origin_uncertainty, o.depth_errors, o.quality
+        rows.append(
+            {
+                "event_id": event_id,
+                "number": numbers[event_id],
+                "time": o.time.ns,
+                "latitude": values[0],
+                "longitude": values[1],
+                "depth": values[2] / 1000.0 - datum,
+                "eh": _finite(None if unc is None else unc.horizontal_uncertainty)
+                / 1e3,
+                "ez": _finite(None if z_err is None else z_err.uncertainty) / 1e3,
+                "rms": _finite(None if quality is None else quality.standard_error),
+                "magnitude": _magnitude(event),
+            }
+        )
+        objects[event_id] = (event, o)
+    columns = ["event_id", "number", "time", "latitude", "longitude", "depth"]
+    ev = pd.DataFrame(rows, columns=[*columns, "eh", "ez", "rms", "magnitude"])
+    return ev.set_index("event_id").sort_values("number"), objects
 
 
 def _event_line(e) -> str:
@@ -106,39 +146,58 @@ def _phase_header(e) -> str:
     )
 
 
-def _phase_file(tables, events, origins, codes) -> tuple[str, int]:
+def _weight_text(w: float, width: int) -> str:
+    """A weight with four decimals, or in full where four decimals would
+    print a weight that is not 0 as 0 (losing ph2dt's flag of a negative
+    weight, or the weight); HypoDD reads the files in free format."""
+    if w == 0 or abs(w) >= 5e-5:
+        return f"{w:{width}.4f}"
+    return f"{np.format_float_positional(w):>{width}}"
+
+
+def _phase_file(events, objects, codes) -> tuple[str, int]:
     """phase.dat of the first P and S pick per event, station and phase at
-    the known stations, weighted by the time_weight of its arrival (1
-    without one); and the number of picks written."""
-    picks = phase_picks(tables, ("P", "S"))
-    known = [
-        (n, s) in codes for n, s in zip(picks["network"], picks["station"], strict=True)
-    ]
-    picks = picks[
-        picks["event_id"].isin(events.index).to_numpy()
-        & ~picks["time"].isna().to_numpy()
-        & np.asarray(known, dtype=bool)
-    ]
-    picks = picks.drop_duplicates(["event_id", "network", "station", "phase"])
-    travel = relative_seconds(picks, origins)
-    weight = picks["time_weight"].to_numpy(dtype=np.float64)
-    weight = np.where(np.isfinite(weight), weight, 1.0)
-    lines = {e: [] for e in events.index}
-    for row, tt, w in zip(picks.itertuples(index=False), travel, weight, strict=True):
-        code = codes[(row.network, row.station)]
-        lines[row.event_id].append(f"{code:<7} {tt:10.4f} {w:8.4f}   {row.phase}")
-    text = []
+    the known stations, read from the ObsPy events: a pick without a phase
+    hint takes the phase of the last arrival of the reference origin that
+    names it, and every pick that arrival's time_weight (1 without one);
+    and the number of picks written."""
+    text, written = [], 0
     for e in events.itertuples():
         text.append(_phase_header(e))
-        text.extend(lines[e.Index])
-    return "".join(f"{line}\n" for line in text), len(picks)
+        event, origin = objects[e.Index]
+        arrivals = {_rid(a.pick_id): a for a in origin.arrivals}
+        seen = set()
+        for pick in event.picks:
+            arrival = arrivals.get(_rid(pick.resource_id))
+            hint = pick.phase_hint or (arrival.phase if arrival else None) or ""
+            phase = hint.strip()[:1].upper()
+            wid = pick.waveform_id
+            key = (wid.network_code or "", wid.station_code or "") if wid else ("", "")
+            if phase not in ("P", "S") or pick.time is None or key not in codes:
+                continue
+            if (key, phase) in seen:
+                continue
+            seen.add((key, phase))
+            w = _finite(arrival.time_weight if arrival else None)
+            w = w if np.isfinite(w) else 1.0
+            tt = (pick.time.ns - origin.time.ns) / 1e9
+            text.append(f"{codes[key]:<7} {tt:10.4f} {_weight_text(w, 8)}   {phase}")
+            written += 1
+    return "".join(f"{line}\n" for line in text), written
 
 
 def _dt_file(table, numbers, events, codes, kind: str) -> tuple[str, int]:
     """dt.ct or dt.cc of a differential time table (rows of unknown events
     or stations dropped with a warning); and the rows written."""
+    tt = None
+    if kind == "ct" and {"travel_time_1", "travel_time_2"} <= set(table.columns):
+        tt = table[["travel_time_1", "travel_time_2"]].to_numpy(np.float64)
     table = check_differential_times(table)
-    has_tt = kind == "ct" and {"travel_time_1", "travel_time_2"} <= set(table.columns)
+    if tt is not None:
+        dt = table["dt"].to_numpy(np.float64)
+        if not (np.abs(tt[:, 0] - tt[:, 1] - dt) <= 2e-6).all():
+            raise ValueError("dt differs from travel_time_1 - travel_time_2")
+        table = table.assign(travel_time_1=tt[:, 0], travel_time_2=tt[:, 1])
     keep = (
         table["event_id_1"].isin(events.index)
         & table["event_id_2"].isin(events.index)
@@ -164,12 +223,15 @@ def _dt_file(table, numbers, events, codes, kind: str) -> tuple[str, int]:
         for row in group.itertuples(index=False):
             code = codes[(row.network, row.station)]
             if kind == "cc":
-                out.append(f"{code:<7} {row.dt:12.6f} {row.weight:7.4f} {row.phase}")
+                w = _weight_text(row.weight, 7)
+                out.append(f"{code:<7} {row.dt:12.6f} {w} {row.phase}")
                 continue
-            tt1, tt2 = (
-                (row.travel_time_1, row.travel_time_2) if has_tt else (row.dt, 0.0)
-            )
-            out.append(f"{code:<7} {tt1:7.3f} {tt2:7.3f} {row.weight:6.4f} {row.phase}")
+            if tt is None:
+                tt1, tt2 = row.dt, 0.0
+            else:
+                tt1, tt2 = row.travel_time_1, row.travel_time_2
+            w = _weight_text(row.weight, 6)
+            out.append(f"{code:<7} {tt1:7.3f} {tt2:7.3f} {w} {row.phase}")
     return "".join(f"{line}\n" for line in out), len(table)
 
 
@@ -310,13 +372,16 @@ def relocate(
     """
     Relocate a catalog with HypoDD.
 
-    The catalog (an ObsPy or obsplus pydantic Catalog) is read from its
-    shared event tables (:func:`aseis.core.tables.to_tables`) as
+    The catalog (an ObsPy or obsplus pydantic Catalog, the latter
+    converted to ObsPy) is read from its objects as
     :func:`aseis.hypodd.relocate` reads it, but by code of its own: the
     events with a complete reference origin (preferred, else last), each
     station at its first channel, and the first P and S pick per event,
-    station and phase (:func:`aseis.core.select.phase_picks`), weighted by
-    the time_weight of its arrival, else 1. The top of the velocity model
+    station and phase (a pick without a phase hint takes that of the last
+    arrival of the reference origin that names it), weighted by the
+    time_weight of that arrival, else 1; weights are written so that a
+    negative one (ph2dt's flag of a pick to use always) keeps its sign.
+    The top of the velocity model
     is the datum of depths and station elevations. The parameters mean
     the same, with the same defaults (:data:`aseis.hypodd.DEFAULTS`).
     Catalog differential times are made by ph2dt from the picks, unless
@@ -385,7 +450,7 @@ def relocate(
     datum = float(velocity_model.depth[0])
     tables = T.to_tables(catalog)
     numbers = event_numbers(catalog)
-    events, origins = _events(tables, numbers, datum)
+    events, objects = _events(catalog, numbers, datum)
     n = len(events)
     if solver is None:
         solver = "svd" if n <= DEFAULTS["auto_svd_events"] else "lsqr"
@@ -416,7 +481,7 @@ def relocate(
         )
         files = {"event": "event.dat", "station": "station.dat"}
         if use_catalog and catalog_dt is None:
-            text, _ = _phase_file(tables, events, origins, codes)
+            text, _ = _phase_file(events, objects, codes)
             _write(wd, "phase.dat", text)
             _write(
                 wd,

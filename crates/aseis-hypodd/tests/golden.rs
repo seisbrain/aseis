@@ -20,8 +20,13 @@
 //!   ``ASEIS_HYPODD_GOLDEN_DIR``, else `build/reference/golden/hypodd/` of
 //!   the workspace (ignored by git), and written there by
 //!   ``ASEIS_GOLDEN_PRINT``. When they are missing, a note says the
-//!   example pins were skipped; the example digests are still checked,
-//!   and the oracle tests still cover the examples at their tolerances;
+//!   example pins were skipped: the example cases then check only that
+//!   one thread gives the same as four (their digests are compared, but a
+//!   mismatch fails only with ``ASEIS_GOLDEN_EXACT``), and the oracle
+//!   tests cover the examples at their tolerances. What only the examples
+//!   reached before (cross-correlation data, dt.cc parsing, ph2dt
+//!   outliers) is pinned by the synthetic case of
+//!   [`cross_correlation_cases`], so it is pinned without the examples;
 //! - exact digests [`GOLDEN`] of the `Debug` text of each result (which
 //!   prints every f64 so that it reads back to the same bits) and of the
 //!   dt.ct text that ph2dt's output is written as, only when
@@ -59,13 +64,14 @@ use std::path::{Path, PathBuf};
 
 use aseis_hypodd::control::{parse_hypodd_inp, parse_ph2dt_inp};
 use aseis_hypodd::io::{
-    format_dt_ct, parse_dt_cc, parse_dt_ct, parse_events, parse_phase, parse_stations, read_file,
+    format_dt_cc, format_dt_ct, parse_dt_cc, parse_dt_ct, parse_events, parse_phase,
+    parse_stations, read_file,
 };
 use aseis_hypodd::solver::NORM_CHUNK;
 use aseis_hypodd::synthetic::{Synthetic, SyntheticConfig, generate};
 use aseis_hypodd::{
-    Col, DataTypes, HypoddConfig, IterationSet, Ph2dtConfig, Ph2dtResult, Relocation, Solver,
-    ph2dt, relocate,
+    Col, CrossDt, DataTypes, HypoddConfig, IterationSet, Ph2dtConfig, Ph2dtResult, Phase,
+    Relocation, Solver, ph2dt, relocate,
 };
 use common::examples;
 use flate2::Compression;
@@ -83,6 +89,10 @@ const GOLDEN: &[(&str, u64)] = &[
     ("synthetic 150 ph2dt", 0x0dfc93af78b6abbc),
     ("synthetic 150 dt.ct", 0x1bff853568b31198),
     ("synthetic 150 lsqr", 0xfee3e897315a1bcd),
+    ("synthetic 50 ph2dt", 0x343b7eab6f6c4d8b),
+    ("synthetic 50 dt.ct", 0x99acab2cca2be4c0),
+    ("synthetic 50 dt.cc", 0x36c769a8c13ef0a6),
+    ("synthetic 50 both", 0x6399816b74b348f2),
 ];
 
 /// FNV-1a, a fixed hash with no dependency.
@@ -410,7 +420,8 @@ impl Run {
         let want = if from_examples(name) && !path.exists() {
             note(&format!(
                 "{name}: pins skipped, {} is missing (write it with ASEIS_GOLDEN_PRINT=1); \
-                 its digest was checked",
+                 only its thread check ran, and its digest was compared but fails \
+                 only with ASEIS_GOLDEN_EXACT",
                 path.display()
             ));
             None
@@ -531,6 +542,100 @@ fn relocation_case(name: &str, run: impl Fn() -> Relocation + Sync) -> Run {
     Run::new(name, &r)
 }
 
+/// The synthetic case with cross-correlation data, which pins what only
+/// the example cases reached before (and needs no example data): ph2dt
+/// outliers, flagged picks, dt.cc text and its parsing, cc weights and
+/// their reweighting. `catalog(50)` with every 29th pick 0.5 to 4.25 s
+/// late (ph2dt removes some of its pairs as outliers, near their
+/// threshold) and varied pick weights, a negative one
+/// (ph2dt's flag) on every 7th pick. Cross-correlation differential times
+/// for two of every three ph2dt rows: the picks' times before the delays
+/// plus up to 1 ms, weights from 0.3 to 1, and an unknown origin time
+/// correction (-999) for the pairs whose event rows sum to a multiple of
+/// 11 (dropped with both kinds of data), written as dt.cc and read back.
+/// Relocated with both kinds (LSQR); the second set of iterations
+/// reweights both by misfit, and cc data by distance.
+fn cross_correlation_cases() -> Vec<Run> {
+    let n = 50;
+    let s = catalog(n);
+    let mut picks = s.picks.clone();
+    for k in 0..picks.time.len() {
+        if k % 29 == 3 {
+            // From 0.5 to 4.25 s: some below and some above the outlier
+            // threshold of their pairs (0.5 s plus the travel time over the
+            // separation at 4 or 2.3 km/s).
+            picks.time[k] += 0.5 + 0.25 * ((k / 29) % 16) as f64;
+        }
+        match k % 7 {
+            0 => picks.weight[k] = -0.6,
+            1 => picks.weight[k] = 0.4,
+            2 => picks.weight[k] = 0.8,
+            _ => {}
+        }
+    }
+    let (ev, st, pk) = (s.catalog.view(), s.stations.view(), picks.view());
+    let cfg = ph2dt_config();
+    let ids: Vec<i64> = (0..n as i64).collect();
+    let ids = Col::from(&ids[..]);
+    let codes = &s.stations.code;
+    let mut runs = vec![ph2dt_case("synthetic 50", || {
+        let p = ph2dt(ev, st, pk, &cfg).unwrap();
+        let text = format_dt_ct(p.dt.view(), ids, codes).unwrap();
+        (p, text)
+    })];
+    let p = ph2dt(ev, st, pk, &cfg).unwrap();
+    assert!(
+        p.outliers.ev1.len() > 100,
+        "{} outliers",
+        p.outliers.ev1.len()
+    );
+    assert!(
+        p.dt.weight.contains(&0.7) && p.dt.weight.contains(&0.6),
+        "flagged pairs weigh (|w1| + |w2|) / 2"
+    );
+    let mut cc = CrossDt::default();
+    for k in (0..p.dt.len()).filter(|k| k % 3 != 2) {
+        let (a, b) = (p.dt.pick1[k] as usize, p.dt.pick2[k] as usize);
+        let (e1, e2) = (p.dt.ev1[k] as usize, p.dt.ev2[k] as usize);
+        let noise = 1e-3 * (((k * 7919) % 13) as f64 / 6.0 - 1.0);
+        let weight = 0.3 + 0.7 * (((k * 104_729) % 17) as f64 / 16.0);
+        let otc = if (e1 + e2) % 11 == 0 { f64::NAN } else { 0.0 };
+        let phase = Phase::from_code(p.dt.phase[k]).unwrap();
+        let dt = s.picks.time[a] - s.picks.time[b] + noise;
+        cc.push((e1, e2, p.dt.station[k] as usize), dt, weight, phase, otc);
+    }
+    let text = format_dt_cc(cc.view(), ids, codes).unwrap();
+    assert!(text.contains(" -999\n"));
+    check_digest("synthetic 50 dt.cc", fnv(&text));
+    let (cc, skips) = parse_dt_cc(&text, ids, codes).unwrap();
+    assert_eq!(skips, aseis_hypodd::io::DtSkips::default());
+    runs.push(Run::new("synthetic 50 dt.cc", &cc));
+    let set = |niter: usize, wt_cc: f64, wr: f64, wd_cc: f64| IterationSet {
+        niter,
+        wt_ccp: wt_cc,
+        wt_ccs: 0.5 * wt_cc,
+        wr_cc: wr,
+        wd_cc,
+        wt_ctp: 1.0,
+        wt_cts: 0.5,
+        wr_ct: wr,
+        wd_ct: -9.0,
+        damp: 70.0,
+    };
+    let config = HypoddConfig {
+        data: DataTypes::Both,
+        obs_cc: 4,
+        iterations: vec![set(3, 0.1, -9.0, -9.0), set(3, 1.0, 6.0, 4.0)],
+        ..hypodd_config(Solver::Lsqr)
+    };
+    let (ct, cc) = (p.dt.view(), cc.view());
+    let run = relocation_case("synthetic 50 both", || {
+        relocate(ev, st, Some(ct), Some(cc), &config).unwrap()
+    });
+    runs.push(run);
+    runs
+}
+
 /// Every case: the synthetic catalogs always, the examples when their data
 /// are available.
 fn run_cases() -> Vec<Run> {
@@ -555,6 +660,7 @@ fn run_cases() -> Vec<Run> {
             relocate(ev, st, Some(p.dt.view()), None, &config).unwrap()
         }));
     }
+    runs.extend(cross_correlation_cases());
     let Some(ex) = common::available(examples(), "HypoDD example data") else {
         return runs;
     };
@@ -602,7 +708,7 @@ fn run_cases() -> Vec<Run> {
 #[test]
 fn outputs_match_golden_results() {
     let runs = run_cases();
-    let expected = if examples().is_some() { 8 } else { 4 };
+    let expected = if examples().is_some() { 11 } else { 7 };
     assert_eq!(runs.len(), expected);
     for r in &runs {
         assert!(r.want.is_some() || from_examples(&r.name), "{}", r.name);
@@ -610,7 +716,8 @@ fn outputs_match_golden_results() {
         let bad = r.check(&r.pins);
         assert!(bad.is_empty(), "{}: {bad:#?}", r.name);
         let n: usize = r.pins.columns.iter().map(|c| c.1.len()).sum();
-        assert!(n > 0 && r.pins.float_columns().len() > 3, "{}", r.name);
+        // (Three float columns in the dt.cc case: dt, weight, otc.)
+        assert!(n > 0 && r.pins.float_columns().len() >= 3, "{}", r.name);
         for (_, v) in &want.columns {
             for x in v {
                 if let Value::Float(w) = x {

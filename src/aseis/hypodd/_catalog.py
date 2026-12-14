@@ -13,7 +13,7 @@ it).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -50,7 +50,22 @@ class EventSkippedWarning(HypoddWarning, aw.EventSkippedWarning):
 
 
 class DataDroppedWarning(HypoddWarning):
-    """Picks or differential times dropped: unknown station or event."""
+    """Differential times not used: of unknown (or skipped) events, or
+    with a negative weight."""
+
+
+class MissingStationWarning(HypoddWarning, aw.MissingStationWarning):
+    """Picks or differential times at stations without coordinates,
+    dropped."""
+
+
+class PickWeightChangeWarning(HypoddWarning, FutureWarning):
+    """
+    Shown once per session: pick weights now follow aseis's catalog rule
+    (:func:`pick_weights`), and some picks of the catalog weigh otherwise
+    than under the rule before (1 up to 0.05 s of pick uncertainty, then
+    ``(0.05 / uncertainty)**2``; the ``reference_uncertainty`` keyword).
+    """
 
 
 class NotRelocatedWarning(HypoddWarning, aw.LocationFailedWarning):
@@ -78,10 +93,45 @@ def pick_weights(time_weight) -> np.ndarray:
     ``time_weight`` of the pick's arrival at its event's reference origin
     where that is finite, else 1.0. A negative weight is passed on, and
     ph2dt reads it as its flag of a pick to use always (with the absolute
-    value as its weight).
+    value as its weight; a pair weighs (|w1| + |w2|) / 2).
     """
     w = np.asarray(time_weight, dtype=np.float64)
     return np.where(np.isfinite(w), w, 1.0)
+
+
+#: Whether :class:`PickWeightChangeWarning` was shown.
+_weight_change_shown = False
+
+
+def _warn_weight_change(picks: pd.DataFrame, weight: np.ndarray) -> None:
+    """One :class:`PickWeightChangeWarning` per session, when a pick of
+    ``picks`` (:func:`aseis.core.select.phase_picks` rows) weighs
+    ``weight`` but weighed otherwise under the rule before."""
+    global _weight_change_shown
+    if _weight_change_shown or not len(picks):
+        return
+    unc = picks["uncertainty"].to_numpy(dtype=np.float64)
+    bounds = 0.5 * (
+        picks["lower_uncertainty"].to_numpy(dtype=np.float64)
+        + picks["upper_uncertainty"].to_numpy(dtype=np.float64)
+    )
+    unc = np.where(np.isfinite(unc), unc, bounds)
+    known = np.isfinite(unc) & (unc > 0)
+    unc = np.where(known, unc, 0.05)
+    before = np.minimum(1.0, (0.05 / unc) ** 2)
+    changed = int((before != weight).sum())
+    if changed:
+        _weight_change_shown = True
+        aw.warn(
+            PickWeightChangeWarning,
+            f"{changed} of {len(weight)} picks weigh differently than before "
+            "the shared catalog rule: a pick now weighs the time_weight of its "
+            "arrival at the reference origin (a negative one is ph2dt's flag "
+            "of a pick to use always), else 1, and no longer 1 up to 0.05 s of "
+            "pick uncertainty, then (0.05 / uncertainty)**2 (the removed "
+            "reference_uncertainty keyword). Set the arrivals' time_weight to "
+            "choose the weights. Shown once per session.",
+        )
 
 
 def model_columns(model: VelocityModel) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -268,7 +318,8 @@ def catalog_picks(inputs: Inputs) -> tuple[dict[str, np.ndarray], np.ndarray]:
     columns (time: travel time in s from the event's reference origin;
     weight: :func:`pick_weights`), and their pick ids. Picks without a
     time are left out, and picks at stations without coordinates with one
-    :class:`DataDroppedWarning`.
+    :class:`MissingStationWarning`. A :class:`PickWeightChangeWarning` is
+    shown once per session when weights differ from the rule before.
     """
     picks = phase_picks(inputs.tables, ("P", "S"))
     event = pd.Index(inputs.event_ids).get_indexer(picks["event_id"])
@@ -285,7 +336,7 @@ def catalog_picks(inputs: Inputs) -> tuple[dict[str, np.ndarray], np.ndarray]:
     usable = (event >= 0) & ~np.isnat(time)
     known = station >= 0
     warn(
-        DataDroppedWarning,
+        MissingStationWarning,
         "at stations without coordinates dropped",
         [".".join(keys[k]) for k in np.flatnonzero(usable & ~known)],
         noun="pick(s)",
@@ -297,19 +348,95 @@ def catalog_picks(inputs: Inputs) -> tuple[dict[str, np.ndarray], np.ndarray]:
     table = table[~table.duplicated(["event", "station", "phase"]).to_numpy()]
     pos = table.index.to_numpy()
     rows = picks.iloc[pos]
+    weight = pick_weights(rows["time_weight"])
+    _warn_weight_change(rows, weight)
     out = {
         "event": table["event"].to_numpy(np.int64),
         "station": table["station"].to_numpy(np.int64),
         "time": np.ascontiguousarray(relative_seconds(rows, inputs.origins)),
-        "weight": pick_weights(rows["time_weight"]),
+        "weight": weight,
         "phase": _phase_codes(table["phase"].to_numpy()),
     }
     return out, rows["resource_id"].to_numpy(dtype=object)
 
 
+@dataclass
+class Dropped:
+    """Differential time rows that HypoDD does not use, by cause."""
+
+    #: Unknown (or skipped) event ids, and the rows of such events.
+    events: list = field(default_factory=list)
+    event_rows: int = 0
+    #: Unknown stations (network.station), and the rows at them.
+    stations: list = field(default_factory=list)
+    station_rows: int = 0
+    #: Rows of known events and stations with a negative weight.
+    negative: int = 0
+
+    def add(self, other: Dropped) -> Dropped:
+        return Dropped(
+            self.events + other.events,
+            self.event_rows + other.event_rows,
+            self.stations + other.stations,
+            self.station_rows + other.station_rows,
+            self.negative + other.negative,
+        )
+
+    def warn(self) -> None:
+        """At most one warning per cause."""
+        warn(
+            DataDroppedWarning,
+            "of unknown (or skipped) events dropped",
+            self.events,
+            noun="differential time(s)",
+            count=self.event_rows,
+        )
+        warn(
+            MissingStationWarning,
+            "at stations without coordinates dropped",
+            self.stations,
+            noun="differential time(s)",
+            count=self.station_rows,
+        )
+        if self.negative:
+            aw.warn(
+                DataDroppedWarning,
+                f"{self.negative} differential time(s) with a negative weight not "
+                "used: hypoDD uses no weight below 1e-5. A negative pick weight "
+                "is ph2dt's flag of a pick to use always; a pair weighs "
+                "(|w1| + |w2|) / 2 in aseis.hypodd.catalog_differential_times, "
+                "but (w1 + w2) / 2 in aseis.core.relative."
+                "catalog_differential_times; give abs(weight) to use them",
+            )
+
+
+#: Separator of network and station codes in station keys.
+_SEP = "\x1f"
+
+
+def _lookup(values: pd.Series, known) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    The row in ``known`` of each of ``values`` (-1 where none), looked up
+    once per distinct value; and the code of each value (its position
+    among the distinct values) and the distinct values.
+    """
+    codes, uniques = pd.factorize(values)
+    uniques = np.asarray(uniques, dtype=object)
+    at = pd.Index(list(known), dtype=object).get_indexer(uniques)
+    rows = np.full(len(codes), -1, dtype=np.int64)
+    ok = codes >= 0
+    rows[ok] = at[codes[ok]]
+    return rows, codes, uniques
+
+
+def _named(codes: np.ndarray, uniques: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """The distinct values of the ``rows`` (a mask) of factorized values."""
+    return uniques[np.unique(codes[rows & (codes >= 0)])]
+
+
 def differential_time_columns(
     dt: pd.DataFrame, inputs: Inputs, kind: str
-) -> tuple[dict[str, np.ndarray], list[str], int]:
+) -> tuple[dict[str, np.ndarray], Dropped]:
     """
     Columns of a differential time table (:data:`aseis.core.relative.
     DT_COLUMNS`; :func:`aseis.core.relative.check_differential_times`) for
@@ -318,31 +445,34 @@ def differential_time_columns(
     Catalog rows get travel_time_1 = dt and travel_time_2 = 0, or the
     table's travel_time_1 and travel_time_2 columns when it has them and
     they agree with ``dt`` (a ValueError otherwise). Rows of events or
-    stations not in ``inputs`` are dropped; returns the columns, the
-    unknown event ids and stations, and the number of rows dropped.
+    stations not in ``inputs`` are dropped. Rows with a negative weight are
+    kept, and counted: hypoDD does not use them (no weight below 1e-5),
+    as the original does. Returns the columns and what was dropped.
     """
     table = check_differential_times(dt)
-    id1 = table["event_id_1"].to_numpy(dtype=object)
-    id2 = table["event_id_2"].to_numpy(dtype=object)
-    events = pd.Index(inputs.event_ids)
-    e1, e2 = events.get_indexer(id1), events.get_indexer(id2)
-    station_row = {k: r for r, k in enumerate(inputs.station_keys)}
-    keys = list(
-        zip(table["network"].astype(str), table["station"].astype(str), strict=True)
+    e1, c1, u1 = _lookup(table["event_id_1"], inputs.event_ids)
+    e2, c2, u2 = _lookup(table["event_id_2"], inputs.event_ids)
+    keys = [f"{n}{_SEP}{c}" for n, c in inputs.station_keys]
+    pairs = table["network"].astype("str") + _SEP + table["station"].astype("str")
+    sta, cs, us = _lookup(pairs, keys)
+    events_ok = (e1 >= 0) & (e2 >= 0)
+    keep = events_ok & (sta >= 0)
+    no_station = events_ok & (sta < 0)
+    weight = table["weight"].to_numpy(np.float64)
+    dropped = Dropped(
+        events=sorted({*_named(c1, u1, e1 < 0), *_named(c2, u2, e2 < 0)}),
+        event_rows=int((~events_ok).sum()),
+        stations=sorted(k.replace(_SEP, ".") for k in _named(cs, us, no_station)),
+        station_rows=int(no_station.sum()),
+        negative=int((keep & (weight < 0)).sum()),
     )
-    sta = np.array([station_row.get(k, -1) for k in keys], dtype=np.int64)
-    keep = (e1 >= 0) & (e2 >= 0) & (sta >= 0)
-    unknown = sorted(
-        {e for e, r in zip(id1, e1, strict=True) if r < 0}
-        | {e for e, r in zip(id2, e2, strict=True) if r < 0}
-    ) + sorted({".".join(k) for k, r in zip(keys, sta, strict=True) if r < 0})
     values = table["dt"].to_numpy(np.float64)
     out = {
-        "event_1": e1[keep].astype(np.int64),
-        "event_2": e2[keep].astype(np.int64),
+        "event_1": e1[keep],
+        "event_2": e2[keep],
         "station": sta[keep],
-        "phase": _phase_codes(table["phase"].to_numpy())[keep],
-        "weight": table["weight"].to_numpy(np.float64)[keep],
+        "phase": (table["phase"] == "S").to_numpy(dtype=np.int64)[keep],
+        "weight": weight[keep],
     }
     if kind == "ct":
         if {"travel_time_1", "travel_time_2"} <= set(dt.columns):
@@ -363,7 +493,7 @@ def differential_time_columns(
     else:
         out["dt"] = values[keep]
         out["origin_time_correction"] = np.zeros(int(keep.sum()))
-    return out, unknown, int((~keep).sum())
+    return out, dropped
 
 
 def dt_frame(dt: dict, inputs: Inputs, pick_ids: np.ndarray) -> pd.DataFrame:
@@ -466,10 +596,13 @@ __all__ = [
     "PROGRAM",
     "SKIPPED",
     "DataDroppedWarning",
+    "Dropped",
     "EventSkippedWarning",
     "HypoddWarning",
     "Inputs",
+    "MissingStationWarning",
     "NotRelocatedWarning",
+    "PickWeightChangeWarning",
     "catalog_picks",
     "collect",
     "differential_time_columns",

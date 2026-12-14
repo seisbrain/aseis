@@ -14,7 +14,7 @@ import pyarrow as pa
 import pytest
 from aseis._aseis import hypodd as _hypodd
 from aseis._aseis.common import _data_address
-from hypodd_helpers import synthetic_arrays
+from hypodd_helpers import slow, synthetic_arrays
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -508,20 +508,116 @@ def test_broadcast_tables_are_bounded():
             _hypodd.relocate(evs, stations, top, vp, vs, **data)
     with pytest.raises(ValueError, match="event_ids has"):
         _hypodd.relocate(events, stations, top, vp, vs, cross_dt=cc, event_ids=i)
-    # travel_times is limited only when every input is broadcast (stored
-    # inputs bound its outputs); the wrapper passes broadcast inputs on
-    # without copying them (2**32 rays would take 32 GiB each).
+    # The binding limits travel_times only when every input is broadcast
+    # (stored inputs bound its outputs).
     broadcast = "rows of broadcast inputs is 4294967296, more than the limit"
     with pytest.raises(ValueError, match=broadcast):
-        hypodd.travel_times(MODEL, "P", f, 0.0, 1.0, 0.0, 0.0, 0.0)
-    with pytest.raises(ValueError, match=broadcast):
         _hypodd.travel_times(top, vp, vs, i, f, f, f, f, f, f)
-    many = np.broadcast_to(np.zeros(1), 2**25 + 1)
-    with pytest.raises(ValueError, match="more than the limit 33554432"):
-        hypodd.travel_times(MODEL, "P", many, 0.0, 1.0, 0.0, 0.0, 0.0)
     stored = np.linspace(0.0, 10.0, 7)
     r = hypodd.travel_times(MODEL, "P", 0.0, 0.0, 1.0, stored, 0.0, 0.0)
     assert len(r["time"]) == 7
+
+
+@pytest.mark.parametrize(
+    ("name", "inputs"),
+    [
+        # 2**32 rays from one broadcast value (32 GiB per output).
+        ("broadcast", lambda: (np.broadcast_to(np.zeros(1), 2**32), 0.0)),
+        # One more ray than the limit, from one value.
+        ("limit + 1", lambda: (np.broadcast_to(np.zeros(1), 2**25 + 1), 0.0)),
+        # A grid of 2**13 sources by 2**13 receivers: 2**26 rays from 2**14
+        # stored values, which flattening would copy into 7 x 512 MiB.
+        (
+            "grid",
+            lambda: (np.zeros((2**13, 1)), np.linspace(1.0, 50.0, 2**13)[None, :]),
+        ),
+        # Two stored values broadcast over 2**25 + 1 rows.
+        ("rows", lambda: (np.broadcast_to([0.0, 1.0], (2**25 + 1, 2)), 0.0)),
+    ],
+)
+def test_broadcast_rays_are_bounded_before_any_copy(name, inputs):
+    """More than MAX_BROADCAST_RAYS rays are a ValueError unless an input
+    holds a value per ray; it is raised from the shapes, before anything
+    is broadcast, flattened or allocated."""
+    import tracemalloc
+
+    source_x, receiver_x = inputs()
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError, match="more than MAX_BROADCAST_RAYS"):
+            hypodd.travel_times(MODEL, "P", source_x, 0.0, 5.0, receiver_x, 0.0, 0.0)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1 << 20, (name, peak)
+
+
+def test_broadcast_grids_are_traced_flat():
+    """A source grid against a receiver grid within the limit: one ray per
+    pair, in C order of the broadcast shape, as the rays of flat inputs."""
+    src = np.array([[1.0], [2.0], [3.0]])
+    rec = np.array([[10.0, 20.0]])
+    r = hypodd.travel_times(MODEL, ["P", "S"], src, 0.0, 5.0, rec, 0.0, 0.0)
+    flat = hypodd.travel_times(
+        MODEL,
+        np.tile(["P", "S"], 3),
+        np.repeat([1.0, 2.0, 3.0], 2),
+        0.0,
+        5.0,
+        np.tile([10.0, 20.0], 3),
+        0.0,
+        0.0,
+    )
+    for key in r:
+        np.testing.assert_array_equal(r[key], flat[key], err_msg=key)
+
+
+@slow
+def test_stored_inputs_are_not_limited():
+    """An input holding one value per ray lifts the limit: 2**25 + 1 rays
+    of one stored array and broadcast scalars (about 4 GiB of results)."""
+    n = hypodd.MAX_BROADCAST_RAYS + 1
+    receiver_x = np.linspace(1.0, 50.0, n)
+    r = hypodd.travel_times(MODEL, "P", 0.0, 0.0, 5.0, receiver_x, 0.0, 0.0)
+    assert len(r["time"]) == n and np.isfinite(r["time"][[0, -1]]).all()
+    del r
+    top, vp, vs = model_columns(MODEL)
+    b = np.broadcast_to(np.zeros(1), n)
+    i = np.broadcast_to(np.zeros(1, dtype=np.int64), n)
+    r = _hypodd.travel_times(top, vp, vs, i, b, b, b + 5.0, receiver_x, b, b)
+    assert len(r["time"]) == n
+
+
+def test_text_columns_go_back_into_the_bindings():
+    """The text columns the bindings return (pyarrow large_string) are
+    taken back as station codes, as are lists, numpy str arrays and pandas
+    Series; nulls and other types are a ValueError."""
+    import pandas as pd
+
+    text = "AAA 37.0 -122.0 120\nBBB 37.5 -122.25 0\n"
+    s = _hypodd.parse_stations(text)
+    assert s["code"].type == pa.large_string()
+    written = _hypodd.format_stations(s["code"], s)
+    for codes in (["AAA", "BBB"], np.array(["AAA", "BBB"]), pd.Series(["AAA", "BBB"])):
+        assert _hypodd.format_stations(codes, s) == written
+    again = _hypodd.parse_stations(written)
+    assert again["code"].to_pylist() == ["AAA", "BBB"]
+    phase = (
+        "# 1985  1 24  2 19 58.71  37.8832 -122.2415    9.80 1.40  0.15  0.51  "
+        "0.02      38542\nBBB 2.85 -0.00001 P\nAAA 3.43 0.5 S\n"
+    )
+    p = _hypodd.parse_phase(phase, s["code"])
+    out = _hypodd.format_phase(p["events"], p["picks"], s["code"])
+    q = _hypodd.parse_phase(out, again["code"])
+    for key in p["picks"]:
+        np.testing.assert_array_equal(q["picks"][key], p["picks"][key], err_msg=key)
+    assert q["picks"]["weight"][0] == -0.00001
+    with pytest.raises(ValueError, match="must not hold nulls"):
+        _hypodd.format_stations(pa.array(["AAA", None]), s)
+    with pytest.raises(ValueError, match="not a string type"):
+        _hypodd.format_stations(pa.array([1, 2]), s)
+    with pytest.raises(ValueError, match="sequence of str or an Arrow string"):
+        _hypodd.format_stations(5, s)
 
 
 @settings(max_examples=100, deadline=None)
@@ -565,8 +661,13 @@ for solver in ("svd", "lsqr"):
                                min_obs_ct=4, solver=solver, lsqr_errors=True)
     out.append(r["events"])
 out.append(p["dt"])
-out.append({{"dt.ct": np.array([hypodd.io._hypodd.format_dt_ct(
-    ct, inputs.events["id"], inputs.codes)])}})
+# Eight copies of the table: several of format_dt_ct's parallel groups of
+# 4096 rows, written in order (as the copies one by one).
+big = {{k: np.tile(v, 8) for k, v in ct.items()}}
+one = hypodd.io._hypodd.format_dt_ct(ct, inputs.events["id"], inputs.codes)
+text = hypodd.io._hypodd.format_dt_ct(big, inputs.events["id"], inputs.codes)
+assert len(big["weight"]) > 3 * 4096 and text == one * 8
+out.append({{"dt.ct": np.array([text])}})
 sys.stdout.buffer.write(pickle.dumps(out))
 """
 

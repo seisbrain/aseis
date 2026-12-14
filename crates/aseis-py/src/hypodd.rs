@@ -3,7 +3,11 @@
 //! Tables are dicts of one-dimensional numpy columns: float64 values and
 //! int64 row indices, ids and codes. They are borrowed without copying
 //! (any strides, but aligned and with strides of whole items). Results are
-//! dicts of columns moved into numpy without copying. Rows refer to each
+//! dicts of columns moved into numpy without copying; text (station codes,
+//! cluster messages) comes as pyarrow ``large_string`` arrays, as in every
+//! aseis binding (``common::Columns::put_str``). Station ``codes`` are
+//! taken as such arrays (e.g. the ``code`` column of ``parse_stations``),
+//! pandas ``str`` Series or sequences of ``str``. Rows refer to each
 //! other by index (a pick's ``event`` is a row of the event table). Phase
 //! codes are 0 (P) and 1 (S). Depths are km (positive down, from the
 //! model's datum), elevations m, times s, distances km. Parameters default
@@ -32,7 +36,8 @@ use pyo3::types::PyDict;
 use rayon::prelude::*;
 
 use crate::common::{
-    Addresses, Columns, MAX_ROWS, count, detach, rows_checked, value_error, view, view_opt,
+    Addresses, ArrowStrings, Columns, MAX_ROWS, count, detach, rows_checked, value_error, view,
+    view_opt,
 };
 
 /// Borrowed columns of a table passed as a dict: the float64 columns
@@ -844,9 +849,25 @@ fn travel_times<'py>(
     Ok(out.into_dict())
 }
 
-fn codes(list: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<String>> {
-    list.extract::<Vec<String>>()
-        .map_err(|_| PyValueError::new_err(format!("{name} must be a sequence of str")))
+/// Station codes: an Arrow string array or stream (the ``code`` and
+/// ``station`` columns the parsers return, a pandas ``str`` Series) or a
+/// sequence of ``str`` (a list, a numpy ``U`` array).
+fn codes(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<String>> {
+    if obj.hasattr("__arrow_c_array__")? || obj.hasattr("__arrow_c_stream__")? {
+        let column = ArrowStrings::extract(obj, name)?;
+        return column
+            .iter()
+            .map(|v| {
+                v.map(str::to_owned)
+                    .ok_or_else(|| PyValueError::new_err(format!("{name} must not hold nulls")))
+            })
+            .collect();
+    }
+    obj.extract::<Vec<String>>().map_err(|_| {
+        PyValueError::new_err(format!(
+            "{name} must be a sequence of str or an Arrow string array"
+        ))
+    })
 }
 
 /// Read station.dat: dict with ``code`` (pyarrow large_string array), ``latitude``,
@@ -1451,6 +1472,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_STATIONS", aseis_hypodd::MAX_STATIONS)?;
     m.add("MAX_PICKS", aseis_hypodd::MAX_PICKS)?;
     m.add("MAX_DIFF_TIMES", aseis_hypodd::MAX_DIFF_TIMES)?;
+    m.add("MAX_BROADCAST_RAYS", MAX_ROWS)?;
     m.add("EVENT_STATUS", event_status(m.py())?)?;
     m.add("PH2DT_STATUS", ph2dt_status(m.py())?)?;
     Ok(())
