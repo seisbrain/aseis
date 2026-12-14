@@ -196,7 +196,7 @@ def datum_model(velocity_model: VelocityModel, datum_km: float) -> VelocityModel
     # The last layer starting at or above the datum (the first if none).
     first = max([k for k, d in enumerate(tops) if d <= top], default=0)
     return VelocityModel(
-        depth=[top, *tops[first + 1 :]],
+        depth=np.array([top, *tops[first + 1 :]]),
         vp=velocity_model.vp[first:],
         vs=velocity_model.vs[first:],
         name=velocity_model.name,
