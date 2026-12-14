@@ -14,7 +14,7 @@ A complete earthquake seismology environment in Python: association, location, r
 **Documentation: https://seisbrain.github.io/aseis/**
 
 > [!WARNING]
-> Aseis is highly experimental and agent-driven. It is tested against the original programs, but expect bugs and breaking changes, and check results before relying on them.
+> Aseis is currently a high-risk experiment and you shouldn't use it. It is an agent-driven port of popular earthquake seismology software to Rust with a Python interface. 
 
 `Aseis` is the (A)gentic (S)eismic (E)nvironment (I)ncluding (S)kills.
 
