@@ -48,22 +48,32 @@ Every program needs:
 2. Differential tests against the original program on the same inputs: the bundled example datasets in `vendor/<prog>` plus synthetic data from `aseis.testing`. They skip when the reference binaries are missing. State tolerances explicitly and justify them (e.g. single versus double precision).
 3. Python tests in `tests/<prog>/`: the ObsPy API against synthetic truth, hypothesis-based fuzzing of the bindings (random shapes, NaN/inf, empty inputs; must raise `ValueError` or succeed, never crash), zero-copy checks, and thread-count determinism.
 4. A cargo-fuzz crate in `fuzz/<prog>/` with targets for every parser and numeric entry point. Run each target for at least 5 minutes without a crash, and report the commands and the results.
-5. Coverage: at least 90% line coverage for `crates/aseis-<prog>` (`cargo llvm-cov -p aseis-<prog>`) and for `src/aseis/<prog>` (`pytest --cov=aseis.<prog>`). Report the numbers.
+5. Coverage: at least 90% line coverage for `crates/aseis-<prog>` (`cargo llvm-cov -p aseis-<prog>`) and for `src/aseis/<prog>` (`pytest --cov=src/aseis/<prog>`). Report the numbers.
 
 ## Commands
 
+aseis needs Python 3.14 or newer. The conda env provides gfortran and cmake for the reference binaries only.
+
 ```bash
-export PATH=~/mambaforge/envs/aseis/bin:$PATH          # gfortran, cmake, python 3.12
+export PATH=~/mambaforge/envs/aseis/bin:$PATH          # gfortran, cmake (reference builds)
 export ASEIS_BIN_DIR=/home/derrick/Gits/aseis/build/reference/aseis/bin   # reference binaries
+export ASEIS_REQUIRE_REFERENCE=1                        # fail, not skip, when a reference binary is missing
+export ASEIS_HYPODD_GOLDEN_DIR=/home/derrick/Gits/aseis/build/reference/golden/hypodd  # example pins, never committed
+uv venv --python 3.14 .venv && VIRTUAL_ENV=$PWD/.venv uv pip install -e . pytest pytest-cov hypothesis
 cargo test -p aseis-<prog>
 cargo clippy -p aseis-<prog> --all-targets -- -D warnings
 cargo fmt --all --check
 cargo llvm-cov -p aseis-<prog> --summary-only
-pip install --no-build-isolation -e .                   # rebuild the extension (in your venv)
-pytest tests/<prog> --cov=aseis.<prog>
+.venv/bin/python -m pytest tests/<prog> --cov=src/aseis/<prog>
 ruff check src tests && ruff format --check src tests
 cargo +nightly fuzz run --fuzz-dir fuzz/<prog> <target> -- -max_total_time=300
 ```
+
+Optional test switches: `ASEIS_GOLDEN_EXACT=1` asserts exact golden digests (Linux x86_64 only), `ASEIS_SLOW_TESTS=1` runs the slow tests.
+
+Tests must hold on Linux, macOS and Windows against an installed wheel (`.github/workflows/release.yaml` runs them with `src/` removed): no fixed CPU-time bounds (compare best-of-N ratios), skip POSIX-only checks (`resource`, `/proc`, fork) elsewhere, and never rely on hypothesis's example sequence for statistics (hypothesis mixes in constants from local modules).
+
+Documentation: `docs/` (great-docs; needs Quarto 1.9.18 or newer). Build with `great-docs build`; `.github/workflows/docs.yaml` publishes it to GitHub Pages from main. Releases: push a `v<version>` tag matching `pyproject.toml`; `release.yaml` builds the wheels and publishes to PyPI through the `pypi` environment.
 
 ## Licensing
 
