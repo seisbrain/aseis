@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 import warnings
 
@@ -13,6 +14,7 @@ from obspy import UTCDateTime
 from obspy.core.event import Pick, WaveformStreamID
 from obspy.geodetics import gps2dist_azimuth, kilometers2degrees
 
+import aseis.hypoinverse as hp
 from aseis.core.traveltime import first_arrival
 from aseis.core.velocity import VelocityModel
 from aseis.hypoinverse import (
@@ -508,3 +510,47 @@ def test_crust_models(dataset):
     assert horizontal_km(origin, dataset.truth.iloc[0]) < 0.01
     with pytest.raises(ValueError, match="velocit"):
         locate(cat, dataset.inventory, slow)
+
+
+def _sections(doc: str) -> dict[str, list[str]]:
+    """The numpydoc sections of a docstring: title to lines."""
+    lines = inspect.cleandoc(doc).splitlines()
+    out: dict[str, list[str]] = {"": []}
+    title = ""
+    for k, line in enumerate(lines):
+        if k + 1 < len(lines) and set(lines[k + 1]) == {"-"} and line.strip():
+            title = line.strip()
+            out[title] = []
+        elif set(line) != {"-"}:
+            out[title].append(line)
+    return out
+
+
+@pytest.mark.parametrize("name", sorted(hp.__all__))
+def test_docstrings_document_every_parameter(name):
+    # The API reference reads the docstrings statically (numpydoc): a one
+    # line summary, one Parameters entry per parameter and no others (an
+    # entry may name several, "a, b : type"), and Returns with a type line.
+    obj = getattr(hp, name)
+    if not callable(obj) or isinstance(obj, type):
+        return
+    doc = obj.__doc__
+    assert doc and doc.strip(), name
+    sections = _sections(doc)
+    summary = sections[""][0]
+    assert summary.endswith(".") and (len(sections[""]) == 1 or not sections[""][1])
+    entries = [
+        n.strip()
+        for line in sections.get("Parameters", [])
+        if line and not line[0].isspace()
+        for n in line.split(" : ")[0].split(",")
+    ]
+    params = [
+        p.name
+        for p in inspect.signature(obj).parameters.values()
+        if not p.name.startswith("_")
+        and p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)
+    ]
+    assert sorted(entries) == sorted(params), name
+    returns = sections.get("Returns", [])
+    assert returns and not returns[0][0].isspace(), name

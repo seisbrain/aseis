@@ -26,7 +26,7 @@ print(f"RMS residual {o.quality.standard_error:.4f} s")
 
 ## From Hypoinverse files
 
-`read_dataset` and `read_crh` read station, archive (phase), delay and CRH files; `locate_arrays` takes the same options as `locate`. Hypoinverse's test event `testone` (station and delay files cut to its stations), with the settings of `testone.hyp`:
+`read_dataset` and `read_crh` read station, archive (phase), delay and CRH files; `locate_arrays` takes their result as it is, plus the options of `locate`. Hypoinverse's test event `testone` (station and delay files cut to its stations), with the settings of `testone.hyp`:
 
 ```{python}
 #| echo: false
@@ -42,14 +42,9 @@ read = lambda name: Path(name).read_text()
 data = aseis.hypoinverse.read_dataset(
     read("testone.sta"), read("testone.phs"), delays=read("testone.del")
 )
-arrays = {
-    k: v
-    for k, v in data.items()
-    if not k.startswith(("skipped", "pick_line"))
-}
 _, crh = aseis.hypoinverse.read_crh(read("gey.crh"))
 out = aseis.hypoinverse.locate_arrays(
-    **arrays,
+    **data,
     p_model=crh,
     vp_vs=1.78,  # the commands POS, RMS, DIS, DI1 and WET
     residual_weighting=(4, 0.1, 2, 3),
@@ -76,10 +71,10 @@ Hypoinverse 1.40: 38.814 -122.816, 1.74 km (`testone.arc`). All readers and writ
 
 | Option | Default | Original | Meaning |
 |---|---|---|---|
-| `trial_depth` | 5.0 | `ZTR` | Trial depth (km); a list tries each and keeps the best. |
+| `trial_depth` | 5.0 | `ZTR` | Trial depth (km, model depth); a list tries each and keeps the best. |
 | `fix_depth` | False | `ZTR` (fix flag) | Fix depth at the trial depth. |
 | `min_stations` | 4 | `MIN` | Fewest weighted readings to locate. |
-| `vp_vs`{.gd-no-link} | 1.73 | `POS` | S time = `vp_vs`{.gd-no-link} × P time + `s_offset`, without an S model. |
+| `vp_vs`{.gd-no-link} | 1.73 | `POS` | S time = `vp_vs`{.gd-no-link} × P time + `s_offset`, for a `CrustModel` without `s_velocity_model`. |
 | `weight_thresholds` | (0.05, 0.1, 0.2, 0.4) | none | Uncertainty limits (s) for codes 0-3; larger is code 4 (unused). |
 
 ::: {.callout-note collapse="true" title="The other 25 options"}
@@ -89,13 +84,13 @@ Trial depths are below the model top (layered and table models) or sea level (gr
 |---|---|---|---|
 | `s_velocity_model` | none | `SAL` | S `CrustModel` for a `CrustModel` P model. |
 | `s_offset` | 0.0 | `PSM` (`POSB`) | Added to S times from `vp_vs`{.gd-no-link} (s). |
-| `use_catalog_trial` | True | trial in the phase file | Start at each event's origin, else below the earliest P station. |
+| `use_catalog_trial` | True | trial in the phase file | Start at each event's origin, else below the station with the earliest weighted P. |
 | `reading_error` | 0.10 | `ERR` | Reading and timing error (s). |
 | `rms_error_factor` | 1.0 | `ERC` | RMS weight in the error estimates. |
 | `distance_weighting` | (4, 50.0, 1.0, 3.0) | `DIS` | (start iteration, minimum scale distance km, taper start, taper end); the taper is in multiples of the second-closest station's distance. |
 | `initial_distance_weighting` | (100, 50.0, 3.0, 6.0) | `DI1` | The same before `distance_weighting` starts; start 100 is off. |
 | `residual_weighting` | (4, 0.16, 1.5, 3.0) | `RMS` | (start iteration, minimum RMS s, taper start, taper end); the taper is in multiples of the RMS. |
-| `keep_weak_events` | False | `JUN` | Drop distance and residual weighting if under 4 readings remain. |
+| `keep_weak_events` | False | `JUN` | Drop distance and residual weighting if under 4 weighted readings remain. |
 | `s_weight` | 1.0 | `SWT` | Factor on all S weights. |
 | `code_weights` | (1.0, 0.75, 0.5, 0.25) | `WET` | Weights of codes 0-3. |
 | `min_datum_elevation` | -120.0 | `GEO` (`IELMIN`) | Lowest station elevation for the depth datum (m). |

@@ -109,6 +109,8 @@ reference:
         - nonlinloc.write_grid
         - nonlinloc.control_inputs
         - nonlinloc.parse_obs
+        - nonlinloc.obs_inputs
+        - nonlinloc.write_obs
         - nonlinloc.read_scatter
         - nonlinloc.write_scatter
         - nonlinloc.parse_control
@@ -124,6 +126,12 @@ reference:
         - growclust.TravelTimeTables
         - growclust.TravelTimeGrid
         - growclust.read_nll_grid
+    - subtitle: GrowClust files
+      contents:
+        - growclust.io.read_events
+        - growclust.io.read_stations
+        - growclust.io.read_differential_times
+        - growclust.io.read_velocity_model
     - title: HypoDD
       desc: Double-difference relative relocation.
       contents:
@@ -135,6 +143,8 @@ reference:
         - hypodd.travel_times
     - subtitle: HypoDD files
       contents:
+        - hypodd.io.read_inputs
+        - hypodd.io.read_hypodd_inp
         - hypodd.io.read_stations
         - hypodd.io.read_phase
         - hypodd.io.read_events

@@ -91,7 +91,7 @@ len(dt)
 
 ## From HypoDD files
 
-`aseis.hypodd.io` reads and writes `hypoDD.inp`, `station.dat`, `event.dat`, `phase.dat`, `dt.ct` and `dt.cc`, with HypoDD's column names (renamed below for `relocate_df`). These files hold the example data:
+`aseis.hypodd.io` reads and writes `hypoDD.inp`, `station.dat`, `event.dat`, `phase.dat`, `dt.ct` and `dt.cc`, with HypoDD's column names; `io.read_inputs` turns a `hypoDD.inp` and its files into the keywords of `relocate_df`. These files hold the example data:
 
 ```{python}
 #| echo: false
@@ -143,26 +143,9 @@ io.write_hypodd_inp(
 ```
 
 ```{python}
-from aseis import VelocityModel
 from aseis.hypodd import io
 
-inp = io.read_hypodd_inp("hypoDD.inp")
-stations = io.read_stations(inp["files"]["stations"])
-events = io.read_events(inp["files"]["events"])
-ct = io.read_dt_ct(inp["files"]["dt_ct"], events, stations)
-out = aseis.hypodd.relocate_df(
-    {
-        "events": events.rename(columns={"id": "event_id"}).assign(
-            depth=events["depth"] * 1000
-        )
-    },
-    stations.rename(columns={"code": "station"}).assign(network=""),
-    VelocityModel(inp["model_top"], inp["model_vp"], inp["model_vs"]),
-    catalog_dt=ct.rename(
-        columns={"id_1": "event_id_1", "id_2": "event_id_2"}
-    ).assign(dt=ct["travel_time_1"] - ct["travel_time_2"], network=""),
-    **{k: v for k, v in inp.items() if k in aseis.hypodd.RELOCATE_KEYWORDS},
-)
+out = aseis.hypodd.relocate_df(**io.read_inputs("hypoDD.inp"))
 print(
     f"{out['latitude'][0]:.4f} {out['longitude'][0]:.4f}",
     f"{out['depth'][0] / 1000:.2f} km"
@@ -174,7 +157,9 @@ print(
 os.chdir(home)
 ```
 
-The compiled hypoDD gives 40.0041 -120.0019, 8.705 km on the same files. All readers and writers: [reference](../reference/index.qmd#hypodd-files).
+- The compiled hypoDD gives 40.0041 -120.0019, 8.705 km on the same files.
+- Unknown origin-time corrections (OTC -999) in `dt.cc` are dropped, as hypoDD does; a CID or ID selection in `hypoDD.inp` raises `ValueError` (use `relocate_arrays`).
+- All readers and writers: [reference](../reference/index.qmd#hypodd-files).
 
 ## Configuration
 
@@ -218,12 +203,12 @@ Used only when differential times come from picks (no `catalog_dt`); otherwise i
 | `min_obs_ct` | 8 | OBSCT | Catalog observations linking a pair (with both kinds, the sum; 0 is no clustering). |
 | `min_pair_station_distance` | off (-9) | MINDS | Drop stations nearer (km) to the pair; ≤ 0 is off. |
 | `max_pair_station_distance` | off (-9) | MAXDS | Drop stations farther (km) from the pair; ≤ 0 is off. |
-| `max_gap` | off (-9) | MAXGAP | Drop pairs with a larger azimuthal gap (degrees). |
+| `max_gap` | off (-9) | MAXGAP | Drop pairs with a larger azimuthal gap (degrees); not positive is off. |
 | `start` | `"catalog"` | ISTART | Or the cluster `"centroid"`. |
 | `solver` | SVD up to 50 events, else LSQR | ISOLV | `"svd"` (errors; ≤ 200 events) or `"lsqr"`. |
 | `remove_airquakes` | `True` | IAQ | Remove events above the model top; `False` resets their depth. |
 | `iterations` | for the data given | NSET, iteration lines | (n, 10) array ([below](#iteration-sets)). |
-| `lsqr_errors` | `False` | none | LSQR location errors (else NaN). |
+| `lsqr_errors` | `False` | none | LSQR location errors (else NaN); not comparable with hypoDD's. |
 :::
 
 ### Iteration sets
