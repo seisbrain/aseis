@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+thiserror.workspace = true
+# Karney's geodesics (MIT), for wgs84_inverse.
+geographiclib-rs = { version = "0.2", default-features = false }
 
 [dev-dependencies]
 proptest.workspace = true

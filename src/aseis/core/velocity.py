@@ -93,7 +93,7 @@ class VelocityModel:
         if bottom <= self.depth[-1]:
             raise ValueError("bottom must be below the top of the half-space")
         depths, values = [], []
-        tops = list(self.depth) + [bottom]
+        tops = [*self.depth, bottom]
         for i, v in enumerate(vel):
             depths += [tops[i], tops[i + 1]]
             values += [v, v]
