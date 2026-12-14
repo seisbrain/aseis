@@ -7,7 +7,7 @@ GrowClust sharpens a cluster of earthquakes by relocating them relative to each 
 
 - **Original:** the Fortran GrowClust 1.x by Daniel Trugman and Peter Shearer. Given a map `projection` or 3D travel-time `grids`, aseis runs the algorithm of GrowClust3D.jl instead [@trugman2023].
 - **License:** GPL-3, like both originals.
-- **Not ported:** the control file and GrowClust's text input and output files.
+- **Not ported:** the control file, GrowClust's output files and its binary `xcordata` format.
 - **Differences:** [below](#differences-from-the-original) and in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-growclust/PORTING.md).
 
 ## Example
@@ -49,7 +49,47 @@ A catalog time without a `cc` counts as fully correlated; a cross-correlation ti
 
 ## From GrowClust files
 
-aseis has no readers for GrowClust's event list, station list, `xcordata` and velocity model files; read them with pandas into the tables above and call `relocate_tables`. `read_nll_grid` reads NonLinLoc travel-time grids for GrowClust3D.
+`aseis.growclust.io` reads GrowClust's input files, the event list, station list, text `xcordata` and velocity model, into tables that `relocate_tables` takes as they are. Give each reader the format its control file names (`evlist_fmt`, `stlist_fmt`, `tdif_fmt`). Here the files were written from the example data as the reference wrapper writes them for the compiled GrowClust:
+
+```{python}
+#| echo: false
+#| output: false
+# Write GrowClust input files from the example data, in a scratch directory.
+import os
+import tempfile
+import warnings
+
+from aseis.reference.growclust.core import write_inputs
+
+home = os.getcwd()
+os.chdir(tempfile.mkdtemp())
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    write_inputs(".", located, ex.inventory, ex.differential_times, ex.model)
+```
+
+```{python}
+from aseis.growclust import io
+
+stations = io.read_stations("stlist.txt", 2)  # stlist_fmt 2: elevations in m
+table = aseis.growclust.relocate_tables(
+    io.read_events("evlist.txt", 1),
+    stations,
+    io.read_differential_times("xcordata.txt", 12),  # tdif_fmt 12: t1 - t2
+    io.read_velocity_model(
+        "vzmodel.txt", datum_km=stations["elevation"].mean() / 1000
+    ),
+)
+row = table.iloc[0]
+print(f"event {row.event_id}: depth {row.depth / 1000:.2f} km, cluster {row.cluster}")
+```
+
+```{python}
+#| echo: false
+os.chdir(home)
+```
+
+The model file's depths are below GrowClust's datum: the mean elevation of the listed stations with station list format 2, else sea level. `read_velocity_model` takes that datum and returns depths below sea level. GrowClust interpolates linearly between model points; a gradient becomes thin constant layers (`gradient_step_km`). Event ids are the file's numbers, as text. `read_nll_grid` reads NonLinLoc travel-time grids for GrowClust3D.
 
 ## Configuration
 
