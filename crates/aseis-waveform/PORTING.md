@@ -60,7 +60,8 @@ From `tests/waveform/test_waveform_reference.py`, relative to the largest absolu
 
 | Method | Tolerance | Why |
 |---|---|---|
-| `detrend` simple/constant/demean, `taper` (hann, hamming, boxcar, triang, bartlett, cosine), `differentiate`, `integrate`, `normalize`, `trim`, `slice`, `merge` | exact | same operations in the same order (pairwise sums as numpy) |
+| `detrend` simple/constant/demean, `differentiate`, `integrate`, `normalize`, `trim`, `slice`, `merge` | exact | same operations in the same order (pairwise sums as numpy) |
+| `taper` with hann, hamming, boxcar, triang, bartlett and cosine windows | 1e-15 | numpy's SIMD `cos` can differ from the C library's by one ulp |
 | `filter` (Butterworth) | 1e-11 | numpy's SIMD `tan` (pre-warping) can differ from the C library's by one ulp; sections then agree to 4e-15 (`test_butterworth_sections_match_scipy`) and the recursive filter carries this to at most 1.5e-13 measured for orders up to 10 |
 | `detrend` linear | 1e-12 | closed form versus `gelsd`; measured 2e-16 |
 | `detrend` polynomial (order up to 5) | 1e-9 | conditioning of `np.polyfit` (deviation 7); measured up to 1e-11 |
@@ -69,25 +70,47 @@ From `tests/waveform/test_waveform_reference.py`, relative to the largest absolu
 
 ## Speed
 
-Measured with `crates/aseis-waveform/benches/bench_vs_obspy.py` (ObsPy 1.5.2, numpy 2.5.5, 16 CPUs; best of 3, wall clock). aseis runs with the default `inplace=False`, so its times include allocating the new arrays and copying the stats; ObsPy's exclude the copy it needs to keep the input. Traces are processed in parallel, so one long trace runs on one thread. aseis is slower than ObsPy for `normalize`, padded `trim` and the taper of one long trace.
+Measured with `crates/aseis-waveform/benches/bench_vs_obspy.py` (ObsPy 1.5.2, numpy 2.5.5, 16 CPUs; best of 5, wall clock, seconds). Four columns compare like with like:
 
-| shape | method | ObsPy (s) | aseis 1 thread (s) | aseis all threads (s) | speed-up 1 / all |
-|---|---|---:|---:|---:|---:|
-| 1 x 1e6 | detrend linear | 0.0418 | 0.0023 | 0.0027 | 18.3x / 15.3x |
-| 1 x 1e6 | detrend demean | 0.0016 | 0.0011 | 0.0012 | 1.5x / 1.3x |
-| 1 x 1e6 | taper 5% hann | 0.0044 | 0.0059 | 0.0059 | 0.7x / 0.7x |
-| 1 x 1e6 | filter bandpass zerophase | 0.0134 | 0.0112 | 0.0113 | 1.2x / 1.2x |
-| 1 x 1e6 | differentiate | 0.0022 | 0.0010 | 0.0010 | 2.2x / 2.2x |
-| 1 x 1e6 | integrate | 0.0044 | 0.0015 | 0.0014 | 3.0x / 3.1x |
-| 1 x 1e6 | normalize | 0.0010 | 0.0026 | 0.0027 | 0.4x / 0.4x |
-| 1 x 1e6 | trim with padding | 0.0006 | 0.0013 | 0.0034 | 0.4x / 0.2x |
-| 1 x 1e6 | merge (gaps, overlaps) | 0.0016 | 0.0006 | 0.0005 | 3.0x / 3.3x |
-| 500 x 1e5 | detrend linear | 1.0877 | 0.2299 | 0.0541 | 4.7x / 20.1x |
-| 500 x 1e5 | detrend demean | 0.2312 | 0.1697 | 0.0501 | 1.4x / 4.6x |
-| 500 x 1e5 | taper 5% hann | 0.2264 | 0.2078 | 0.0854 | 1.1x / 2.7x |
-| 500 x 1e5 | filter bandpass zerophase | 1.1194 | 0.6787 | 0.0839 | 1.6x / 13.3x |
-| 500 x 1e5 | differentiate | 0.1758 | 0.1697 | 0.0502 | 1.0x / 3.5x |
-| 500 x 1e5 | integrate | 0.3111 | 0.1903 | 0.0498 | 1.6x / 6.2x |
-| 500 x 1e5 | normalize | 0.0734 | 0.2454 | 0.0505 | 0.3x / 1.5x |
-| 500 x 1e5 | trim with padding | 0.0737 | 0.1007 | 0.0741 | 0.7x / 1.0x |
-| 500 x 1e5 | merge (gaps, overlaps) | 0.2506 | 0.0505 | 0.0467 | 5.0x / 5.4x |
+- **ObsPy in place**: ObsPy's method on a fresh copy of the stream, the copy not timed. This is how ObsPy works.
+- **ObsPy copy+op**: `st.copy().method(...)`, the copy timed too. This gives what aseis's default gives: a new stream, the input unchanged.
+- **aseis default** (`inplace=False`): compare with ObsPy copy+op.
+- **aseis in place** (`inplace=True`, on a fresh copy not timed): compare with ObsPy in place.
+
+The aseis columns are given on one thread and on all threads (`RAYON_NUM_THREADS`).
+
+| shape | method | ObsPy in place | ObsPy copy+op | aseis default, 1 thread | aseis default, all threads | aseis in place, 1 thread | aseis in place, all threads |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 x 1e6 | detrend linear | 0.0432 | 0.0451 | 0.0020 | 0.0020 | 0.0017 | 0.0018 |
+| 1 x 1e6 | detrend demean | 0.0014 | 0.0019 | 0.0009 | 0.0009 | 0.0006 | 0.0006 |
+| 1 x 1e6 | taper 5% hann | 0.0041 | 0.0046 | 0.0012 | 0.0012 | 0.0009 | 0.0009 |
+| 1 x 1e6 | filter bandpass zerophase | 0.0131 | 0.0138 | 0.0108 | 0.0108 | 0.0105 | 0.0104 |
+| 1 x 1e6 | differentiate | 0.0022 | 0.0029 | 0.0009 | 0.0009 | 0.0005 | 0.0006 |
+| 1 x 1e6 | integrate | 0.0044 | 0.0051 | 0.0013 | 0.0013 | 0.0010 | 0.0010 |
+| 1 x 1e6 | normalize | 0.0009 | 0.0011 | 0.0007 | 0.0005 | 0.0009 | 0.0003 |
+| 1 x 1e6 | trim with padding | 0.0006 | 0.0010 | 0.0004 | 0.0004 | 0.0006 | 0.0006 |
+| 1 x 1e6 | merge (gaps, overlaps) | 0.0016 | 0.0021 | 0.0005 | 0.0004 | 0.0007 | 0.0006 |
+| 500 x 1e5 | detrend linear | 1.0942 | 1.2796 | 0.2209 | 0.0645 | 0.1024 | 0.0285 |
+| 500 x 1e5 | detrend demean | 0.2339 | 0.4220 | 0.1638 | 0.0680 | 0.0461 | 0.0312 |
+| 500 x 1e5 | taper 5% hann | 0.2277 | 0.3900 | 0.1904 | 0.0544 | 0.0439 | 0.0070 |
+| 500 x 1e5 | filter bandpass zerophase | 1.1146 | 1.2995 | 0.6614 | 0.0961 | 0.5364 | 0.0652 |
+| 500 x 1e5 | differentiate | 0.1826 | 0.3457 | 0.1651 | 0.0674 | 0.0355 | 0.0312 |
+| 500 x 1e5 | integrate | 0.3120 | 0.4753 | 0.1880 | 0.0669 | 0.0542 | 0.0311 |
+| 500 x 1e5 | normalize | 0.0730 | 0.2331 | 0.1738 | 0.0520 | 0.0575 | 0.0304 |
+| 500 x 1e5 | trim with padding | 0.0726 | 0.2348 | 0.1608 | 0.0549 | 0.1433 | 0.0574 |
+| 500 x 1e5 | merge (gaps, overlaps) | 0.2423 | 0.2877 | 0.1445 | 0.0614 | 0.1270 | 0.0436 |
+
+How the work is scheduled:
+
+- Traces run in parallel.
+- A default call writes each output in one pass from the input into a new, uninitialised array: `normalize` divides into it, `taper` copies the middle and multiplies the ends, and trim/slice copy runs and write the fill.
+- The element-wise kernels (`normalize`, `taper` and its cosine windows, and the conversion of the copy to float64) also split one long trace (from 2 x 65,536 samples) across threads; each sample is computed as it is without splitting, so results do not depend on the thread count.
+- Calls with fewer than 65,536 samples in all, calls on a one-thread pool, and single-trace calls of kernels that do not split run on the calling thread. Handing these to the pool would only move the data to another core.
+- Stats are copied by a deep copy that shares strings and numbers, about four times faster than `copy.deepcopy`. On 500 short traces, copying stats was more than half the Python overhead.
+
+Where aseis is not faster:
+
+- `normalize` of one trace in place, on one thread, ties with ObsPy. Both are bound by the division of every sample (wider SIMD does not help: measured 0.47 ms with SSE2, AVX2 or AVX-512 for 10^6 samples), and finding the peak takes one pass.
+- `trim` with padding of one trace in place ties with ObsPy: both make one copy.
+- `trim` with padding of 500 traces in place is slower on one thread (0.14 s against 0.07 s); with all threads it is faster. ObsPy pads one trace at a time, so each old array is freed before the next one is allocated and the allocator reuses the memory. aseis builds every padded trace in one call before any input is released, so the 400 MB of output is fresh memory, and touching it costs about 100,000 page faults (about 1 µs each; counted with `getrusage`). A trim without padding, in place, makes no copy at all: the data are views, as in ObsPy.
+
