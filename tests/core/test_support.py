@@ -9,12 +9,12 @@ import copy
 import itertools
 import math
 import re
-import time
 import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
+from _timing import best_time
 from conftest import requires_reference
 from obsplus.events import schema as sc
 from obspy import UTCDateTime
@@ -469,19 +469,13 @@ class TestMakeObjects:
 
     def test_speed(self):
         """
-        CPU time per call against building the same ObsPy object directly,
-        in the same process (so machine load cancels): measured 1.0 times
-        (41 and 60 us); building through the tables took 4 to 5 times.
+        Time per call (best of 5) against building the same ObsPy object
+        directly, in the same process (so machine speed and load cancel):
+        measured 1.0 times (41 and 60 us); building through the tables took
+        4 to 5 times.
         """
 
-        def per_call(f, n=300):
-            best = math.inf
-            for _ in range(3):
-                start = time.process_time()
-                for _ in range(n):
-                    f()
-                best = min(best, (time.process_time() - start) / n)
-            return best
+        per_call = best_time
 
         def info():
             return ev.CreationInfo(author="a", creation_time=UTCDateTime(), version="0")

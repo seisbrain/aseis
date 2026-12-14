@@ -8,6 +8,8 @@ from __future__ import annotations
 import math
 import os
 import stat
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -16,21 +18,36 @@ from aseis.core import fortran, programs, workdir
 
 class TestPrograms:
     def test_lookup(self, tmp_path, monkeypatch):
-        exe = tmp_path / "growclust"
-        exe.write_text("#!/bin/sh\necho out; echo err >&2; exit ${1:-0}\n")
+        # The platform's executable name (growclust.exe on Windows).
+        exe = tmp_path / programs._executable_name("growclust")
+        exe.write_bytes(b"")
         exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
         monkeypatch.setenv(programs.BIN_DIR_ENV, str(tmp_path))
         assert programs.bin_dirs()[0] == tmp_path
         assert programs.program_path("growclust") == exe
         assert programs.available_programs()["growclust"] == exe
-        proc = programs.run_program("growclust", cwd=tmp_path)
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows has no execute bit")
+    def test_lookup_needs_the_execute_bit(self, tmp_path, monkeypatch):
+        (tmp_path / "growclust").write_bytes(b"")
+        monkeypatch.setenv(programs.BIN_DIR_ENV, str(tmp_path))
+        assert "growclust" not in programs.available_programs()
+
+    def test_run(self, tmp_path, monkeypatch):
+        # This Python stands in for the program, on every platform.
+        monkeypatch.setattr(programs, "program_path", lambda name: Path(sys.executable))
+        script = (
+            "import sys; print('out'); print('err', file=sys.stderr); "
+            "sys.exit(int(sys.argv[1]) if len(sys.argv) > 1 else 0)"
+        )
+        proc = programs.run_program("growclust", ["-c", script], cwd=tmp_path)
         assert proc.stdout.strip() == "out"
         with pytest.raises(programs.ProgramError, match="exit code 3") as info:
-            programs.run_program("growclust", ["3"], cwd=tmp_path)
+            programs.run_program("growclust", ["-c", script, "3"], cwd=tmp_path)
         assert info.value.returncode == 3 and "err" in str(info.value)
         assert (
             programs.run_program(
-                "growclust", ["3"], cwd=tmp_path, check=False
+                "growclust", ["-c", script, "3"], cwd=tmp_path, check=False
             ).returncode
             == 3
         )

@@ -7,7 +7,6 @@ checks the fast path against the general rule it replaces.
 from __future__ import annotations
 
 import datetime as dt
-import time
 import warnings
 from fractions import Fraction
 
@@ -15,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
+from _timing import best_time
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from obspy import UTCDateTime
@@ -151,14 +151,16 @@ class TestCheckDifferentialTimes:
 
     def test_speed(self):
         """
-        CPU-second bound at 1M rows, about 4 times the measured 0.02 s (the
-        per-row rule with a full copy took about 0.2 s): catches a return
-        to per-row string work, not noise.
+        At 1M rows, faster than one Python pass of the old per-row phase
+        rule over the hints (measured 0.3 times; the per-row rule with a
+        full copy took about 3 times): catches a return to per-row string
+        work, not noise (same-process times, best of 5).
         """
         dt_in = _dt_frame(1_000_000)
-        start = time.process_time()
-        relative.check_differential_times(dt_in)
-        assert time.process_time() - start < 0.1
+        hints = dt_in["phase"].to_numpy(dtype=object)
+        check = best_time(lambda: relative.check_differential_times(dt_in))
+        per_row = best_time(lambda: [h.strip()[:1].upper() for h in hints])
+        assert check < per_row, (check, per_row)
 
 
 def _catalog(read_far=False):
@@ -297,17 +299,9 @@ class TestReadPicks:
         )
         cat = T.from_tables(t, "obspy")
 
-        def best(**kwargs):
-            # Best of 5 CPU times, so one disturbed run late in a long
-            # session cannot decide the comparison.
-            times = []
-            for _ in range(5):
-                start = time.process_time()
-                T.to_tables(cat, **kwargs)
-                times.append(time.process_time() - start)
-            return min(times)
-
-        assert best(read_picks=False) < best() / 5
+        part = best_time(lambda: T.to_tables(cat, read_picks=False))
+        full = best_time(lambda: T.to_tables(cat))
+        assert part < full / 5, (part, full)
 
 
 class TestDtEvents:
