@@ -1032,7 +1032,9 @@ fn archive_columns<'py>(py: Python<'py>, events: &[ArchiveEvent]) -> PyResult<Bo
 /// :func:`write_archive` for the layout), text as pyarrow ``large_string``.
 #[pyfunction]
 fn read_archive<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
-    let events = formats::read_archive(text).map_err(value_error)?;
+    let events = py
+        .detach(|| formats::read_archive(text))
+        .map_err(value_error)?;
     archive_columns(py, &events)
 }
 
@@ -1324,16 +1326,21 @@ fn read_dataset<'py>(
             )));
         }
     };
-    let st = formats::read_stations(stations).map_err(value_error)?;
-    let ev = formats::read_archive(archive).map_err(value_error)?;
-    let de = formats::read_delays(delays).map_err(value_error)?;
     let letters = Letters {
         station: letters.0,
         network: letters.1,
         channel: letters.2,
         location: letters.3,
     };
-    let d = formats::build_dataset(&st, &de, &ev, letters, source).map_err(value_error)?;
+    // the files are parsed and matched without the GIL
+    let d = py
+        .detach(|| {
+            let st = formats::read_stations(stations)?;
+            let ev = formats::read_archive(archive)?;
+            let de = formats::read_delays(delays)?;
+            formats::build_dataset(&st, &de, &ev, letters, source)
+        })
+        .map_err(value_error)?;
     let out = PyDict::new(py);
     macro_rules! put {
         ($($src:ident => $name:literal),*) => {

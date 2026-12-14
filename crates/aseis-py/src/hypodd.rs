@@ -892,7 +892,9 @@ fn parse_phase<'py>(
     codes_: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let c = codes(codes_, "codes")?;
-    let p = io::parse_phase(text, &c).map_err(value_error)?;
+    let p = py
+        .detach(|| io::parse_phase(text, &c))
+        .map_err(value_error)?;
     let out = PyDict::new(py);
     out.set_item("events", events_dict(py, p.events)?)?;
     let pk = p.picks;
@@ -911,6 +913,7 @@ fn parse_phase<'py>(
 /// Write phase.dat from ``events``, ``picks`` and the station ``codes``.
 #[pyfunction]
 fn format_phase(
+    py: Python<'_>,
     events: &Bound<'_, PyDict>,
     picks: &Bound<'_, PyDict>,
     codes_: &Bound<'_, PyAny>,
@@ -918,7 +921,9 @@ fn format_phase(
     let c = codes(codes_, "codes")?;
     let e = events_cols(events)?;
     let p = InputTable::new("picks", picks, PICK_F, PICK_I)?;
-    io::format_phase(events_ref(&e)?, picks_ref(&p)?, &c).map_err(value_error)
+    let (e, p) = (events_ref(&e)?, picks_ref(&p)?);
+    py.detach(|| io::format_phase(e, p, &c))
+        .map_err(value_error)
 }
 
 /// Read event.dat: dict of event columns.
@@ -948,7 +953,10 @@ fn parse_dt_ct<'py>(
     codes_: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let c = codes(codes_, "codes")?;
-    let (dt, s) = io::parse_dt_ct(text, view(&ids, "ids")?, &c).map_err(value_error)?;
+    let ids = view(&ids, "ids")?;
+    let (dt, s) = py
+        .detach(|| io::parse_dt_ct(text, ids, &c))
+        .map_err(value_error)?;
     let out = catalog_dt_dict(py, dt)?;
     out.set_item("skipped", skips(py, s)?)?;
     Ok(out)
@@ -964,7 +972,10 @@ fn parse_dt_cc<'py>(
     codes_: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let c = codes(codes_, "codes")?;
-    let (dt, s) = io::parse_dt_cc(text, view(&ids, "ids")?, &c).map_err(value_error)?;
+    let ids = view(&ids, "ids")?;
+    let (dt, s) = py
+        .detach(|| io::parse_dt_cc(text, ids, &c))
+        .map_err(value_error)?;
     let out = cross_dt_dict(py, dt)?;
     out.set_item("skipped", skips(py, s)?)?;
     Ok(out)
@@ -989,13 +1000,16 @@ fn format_dt_ct(
 /// (a NaN origin time correction as -999).
 #[pyfunction]
 fn format_dt_cc(
+    py: Python<'_>,
     dt: &Bound<'_, PyDict>,
     ids: PyReadonlyArray1<'_, i64>,
     codes_: &Bound<'_, PyAny>,
 ) -> PyResult<String> {
     let c = codes(codes_, "codes")?;
     let d = InputTable::new("cross_dt", dt, CC_F, CC_I)?;
-    io::format_dt_cc(cross_dt_ref(&d)?, view(&ids, "ids")?, &c).map_err(value_error)
+    let (t, i) = (cross_dt_ref(&d)?, view(&ids, "ids")?);
+    py.detach(|| io::format_dt_cc(t, i, &c))
+        .map_err(value_error)
 }
 
 fn ph2dt_config_dict<'py>(py: Python<'py>, c: &Ph2dtConfig) -> PyResult<Bound<'py, PyDict>> {
@@ -1268,6 +1282,7 @@ const RES_I: &[&str] = &["station", "event_1", "event_2", "kind"];
 /// event ``ids`` and station ``codes``.
 #[pyfunction]
 fn format_res(
+    py: Python<'_>,
     residuals: &Bound<'_, PyDict>,
     ids: PyReadonlyArray1<'_, i64>,
     codes_: &Bound<'_, PyAny>,
@@ -1285,7 +1300,9 @@ fn format_res(
         weight: t.f(3)?,
         separation: t.f(4)?,
     };
-    output::format_res(&cols, view(&ids, "ids")?, &c).map_err(value_error)
+    let ids = view(&ids, "ids")?;
+    py.detach(|| output::format_res(&cols, ids, &c))
+        .map_err(value_error)
 }
 
 const STA_F: &[&str] = &["rms_cc", "rms_ct"];
@@ -1334,7 +1351,7 @@ fn parse_reloc<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>>
 /// ``station`` a pyarrow large_string array, ``id_1`` and ``id_2`` event ids).
 #[pyfunction]
 fn parse_res<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
-    let t = output::parse_res(text).map_err(value_error)?;
+    let t = py.detach(|| output::parse_res(text)).map_err(value_error)?;
     let out = columns!(py, t;
         "dt" => dt, "id_1" => id1, "id_2" => id2, "kind" => kind,
         "weight_apriori" => weight_apriori, "residual" => residual, "weight" => weight,
