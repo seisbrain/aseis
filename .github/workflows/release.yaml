@@ -32,6 +32,9 @@ on:
         default: false
   push:
     tags: ["v*"]
+    # TEMPORARY: lets the workflow run before it is on main (workflow_dispatch
+    # needs the file on the default branch). Remove before merging.
+    branches: [wip/integration]
   pull_request:
     paths:
       - Cargo.toml
