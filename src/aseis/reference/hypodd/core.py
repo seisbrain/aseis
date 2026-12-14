@@ -1,297 +1,398 @@
-"""Double-difference relocation with HypoDD (Waldhauser)."""
+"""Double-difference relocation with a locally built HypoDD (Waldhauser).
+
+The run files are built here from the catalog's ObsPy objects (events,
+reference origins, picks and their arrivals, magnitudes) and the station
+table, independently of the aseis.hypodd port and of the shared readers
+of :mod:`aseis.core.select`, so that the original programs check the
+port's reading of the catalog as well as its algorithms. Shared are the
+defaults (:data:`aseis.hypodd.DEFAULTS`), so that both programs get the
+same parameters, the event and station numbering of
+:mod:`aseis.core.relative`, the checks of differential time tables, and
+:mod:`aseis.core.tables` for the output.
+"""
 
 from __future__ import annotations
 
+import datetime as dt_
 import os
 import warnings
 from collections.abc import Sequence
 
 import numpy as np
 import pandas as pd
-from obspy import Catalog, UTCDateTime
-from obspy.core.event import OriginUncertainty, QuantityError
 
-from aseis.core.events import attach_origin, make_origin, pick_table, reference_origin
+from aseis.core import tables as T
 from aseis.core.programs import ProgramError, run_program
 from aseis.core.relative import check_differential_times, event_numbers, station_codes
-from aseis.core.stations import StationLookup, StationsLike, station_table
+from aseis.core.stations import StationsLike, station_table
 from aseis.core.velocity import VelocityModel
 from aseis.core.workdir import working_directory
+from aseis.hypodd import DEFAULTS
 
-PROGRAM = "hypodd"
-
-#: Default MAXEVE0 of the aseis HypoDD build: the most events the SVD solver
-#: accepts.
+#: MAXEVE0 of the aseis HypoDD build: the most events its SVD solver takes.
 MAX_SVD_EVENTS = 215
 
-RELOC_COLUMNS = [
-    "id",
-    "latitude",
-    "longitude",
-    "depth",
-    "x",
-    "y",
-    "z",
-    "ex",
-    "ey",
-    "ez",
-    "year",
-    "month",
-    "day",
-    "hour",
-    "minute",
-    "second",
-    "magnitude",
-    "n_cc_p",
-    "n_cc_s",
-    "n_ct_p",
-    "n_ct_s",
-    "rms_cc",
-    "rms_ct",
-    "cluster",
-]
+__all__ = ["MAX_SVD_EVENTS", "relocate"]
 
-#: Iteration sets (NITER WTCCP WTCCS WRCC WDCC WTCTP WTCTS WRCT WDCT DAMP)
-#: used when only catalog, only cross-correlation, or both data are given.
-#: Adapted from the HypoDD examples.
-ITERATIONS_CT = (
-    (4, -9, -9, -9, -9, 1.0, 0.5, -9, -9, 70),
-    (4, -9, -9, -9, -9, 1.0, 0.5, 6, -9, 70),
-    (4, -9, -9, -9, -9, 1.0, 0.5, 4, -9, 70),
-)
-ITERATIONS_CC = (
-    (4, 1.0, 0.5, -9, -9, -9, -9, -9, -9, 70),
-    (4, 1.0, 0.5, 6, -9, -9, -9, -9, -9, 70),
-    (4, 1.0, 0.5, 4, -9, -9, -9, -9, -9, 70),
-)
-ITERATIONS_CTCC = (
-    (4, 0.01, 0.005, -9, -9, 1.0, 0.5, -9, -9, 70),
-    (4, 0.01, 0.005, -9, -9, 1.0, 0.5, 6, -9, 70),
-    (4, 1.0, 0.5, 6, -9, 0.01, 0.005, 6, -9, 70),
-    (4, 1.0, 0.5, 4, -9, 0.01, 0.005, 4, -9, 70),
-)
+_EPOCH = dt_.datetime(1970, 1, 1)
+_NS = 1_000_000_000
 
 
-def read_reloc(path) -> pd.DataFrame:
-    """Read a hypoDD.reloc file."""
-    return pd.read_csv(path, sep=r"\s+", header=None, names=RELOC_COLUMNS)
+def _write(workdir, name: str, text: str) -> None:
+    with open(os.path.join(workdir, name), "w") as fh:
+        fh.write(text)
 
 
-def _event_line(origin, magnitude, number) -> str:
-    t = origin.time
-    hund = round(t.second * 100 + t.microsecond / 1e4)
-    depth = (origin.depth or 0) / 1000
-    return (
-        f"{t.year:04d}{t.month:02d}{t.day:02d}  "
-        f"{t.hour:02d}{t.minute:02d}{hund:04d}  "
-        f"{origin.latitude:.6f} {origin.longitude:.6f} {depth:.3f} "
-        f"{magnitude:.2f} 0.0 0.0 0.0 {number}"
-    )
+def _civil(ns: int, decimals: int) -> tuple[int, int, int, int, int, float]:
+    """Year, month, day, hour, minute and seconds of ``ns`` (ns since 1970)
+    with the seconds rounded to ``decimals`` and carried."""
+    unit = 10 ** (9 - decimals)
+    ticks = (int(ns) + unit // 2) // unit
+    whole, frac = divmod(ticks, 10**decimals)
+    t = _EPOCH + dt_.timedelta(seconds=whole)
+    return t.year, t.month, t.day, t.hour, t.minute, t.second + frac / 10**decimals
+
+
+def _value(v) -> float:
+    """A value to write: unknown as 0."""
+    return float(v) if np.isfinite(v) else 0.0
+
+
+def _rid(value) -> str:
+    """The id string of an ObsPy resource identifier ("" for None)."""
+    return "" if value is None else str(getattr(value, "id", value))
+
+
+def _finite(value) -> float:
+    """A float, NaN for None."""
+    return np.nan if value is None else float(value)
+
+
+def _reference_origin(event):
+    """The preferred origin of an ObsPy event, else its last one."""
+    pid = _rid(event.preferred_origin_id)
+    for o in event.origins:
+        if pid and _rid(o.resource_id) == pid:
+            return o
+    return event.origins[-1] if event.origins else None
 
 
 def _magnitude(event) -> float:
-    mag = event.preferred_magnitude() or (
-        event.magnitudes[0] if event.magnitudes else None
-    )
-    return mag.mag if mag is not None and mag.mag is not None else 0.0
+    pid = _rid(event.preferred_magnitude_id)
+    for m in event.magnitudes:
+        if pid and _rid(m.resource_id) == pid:
+            return _finite(m.mag)
+    return _finite(event.magnitudes[-1].mag) if event.magnitudes else np.nan
 
 
-def pick_weight(uncertainty: float, reference: float) -> float:
-    """HypoDD a-priori weight of a pick: 1 up to ``reference`` s, then falling."""
-    if uncertainty is None or not np.isfinite(uncertainty) or uncertainty <= 0:
-        return 1.0
-    return float(min(1.0, (reference / uncertainty) ** 2))
-
-
-def write_inputs(
-    workdir,
-    catalog: Catalog,
-    stations: StationsLike,
-    differential_times: pd.DataFrame | None,
-    use_catalog: bool,
-    reference_uncertainty: float,
-) -> tuple[dict[str, int], bool, bool]:
+def _events(catalog, numbers: dict[str, int], datum: float):
     """
-    Write station.dat, event.dat and, as requested, phase.dat (for ph2dt)
-    and dt.cc. Returns the event numbers by event id (as
-    :func:`aseis.core.relative.event_numbers` gives them: ``x#2`` for a
-    second event with id ``x``, a content id for an event without one) and
-    whether catalog and cross-correlation data were written. Event ``i``
-    (from 0) of the catalog is number ``i + 1``.
+    The events with a complete reference origin (preferred, else last),
+    read from the ObsPy objects (other catalogs converted to ObsPy): a
+    DataFrame indexed by event id with number, time (int64 ns), latitude,
+    longitude, depth (km below the datum), magnitude (preferred, else
+    last), errors (km) and rms (s); and the ObsPy events and reference
+    origins by event id.
     """
-    numbers = event_numbers(catalog)
-    stas = station_table(stations)
-    codes = station_codes(zip(stas["network"], stas["station"], strict=True), 7)
-    with open(os.path.join(workdir, "station.dat"), "w") as fh:
-        for row in stas.drop_duplicates(["network", "station"]).itertuples(index=False):
-            code = codes[(row.network, row.station)]
-            fh.write(f"{code} {row.latitude:.6f} {row.longitude:.6f}\n")
-
-    origins = {}
-    with open(os.path.join(workdir, "event.dat"), "w") as fh:
-        for event, number in zip(catalog, numbers.values(), strict=True):
-            origin = reference_origin(event)
-            if origin is None or origin.latitude is None or origin.time is None:
-                continue
-            origins[number] = origin
-            fh.write(_event_line(origin, _magnitude(event), number) + "\n")
-
-    have_ct = False
-    if use_catalog:
-        picks = pick_table(catalog)
-        lookup = StationLookup(stations)
-        lines = []
-        for index, (event, number) in enumerate(
-            zip(catalog, numbers.values(), strict=True)
-        ):
-            if number not in origins:
-                continue
-            origin = origins[number]
-            t = origin.time
-            sec = t.second + t.microsecond / 1e6
-            lines.append(
-                f"# {t.year} {t.month} {t.day} {t.hour} {t.minute} {sec:.3f} "
-                f"{origin.latitude:.6f} {origin.longitude:.6f} "
-                f"{(origin.depth or 0) / 1000:.3f} {_magnitude(event):.2f} "
-                f"0.0 0.0 0.0 {number}"
-            )
-            seen = set()
-            for row in picks[picks["event_index"] == index].itertuples(index=False):
-                key = (row.network, row.station)
-                if key not in codes or (key, row.phase) in seen:
-                    continue
-                if (
-                    lookup.get(row.network, row.station, row.location, row.channel)
-                    is None
-                ):
-                    continue
-                seen.add((key, row.phase))
-                weight = pick_weight(row.uncertainty, reference_uncertainty)
-                lines.append(
-                    f"{codes[key]} {row.time - t:.4f} {weight:.3f} {row.phase}"
-                )
-                have_ct = True
-        with open(os.path.join(workdir, "phase.dat"), "w") as fh:
-            fh.write("\n".join(lines) + "\n")
-
-    have_cc = False
-    with open(os.path.join(workdir, "dt.cc"), "w") as fh:
-        if differential_times is not None:
-            dt = check_differential_times(differential_times)
-            known = [
-                (n, s) in codes
-                for n, s in zip(dt["network"], dt["station"], strict=True)
-            ]
-            if not all(known):
-                warnings.warn(
-                    f"{len(known) - sum(known)} differential time(s) at stations "
-                    "without coordinates are dropped.",
-                    stacklevel=3,
-                )
-            dt = dt[known]
-            dt = dt[dt["event_id_1"].isin(numbers) & dt["event_id_2"].isin(numbers)]
-            for (e1, e2), group in dt.groupby(["event_id_1", "event_id_2"], sort=False):
-                fh.write(f"# {numbers[e1]} {numbers[e2]} 0.0\n")
-                for row in group.itertuples(index=False):
-                    fh.write(
-                        f"{codes[(row.network, row.station)]} {row.dt:.5f} "
-                        f"{row.weight:.4f} {row.phase}\n"
-                    )
-                    have_cc = True
-    return numbers, have_ct, have_cc
+    if T.object_kind(catalog) != "obspy":
+        catalog = T.convert(catalog, "obspy")
+    rows, objects = [], {}
+    # event_numbers lists the events in catalog order.
+    for event_id, event in zip(numbers, T.events_of(catalog), strict=True):
+        o = _reference_origin(event)
+        if o is None or o.time is None:
+            continue
+        values = [_finite(o.latitude), _finite(o.longitude), _finite(o.depth)]
+        if not np.isfinite(values).all():
+            continue
+        unc, z_err, quality = o.origin_uncertainty, o.depth_errors, o.quality
+        rows.append(
+            {
+                "event_id": event_id,
+                "number": numbers[event_id],
+                "time": o.time.ns,
+                "latitude": values[0],
+                "longitude": values[1],
+                "depth": values[2] / 1000.0 - datum,
+                "eh": _finite(None if unc is None else unc.horizontal_uncertainty)
+                / 1e3,
+                "ez": _finite(None if z_err is None else z_err.uncertainty) / 1e3,
+                "rms": _finite(None if quality is None else quality.standard_error),
+                "magnitude": _magnitude(event),
+            }
+        )
+        objects[event_id] = (event, o)
+    columns = ["event_id", "number", "time", "latitude", "longitude", "depth"]
+    ev = pd.DataFrame(rows, columns=[*columns, "eh", "ez", "rms", "magnitude"])
+    return ev.set_index("event_id").sort_values("number"), objects
 
 
-def ph2dt_input(
-    *,
-    min_weight: float,
-    max_distance: float,
-    max_separation: float,
-    max_neighbors: int,
-    min_links: int,
-    min_observations: int,
-    max_observations: int,
-) -> str:
-    """Return the ph2dt control file."""
+def _event_line(e) -> str:
+    y, mo, d, h, mi, s = _civil(e.time, 2)
+    hs = round(s * 100)
     return (
-        "* ph2dt.inp written by aseis\n"
-        "station.dat\n"
-        "phase.dat\n"
-        "* MINWGHT MAXDIST MAXSEP MAXNGH MINLNK MINOBS MAXOBS\n"
-        f"{min_weight} {max_distance} {max_separation} {max_neighbors} "
-        f"{min_links} {min_observations} {max_observations}\n"
+        f"{y:04}{mo:02}{d:02}  {h:2}{mi:02}{hs:04} {e.latitude:9.4f} "
+        f"{e.longitude:10.4f} {e.depth:10.3f} {_value(e.magnitude):6.2f} "
+        f"{_value(e.eh):7.2f} {_value(e.ez):7.2f} {_value(e.rms):6.2f} {e.number:10}"
     )
 
 
-def hypodd_input(
-    model: VelocityModel,
-    *,
-    have_cc: bool,
-    have_ct: bool,
-    max_distance: float,
-    min_obs_cc: int,
-    min_obs_ct: int,
-    solver: str,
-    iterations: Sequence[Sequence[float]],
-    remove_airquakes: bool,
-) -> str:
-    """Return a hypoDD.inp (version 2 format) control file."""
-    idat = {(True, False): 1, (False, True): 2, (True, True): 3}[(have_cc, have_ct)]
-    isolv = {"svd": 1, "lsqr": 2}[solver]
-    tops = model.depth - model.depth[0]
-    lines = [
-        "hypoDD_2",
-        "dt.cc",
-        "dt.ct" if have_ct else "",
-        "event.dat",
-        "station.dat",
-        "hypoDD.loc",
-        "hypoDD.reloc",
-        "hypoDD.sta",
-        "hypoDD.res",
-        "hypoDD.src",
-        f"{idat} 3 {max_distance}",
-        f"{min_obs_cc} {min_obs_ct} -999 -999 -999",
-        f"2 {isolv} {1 if remove_airquakes else 0} {len(iterations)}",
-        *(" ".join(str(v) for v in it) for it in iterations),
+def _phase_header(e) -> str:
+    y, mo, d, h, mi, s = _civil(e.time, 3)
+    return (
+        f"# {y:4} {mo:2} {d:2} {h:2} {mi:2} {s:6.3f} {e.latitude:10.6f} "
+        f"{e.longitude:11.6f} {e.depth:9.3f} {_value(e.magnitude):5.2f} "
+        f"{_value(e.eh):6.2f} {_value(e.ez):6.2f} {_value(e.rms):6.2f} {e.number:10}"
+    )
+
+
+def _weight_text(w: float, width: int) -> str:
+    """A weight with four decimals, or in full where four decimals would
+    print a weight that is not 0 as 0 (losing ph2dt's flag of a negative
+    weight, or the weight); HypoDD reads the files in free format."""
+    if w == 0 or abs(w) >= 5e-5:
+        return f"{w:{width}.4f}"
+    return f"{np.format_float_positional(w):>{width}}"
+
+
+def _phase_file(events, objects, codes) -> tuple[str, int]:
+    """phase.dat of the first P and S pick per event, station and phase at
+    the known stations, read from the ObsPy events: a repeated pick
+    resource id keeps its first pick (before any selection), a pick without
+    a phase hint takes the phase of the last arrival of the reference origin
+    that names it, and every pick that arrival's time_weight (1 without
+    one); and the number of picks written."""
+    text, written = [], 0
+    for e in events.itertuples():
+        text.append(_phase_header(e))
+        event, origin = objects[e.Index]
+        arrivals = {_rid(a.pick_id): a for a in origin.arrivals}
+        seen, ids = set(), set()
+        for pick in event.picks:
+            rid = _rid(pick.resource_id)
+            if rid in ids:
+                continue
+            ids.add(rid)
+            arrival = arrivals.get(rid)
+            hint = pick.phase_hint or (arrival.phase if arrival else None) or ""
+            phase = hint.strip()[:1].upper()
+            wid = pick.waveform_id
+            key = (wid.network_code or "", wid.station_code or "") if wid else ("", "")
+            if phase not in ("P", "S") or pick.time is None or key not in codes:
+                continue
+            if (key, phase) in seen:
+                continue
+            seen.add((key, phase))
+            w = _finite(arrival.time_weight if arrival else None)
+            w = w if np.isfinite(w) else 1.0
+            tt = (pick.time.ns - origin.time.ns) / 1e9
+            text.append(f"{codes[key]:<7} {tt:10.4f} {_weight_text(w, 8)}   {phase}")
+            written += 1
+    return "".join(f"{line}\n" for line in text), written
+
+
+def _dt_file(table, numbers, events, codes, kind: str) -> tuple[str, int]:
+    """dt.ct or dt.cc of a differential time table (rows of unknown events
+    or stations dropped with a warning); and the rows written."""
+    tt = None
+    if kind == "ct" and {"travel_time_1", "travel_time_2"} <= set(table.columns):
+        tt = table[["travel_time_1", "travel_time_2"]].to_numpy(np.float64)
+    table = check_differential_times(table)
+    if tt is not None:
+        dt = table["dt"].to_numpy(np.float64)
+        if not (np.abs(tt[:, 0] - tt[:, 1] - dt) <= 2e-6).all():
+            raise ValueError("dt differs from travel_time_1 - travel_time_2")
+        table = table.assign(travel_time_1=tt[:, 0], travel_time_2=tt[:, 1])
+    keep = (
+        table["event_id_1"].isin(events.index)
+        & table["event_id_2"].isin(events.index)
+        & pd.Series(
+            [
+                (n, s) in codes
+                for n, s in zip(table["network"], table["station"], strict=True)
+            ],
+            index=table.index,
+        )
+    ).to_numpy()
+    if not keep.all():
+        warnings.warn(
+            f"{int((~keep).sum())} differential time(s) of unknown events or "
+            "stations dropped",
+            stacklevel=3,
+        )
+    table = table[keep]
+    out = []
+    for (e1, e2), group in table.groupby(["event_id_1", "event_id_2"], sort=False):
+        head = f"# {numbers[e1]:9} {numbers[e2]:9}"
+        out.append(head if kind == "ct" else f"{head} {0.0:12.6f}")
+        for row in group.itertuples(index=False):
+            code = codes[(row.network, row.station)]
+            if kind == "cc":
+                w = _weight_text(row.weight, 7)
+                out.append(f"{code:<7} {row.dt:12.6f} {w} {row.phase}")
+                continue
+            if tt is None:
+                tt1, tt2 = row.dt, 0.0
+            else:
+                tt1, tt2 = row.travel_time_1, row.travel_time_2
+            w = _weight_text(row.weight, 6)
+            out.append(f"{code:<7} {tt1:7.3f} {tt2:7.3f} {w} {row.phase}")
+    return "".join(f"{line}\n" for line in out), len(table)
+
+
+def _hypodd_inp(files: dict, model: VelocityModel, data: str, opt: dict) -> str:
+    """hypoDD.inp in the version 2 format."""
+    iterations = opt["iterations"]
+    if iterations is None:
+        iterations = DEFAULTS[f"iterations_{data}"]
+    iterations = np.asarray(iterations, dtype=np.float64)
+    top = model.depth - model.depth[0]
+    lines = ["hypoDD_2"]
+    lines += [files.get(k) or "-" for k in ("cc", "ct", "event", "station")]
+    lines += ["hypoDD.loc", "hypoDD.reloc", "hypoDD.sta", "hypoDD.res", "hypoDD.src"]
+    idat = {"cc": 1, "ct": 2, "both": 3}[data]
+    lines += [
+        f"{idat} 3 {opt['max_distance']}",
+        f"{opt['min_obs_cc']} {opt['min_obs_ct']} -9 -9 -9",
+        f"2 {1 if opt['solver'] == 'svd' else 2} "
+        f"{1 if opt['remove_airquakes'] else 0} {len(iterations)}",
+        *(
+            " ".join(
+                str(int(v)) if k == 0 else repr(float(v)) for k, v in enumerate(it)
+            )
+            for it in iterations
+        ),
         "1",
-        " ".join(f"{d:.4f}" for d in tops) + " -9",
-        " ".join(f"{v:.4f}" for v in model.vp) + " -9",
-        " ".join(f"{r:.4f}" for r in model.vp_vs) + " -9",
+        " ".join(repr(float(v)) for v in top) + " -9",
+        " ".join(repr(float(v)) for v in model.vp) + " -9",
+        " ".join(repr(float(v)) for v in model.vp / model.vs) + " -9",
         "0",
     ]
-    # Empty file names would be skipped as blank; HypoDD treats a name of
-    # length < 2 as "not given".
-    return "\n".join(line if line else "-" for line in lines) + "\n"
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _read_reloc(path) -> pd.DataFrame:
+    """hypoDD.reloc (ID LAT LON DEPTH X Y Z EX EY EZ YR MO DY HR MI SC MAG
+    NCCP NCCS NCTP NCTS RCC RCT CID): number, latitude, longitude, depth
+    (km below the datum), errors (m), time (int64 ns), rms (s; NaN for
+    none) and cluster."""
+    rows = []
+    with open(path) as fh:
+        for line in fh:
+            f = line.split()
+            if not f:
+                continue
+            y, mo, d, h, mi = (int(v) for v in f[10:15])
+            whole = (dt_.datetime(y, mo, d, h, mi) - _EPOCH) // dt_.timedelta(seconds=1)
+            rcc, rct = float(f[21]), float(f[22])
+            rows.append(
+                {
+                    "number": int(f[0]),
+                    "latitude": float(f[1]),
+                    "longitude": float(f[2]),
+                    "depth": float(f[3]),
+                    "x_error": float(f[7]),
+                    "y_error": float(f[8]),
+                    "z_error": float(f[9]),
+                    "time": whole * _NS + round(float(f[15]) * _NS),
+                    "n_cc_p": int(f[17]),
+                    "n_cc_s": int(f[18]),
+                    "n_ct_p": int(f[19]),
+                    "n_ct_s": int(f[20]),
+                    "rms_cc": rcc if rcc >= 0 else np.nan,
+                    "rms_ct": rct if rct >= 0 else np.nan,
+                    "cluster": int(f[23]),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _origins(reloc: pd.DataFrame, by_number: dict, datum: float, errors: bool):
+    """New origins rows (:func:`aseis.core.tables.new_rows`) of the
+    relocated events (errors, 1.96 sigma, at 95% only from SVD)."""
+    n = len(reloc)
+
+    def error(name):
+        return reloc[name].to_numpy(np.float64) if errors else np.full(n, np.nan)
+
+    ex, ey, ez = error("x_error"), error("y_error"), error("z_error")
+    h = np.fmax(ex, ey)
+    at_95 = np.where(np.isfinite(h), 95.0, np.nan)
+    comments = [
+        (
+            f"HypoDD cluster {r.cluster}; {r.n_cc_p} P and {r.n_cc_s} S "
+            f"cross-correlation, {r.n_ct_p} P and {r.n_ct_s} S catalog "
+            "differential times (reference run)",
+        )
+        for r in reloc.itertuples(index=False)
+    ]
+    return T.new_rows(
+        "origins",
+        "hypodd",
+        event_id=np.array([by_number[i] for i in reloc["number"]], dtype=object),
+        time=reloc["time"].to_numpy(np.int64).view("datetime64[ns]"),
+        latitude=reloc["latitude"].to_numpy(np.float64),
+        longitude=reloc["longitude"].to_numpy(np.float64),
+        depth=(reloc["depth"].to_numpy(np.float64) + datum) * 1000.0,
+        depth_type="from location",
+        horizontal_uncertainty=h,
+        min_horizontal_uncertainty=np.fmin(ex, ey),
+        max_horizontal_uncertainty=h,
+        azimuth_max_horizontal_uncertainty=np.where(
+            np.isfinite(h), np.where(ex >= ey, 90.0, 0.0), np.nan
+        ),
+        preferred_description=np.where(
+            np.isfinite(h), "uncertainty ellipse", None
+        ).astype(object),
+        confidence_level=at_95,
+        depth_uncertainty=ez,
+        depth_confidence_level=at_95,
+        comments=comments,
+    )
 
 
 def relocate(
-    catalog: Catalog,
+    catalog,
     stations: StationsLike,
     velocity_model: VelocityModel,
     *,
-    differential_times: pd.DataFrame | None = None,
-    use_catalog: bool = True,
-    max_distance: float = 200.0,
-    max_separation: float = 10.0,
-    max_neighbors: int = 10,
-    min_links: int = 8,
-    min_observations: int = 8,
-    max_observations: int = 50,
-    min_obs_cc: int = 0,
-    min_obs_ct: int = 8,
-    reference_uncertainty: float = 0.05,
+    catalog_dt: pd.DataFrame | None = None,
+    cross_dt: pd.DataFrame | None = None,
+    use_catalog: bool | None = None,
+    min_weight: float | None = None,
+    max_distance: float | None = None,
+    max_separation: float | None = None,
+    max_neighbors: int | None = None,
+    min_links: int | None = None,
+    min_observations: int | None = None,
+    max_observations: int | None = None,
+    min_obs_cc: int | None = None,
+    min_obs_ct: int | None = None,
     solver: str | None = None,
     iterations: Sequence[Sequence[float]] | None = None,
-    remove_airquakes: bool = True,
+    remove_airquakes: bool | None = None,
     workdir: str | os.PathLike | None = None,
     timeout: float | None = None,
-) -> Catalog:
+):
     """
     Relocate a catalog with HypoDD.
 
-    Catalog differential times are made by ph2dt from the picks of the
-    catalog (unless ``use_catalog`` is False); waveform cross-correlation
-    differential times can be added with ``differential_times``.
+    The catalog (an ObsPy or obsplus pydantic Catalog, the latter
+    converted to ObsPy) is read from its objects as
+    :func:`aseis.hypodd.relocate` reads it, but by code of its own: the
+    events with a complete reference origin (preferred, else last), each
+    station at its first channel, and the first P and S pick per event,
+    station and phase (a pick without a phase hint takes that of the last
+    arrival of the reference origin that names it), weighted by the
+    time_weight of that arrival, else 1; weights are written so that a
+    negative one (ph2dt's flag of a pick to use always) keeps its sign.
+    The top of the velocity model
+    is the datum of depths and station elevations. The parameters mean
+    the same, with the same defaults (:data:`aseis.hypodd.DEFAULTS`).
+    Catalog differential times are made by ph2dt from the picks, unless
+    ``catalog_dt`` gives them or ``use_catalog`` is False; waveform
+    cross-correlation differential times can be added with ``cross_dt``.
+    Events are numbered by :func:`aseis.core.relative.event_numbers`.
 
     HypoDD is not bundled in aseis wheels because its license does not allow
     redistribution of modified code; build it locally with
@@ -300,34 +401,23 @@ def relocate(
     Parameters
     ----------
     catalog
-        Events with reference (preferred) origins and, for catalog data,
-        P and S picks.
+        Events with reference origins and, for catalog data, P and S picks.
     stations
         Inventory or DataFrame with the station coordinates.
     velocity_model
         Layered model (constant velocity layers, depths of layer tops).
-    differential_times
-        Optional cross-correlation differential times, with columns
-        event_id_1, event_id_2 (event resource ids), network, station,
-        phase, dt (travel time 1 minus 2, s) and weight.
-    use_catalog
-        Make catalog differential times from picks with ph2dt.
-    max_distance, max_separation, max_neighbors, min_links,
-    min_observations, max_observations
-        ph2dt MAXDIST, MAXSEP, MAXNGH, MINLNK, MINOBS and MAXOBS. The
-        station distance also sets the hypoDD MAXDIST.
-    min_obs_cc, min_obs_ct
-        hypoDD OBSCC and OBSCT: the observations per pair needed to link
-        events into clusters.
-    reference_uncertainty
-        Pick uncertainty (s) up to which picks get full a-priori weight.
+    catalog_dt, cross_dt
+        Optional catalog and cross-correlation differential times
+        (:mod:`aseis.core.relative` tables). Catalog rows take their
+        travel_time_1 and travel_time_2 columns when given, else dt and 0.
+    use_catalog, min_weight, max_distance, max_separation, max_neighbors,
+    min_links, min_observations, max_observations, min_obs_cc, min_obs_ct,
+    iterations, remove_airquakes
+        As in :func:`aseis.hypodd.relocate`; ``max_distance`` sets ph2dt's
+        MAXDIST and hypoDD's DIST, by default 500 and 150 km.
     solver
-        "svd" or "lsqr"; by default SVD up to 215 events and LSQR above.
-    iterations
-        Iteration sets ``(NITER, WTCCP, WTCCS, WRCC, WDCC, WTCTP, WTCTS,
-        WRCT, WDCT, DAMP)``; defaults depend on the data used.
-    remove_airquakes
-        Remove events relocated above the surface (IAQ).
+        "svd" or "lsqr"; by default as :func:`aseis.hypodd.relocate`
+        chooses. SVD takes at most :data:`MAX_SVD_EVENTS` events.
     workdir
         Directory in which to keep the run files; a temporary one is used
         and deleted when None.
@@ -336,103 +426,110 @@ def relocate(
 
     Returns
     -------
-    A copy of the catalog in which every relocated event has a new
-    preferred origin; events HypoDD could not relocate are unchanged.
+    The catalog (:func:`aseis.core.tables.output_results`, of the input's
+    kind) in which every relocated event has a new preferred origin; the
+    other events are unchanged.
     """
-    if differential_times is None and not use_catalog:
-        raise ValueError("give differential_times or use catalog picks")
+    use_catalog = DEFAULTS.value("use_catalog", use_catalog)
+    if not use_catalog and cross_dt is None:
+        raise ValueError("give cross_dt or use catalog picks")
+    ph2dt_opt = {
+        k: DEFAULTS["ph2dt"][k] if v is None else v
+        for k, v in {
+            "min_weight": min_weight,
+            "max_distance": max_distance,
+            "max_separation": max_separation,
+            "max_neighbors": max_neighbors,
+            "min_links": min_links,
+            "min_observations": min_observations,
+            "max_observations": max_observations,
+        }.items()
+    }
+    opt = {
+        "max_distance": DEFAULTS.value("max_distance", max_distance),
+        "min_obs_cc": DEFAULTS.value("min_obs_cc", min_obs_cc),
+        "min_obs_ct": DEFAULTS.value("min_obs_ct", min_obs_ct),
+        "remove_airquakes": DEFAULTS.value("remove_airquakes", remove_airquakes),
+        "iterations": iterations,
+    }
+    datum = float(velocity_model.depth[0])
+    # For the output only: the picks are read from the objects, and the
+    # output (of the catalog's object kind) keeps the catalog's.
+    tables = T.to_tables(catalog, read_picks=False)
+    numbers = event_numbers(catalog)
+    events, objects = _events(catalog, numbers, datum)
+    n = len(events)
     if solver is None:
-        solver = "svd" if len(catalog) <= MAX_SVD_EVENTS else "lsqr"
+        solver = "svd" if n <= DEFAULTS["auto_svd_events"] else "lsqr"
     if solver not in ("svd", "lsqr"):
         raise ValueError("solver must be 'svd' or 'lsqr'")
-    catalog = catalog.copy()
-    with working_directory(workdir) as wd:
-        _, have_ct, have_cc = write_inputs(
-            wd,
-            catalog,
-            stations,
-            differential_times,
-            use_catalog,
-            reference_uncertainty,
+    if solver == "svd" and n > MAX_SVD_EVENTS:
+        raise ValueError(
+            f"the HypoDD build's SVD takes at most {MAX_SVD_EVENTS} events"
         )
-        if have_ct:
-            with open(os.path.join(wd, "ph2dt.inp"), "w") as fh:
-                fh.write(
-                    ph2dt_input(
-                        min_weight=0,
-                        max_distance=max_distance,
-                        max_separation=max_separation,
-                        max_neighbors=max_neighbors,
-                        min_links=min_links,
-                        min_observations=min_observations,
-                        max_observations=max_observations,
-                    )
+    opt["solver"] = solver
+    stas = station_table(stations)
+    keys = list(zip(stas["network"], stas["station"], strict=True))
+    codes = station_codes(keys, 7)
+    elevation = stas["elevation"].to_numpy(dtype=np.float64) + datum * 1000.0
+    with working_directory(workdir) as wd:
+        _write(
+            wd,
+            "station.dat",
+            "".join(
+                f"{codes[k]:<7} {lat:12.6f} {lon:12.6f} {_value(z):9.1f}\n"
+                for k, lat, lon, z in zip(
+                    keys, stas["latitude"], stas["longitude"], elevation, strict=True
                 )
-            run_program("ph2dt", ["ph2dt.inp"], cwd=wd, timeout=timeout)
-        if not (have_ct or have_cc):
-            raise ValueError("no differential time data to relocate with")
-        if iterations is None:
-            iterations = {
-                (True, False): ITERATIONS_CC,
-                (False, True): ITERATIONS_CT,
-                (True, True): ITERATIONS_CTCC,
-            }[(have_cc, have_ct)]
-        with open(os.path.join(wd, "hypoDD.inp"), "w") as fh:
-            fh.write(
-                hypodd_input(
-                    velocity_model,
-                    have_cc=have_cc,
-                    have_ct=have_ct,
-                    max_distance=max_distance,
-                    min_obs_cc=min_obs_cc,
-                    min_obs_ct=min_obs_ct if have_ct else 0,
-                    solver=solver,
-                    iterations=iterations,
-                    remove_airquakes=remove_airquakes,
-                )
+            ),
+        )
+        _write(
+            wd, "event.dat", "".join(f"{_event_line(e)}\n" for e in events.itertuples())
+        )
+        files = {"event": "event.dat", "station": "station.dat"}
+        if use_catalog and catalog_dt is None:
+            text, _ = _phase_file(events, objects, codes)
+            _write(wd, "phase.dat", text)
+            _write(
+                wd,
+                "ph2dt.inp",
+                "* ph2dt.inp\n* station file:\nstation.dat\n* phase file:\n"
+                "phase.dat\n* MINWGHT MAXDIST MAXSEP MAXNGH MINLNK MINOBS MAXOBS\n"
+                + " ".join(str(v) for v in ph2dt_opt.values())
+                + "\n",
             )
+            run_program("ph2dt", ["ph2dt.inp"], cwd=wd, timeout=timeout)
+            path = os.path.join(wd, "dt.ct")
+            if os.path.exists(path) and os.path.getsize(path):
+                files["ct"] = "dt.ct"
+        elif use_catalog:
+            text, rows = _dt_file(catalog_dt, numbers, events, codes, "ct")
+            _write(wd, "dt.ct", text)
+            if rows:
+                files["ct"] = "dt.ct"
+        if cross_dt is not None:
+            text, rows = _dt_file(cross_dt, numbers, events, codes, "cc")
+            _write(wd, "dt.cc", text)
+            if rows:
+                files["cc"] = "dt.cc"
+        if "ct" not in files and "cc" not in files:
+            raise ValueError("no differential time data to relocate with")
+        data = (
+            "both"
+            if "ct" in files and "cc" in files
+            else next(k for k in ("ct", "cc") if k in files)
+        )
+        if "ct" not in files:
+            opt["min_obs_ct"] = 0
+        _write(wd, "hypoDD.inp", _hypodd_inp(files, velocity_model, data, opt))
         proc = run_program("hypoDD", ["hypoDD.inp"], cwd=wd, timeout=timeout)
         out = os.path.join(wd, "hypoDD.reloc")
         if not os.path.exists(out):
             raise ProgramError("hypoDD", proc.returncode, proc.stdout, proc.stderr)
-        result = (
-            read_reloc(out)
-            if os.path.getsize(out)
-            else pd.DataFrame(columns=RELOC_COLUMNS)
-        )
-    _add_origins(catalog, result, solver)
-    return catalog
-
-
-def _add_origins(catalog: Catalog, result: pd.DataFrame, solver: str) -> None:
-    for row in result.itertuples(index=False):
-        if not 1 <= row.id <= len(catalog):
-            continue
-        time = UTCDateTime(
-            int(row.year), int(row.month), int(row.day), int(row.hour), int(row.minute)
-        ) + float(row.second)
-        origin = make_origin(
-            PROGRAM,
-            time=time,
-            latitude=float(row.latitude),
-            longitude=float(row.longitude),
-            depth_km=float(row.depth),
-            comments=[
-                f"HypoDD cluster {row.cluster}; {row.n_cc_p} P and {row.n_cc_s} S "
-                f"cross-correlation, {row.n_ct_p} P and {row.n_ct_s} S catalog "
-                f"differential times; rms cc {row.rms_cc:.3f} s, rms ct "
-                f"{row.rms_ct:.3f} s"
-            ],
-            depth_type="from location",
-        )
-        if solver == "svd":
-            # SVD errors are relative location errors (m) along east, north
-            # and depth.
-            origin.origin_uncertainty = OriginUncertainty(
-                min_horizontal_uncertainty=float(min(row.ex, row.ey)),
-                max_horizontal_uncertainty=float(max(row.ex, row.ey)),
-                azimuth_max_horizontal_uncertainty=90.0 if row.ex >= row.ey else 0.0,
-                preferred_description="uncertainty ellipse",
-            )
-            origin.depth_errors = QuantityError(uncertainty=float(row.ez))
-        attach_origin(catalog[row.id - 1], origin)
+        reloc = _read_reloc(out)
+    by_number = {v: k for k, v in numbers.items()}
+    reloc = reloc[reloc["number"].isin(list(by_number))] if len(reloc) else reloc
+    results = {}
+    if len(reloc):
+        results["origins"] = _origins(reloc, by_number, datum, solver == "svd")
+    return T.output_results(catalog, tables, results)
