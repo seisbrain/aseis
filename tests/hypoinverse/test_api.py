@@ -231,7 +231,7 @@ def test_locate_arrays_with_trials_and_fixes():
         trial_fix=[1, 0, 2],
     )
     np.testing.assert_array_equal(out["status"], [0, 0, 0])
-    assert out["remark"].dtype == np.dtype("U1")
+    assert isinstance(out["remark"].dtype, pd.StringDtype)
     assert out["remark"].tolist() == ["-", " ", "X"]
     assert out["quality"].tolist() == ["B", "A", "C"]
     assert out["model_depth"][0] == pytest.approx(8.0)

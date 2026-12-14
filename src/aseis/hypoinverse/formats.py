@@ -1,13 +1,17 @@
 """Hypoinverse station, delay, crust model and archive (phase) files.
 
 Readers return dicts of columns: numbers as float64, int64 or bool arrays
-and text as numpy ``str`` arrays. Writers take the same columns. The
-archive writer writes a phase file for locating (input fields only).
+and text as pandas ``str`` arrays (Arrow-backed, moved from Rust without a
+copy; their values are Python ``str``). Writers take the same columns, and
+text as any sequence of ``str`` too: lists, numpy ``U`` arrays, pandas
+``str`` Series or pyarrow string arrays. The archive writer writes a phase
+file for locating (input fields only).
 """
 
 from __future__ import annotations
 
-import numpy as np
+import pandas as pd
+import pyarrow as pa
 
 from aseis._aseis import hypoinverse as _hyp
 
@@ -21,9 +25,12 @@ write_stations = _hyp.write_stations
 
 
 def _text_arrays(columns: dict) -> dict:
-    """The dict with its text (list) columns as numpy ``str`` arrays."""
+    """
+    The dict with its text columns (pyarrow ``large_string`` arrays from
+    the binding) as pandas ``str`` arrays, without a copy.
+    """
     return {
-        k: np.array(v, dtype=str) if isinstance(v, list) else v
+        k: pd.array(v, dtype="str") if isinstance(v, pa.Array) else v
         for k, v in columns.items()
     }
 

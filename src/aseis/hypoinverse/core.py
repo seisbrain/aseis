@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import numpy as np
+import pandas as pd
 
 from aseis._aseis import hypoinverse as _hyp
 from aseis.core import tables as T
@@ -224,7 +225,8 @@ def locate_arrays(
     down in km), singular_values (n, 4), n_weighted, n_s_weighted,
     n_valid, gap (degrees), min_distance (km), iterations, n_free, remark
     (``" "``, ``"#"``, ``"-"``, ``"X"`` or ``"O"``) and quality (``"A"``
-    to ``"D"``, blank when not located) as ``str`` arrays, stopped_far
+    to ``"D"``, blank when not located) as pandas ``str`` arrays (the
+    binding's pyarrow ``large_string``, wrapped without a copy), stopped_far
     (iterations stopped because the second closest station was beyond
     ``d2far``) and trial_depth (km, model depth). Per pick, in input
     order: pick_skipped, pick_residual (s), pick_weight, pick_distance
@@ -264,7 +266,7 @@ def locate_arrays(
         **settings,
     )
     for key in ("remark", "quality"):
-        out[key] = out[key].view("S1").astype(str)
+        out[key] = pd.array(out[key], dtype="str")
     return out
 
 

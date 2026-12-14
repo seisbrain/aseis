@@ -11,6 +11,8 @@ from contextlib import suppress
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
+import pyarrow as pa
 import pytest
 from aseis._aseis import common
 from aseis._aseis import hypoinverse as _hyp
@@ -22,6 +24,7 @@ from obspy import UTCDateTime
 
 import aseis.hypoinverse as hp
 from aseis.hypoinverse import CrustModel, locate_arrays
+from aseis.hypoinverse.formats import _text_arrays
 from aseis.testing import assert_runs_on_aseis_pool
 
 TESTONE = Path(__file__).parents[2] / "vendor" / "hypoinverse" / "testone"
@@ -184,6 +187,43 @@ def owns_nothing(out: dict):
         if isinstance(arr, np.ndarray):
             assert arr.flags.owndata is False, key
             assert arr.base is not None, key
+        else:
+            # Text: pyarrow large_string, imported from Rust's buffers.
+            assert isinstance(arr, pa.LargeStringArray), key
+
+
+def test_text_is_arrow_and_round_trips():
+    # Conventions item 14: binding text is pyarrow large_string (compare
+    # with .to_pylist() or as_py(): a pyarrow scalar never equals a str);
+    # the public readers wrap it as pandas str without a copy; every writer
+    # takes it back, as it takes lists, numpy U arrays and pandas Series.
+    text = (TESTONE / "allseed.sta").read_text()
+    raw = _hyp.read_stations(text)
+    station = raw["station"]
+    assert station.type == pa.large_string() and station[0] != station[0].as_py()
+    public = hp.read_stations(text)["station"]
+    assert isinstance(public.dtype, pd.StringDtype) and isinstance(public[0], str)
+    assert public.tolist() == station.to_pylist()
+    # read_stations wraps the binding's array in place.
+    wrapped = _text_arrays(raw)["station"]
+    data = lambda a: a.buffers()[2].address  # noqa: E731
+    assert data(wrapped._pa_array.chunks[0]) == data(station)
+    cols = ["station", "network", "channel", "location"]
+    nums = [raw[k] for k in ("latitude", "longitude", "elevation")]
+    want = _hyp.write_stations(*(raw[k] for k in cols), *nums)
+    for convert in (
+        lambda a: a,
+        lambda a: a.to_pylist(),
+        lambda a: np.array(a.to_pylist(), dtype=str),
+        lambda a: pd.Series(pd.array(a, dtype="str")),
+        lambda a: pa.array(a.to_pylist(), pa.string()),
+        lambda a: pa.chunked_array([a]),
+    ):
+        assert _hyp.write_stations(*(convert(raw[k]) for k in cols), *nums) == want
+    with pytest.raises(ValueError, match="station must not hold missing values"):
+        _hyp.write_stations(
+            pa.array([None], pa.large_string()), ["B"], ["C"], [""], *[np.ones(1)] * 3
+        )
 
 
 def test_outputs_are_moved_not_copied():
@@ -195,8 +235,10 @@ def test_outputs_are_moved_not_copied():
     owns_nothing(model.ray(np.ones(3), np.ones(3), np.zeros(3)))
     owns_nothing(dict(enumerate(_hyp.distance_azimuth(*[np.zeros(2)] * 4))))
     owns_nothing(_hyp.read_archive((TESTONE / "testone.arc").read_text()))
+    assert out["quality"].type == pa.large_string()
     low = locate_arrays(**data, p_model=model)
-    assert low["quality"].dtype == np.dtype("U1")
+    # The binding's letters, wrapped as pandas str without a copy.
+    assert isinstance(low["quality"].dtype, pd.StringDtype)
     assert low["pick_residual"].flags.owndata is False
 
 
@@ -352,8 +394,8 @@ def test_testone_files_round_trip():
                 again[key], stations[key], atol=1e-4, err_msg=key
             )
         else:
-            assert stations[key].dtype.kind == "U", key
-            np.testing.assert_array_equal(again[key], stations[key], err_msg=key)
+            assert isinstance(stations[key].dtype, pd.StringDtype), key
+            assert again[key].tolist() == stations[key].tolist(), key
     delays = hp.read_delays((TESTONE / "gey4.del").read_text().split("\n", 1)[1])
     assert len(delays["delay"]) > 300
     text = _hyp.write_delays(delays["station"], delays["network"], delays["delay"])
@@ -396,9 +438,7 @@ def test_writers_take_padded_codes():
         "",
         "",
     )
-    assert (
-        _hyp.read_delays(_hyp.write_delays(["S1 "], ["XX"], one))["station"][0] == "S1"
-    )
+    assert hp.read_delays(_hyp.write_delays(["S1 "], ["XX"], one))["station"][0] == "S1"
     _, crh = _hyp.read_crh((TESTONE / "gey.crh").read_text())
     assert _hyp.read_crh(_hyp.write_crh("GEY model ", crh))[0] == "GEY model"
     arc = hp.read_archive((TESTONE / "testone.arc").read_text())
@@ -470,10 +510,12 @@ def test_archive_round_trip():
     assert len(inputs) == 30
     for key in inputs:
         a, b = arc[key], again[key]
-        assert a.dtype.kind in "fiUb", key
-        if a.dtype == np.float64:
+        if isinstance(a.dtype, pd.StringDtype):
+            assert b.tolist() == a.tolist(), key
+        elif a.dtype == np.float64:
             np.testing.assert_allclose(b, a, atol=1e-6, equal_nan=True, err_msg=key)
         else:
+            assert a.dtype.kind in "ib", key
             np.testing.assert_array_equal(b, a, err_msg=key)
     broken = dict(arc, phase_event=np.array([1] * 126, dtype=np.int64))
     with pytest.raises(ValueError, match="phase_event"):
@@ -601,7 +643,7 @@ def test_writer_validation():
         _hyp.write_stations(["TOOLONG"], ["B"], ["C"], ["D"], one, one, one)
     with pytest.raises(ValueError, match="network must have length 1"):
         _hyp.write_delays(["A"], [], one)
-    with pytest.raises(ValueError, match="station must be strings"):
+    with pytest.raises(ValueError, match="station must be an Arrow string array"):
         _hyp.write_stations([1], ["B"], ["C"], ["D"], one, one, one)
     with pytest.raises(ValueError, match="station"):
         _hyp.write_delays(3, ["B"], one)
@@ -964,7 +1006,7 @@ def test_fuzz_writers(seeded):
             weight=one(values[3]),
         )
         # What the writers accept reads back.
-        back = _hyp.read_stations(text)
+        back = hp.read_stations(text)
         assert len(back["station"]) == 1
         assert back["latitude"][0] == pytest.approx(values[0], abs=1e-4)
         assert abs(back["elevation"][0] - values[2]) <= 0.5

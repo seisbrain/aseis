@@ -3,7 +3,11 @@
 //! Inputs are borrowed numpy arrays (any strides, but aligned and with
 //! strides that are whole items); outputs are Rust vectors and arrays moved
 //! into numpy (``common::Columns``). Tabular results are dicts of columns;
-//! text columns of the file readers are lists of ``str``. Parameters
+//! text columns (the readers' codes, ``locate``'s remark and quality) are
+//! pyarrow ``large_string`` arrays: compare them with ``.to_pylist()`` or
+//! a scalar's ``.as_py()`` (a pyarrow scalar never equals a ``str``). Text
+//! inputs take those arrays back, or pandas ``str`` Series, lists and numpy
+//! ``U`` arrays (``common::Strings``). Parameters
 //! default to ``None``, which means the Rust default (see ``DEFAULTS``).
 //! Invalid input raises ``ValueError``.
 
@@ -22,12 +26,12 @@ use numpy::ndarray::{Array2, ArrayView1};
 use numpy::{Element, IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyDict;
 use rayon::prelude::*;
 
 use crate::common::{
-    Addresses, Columns, MAX_ROWS, detach, limit, rows_checked, same_len, value_error, view,
-    view_opt,
+    Addresses, Columns, MAX_ROWS, Strings, detach, limit, rows_checked, same_len, value_error,
+    view, view_opt,
 };
 
 /// A P or S velocity model of one of the four supported types (shared,
@@ -412,6 +416,11 @@ fn all_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 
 fn location_columns<'py>(py: Python<'py>, r: Locations) -> PyResult<Bound<'py, PyDict>> {
     let out = Columns::new(py);
+    // The remark and quality letters (ASCII) as text.
+    let letters =
+        |v: &[u8]| -> Vec<String> { v.iter().map(|&c| char::from(c).to_string()).collect() };
+    out.put_str("remark", &letters(&r.remark))?;
+    out.put_str("quality", &letters(&r.quality))?;
     macro_rules! put {
         ([$($v:ident),*], [$($a:ident),*]) => {
             $(out.put(stringify!($v), r.$v)?;)*
@@ -439,8 +448,6 @@ fn location_columns<'py>(py: Python<'py>, r: Locations) -> PyResult<Bound<'py, P
             min_distance,
             iterations,
             n_free,
-            remark,
-            quality,
             stopped_far,
             trial_depth,
             pick_skipped,
@@ -498,7 +505,7 @@ fn crust_model(
 /// time). S travel times come from ``s_model`` or from ``vp_vs`` and
 /// ``s_offset``. The keyword ``settings`` override :func:`defaults`.
 /// Returns a dict of columns: per event, and per pick (``pick_*``, in
-/// input order).
+/// input order); ``remark`` and ``quality`` are pyarrow ``large_string``.
 #[pyfunction]
 #[pyo3(signature = (
     station_latitude, station_longitude, station_elevation,
@@ -664,14 +671,20 @@ fn trial_datums<'py>(
     Ok(datums.into_pyarray(py))
 }
 
+/// Text values as a pyarrow ``large_string`` array (conventions: binding
+/// text is Arrow, [`Columns::put_str`]).
 fn strings<'py>(
     py: Python<'py>,
     items: impl IntoIterator<Item = String>,
-) -> PyResult<Bound<'py, PyList>> {
-    PyList::new(py, items)
+) -> PyResult<Bound<'py, PyAny>> {
+    let values: Vec<String> = items.into_iter().collect();
+    let columns = Columns::new(py);
+    columns.put_str("v", &values)?;
+    columns.into_dict().as_any().get_item("v")
 }
 
-/// Read a station file (format #2). Returns a dict of columns.
+/// Read a station file (format #2). Returns a dict of columns, text as
+/// pyarrow ``large_string``.
 #[pyfunction]
 fn read_stations<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
     let recs = formats::read_stations(text).map_err(value_error)?;
@@ -755,7 +768,8 @@ fn write_stations(
     formats::write_stations(&recs).map_err(value_error)
 }
 
-/// Read a station delay file. Returns a dict of columns.
+/// Read a station delay file. Returns a dict of columns, text as pyarrow
+/// ``large_string``.
 #[pyfunction]
 fn read_delays<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
     let recs = formats::read_delays(text).map_err(value_error)?;
@@ -1011,7 +1025,7 @@ fn archive_columns<'py>(py: Python<'py>, events: &[ArchiveEvent]) -> PyResult<Bo
 }
 
 /// Read a Y2000 archive (phase) file into columns (see
-/// :func:`write_archive` for the layout).
+/// :func:`write_archive` for the layout), text as pyarrow ``large_string``.
 #[pyfunction]
 fn read_archive<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
     let events = formats::read_archive(text).map_err(value_error)?;
@@ -1102,7 +1116,9 @@ impl<'py> ArchiveColumns<'_, 'py> {
     }
 }
 
-/// A sequence of `n` strings, its length checked before it is copied.
+/// A text column of `n` values without nulls ([`Strings`]: an Arrow string
+/// array, such as the readers return, a pandas ``str`` Series, a list or a
+/// numpy ``U`` array), its length checked before it is copied.
 fn text_column(obj: &Bound<'_, PyAny>, name: &str, n: usize) -> PyResult<Vec<String>> {
     let len = obj.len().map_err(|e| value_error(format!("{name}: {e}")))?;
     if len != n {
@@ -1110,8 +1126,11 @@ fn text_column(obj: &Bound<'_, PyAny>, name: &str, n: usize) -> PyResult<Vec<Str
             "{name} must have length {n}, got {len}"
         )));
     }
-    obj.extract()
-        .map_err(|e: PyErr| value_error(format!("{name} must be strings: {e}")))
+    let column = Strings::extract_valid(obj, name)?;
+    Ok(column
+        .iter()
+        .map(|s| s.unwrap_or_default().to_string())
+        .collect())
 }
 
 /// Write a Y2000 archive (phase) file from columns as returned by

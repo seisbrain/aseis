@@ -89,13 +89,27 @@ def test_output_kinds_agree(dataset):
 
 
 def test_tables_with_picks_in_any_order(dataset):
+    # collect orders the picks by event, channel and phase, so any order
+    # gives the same results, bit for bit (the engine's sums run in pick
+    # order: before, a shuffle moved a depth by 2e-11 m).
     tables = T.to_tables(dataset.catalog)
-    shuffled = tables.copy()
-    order = np.random.default_rng(1).permutation(len(tables.picks))
-    shuffled.picks = tables.picks.iloc[order].reset_index(drop=True)
-    np.testing.assert_array_equal(
-        located(run(shuffled, dataset)), located(run(tables, dataset))
-    )
+    want = located(run(tables, dataset))
+    for seed in range(5):
+        shuffled = tables.copy()
+        order = np.random.default_rng(seed).permutation(len(tables.picks))
+        shuffled.picks = tables.picks.iloc[order].reset_index(drop=True)
+        np.testing.assert_array_equal(located(run(shuffled, dataset)), want)
+    cat = dataset.catalog.copy()
+    for ev in cat:
+        ev.picks.reverse()
+    out = run(cat, dataset)
+    np.testing.assert_array_equal(located(out), want)
+    # The arrivals keep the order in which the catalog lists the picks.
+    for ev in out:
+        arrivals = [str(a.pick_id) for a in ev.preferred_origin().arrivals]
+        listed = [str(p.resource_id) for p in ev.picks]
+        assert arrivals == [i for i in listed if i in set(arrivals)]
+        assert len(arrivals) > 2
 
 
 def test_inplace(dataset):
@@ -394,5 +408,7 @@ def test_nan_station_latitude_is_missing_and_inf_is_an_error(dataset):
     ):
         bad = stations.copy()
         bad.loc[row, column] = value
-        with pytest.raises(ValueError, match="station 0 has"):
+        with pytest.raises(
+            ValueError, match=r"station \d+ has (invalid coordinates|an elevation)"
+        ):
             locate(cat, bad, dataset.model)
