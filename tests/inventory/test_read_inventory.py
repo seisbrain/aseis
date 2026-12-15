@@ -203,6 +203,14 @@ CASES = {
         False,
         document(network("A", station("S", "<WaterLevel>x</WaterLevel>"))),
     ),
+    "source_id_warning": (
+        False,
+        document(network("A").replace('code="A"', 'code="A" sourceID="nocolon"')),
+    ),
+    "source_id": (
+        True,
+        document(network("A").replace('code="A"', 'code="A" sourceID="a:b"')),
+    ),
     "identifier_warning": (
         False,
         document(network("A", "<Identifier>nocolon</Identifier>")),

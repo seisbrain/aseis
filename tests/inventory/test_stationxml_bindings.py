@@ -12,14 +12,12 @@ import warnings
 
 import aseis._aseis.stationxml as sx
 import numpy as np
-import obspy
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from obspy import UTCDateTime
-from stationxml_helpers import channel, document, example, network, station
+from stationxml_helpers import channel, document, example, network, read_both, station
 
-import aseis
 from aseis.inventory._inventory import _time_ns
 from aseis.testing import assert_runs_on_aseis_pool
 
@@ -161,6 +159,9 @@ PIECES = [
     "é", "1e309", "nan", "-0", "inf", "1_0", "<Channel/>", "<Stage/>", "<Network/>",
     'code="X"', 'number="1.0"', "xmlns:q='urn:q'", "<q:x/>", "<!DOCTYPE x>",
     "<Latitude>91</Latitude>", "<Real>", "</Real>", "<Zero/>", "<Pole/>",
+    ' sourceID="x"', "<Identifier>x</Identifier>", "<WaterLevel>x</WaterLevel>",
+    "<Comment id='-1'><Value>v</Value></Comment>", "<Email>x</Email>",
+    "<Operator><Agency/></Operator>", "<Description>d</Description>",
 ]  # fmt: skip
 
 
@@ -202,23 +203,18 @@ def test_fuzz_parse(data):
 @given(broken_documents())
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_fuzz_read_inventory(data):
-    # aseis.read_inventory raises what ObsPy raises or returns an equal
-    # inventory; when the Rust reader reads it, ObsPy reads it too.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        try:
-            want = obspy.read_inventory(io.BytesIO(data))
-        except Exception as e:
-            want = e
-        try:
-            got = aseis.read_inventory(io.BytesIO(data))
-        except Exception as e:
-            got = e
-        if isinstance(want, Exception):
-            assert isinstance(got, Exception)
-            assert type(got) is type(want)
-        else:
-            assert got == want
+    # aseis.read_inventory raises what ObsPy raises, with the same warnings,
+    # or returns an equal inventory, whose ObsPy objects are then built
+    # without warnings.
+    a, wa, b, wb = read_both(io.BytesIO(data))
+    assert wa == wb
+    if isinstance(a, Exception):
+        assert type(b) is type(a)
+    else:
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            assert b == a
+        assert not w, [str(x.message) for x in w]
 
 
 def test_fuzz_reaches_the_success_path():

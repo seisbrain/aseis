@@ -307,7 +307,7 @@ class _View:
 
     def candidates(self, net: str, sta: str, loc: str, cha: str) -> list:
         """The channel objects with these codes, in inventory order, inside
-        new network and station objects (ObsPy's lookups filter them)."""
+        the networks and stations ObsPy's lookups read (``_Node``)."""
         src = self.source
         rust = src.doc.lookup([f"{net}.{sta}.{loc}.{cha}"])["channels"].tolist()
         handed = [c for c in src.channels if src.codes(c) == (net, sta, loc, cha)]
@@ -315,20 +315,28 @@ class _View:
         members = self.members()
         if members is not None:
             wanted &= members
+        net_start, net_end = src.utc("net")
+        sta_start, sta_end = src.utc("sta")
         networks = []
         for n, stations in self.tree():
             if src.net_code[n] != net:
                 continue
-            network = src.network(n)
             kept = []
             for s, channels in stations:
                 if src.sta_code[s] != sta:
                     continue
-                station = src.station(s)
-                station.channels = [src.channel(c) for c in channels if c in wanted]
+                found = [src.channel(c) for c in channels if c in wanted]
+                station = _Node(code=sta, start_date=sta_start[s],
+                                end_date=sta_end[s], channels=found)  # fmt: skip
                 kept.append(station)
-            network.stations = kept
-            networks.append(network)
+            networks.append(
+                _Node(
+                    code=net,
+                    start_date=net_start[n],
+                    end_date=net_end[n],
+                    stations=kept,
+                )
+            )
         return networks
 
     def finder(self, traces: list):
@@ -391,6 +399,16 @@ class _View:
         rust |= {c for c in src.channels if src.codes(c) == key}
         members = self.members()
         return rust if members is None else rust & members
+
+
+class _Node(types.SimpleNamespace):
+    """A network or station as ObsPy's ``Network.get_response`` and
+    ``get_channel_metadata`` read it (codes, dates and children; a
+    channel's coordinates cannot be ``None``, so the station's are not
+    read)."""
+
+    get_response = Network.get_response
+    get_channel_metadata = Network.get_channel_metadata
 
 
 def _view(inv: Inventory) -> _View | None:
