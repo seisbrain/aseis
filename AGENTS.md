@@ -81,7 +81,7 @@ Docs (`docs/**/*.qmd`, `README.md`), docstring examples and example scripts impo
 | ObsPy | `import obspy`, then `obspy.UTCDateTime(...)`; import directly only what has no top-level name (`from obspy.imaging.beachball import beach`) |
 | numpy, pandas, xarray, matplotlib | `np`, `pd`, `xr`, `plt` |
 
-An alias is the module name or the community's short name; where that name is taken (the builtin `hash`, the stdlib `io`, the variables `pick` and `inv`), it gets an `a` prefix, as `aw` is `aseis.core.warnings`. Do not name variables after these aliases or the imported core submodules. A new module adds its alias here first. The one exception: `import aseis.pyocto as pyocto`, which runs existing PyOcto scripts unchanged.
+An alias is the module name or the community's short name; where that name is taken (the builtin `hash`, the stdlib `io`, the variables `pick` and `inv`), it gets an `a` prefix, as `aw` is `aseis.core.warnings`. Do not name variables after these aliases or the imported core submodules. A new module adds its alias here first. (Existing PyOcto scripts may still `import aseis.pyocto as pyocto` to run unchanged; aseis's own docs use `octo`.)
 
 ## Bindings and zero copy
 
