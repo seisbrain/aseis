@@ -197,7 +197,7 @@ fn spectra<'py>(
         group: a.view(&g, "group")?,
     };
     let slices: Vec<&[f64]> = data.iter().map(AsRef::as_ref).collect();
-    let rates = ArrayView1::from(&t.rates[..]);
+    let rates = t.rates(&mut a)?;
     let s = detach(py, || spectrum::spectra(&slices, rates, &rows, &p))?.map_err(value_error)?;
     let out = Columns::new(py);
     out.put("frequency", s.frequency)?
@@ -434,7 +434,7 @@ fn wood_anderson<'py>(
     let t = Traces::new(traces, sampling_rate, "traces")?;
     let data = t.data(&mut a, "traces")?;
     let refs: Vec<&[f64]> = data.iter().map(AsRef::as_ref).collect();
-    let rates = ArrayView1::from(&t.rates[..]);
+    let rates = t.rates(&mut a)?;
     let out =
         detach(py, || local::wood_anderson_traces(&refs, rates, p.motion))?.map_err(value_error)?;
     let arrays: Vec<Bound<'py, PyArray1<f64>>> =
@@ -479,7 +479,7 @@ fn local_magnitudes<'py>(
         a.view(&d, "distance")?,
     );
     let refs: Vec<&[f64]> = data.iter().map(AsRef::as_ref).collect();
-    let rates = ArrayView1::from(&t.rates[..]);
+    let rates = t.rates(&mut a)?;
     let m = detach(py, || {
         local::local_magnitudes(&refs, rates, tr, s, e, d, p.distance_correction)
     })?
