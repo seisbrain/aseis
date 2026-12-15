@@ -106,6 +106,36 @@ def test_trigger_onset_matches_obspy(seed, on, off, max_length, delete_long):
         assert s == pytest.approx(cf[a : b + 1].max(), rel=1e-12, abs=0)
 
 
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize(
+    ("on", "off", "max_len", "delete_long"),
+    [(3.0, 1.0, None, False), (2.0, 1.5, 50, False), (2.0, 1.5, 50, True)],
+)
+def test_trigger_onset_arrays_matches_obspy(seed, on, off, max_len, delete_long):
+    """On the same function, the indices are ObsPy's exactly."""
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=6000)
+    for at in rng.integers(500, 5500, 4):
+        x += wavelet(6000, int(at), rng.uniform(3, 30), 5.0)
+    cf = obspy_trigger.recursive_sta_lta(x, 20, 200)
+    kw = {} if max_len is None else {"max_len": max_len}
+    theirs = obspy_trigger.trigger_onset(cf, on, off, max_len_delete=delete_long, **kw)
+    ours = ap.trigger_onset_arrays(
+        cf,
+        RATE,
+        on=on,
+        off=off,
+        max_length=None if max_len is None else max_len / RATE,
+        delete_long=delete_long,
+    )
+    got = np.column_stack((ours["index"], ours["end_index"]))
+    np.testing.assert_array_equal(got, np.asarray(theirs).reshape(-1, 2))
+    assert len(got) or delete_long
+    assert (ours["trace"] == 0).all()
+    for (a, b), s in zip(got, ours["strength"], strict=True):
+        assert s == cf[a : b + 1].max()
+
+
 @pytest.mark.parametrize("seed", range(3))
 def test_aic_matches_obspy(seed):
     x = onset_signal(seed, n=800, at=400)

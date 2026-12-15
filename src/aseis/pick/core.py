@@ -101,11 +101,12 @@ def _data(tr: Trace) -> np.ndarray:
     return np.ascontiguousarray(tr.data, dtype=np.float64)
 
 
-def _phased(traces: list[Trace], phases: Mapping[str, str] | None):
-    """The traces whose component (last letter of the channel code) has a
-    phase hint, with the hint."""
+def _phased(traces: list[Trace], phases: Mapping[str, str | None] | None):
+    """The traces whose component (last letter of the channel code) is in
+    the rule, with the phase hint ("" for a component mapped to None or "",
+    which is picked without a hint)."""
     rule = DEFAULTS["phases"] if phases is None else phases
-    rule = {str(k).upper(): str(v) for k, v in rule.items()}
+    rule = {str(k).upper(): "" if v is None else str(v) for k, v in rule.items()}
     out = []
     for tr in traces:
         hint = rule.get(tr.stats.channel[-1:].upper())
@@ -350,7 +351,9 @@ def trigger(
         components are picked, as P). Traces of other components are not
         picked; ``{"Z": "P", "N": "S", "E": "S"}`` also picks horizontals
         as S, though a trigger cannot tell P from S: P arrivals on the
-        horizontals then come out as S too.
+        horizontals then come out as S too. A component mapped to ``None``
+        (or ``""``) is picked with an empty ``phase_hint``, for triggers
+        that are not phases: ``{"Z": None}``.
     **params
         The method's parameters (``DEFAULTS[method]``).
 
@@ -358,7 +361,10 @@ def trigger(
     -------
     pandas.DataFrame
         A pick table (`EXTRA_COLUMNS`): ``strength`` is the function's
-        maximum during the trigger, ``end_time`` its last sample.
+        maximum during the trigger, ``end_time`` its last sample. Times
+        are on the trace's sample grid: sample ``(time - starttime) *
+        sampling_rate``. For sample indices without a table, use
+        `characteristic()` and `trigger_onset_arrays()`.
     """
     kw = _method_params(method, params, "trigger")
     kw.update(
@@ -386,6 +392,88 @@ def trigger(
         strength=r["strength"],
         end_index=r["off"],
     )
+
+
+def trigger_onset_arrays(
+    cf,
+    sampling_rate,
+    *,
+    on: float,
+    off: float,
+    max_length: float | None = None,
+    delete_long: bool | None = None,
+) -> dict[str, np.ndarray]:
+    """
+    Triggers of characteristic functions already computed.
+
+    The trigger logic of `trigger()` and ObsPy's
+    `obspy.signal.trigger.trigger_onset()`, without computing the function
+    again or building a pick table: a trigger switches on at the first
+    sample where ``cf`` reaches ``on`` and off at the last sample before it
+    falls below ``off``. NaN is below both thresholds.
+
+    Parameters
+    ----------
+    cf : numpy.ndarray or sequence of numpy.ndarray
+        The functions: a 1-D array, a 2-D array with one function per row,
+        or a sequence of 1-D arrays, such as `characteristic()` returns.
+        float64 arrays are not copied.
+    sampling_rate : float or array_like
+        Samples per second, one, or one per function; it converts
+        ``max_length`` to samples.
+    on : float
+        Threshold at which a trigger switches on.
+    off : float
+        Threshold below which a trigger switches off (``off <= on``).
+    max_length : float, optional
+        Longest trigger (s); a longer one ends after ``max_length``, or with
+        ``delete_long`` is dropped. ``None``: no limit. ObsPy's ``max_len``
+        is in samples: ``max_length = max_len / sampling_rate``.
+    delete_long : bool, optional
+        Drop triggers longer than ``max_length`` instead of ending them
+        there (``None`` takes ``DEFAULTS["trigger"]``; ObsPy's
+        ``max_len_delete``).
+
+    Returns
+    -------
+    dict of numpy.ndarray
+        One entry per trigger, in order of function and time: ``trace``
+        (the function's row or sequence position), ``index`` (first sample
+        at or above ``on``), ``end_index`` (last sample before the function
+        falls below ``off``), all int64, and ``strength`` (the function's
+        maximum between them). For one function,
+        `numpy.column_stack((r["index"], r["end_index"]))` is ObsPy's
+        ``trigger_onset`` result.
+
+    Examples
+    --------
+    ```python
+    import numpy as np
+
+    import aseis.pick as apick
+
+    x = np.random.default_rng(0).normal(size=6000)
+    x[3000:] *= 10.0
+    cf = apick.characteristic(x, "recursive", sampling_rate=100.0)
+    r = apick.trigger_onset_arrays(cf, 100.0, on=3.5, off=1.5)
+    r["index"], r["end_index"]
+    ```
+    """
+    kw = _given(
+        "trigger",
+        {"max_length": max_length, "delete_long": delete_long},
+        "trigger_onset_arrays",
+    )
+    arrays = _array_traces(cf)
+    r = _pick.trigger_onset(
+        arrays, _rates(sampling_rate, len(arrays)), on=on, off=off, **kw
+    )
+    return {
+        "trace": r["trace"],
+        "index": r["on"],
+        "end_index": r["off"],
+        "strength": r["strength"],
+    }
 
 
 # ------------------------------------------------------------ filterpicker
@@ -439,6 +527,13 @@ def filterpicker(
     mean over the next ``up_window`` exceeds ``pick_threshold``; the pick is
     the last sample before the trigger where the trigger band was still at
     its background level.
+
+    Triggers in the first ``long_window`` (5 s by default) of each trace
+    are ignored while the running averages warm up, as in filterpicker
+    1.1.0. That does not cover a longer taper: the rising amplitude of a
+    5% taper on a 2-minute trace (6 s) can trigger just after the warm-up.
+    Keep tapers shorter than ``long_window`` or drop picks inside them (see
+    the picking guide).
 
     Parameters
     ----------
