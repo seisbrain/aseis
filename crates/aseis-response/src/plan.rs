@@ -77,8 +77,9 @@ pub struct Plan {
     /// The power of `2 pi i f` that converts the units (negative: divide,
     /// and 0 at 0 Hz).
     pub power: i32,
-    /// `|response(f_sens)|` without the unit scale and conversion differs
-    /// from the reported sensitivity by more than 5% (evalresp's warning).
+    /// The product of the stage gains (a polynomial's `g / c1`) differs
+    /// from the reported sensitivity by more than 5% (evalresp's warning,
+    /// which ignores the gain frequencies).
     pub sensitivity_mismatch: bool,
     /// A two-coefficient polynomial stage has a constant term, which a
     /// frequency response ignores (ObsPy warns).
@@ -144,7 +145,11 @@ fn stage_factor(
 ) -> Result<(f64, Option<Shape>, bool)> {
     let gain = gain
         .map(|(g, f)| {
-            Ok::<_, ResponseError>((
+            if g == 0.0 {
+                // evalresp: "Illegal RESP format".
+                return Err(ResponseError::invalid("the stage gain is 0"));
+            }
+            Ok((
                 finite("the stage gain", g)?,
                 finite("the stage gain frequency", f)?,
             ))
@@ -199,6 +204,10 @@ fn stage_factor(
                 finite("the poles and zeros", z.re)?;
                 finite("the poles and zeros", z.im)?;
             }
+            // evalresp ignores A0 of a digital stage with neither poles nor
+            // zeros (its response is 1).
+            let empty_digital =
+                *transfer == PzTransfer::Digital && zeros.is_empty() && poles.is_empty();
             let (zeros, poles) = (zeros.clone(), poles.clone());
             let shape = match transfer {
                 PzTransfer::LaplaceRadians | PzTransfer::LaplaceHertz => Shape::Laplace {
@@ -212,7 +221,13 @@ fn stage_factor(
                     poles,
                 },
             };
-            let a0 = || finite("the normalization factor A0", *normalization_factor);
+            let a0 = || {
+                if empty_digital {
+                    Ok(1.0)
+                } else {
+                    finite("the normalization factor A0", *normalization_factor)
+                }
+            };
             let scalar = match gain {
                 None => a0()?,
                 Some((g, gf)) if *normalization_frequency == gf && at_sf(gf) => a0()? * g,
@@ -254,7 +269,7 @@ fn stage_factor(
             let scalar = match gain {
                 None => 1.0,
                 Some((g, gf)) if at_sf(gf) => g,
-                Some((g, gf)) => normalized(g, gf, None, &|f| shape.at(f).norm())?,
+                Some((g, gf)) => normalized(g, gf, check_sf, &|f| shape.at(f).norm())?,
             };
             Ok((scalar, Some(shape), false))
         }
@@ -262,7 +277,7 @@ fn stage_factor(
 }
 
 /// A FIR stage: coefficients not declared symmetric are normalized to a
-/// sum of 1 when it differs from 1 by more than 0.02 (and is not 0);
+/// sum of 1 when the sum is outside [0.98, 1.02] (and is not 0);
 /// symmetric (declared, or exactly palindromic) filters are zero-phase,
 /// the others are shifted by the decimation correction.
 fn fir(
@@ -289,7 +304,8 @@ fn fir(
     let palindrome = symmetry == Symmetry::None && taps.iter().eq(taps.iter().rev());
     let sum_norm = if symmetry == Symmetry::None {
         let sum = taps.iter().fold(0.0, |s, &t| s + t);
-        if (sum - 1.0).abs() > 0.02 && sum != 0.0 {
+        // (Outside [0.98, 1.02], both ends included, as evalresp.)
+        if !(0.98..=1.02).contains(&sum) && sum != 0.0 {
             1.0 / sum
         } else {
             1.0
@@ -355,6 +371,10 @@ pub fn plan(response: &Response, opts: &Options) -> Result<Plan> {
     if let Some(s) = sens {
         finite("the sensitivity", s.value)?;
         finite("the sensitivity frequency", s.frequency)?;
+        if s.value == 0.0 {
+            // evalresp: "Illegal RESP format".
+            return Err(ResponseError::invalid("the sensitivity is 0"));
+        }
     }
     // The frequency evalresp compares gain frequencies with: the
     // sensitivity's or, without one, the gain frequency of the last stage
@@ -373,6 +393,10 @@ pub fn plan(response: &Response, opts: &Options) -> Result<Plan> {
     );
     let lone = stages.len() == 1;
     let mut scalar = 1.0;
+    // The overall gain evalresp compares with the sensitivity: the product
+    // of the stage gains (a polynomial's g / c1), whatever their
+    // frequencies.
+    let mut nominal = 1.0;
     let mut shapes = Vec::with_capacity(stages.len());
     let mut polynomial_offset = false;
     for stage in &stages {
@@ -380,24 +404,26 @@ pub fn plan(response: &Response, opts: &Options) -> Result<Plan> {
             .gain
             .filter(|_| stage.sequence != 0)
             .map(|g| (g.value, g.frequency));
-        // A lone stage without a gain takes the sensitivity's.
-        if gain.is_none() && lone && stage.sequence != 0 {
+        let polynomial = matches!(stage.filter, Filter::Polynomial { .. });
+        // A lone stage without a gain takes the sensitivity's (but not a
+        // polynomial).
+        if gain.is_none() && lone && stage.sequence != 0 && !polynomial {
             gain = sens.map(|s| (s.value, s.frequency));
         }
         let (s, shape, offset) = stage_factor(stage, gain, sf, sens.is_some()).map_err(|e| {
             ResponseError::invalid(format!("stage {}: {}", stage.sequence, e.message()))
         })?;
+        nominal *= if polynomial {
+            s
+        } else {
+            gain.map_or(1.0, |(g, _)| g)
+        };
         scalar *= s;
         shapes.extend(shape);
         polynomial_offset |= offset;
     }
-    let sensitivity_mismatch = sens.is_some_and(|s| {
-        let h = shapes
-            .iter()
-            .fold(scalar, |acc, sh| acc * sh.at(s.frequency).norm())
-            .abs();
-        (h - s.value.abs()).abs() > 0.05 * s.value.abs()
-    });
+    let sensitivity_mismatch =
+        sens.is_some_and(|s| (nominal - s.value).abs() > 0.05 * s.value.abs());
     let power = match (opts.output.motion(), unit.kind) {
         (None, _) => 0,
         (Some(out), UnitKind::Motion(m)) => m.order() - out.order(),
@@ -765,7 +791,7 @@ mod tests {
         assert_eq!(p.scalar, 12.0);
         let p = one(st, Some((6.0, 5.0))).unwrap();
         assert!((p.scalar * shape_norm(&p, 5.0) - 6.0).abs() < 1e-12);
-        // Mismatch: |H(f_sens)| more than 5% from the sensitivity.
+        // Mismatch: the gains' product more than 5% from the sensitivity.
         assert!(
             !one(g(1, 2.0), Some((2.09, 1.0)))
                 .unwrap()
@@ -781,6 +807,61 @@ mod tests {
         // Errors name the stage.
         let e = one(Stage::new(7, Filter::Gain), None).unwrap_err();
         assert!(e.message().starts_with("stage 7: "), "{e}");
+    }
+
+    #[test]
+    fn edge_rules() {
+        // Zero gains and a zero sensitivity are refused, as evalresp.
+        let g = |seq, v| Stage::new(seq, Filter::Gain).with_gain(v, 0.0);
+        assert!(one(g(1, 0.0), None).is_err());
+        assert!(one(g(1, 2.0), Some((0.0, 1.0))).is_err());
+        // The FIR sum is normalized outside [0.98, 1.02], ends included.
+        for (taps, scalar) in [
+            ([0.51, 0.51], 1.0),
+            ([0.49, 0.49], 1.0),
+            ([0.5, 0.52], 1.0),
+            ([0.5, 0.5201], 1.0 / 1.0201),
+        ] {
+            let p = one(fir_stage(&taps, Symmetry::None).with_gain(1.0, 0.0), None).unwrap();
+            assert_eq!(p.scalar, scalar, "{taps:?}");
+        }
+        // A lone polynomial without a gain does not take the sensitivity's.
+        let poly = Stage::new(
+            1,
+            Filter::Polynomial {
+                coefficients: vec![0.0, 2.0],
+            },
+        );
+        let p = one(poly, Some((7.0, 1.0))).unwrap();
+        assert_eq!(p.scalar, 0.5);
+        assert!(p.sensitivity_mismatch);
+        // A digital stage with neither poles nor zeros: A0 is ignored.
+        let empty = Filter::PolesZeros {
+            transfer: PzTransfer::Digital,
+            normalization_factor: 2.0,
+            normalization_frequency: 1.0,
+            zeros: vec![],
+            poles: vec![],
+        };
+        let st = Stage::new(1, empty)
+            .with_gain(3.0, 1.0)
+            .with_decimation(100.0, 0.0);
+        let p = one(st.clone(), Some((3.0, 1.0))).unwrap();
+        assert_eq!((p.scalar, p.sensitivity_mismatch), (3.0, false));
+        assert_eq!(one(Stage { gain: None, ..st }, None).unwrap().scalar, 1.0);
+        // The mismatch ignores frequencies: a poles-and-zeros stage with
+        // gain 2 and A0 10 matches a sensitivity of 2.
+        let st = Stage::new(1, pz(PzTransfer::LaplaceRadians, 10.0, 1.0)).with_gain(2.0, 1.0);
+        assert!(
+            !one(st.clone(), Some((2.0, 1.0)))
+                .unwrap()
+                .sensitivity_mismatch
+        );
+        assert!(one(st, Some((20.0, 1.0))).unwrap().sensitivity_mismatch);
+        // An IIR stage whose response is 0 at the sensitivity frequency.
+        let iir = cf(CfTransfer::Digital, &[1.0, -1.0], &[1.0, 0.5]).with_gain(1.0, 1.0);
+        assert!(one(iir.clone(), Some((1.0, 0.0))).is_err());
+        assert!(one(iir, None).is_ok());
     }
 
     #[test]

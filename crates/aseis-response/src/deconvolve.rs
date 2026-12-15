@@ -764,6 +764,21 @@ mod tests {
             pool.install(|| remove_response(&responses, &traces, &mut par, &o, true).unwrap());
             assert_eq!(par, serial, "{threads} threads");
         }
+        // The traces reversed and the responses rotated: the same results.
+        let rotated: Vec<Response> = (0..3).map(|k| responses[(k + 1) % 3].clone()).collect();
+        let order: Vec<usize> = (0..traces.len()).rev().collect();
+        let moved: Vec<TraceSpec> = order
+            .iter()
+            .map(|&i| TraceSpec {
+                response: (traces[i].response + 2) % 3,
+                ..traces[i]
+            })
+            .collect();
+        let mut par: Vec<Vec<f64>> = order.iter().map(|&i| base[i].clone()).collect();
+        remove_response(&rotated, &moved, &mut par, &o, true).unwrap();
+        for (k, &i) in order.iter().enumerate() {
+            assert_eq!(par[k], serial[i]);
+        }
     }
 
     #[test]
@@ -819,12 +834,27 @@ mod tests {
             npts: 64,
             delta: 0.01,
         }];
-        let zero = vec![Response {
+        // A zero gain is refused; a response that is 0 (A0 = 0) is not.
+        let zero_gain = vec![Response {
             stages: vec![sensor(0.0, 1.0)],
             sensitivity: None,
         }];
         let mut d = vec![data(64, 1)];
-        remove_response(&zero, &traces, &mut d, &RemoveOptions::default(), false).unwrap();
+        let opts = RemoveOptions::default();
+        assert!(remove_response(&zero_gain, &traces, &mut d, &opts, false).is_err());
+        let mut st = sensor(1.0, 1.0);
+        if let Filter::PolesZeros {
+            normalization_factor,
+            ..
+        } = &mut st.filter
+        {
+            *normalization_factor = 0.0;
+        }
+        let zero = vec![Response {
+            stages: vec![st],
+            sensitivity: None,
+        }];
+        remove_response(&zero, &traces, &mut d, &opts, false).unwrap();
         assert!(d[0].iter().all(|&v| v == 0.0));
         let mut d = vec![data(64, 1)];
         remove_response(

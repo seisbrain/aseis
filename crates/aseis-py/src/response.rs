@@ -354,15 +354,15 @@ fn remove_response_arrays<'py>(
             delta: delta[i],
         });
     }
-    let named_err = |e| named(e, names.as_ref());
-    let mut removal = Removal::new(&parsed, &specs, &opts).map_err(named_err)?;
+    let par = parallel(py, samples)?;
+    let removal = detach_if(py, par, || {
+        let mut removal = Removal::new(&parsed, &specs, &opts)?;
+        removal.precompute(par);
+        Ok::<_, ResponseError>(removal)
+    })?
+    .map_err(|e| named(e, names.as_ref()))?;
     // Process in key order (see `Removal::order`), mapping back afterwards.
     let order = removal.order();
-    let par = parallel(py, samples)?;
-    removal = detach_if(py, par, move || {
-        removal.precompute(par);
-        removal
-    })?;
     let ordered: Vec<Bound<'py, PyAny>> = order.iter().map(|&t| arrays[t].clone()).collect();
     let (list, _, seen) = run(
         py,
@@ -373,7 +373,16 @@ fn remove_response_arrays<'py>(
             addresses: _debug_input_addresses,
             splits: false,
         },
-        |_, _| Ok(()),
+        // (The GIL was released: an array may have been resized since.)
+        |i, len| {
+            if len == specs[order[i]].npts {
+                Ok(())
+            } else {
+                Err(aseis_waveform::error::WaveformError::invalid(
+                    "the array changed length during the call",
+                ))
+            }
+        },
         |i, w: &mut Work<'_>| {
             removal.process(order[i], w.data());
             Ok(())
