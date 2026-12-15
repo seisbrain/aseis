@@ -211,6 +211,7 @@ dependencies = [
  "aseis-pick",
  "aseis-pyocto",
  "aseis-response",
+ "aseis-source",
  "aseis-stationxml",
  "aseis-waveform",
  "aseis-xcorr",
@@ -242,6 +243,19 @@ dependencies = [
  "rayon",
  "realfft",
  "rustfft",
+ "thiserror",
+]
+
+[[package]]
+name = "aseis-source"
+version = "0.1.0"
+dependencies = [
+ "approx",
+ "aseis-waveform",
+ "ndarray",
+ "proptest",
+ "rayon",
+ "realfft",
  "thiserror",
 ]
 
