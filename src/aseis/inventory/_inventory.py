@@ -31,6 +31,7 @@ import copy
 import fnmatch
 import glob
 import io
+import threading
 import types
 import warnings
 from collections.abc import Generator
@@ -108,13 +109,16 @@ class RustResponse:
 
 class _Source:
     """A parsed document: the Rust ``Document``, its columns, and the
-    channel objects handed out (shared by every view of the document)."""
+    channel objects handed out (shared by every view of the document).
+    Objects are built under ``lock``, so that threads share them."""
 
     def __init__(self, data: bytes):
         doc = _sx.parse(data)
         doc.resolve_times([_time_ns(t) for t in doc.time_texts()])
         self.doc = doc
         self.channels: dict[int, Channel] = {}
+        self.lock = threading.RLock()
+        self._rust: dict[int, RustResponse] = {}
         self._columns()
 
     def _columns(self) -> None:
@@ -157,7 +161,10 @@ class _Source:
         new.__dict__.update(self.__dict__)
         memo[id(self)] = new
         # (The document is not changed after reading: it is shared.)
-        new.channels = copy.deepcopy(self.channels, memo)
+        new.lock = threading.RLock()
+        new._rust = {}
+        with self.lock:
+            new.channels = copy.deepcopy(self.channels, memo)
         return new
 
     # -- dates as UTCDateTime ----------------------------------------------
@@ -206,11 +213,14 @@ class _Source:
         """The ``Channel`` object of channel ``index``, built once."""
         cha = self.channels.get(index)
         if cha is None:
-            with self.reading():
-                cha = _sxml._read_channel(
-                    self.element("channel", index), _ns, "response"
-                )
-            self.channels[index] = cha
+            with self.lock:
+                cha = self.channels.get(index)
+                if cha is None:
+                    with self.reading():
+                        cha = _sxml._read_channel(
+                            self.element("channel", index), _ns, "response"
+                        )
+                    self.channels[index] = cha
         return cha
 
     def header(self) -> dict:
@@ -249,7 +259,11 @@ class _Source:
         if cha is not None:
             return cha.response
         if self.compilable[c]:
-            return RustResponse(self, c)
+            # (One object per channel, so that a stream of one channel
+            # compiles it once.)
+            if c not in self._rust:
+                self._rust[c] = RustResponse(self, c)
+            return self._rust[c]
         return self.channel(c).response
 
 
@@ -288,6 +302,10 @@ class _View:
 
     def materialize(self) -> list:
         """The ObsPy networks, built once (shared by shallow copies)."""
+        with self.source.lock:
+            return self._materialize()
+
+    def _materialize(self) -> list:
         if self.networks is None:
             src = self.source
             networks = []
@@ -309,12 +327,7 @@ class _View:
         """The channel objects with these codes, in inventory order, inside
         the networks and stations ObsPy's lookups read (``_Node``)."""
         src = self.source
-        rust = src.doc.lookup([f"{net}.{sta}.{loc}.{cha}"])["channels"].tolist()
-        handed = [c for c in src.channels if src.codes(c) == (net, sta, loc, cha)]
-        wanted = set(rust) | set(handed)
-        members = self.members()
-        if members is not None:
-            wanted &= members
+        wanted = self._with_codes((net, sta, loc, cha))
         net_start, net_end = src.utc("net")
         sta_start, sta_end = src.utc("sta")
         networks = []
@@ -381,24 +394,28 @@ class _View:
                     if matches(src.channel(c), t)
                 ]
             else:
+                # (Channels handed out since are matched by their objects.)
                 handed = [
                     c
-                    for c, cha in src.channels.items()
+                    for c, cha in list(src.channels.items())
                     if (members is None or c in members)
                     and src.codes(c) == key
                     and matches(cha, t)
                 ]
-                found = sorted(found + handed)
+                found = sorted({c for c in found if c not in src.channels} | {*handed})
             return [src.response(c) for c in found]
 
         return find
 
     def _with_codes(self, key: tuple) -> set:
+        """The channels of the view with the SEED id ``key`` (a handed-out
+        channel by its object's codes)."""
         src = self.source
-        rust = set(src.doc.lookup([".".join(key)])["channels"].tolist())
-        rust |= {c for c in src.channels if src.codes(c) == key}
+        rust = src.doc.lookup([".".join(key)])["channels"].tolist()
+        found = {c for c in rust if c not in src.channels}
+        found |= {c for c in list(src.channels) if src.codes(c) == key}
         members = self.members()
-        return rust if members is None else rust & members
+        return found if members is None else found & members
 
 
 class _Node(types.SimpleNamespace):
@@ -418,7 +435,8 @@ def _view(inv: Inventory) -> _View | None:
     d = inv.__dict__
     view = d.get("_lazy")
     if view is not None and view.networks is not None:
-        d["_networks"] = d.pop("_lazy").networks
+        d["_networks"] = view.networks
+        d.pop("_lazy", None)
         return None
     return view
 
@@ -432,7 +450,10 @@ class Inventory(obspy.Inventory):
     def networks(self) -> list:
         d = self.__dict__
         if "_networks" not in d:
-            d["_networks"] = d.pop("_lazy").materialize()
+            # (The view stays until its networks are built, for other
+            # threads and if building them fails.)
+            d["_networks"] = d["_lazy"].materialize()
+            d.pop("_lazy", None)
         return d["_networks"]
 
     @networks.setter
@@ -606,6 +627,10 @@ def wrap(inv: obspy.Inventory) -> Inventory:
 def _from_bytes(data: bytes, detect: bool) -> Inventory:
     """The lazy inventory of the StationXML document ``data`` (an
     exception where ObsPy must read it; ``ValueError`` names the reason)."""
+    if UTCDateTime.DEFAULT_PRECISION != 6:
+        # (Lookups compare dates at microseconds, as ObsPy's objects do at
+        # their default precision.)
+        raise ValueError("UTCDateTime.DEFAULT_PRECISION is not 6")
     source = _Source(data)
     if detect and source.version is None:
         # (ObsPy's format detection does not take it for StationXML.)
@@ -653,7 +678,11 @@ def _input(obj) -> tuple[bytes | None, Any]:
         return (obj, obj) if obj.strip().startswith(b"<") else (None, obj)
     try:
         position = obj.tell()
-        data = obj.read()
+        # (lxml reads a file object with ``getvalue`` at its start, such as
+        # ``BytesIO``, without moving it.)
+        data = (
+            obj.getvalue() if position == 0 and hasattr(obj, "getvalue") else obj.read()
+        )
     except Exception:
         return None, obj
     if not isinstance(data, bytes):

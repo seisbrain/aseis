@@ -185,22 +185,71 @@ def test_traces_off_microsecond_precision_and_odd_ids():
             ),
         )
     )
-    a, b = obspy.read_inventory(io.BytesIO(data)), aseis.read_inventory(data)
-    for t in (
+    edge = UTCDateTime(2015, 1, 1)._ns
+    times = [
         UTCDateTime(2015, 1, 1, precision=3),
         UTCDateTime(2015, 1, 1, 0, 0, 0, 999),
-    ):
+    ]
+    # Around the epochs' edge, where the lookup rounds to microseconds as
+    # ObsPy compares (half to even).
+    times += [
+        UTCDateTime(ns=edge + d) for d in (-1500, -501, -500, -499, 499, 500, 501, 1500)
+    ]
+    for t in times:
+        # (A fresh inventory each time: no channel built by an earlier one.)
+        a, b = obspy.read_inventory(io.BytesIO(data)), aseis.read_inventory(data)
         tr = aseis.Trace(np.arange(200.0), header={"network": "XX", "station": "AAA",
                          "location": "00", "channel": "HHZ", "sampling_rate": 100,
                          "starttime": t})  # fmt: skip
         tr.stats.starttime.precision = t.precision
         got = removed(tr, b)
         assert len(got) == 3
+        assert t.precision != 6 or not b.__dict__["_lazy"].source.channels
         assert_same(removed(tr, a), got, t)
         for code in ("HHN", "HHZ.X"):
             odd = tr.copy()
             odd.stats.channel = code
             assert_same(removed(odd, a), removed(odd, b), code)
+
+
+def test_default_precision_other_than_microseconds_is_left_to_obspy(monkeypatch):
+    # ObsPy's objects take UTCDateTime's default precision when read, and
+    # compare dates at the lower precision of the two.
+    data = document(
+        network("XX", station("AAA", channel(start="2010-01-01T00:00:00.0004")))
+    )
+    t = UTCDateTime(2010, 1, 2)
+    monkeypatch.setattr(UTCDateTime, "DEFAULT_PRECISION", 3)
+    a, b = obspy.read_inventory(io.BytesIO(data)), aseis.read_inventory(data)
+    assert "_lazy" not in b.__dict__
+    tr = aseis.Trace(np.arange(200.0), header={"network": "XX", "station": "AAA",
+                     "location": "00", "channel": "HHZ", "sampling_rate": 100,
+                     "starttime": t - 86400})  # fmt: skip
+    tr.stats.starttime.precision = 6
+    assert_same(removed(tr, a), removed(tr, b), "precision 3")
+
+
+def test_repeated_traces_compile_their_response_once():
+    # Two traces of one channel: no warning ObsPy's inventory does not give
+    # (a digital poles-and-zeros stage without decimation is evaluated from
+    # ObsPy's objects, built by the first trace), one compiled response.
+    digital = RESPONSE.replace("LAPLACE (RADIANS/SECOND)", "DIGITAL (Z-TRANSFORM)")
+    for inner in (RESPONSE, digital):
+        data = document(network("XX", station("AAA", channel(inner=inner))))
+        a, b = obspy.read_inventory(io.BytesIO(data)), aseis.read_inventory(data)
+        net, sta, cha = flat(a)[0]
+        tr = trace_for(net, sta, cha, 0)
+        st = aseis.Stream([tr, tr.copy()])
+        for method in ("remove_response", "remove_sensitivity"):
+            got = removed(st, b, method)
+            assert len(got) == 3
+            assert_same(removed(st, a, method), got, (inner == digital, method))
+    src = (
+        aseis.read_inventory(document(network("XX", station("AAA", channel()))))
+        .__dict__["_lazy"]
+        .source
+    )
+    assert src.compilable[0] and src.response(0) is src.response(0)
 
 
 def test_changed_channels_are_used():
@@ -217,6 +266,11 @@ def test_changed_channels_are_used():
     renamed = removed(tr, b)
     assert len(before) == 3 and renamed[0] is ValueError
     assert_same(removed(tr, a), renamed, "renamed")
+    # Off microsecond precision too (compared by the objects).
+    old = tr.copy()
+    old.stats.starttime.precision = 3
+    assert removed(old, b)[0] is ValueError
+    assert_same(removed(old, a), removed(old, b), "renamed, precision 3")
     tr.stats.channel = "HHE"
     changed = removed(tr, b)
     assert len(changed) == 3 and changed[0].tobytes() != before[0].tobytes()

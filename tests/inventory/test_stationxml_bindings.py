@@ -16,7 +16,15 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from obspy import UTCDateTime
-from stationxml_helpers import channel, document, example, network, read_both, station
+from stationxml_helpers import (
+    RESPONSE,
+    channel,
+    document,
+    example,
+    network,
+    read_both,
+    station,
+)
 
 from aseis.inventory._inventory import _time_ns
 from aseis.testing import assert_runs_on_aseis_pool
@@ -72,10 +80,16 @@ def test_columns_and_results_are_moved_out_of_rust():
     assert cols["channels"]["code"].to_pylist()[:2] == ["HHZ", "HHZ"]
 
 
-def test_channel_indices_are_read_in_place():
-    doc = parsed(example())
+def test_channel_indices_are_read_with_their_strides():
+    channels = "".join(
+        channel("HH" + c, inner=RESPONSE.replace("10000", str(v)))
+        for c, v in zip("ZNE", (1, 2, 3), strict=True)
+    )
+    doc = parsed(document(network("XX", station("AAA", channels))))
     idx = np.array([1, 0, 2], dtype=np.int64)[::-1]
-    assert doc.sensitivities(idx) == [10000.0, 10000.0, 10000.0]
+    assert not idx.flags.c_contiguous
+    assert doc.sensitivities(idx) == [3.0, 1.0, 2.0]
+    assert doc.sensitivities(np.array([[0, 1], [2, 0]])[:, 1]) == [2.0, 1.0]
     with pytest.raises(TypeError):
         doc.sensitivities(np.array([0.0]))
 

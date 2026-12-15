@@ -8,6 +8,7 @@ import copy
 import io
 import itertools
 import pickle
+import threading
 import warnings
 
 import numpy as np
@@ -359,3 +360,61 @@ def test_add_like_obspy():
     _, inv3 = pair()
     inv3 += obspy.core.inventory.Network("N")
     assert len(inv3) == 4
+
+
+def test_threads_share_what_is_built():
+    # Threads reading one inventory get the same networks and responses
+    # (built once, under the document's lock).
+    t = UTCDateTime(2012, 1, 1)
+    for _ in range(5):
+        inv = aseis.read_inventory(example())
+        barrier = threading.Barrier(8)
+        seen: dict = {"networks": [], "response": []}
+
+        def use(k: int, inv=inv, barrier=barrier, seen=seen):
+            barrier.wait()
+            if k % 2:
+                seen["networks"].append(inv.networks)
+            else:
+                seen["response"].append(inv.get_response("XX.AAA.00.HHZ", t))
+
+        threads = [threading.Thread(target=use, args=(k,)) for k in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for objs in seen.values():
+            assert len(objs) == 4 and all(obj is objs[0] for obj in objs)
+        cha = inv.select(channel="HHZ", time=t)[0][0][0]
+        assert cha.response is seen["response"][0]
+
+
+def test_failed_materialization_can_be_retried(monkeypatch):
+    inv = aseis.read_inventory(example())
+    src = inv.__dict__["_lazy"].source
+    station = src.station
+
+    def fail(index):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(src, "station", fail)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="no"):
+            _ = inv.networks
+    monkeypatch.setattr(src, "station", station)
+    assert inv == obspy.read_inventory(io.BytesIO(example()))
+
+
+def test_file_objects_are_left_where_obspy_leaves_them():
+    data = example()
+    for start in (0, 4):
+        positions = []
+        for read in (obspy.read_inventory, aseis.read_inventory):
+            f = io.BytesIO(b"junk"[:start] + data)
+            f.seek(start)
+            inv = read(f)
+            positions.append(f.tell())
+        assert positions[0] == positions[1], start
+    # (A BytesIO at its start can be read again, as with ObsPy.)
+    f = io.BytesIO(data)
+    assert aseis.read_inventory(f) == aseis.read_inventory(f) == inv
