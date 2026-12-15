@@ -29,7 +29,14 @@ COLUMNS = ["lag", "dt", "cc", "status", "n_components", "component"]
 
 def test_inputs_are_not_copied():
     out = wf.correlation_differential_times_arrays(
-        [A, B], RATE, T1, I1, T2, I2, travel_time_1=TT, travel_time_2=TT,
+        [A, B],
+        RATE,
+        T1,
+        I1,
+        T2,
+        I2,
+        travel_time_1=TT,
+        travel_time_2=TT,
         _debug_input_addresses=True,
     )
     expected = {
@@ -47,8 +54,13 @@ def test_inputs_are_not_copied():
     assert "_input_addresses" not in plain
     # A 1-D row array is read as one column, still without a copy.
     one = _xcorr.measure(
-        [A, B], np.array([RATE, RATE]), T1[:, 0].copy(), I1[:, 0].copy(),
-        T2[:, 0].copy(), I2[:, 0].copy(), _debug_input_addresses=True,
+        [A, B],
+        np.array([RATE, RATE]),
+        T1[:, 0].copy(),
+        I1[:, 0].copy(),
+        T2[:, 0].copy(),
+        I2[:, 0].copy(),
+        _debug_input_addresses=True,
     )
     assert set(one["_input_addresses"]) >= {"trace_1", "index_2"}
 
@@ -86,7 +98,7 @@ def test_binding_errors():
         _xcorr.measure([A, B], r[:1], T1, I1, T2, I2)
     with pytest.raises(ValueError, match="travel_time_1 has 1 values"):
         _xcorr.measure([A, B], r, T1, I1, T2, I2, travel_time_1=TT[:1])
-    assert _xcorr.DEFAULTS == {k: v for k, v in wf.DEFAULTS.items() if k != "channels"}
+    assert {k: v for k, v in wf.DEFAULTS.items() if k != "channels"} == _xcorr.DEFAULTS
     assert sorted(_xcorr.LIMITS) == ["max_rows", "max_samples"]
 
 
@@ -123,10 +135,14 @@ def calls(draw):
         rate = draw(st.one_of(st.floats(0.1, 500.0), st.just(0.0), st.just(np.nan)))
         shape = (draw(st.integers(0, 4)), draw(st.integers(0, 3)))
         ints = st.integers(-2, 3)
-        t1 = np.array(draw(st.lists(ints, min_size=shape[0] * shape[1], max_size=shape[0] * shape[1])), np.int64).reshape(shape)
-        t2 = np.array(draw(st.lists(ints, min_size=t1.size, max_size=t1.size)), np.int64).reshape(shape)
-        i1 = np.array(draw(st.lists(values, min_size=t1.size, max_size=t1.size)), np.float64).reshape(shape)
-        i2 = np.array(draw(st.lists(values, min_size=t1.size, max_size=t1.size)), np.float64).reshape(shape)
+        size = shape[0] * shape[1]
+
+        def array(elements, dtype):
+            drawn = draw(st.lists(elements, min_size=size, max_size=size))
+            return np.array(drawn, dtype).reshape(shape)
+
+        t1, t2 = array(ints, np.int64), array(ints, np.int64)
+        i1, i2 = array(values, np.float64), array(values, np.float64)
         return traces, np.full(n_tr, rate), t1, i1, t2, i2, {}, False
     shift = draw(st.floats(-0.1, 0.1))
     a, b = shifted_pair(shift, noise=0.05, seed=draw(st.integers(0, 50)))

@@ -110,7 +110,9 @@ def correlation_differential_times_arrays(
     travel_time_1, travel_time_2 : array_like of float, optional
         The picks' travel times (s), one per row, for ``dt``; 0 when not
         given.
-    pre, post, max_lag, freqmin, freqmax, corners, zerophase, padding, combine, allow_negative
+    pre, post, max_lag, freqmin, freqmax
+        As for `correlation_differential_times()`.
+    corners, zerophase, padding, combine, allow_negative
         As for `correlation_differential_times()`.
 
     Returns
@@ -205,7 +207,9 @@ class _Lookup:
         net, sta, loc, cha, time = pick
         for k in self.by_station.get((net, sta), ()):
             s = self.traces[k].stats
-            if (loc and s.location != loc) or (len(cha) >= 2 and s.channel[:2] != cha[:2]):
+            if (loc and s.location != loc) or (
+                len(cha) >= 2 and s.channel[:2] != cha[:2]
+            ):
                 continue
             if s.channel[-1:].upper() != letter:
                 continue
@@ -219,8 +223,8 @@ def correlation_differential_times(
     catalog,
     stream,
     *,
-    max_separation: float | None = None,
-    min_links: int | None = None,
+    max_separation: float = 10.0,
+    min_links: int = 1,
     channels: Mapping[str, str] | None = None,
     pre: float | None = None,
     post: float | None = None,
@@ -352,12 +356,7 @@ def correlation_differential_times(
     params = DEFAULTS.collect(locals(), _KEYWORDS)
     rule = _channels(channels)
     _xcorr.check_params(**params)
-    selection = {
-        k: v
-        for k, v in (("max_separation", max_separation), ("min_links", min_links))
-        if v is not None
-    }
-    links = pick_pairs(catalog, **selection)
+    links = pick_pairs(catalog, max_separation, min_links)
     picks, travel = links.picks, links.travel_times
     wanted = np.array([bool(rule[p]) for p in _text(picks["phase"])], dtype=bool)
     keep = wanted[links.pick_1]

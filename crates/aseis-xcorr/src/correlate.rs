@@ -140,16 +140,22 @@ fn mean(x: &[f64]) -> f64 {
     m + x.iter().map(|v| v - m).sum::<f64>() / n
 }
 
-/// `x` minus its mean into `out`; returns the sums of squares of `out`
-/// and of `x`.
+/// `x` scaled to a peak of 1 and demeaned, into `out`; returns the sums
+/// of squares of `out` and of the scaled `x`, both (0, 0) when `x` is all
+/// zeros or not finite. The coefficient does not depend on the scale, and
+/// scaling keeps sums of squares of huge or tiny samples from overflowing
+/// or underflowing.
 fn demean_into(x: &[f64], out: &mut Vec<f64>) -> (f64, f64) {
-    let m = mean(x);
+    let peak = x.iter().fold(0.0_f64, |p, v| p.max(v.abs()));
+    if !(peak > 0.0 && peak.is_finite()) {
+        return (0.0, 0.0);
+    }
     out.clear();
-    out.extend(x.iter().map(|v| v - m));
-    (
-        out.iter().map(|v| v * v).sum(),
-        x.iter().map(|v| v * v).sum(),
-    )
+    out.extend(x.iter().map(|v| v / peak));
+    let raw = out.iter().map(|v| v * v).sum();
+    let m = mean(out);
+    out.iter_mut().for_each(|v| *v -= m);
+    (out.iter().map(|v| v * v).sum(), raw)
 }
 
 /// The normalized cross-correlation of `template` (`n` samples) with
@@ -458,6 +464,28 @@ mod tests {
             let cc = run(&t, &s, method).unwrap();
             assert!(cc[..25].iter().all(|&c| c == 0.0), "{method:?}");
             assert_relative_eq!(cc[40], 1.0, epsilon = 1e-12);
+        }
+    }
+
+    #[test]
+    fn huge_and_tiny_amplitudes() {
+        // Sums of squares of 1e200 overflow and of 1e-200 underflow; the
+        // coefficients do not depend on the scale (found by fuzzing).
+        let s = wiggle(50, 1);
+        let t = s[10..20].to_vec();
+        for method in [Method::Direct, Method::Fft] {
+            let unit = run(&t, &s, method).unwrap();
+            for scale in [1e200, 1e-200, f64::MAX] {
+                let ss: Vec<f64> = s.iter().map(|v| v * scale).collect();
+                let ts: Vec<f64> = t.iter().map(|v| v * scale).collect();
+                let cc = run(&ts, &ss, method).unwrap();
+                for (a, b) in cc.iter().zip(&unit) {
+                    assert_relative_eq!(*a, *b, epsilon = 1e-12);
+                }
+            }
+            let mut bad = s.clone();
+            bad[3] = f64::INFINITY;
+            assert_eq!(run(&t, &bad, method), Err(Flat));
         }
     }
 

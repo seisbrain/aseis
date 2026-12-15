@@ -119,9 +119,7 @@ def test_synthetic_catalog_with_noise_and_filters():
 def test_pair_selection_and_channels():
     noisy, st, *_ = dataset_with_waveforms(n_events=4, noise=0.0)
     links = pick_pairs(noisy, max_separation=6.0, min_links=3)
-    out = wf.correlation_differential_times(
-        noisy, st, max_separation=6.0, min_links=3
-    )
+    out = wf.correlation_differential_times(noisy, st, max_separation=6.0, min_links=3)
     assert len(out) == len(links.pick_1)
     # S on the vertical only (no S wavelet there: noise-free zeros, flat).
     with warnings.catch_warnings():
@@ -149,7 +147,9 @@ def test_traces_are_matched_by_location_band_and_time():
     for tr in other:
         tr.stats.channel = "BH" + tr.stats.channel[-1]
         tr.data = tr.data[::-1].copy()
-    pd.testing.assert_frame_equal(wf.correlation_differential_times(noisy, st + other), full)
+    pd.testing.assert_frame_equal(
+        wf.correlation_differential_times(noisy, st + other), full
+    )
     # Picks with a location: only that location's traces.
     located = noisy.copy()
     for ev in located:
@@ -221,7 +221,9 @@ def test_parameters_are_checked_before_the_catalog():
     with pytest.raises(ValueError, match="combine must be one of"):
         wf.correlation_differential_times(None, [], combine="max")
     with pytest.raises(ValueError, match="freqmin"):
-        wf.correlation_differential_times_arrays([[0.0]], 1.0, [0], [0], [0], [0], freqmin=2.0, freqmax=1.0)
+        wf.correlation_differential_times_arrays(
+            [[0.0]], 1.0, [0], [0], [0], [0], freqmin=2.0, freqmax=1.0
+        )
     with pytest.raises(TypeError, match="unexpected keyword"):
         wf.correlation_differential_times(None, [], window=1.0)
     assert wf.DEFAULTS["combine"] == "mean" and wf.DEFAULTS["zerophase"] is True
@@ -235,13 +237,20 @@ def test_parameters_are_checked_before_the_catalog():
 def test_arrays_accept_two_dimensional_data_and_components():
     a, b = shifted_pair(0.02, noise=0.0)
     out = wf.correlation_differential_times_arrays(
-        np.stack([a, b]), np.array([RATE, RATE]), [[0, -1]], [[300.0, 0]], [[1, 1]], [[300.0, 0]]
+        np.stack([a, b]),
+        np.array([RATE, RATE]),
+        [[0, -1]],
+        [[300.0, 0]],
+        [[1, 1]],
+        [[300.0, 0]],
     )
     assert out["status"].tolist() == [0] and out["n_components"].tolist() == [1]
     one = wf.correlation_differential_times_arrays(a, RATE, [0], [300.0], [0], [300.0])
     assert one["lag"][0] == pytest.approx(0.0, abs=1e-4 / RATE)
     with pytest.raises(ValueError, match="1-D or 2-D"):
-        wf.correlation_differential_times_arrays(np.zeros((1, 1, 1)), RATE, [0], [0], [0], [0])
+        wf.correlation_differential_times_arrays(
+            np.zeros((1, 1, 1)), RATE, [0], [0], [0], [0]
+        )
 
 
 # -------------------------------------------------------------- ObsPy oracle
@@ -308,7 +317,7 @@ def test_obspy_xcorr_pick_correction(shift, noise):
 
 @pytest.fixture(scope="module")
 def measured():
-    noisy, st, exact, inv = dataset_with_waveforms(n_events=6, n_stations=10)
+    noisy, st, _, inv = dataset_with_waveforms(n_events=6, n_stations=10)
     return noisy, inv, wf.correlation_differential_times(noisy, st)
 
 
@@ -329,7 +338,10 @@ def test_growclust_and_hypodd_take_the_table(measured):
 
 
 def _dt_cc_table(dt, third, otc=0.0, dt_values=None):
-    numbers = {e: k + 1 for k, e in enumerate(sorted(set(dt["event_id_1"]) | set(dt["event_id_2"])))}
+    numbers = {
+        e: k + 1
+        for k, e in enumerate(sorted(set(dt["event_id_1"]) | set(dt["event_id_2"])))
+    }
     return numbers, pd.DataFrame(
         {
             "id_1": dt["event_id_1"].map(numbers),
@@ -372,7 +384,10 @@ def test_dt_cc_round_trip(measured, tmp_path):
     origins = {
         e.resource_id.id: (e.preferred_origin() or e.origins[-1]).time for e in catalog
     }
-    otc = [origins[a] - origins[b] for a, b in zip(dt["event_id_1"], dt["event_id_2"], strict=True)]
+    otc = [
+        origins[a] - origins[b]
+        for a, b in zip(dt["event_id_1"], dt["event_id_2"], strict=True)
+    ]
     _, table = _dt_cc_table(dt, "weight", otc=otc, dt_values=dt["dt"] + otc)
     hdd.io.write_dt_cc(path, table)
     back = hdd.io.read_dt_cc(path, events, stations)
