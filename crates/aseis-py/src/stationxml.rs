@@ -20,7 +20,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
 use crate::common::{Columns, value_error};
-use crate::waveform::detach_if;
+use crate::waveform::{detach_if, pool_threads};
 
 /// Documents at least this large are read in parallel.
 const PARALLEL_BYTES: usize = 1 << 22;
@@ -446,13 +446,16 @@ fn columns<'py>(py: Python<'py>, responses: &[CompiledResponse]) -> PyResult<Bou
 
 /// Read the StationXML document ``data`` (``ValueError`` names what the
 /// reader does not read, or does not read as ObsPy would). Documents of
-/// 4 MiB or more are read in parallel (``parallel`` forces either), with
-/// the same result.
+/// 4 MiB or more are read in parallel when aseis's pool has more than one
+/// thread (``parallel`` forces either), with the same result.
 #[pyfunction]
 #[pyo3(signature = (data, parallel=None))]
 fn parse(py: Python<'_>, data: Bound<'_, PyBytes>, parallel: Option<bool>) -> PyResult<Document> {
     let bytes = data.as_bytes();
-    let parallel = parallel.unwrap_or(bytes.len() >= PARALLEL_BYTES);
+    let parallel = match parallel {
+        Some(p) => p,
+        None => bytes.len() >= PARALLEL_BYTES && pool_threads(py)? > 1,
+    };
     let (text, model) = detach_if(py, parallel, || {
         read(bytes, parallel).map(|(text, model)| {
             let text = match text {
