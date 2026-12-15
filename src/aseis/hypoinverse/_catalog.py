@@ -121,7 +121,7 @@ def weight_code(uncertainty: float | None, thresholds: Sequence[float]) -> int:
 
 #: What to do instead of giving Hypoinverse a 3D velocity model.
 THREE_D_ALTERNATIVE = (
-    "locate with aseis.nonlinloc.locate and travel-time grids of the 3D model (grids=)"
+    "locate with aseis.nonlinloc.locate, which takes a 3D velocity_model"
 )
 
 

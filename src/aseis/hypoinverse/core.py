@@ -507,8 +507,7 @@ def locate(
         whose S velocities give S travel times; or a :data:`CrustModel`
         (CRH, CRT, CRL or CRV, or the ``(name, model)`` of ``read_crh``)
         for P. Hypoinverse supports 1D models only: a 3D model raises
-        ``ValueError`` (:func:`aseis.nonlinloc.locate` takes travel-time grids
-        of one).
+        ``ValueError`` (:func:`aseis.nonlinloc.locate` takes one).
     s_velocity_model : CrustModel, optional
         S model for a :data:`CrustModel` P model [SAL].
     vp_vs : float, default 1.73
