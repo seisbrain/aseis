@@ -54,3 +54,15 @@ pub(crate) fn same_len(n: usize, lengths: &[(&str, usize)]) -> Result<()> {
     }
     Ok(())
 }
+
+/// `Err` naming `what` if `n` is above `max` (inputs broadcast to lengths
+/// with no memory behind them must not size the outputs).
+pub(crate) fn at_most(what: &str, n: usize, max: usize) -> Result<()> {
+    if n <= max {
+        Ok(())
+    } else {
+        Err(SourceError::invalid(format!(
+            "{what}: {n} is more than {max}"
+        )))
+    }
+}

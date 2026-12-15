@@ -22,9 +22,9 @@ use rayon::prelude::*;
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 
-use crate::error::{Result, SourceError, same_len};
+use crate::error::{Result, SourceError, at_most, same_len};
 use crate::peaks::{check_rows, peak_in};
-use crate::spectrum::Motion;
+use crate::spectrum::{MAX_ROWS, Motion};
 
 /// Poles of the Wood-Anderson seismometer (rad/s), ObsPy's (-6.283 is
 /// ObsPy's rounded value, not 2π).
@@ -188,6 +188,7 @@ pub fn local_magnitudes(
     correction: DistanceCorrection,
 ) -> Result<Magnitudes> {
     let n = trace.len();
+    at_most("the number of rows", n, MAX_ROWS)?;
     same_len(
         n,
         &[

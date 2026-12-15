@@ -85,7 +85,7 @@ settings! { SpectraParams {
 settings! { FitParams {
     phase as PhaseName, weighting as WeightingName, geometric_spreading as SpreadingName,
     spreading_exponent, spreading_cutoff, free_surface, radiation_p, radiation_s,
-    radius_constant, t_star_0, t_star_min, t_star_max, fc_min, fc_max, mw_variability,
+    radius_constant, t_star_min, t_star_max, fc_min, fc_max, mw_variability,
     max_misfit, energy_freq_min, energy_freq_max,
 } }
 
@@ -634,7 +634,6 @@ fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     d.set_item("density", fit::DENSITY)?;
     d.set_item("n_iqr", stats::N_IQR)?;
     d.set_item("ml_window_length", local::ML_WINDOW_LENGTH)?;
-    d.set_item("radiation_from_mechanism", false)?;
     Ok(d)
 }
 
@@ -661,6 +660,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     limits.set_item("max_rows", spectrum::MAX_ROWS)?;
     limits.set_item("max_window", spectrum::MAX_WINDOW)?;
     limits.set_item("max_frequencies", spectrum::MAX_FREQUENCIES)?;
+    limits.set_item("max_cells", spectrum::MAX_CELLS)?;
     limits.set_item("max_samples", local::MAX_SAMPLES)?;
     m.add("LIMITS", limits)?;
     Ok(())

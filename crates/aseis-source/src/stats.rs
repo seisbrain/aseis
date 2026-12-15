@@ -15,7 +15,8 @@
 
 use ndarray::ArrayView1;
 
-use crate::error::{Result, SourceError, non_negative, same_len};
+use crate::error::{Result, SourceError, at_most, non_negative, same_len};
+use crate::spectrum::MAX_ROWS;
 
 /// Default `k` of the outlier test, SourceSpec's ``nIQR``.
 pub const N_IQR: f64 = 1.5;
@@ -103,8 +104,12 @@ pub fn summarize(
     let out = outliers(values, k);
     let keep: Vec<usize> = (0..values.len()).filter(|&i| !out[i]).collect();
     let mut v: Vec<f64> = keep.iter().map(|&i| values[i]).collect();
-    let mut lo: Vec<f64> = keep.iter().map(|&i| lower[i].max(0.0)).collect();
-    let mut hi: Vec<f64> = keep.iter().map(|&i| upper[i].max(0.0)).collect();
+    // Negative uncertainties count as zero; NaN (none) stays NaN, so the
+    // weighted average leaves that value out (`f64::max` would make it 0,
+    // the largest weight).
+    let clip = |e: f64| if e < 0.0 { 0.0 } else { e };
+    let mut lo: Vec<f64> = keep.iter().map(|&i| clip(lower[i])).collect();
+    let mut hi: Vec<f64> = keep.iter().map(|&i| clip(upper[i])).collect();
     for j in 0..v.len() {
         if lo[j].is_infinite() || hi[j].is_infinite() {
             v[j] = f64::NAN;
@@ -188,6 +193,8 @@ pub fn summarize_groups(
     k: Option<f64>,
 ) -> Result<(Vec<Summary>, Vec<bool>)> {
     let n = values.len();
+    at_most("the number of values", n, MAX_ROWS)?;
+    at_most("the number of offsets", offsets.len(), MAX_ROWS + 1)?;
     same_len(n, &[("lower", lower.len()), ("upper", upper.len())])?;
     if let Some(k) = k {
         non_negative("n_iqr", k)?;
@@ -218,6 +225,16 @@ mod tests {
     use approx::assert_relative_eq;
     use ndarray::Array1;
     use proptest::prelude::*;
+
+    #[test]
+    fn missing_uncertainties_are_left_out_of_weighted_averages() {
+        // As SourceSpec's `_avg_and_std`: a NaN weight drops the value.
+        let nan = f64::NAN;
+        let (s, _) = summarize(&[2.0, 4.0], &[0.1, nan], &[0.1, nan], false, None);
+        assert_eq!(s.value, 2.0);
+        let (s, _) = summarize(&[2.0, 4.0], &[nan, nan], &[nan, nan], false, None);
+        assert_eq!(s.value, 3.0);
+    }
 
     #[test]
     fn outlier_rejection() {

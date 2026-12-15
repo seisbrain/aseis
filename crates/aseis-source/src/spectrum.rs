@@ -37,7 +37,7 @@ use ndarray::{Array2, ArrayView1};
 use rayon::prelude::*;
 use realfft::RealFftPlanner;
 
-use crate::error::{Result, SourceError, non_negative, positive, same_len};
+use crate::error::{Result, SourceError, at_most, non_negative, positive, same_len};
 
 /// Default length of the signal window (s), SourceSpec's ``win_length``;
 /// the catalog layer's, which sets the windows.
@@ -55,6 +55,9 @@ pub const MAX_ROWS: usize = 1 << 24;
 pub const MAX_WINDOW: usize = 1 << 26;
 /// The largest number of frequencies of the grid.
 pub const MAX_FREQUENCIES: usize = 1 << 16;
+/// The largest number of values (spectra times frequencies) of one output
+/// matrix (512 MiB of f64).
+pub const MAX_CELLS: usize = 1 << 26;
 
 /// Status codes of a spectrum (0 is success).
 pub const STATUS: [(i64, &str); 6] = [
@@ -166,7 +169,7 @@ impl SpectraParams {
 /// grid too fine to count (or not finite).
 fn grid_len(p: &SpectraParams) -> usize {
     let span = (p.freq_max.log10() - p.freq_min.log10()) / (p.smooth_width / 5.0);
-    if !(span < MAX_FREQUENCIES as f64) {
+    if span.is_nan() || span >= MAX_FREQUENCIES as f64 {
         MAX_FREQUENCIES + 1
     } else if span < 0.0 {
         0
@@ -420,8 +423,8 @@ fn row_spectrum(
 ) -> std::result::Result<Spec, i64> {
     let n = signal.1;
     let (sig, out_s) = window(data, signal.0, n);
-    let (noi, _) = window(data, noise_start, n);
-    if out_s * 4 > n {
+    let (noi, out_n) = window(data, noise_start, n);
+    if out_s * 4 > n || out_n * 4 > n {
         return Err(1);
     }
     if sig.iter().chain(&noi).any(|v| !v.is_finite()) {
@@ -586,6 +589,11 @@ pub fn spectra(
             groups.push(g);
         }
     }
+    at_most(
+        "spectra times frequencies",
+        (n + groups.len()).saturating_mul(grid.len()),
+        MAX_CELLS,
+    )?;
     // Per row: the signal window (first sample, length) and the noise's
     // first sample, or a status.
     type Planned = std::result::Result<((i64, usize), i64), i64>;
@@ -813,13 +821,14 @@ mod tests {
         let y = trace(1000, 40.0, 10.0);
         let traces = [x.as_slice(), bad.as_slice(), y.as_slice()];
         let r = [rate, rate, 40.0];
-        let t = Array1::from(vec![0i64, 0, 1, 0, 2, 0]);
-        let g = Array1::from(vec![-1i64, -1, -1, 3, 3, 7]);
-        // outside, too short, NaN, ok (group 3 with a 40 Hz member), reversed
-        let ss = Array1::from(vec![-10.0, 9.0, 11.0, 9.0, 9.0, 9.0]);
-        let se = Array1::from(vec![-5.0, 9.05, 15.0, 14.0, 14.0, 8.0]);
-        let ns = Array1::from(vec![1.0; 6]);
-        let ne = Array1::from(vec![6.0; 6]);
+        let t = Array1::from(vec![0i64, 0, 1, 0, 2, 0, 0]);
+        let g = Array1::from(vec![-1i64, -1, -1, 3, 3, 7, -1]);
+        // outside, too short, NaN, ok (group 3 with a 40 Hz member),
+        // reversed, noise outside
+        let ss = Array1::from(vec![-10.0, 9.0, 11.0, 9.0, 9.0, 9.0, 9.0]);
+        let se = Array1::from(vec![-5.0, 9.05, 15.0, 14.0, 14.0, 8.0, 14.0]);
+        let ns = Array1::from(vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -10.0]);
+        let ne = Array1::from(vec![6.0, 6.0, 6.0, 6.0, 6.0, 6.0, -5.0]);
         let rows = Rows {
             trace: t.view(),
             signal_start: ss.view(),
@@ -829,9 +838,9 @@ mod tests {
             group: g.view(),
         };
         let s = spectra(&traces, ArrayView1::from(&r), &rows, &params()).unwrap();
-        assert_eq!(s.status, vec![1, 2, 3, 0, 0, 2, 4, 5]);
+        assert_eq!(s.status, vec![1, 2, 3, 0, 0, 2, 1, 4, 5]);
         assert!(s.signal.row(0).iter().all(|v| v.is_nan()));
-        assert_eq!(s.group, vec![-1, -1, -1, 3, 3, 7, 3, 7]);
+        assert_eq!(s.group, vec![-1, -1, -1, 3, 3, 7, -1, 3, 7]);
     }
 
     #[test]

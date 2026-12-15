@@ -31,12 +31,13 @@ use std::f64::consts::PI;
 use ndarray::{ArrayView1, ArrayView2};
 use rayon::prelude::*;
 
-use crate::error::{Result, SourceError, non_negative, positive, same_len};
+use crate::error::{Result, SourceError, at_most, non_negative, positive, same_len};
 use crate::model::{
     S_TO_P_ENERGY, Spreading, apparent_stress, brune_gradient, brune_magnitude, energy_magnitude,
     finite_bandwidth_correction, moment_coefficient, quality_factor, seismic_moment, source_radius,
     static_stress_drop,
 };
+use crate::spectrum::{MAX_CELLS, MAX_FREQUENCIES, MAX_ROWS};
 
 /// Default density at the source and the stations (kg/m³), SourceSpec's
 /// ``rho_source``.
@@ -108,8 +109,6 @@ pub struct FitParams {
     /// Constant `k` of the source radius `k β / fc`; `None`: 0.38 for P
     /// (Kaneko & Shearer, 2014) and 0.3724 for S (Brune, 1970).
     pub radius_constant: Option<f64>,
-    /// Initial t* (s).
-    pub t_star_0: f64,
     /// Lower bound of t* (s).
     pub t_star_min: f64,
     /// Upper bound of t* (s).
@@ -140,7 +139,6 @@ impl Default for FitParams {
             radiation_p: 0.52,
             radiation_s: 0.62,
             radius_constant: None,
-            t_star_0: 0.045,
             t_star_min: 0.001,
             t_star_max: 0.25,
             fc_min: None,
@@ -171,9 +169,6 @@ impl FitParams {
         positive("t_star_max", self.t_star_max)?;
         if self.t_star_max <= self.t_star_min {
             return Err(SourceError::invalid("t_star_max must be above t_star_min"));
-        }
-        if !self.t_star_0.is_finite() {
-            return Err(SourceError::invalid("t_star_0 must be finite"));
         }
         for (name, v) in [("fc_min", self.fc_min), ("fc_max", self.fc_max)] {
             if let Some(v) = v {
@@ -527,8 +522,11 @@ pub fn fit_brune(f: &[f64], y: &[f64], w: &[f64], bounds: [(f64, f64); 3]) -> Op
 /// `w` (on frequencies `f`): `None` when the weights give no range.
 fn start(f: &[f64], y: &[f64], w: &[f64], p: &FitParams) -> Option<[(f64, f64); 3]> {
     let n = f.len();
+    // Equal weights (SourceSpec's fallback for a noise window of zeros)
+    // have no maximum to start from: start as for uniform weighting.
+    let equal = w.iter().all(|&v| v == 1.0);
     let (i0, i1) = match p.weighting {
-        Weighting::Noise => {
+        Weighting::Noise if !equal => {
             let i0 = w.iter().position(|&v| v > 0.5)?;
             let maxima: Vec<usize> = (1..n - 1)
                 .filter(|&i| w[i] > w[i - 1] && w[i] > w[i + 1] && w[i] > 0.5)
@@ -541,7 +539,7 @@ fn start(f: &[f64], y: &[f64], w: &[f64], p: &FitParams) -> Option<[(f64, f64); 
             };
             (i0, i1)
         }
-        Weighting::Uniform => (0, n / 2),
+        _ => (0, n / 2),
     };
     let seg = &y[i0..i1.min(n)];
     if seg.is_empty() {
@@ -559,9 +557,13 @@ fn start(f: &[f64], y: &[f64], w: &[f64], p: &FitParams) -> Option<[(f64, f64); 
     if !(mw.0.is_finite() && mw.1.is_finite() && fc0.is_finite() && fc0 > 0.0) {
         return None;
     }
+    // Explicit bounds hold; a missing one is a decade from the start (or
+    // from the other bound when the start is outside it).
     let fc = (
-        p.fc_min.unwrap_or(fc0 / 10.0).min(fc0),
-        p.fc_max.unwrap_or(fc0 * 10.0).max(fc0),
+        p.fc_min
+            .unwrap_or_else(|| (fc0 / 10.0).min(p.fc_max.map_or(f64::INFINITY, |b| b / 10.0))),
+        p.fc_max
+            .unwrap_or_else(|| (fc0 * 10.0).max(p.fc_min.map_or(0.0, |a| a * 10.0))),
     );
     Some([mw, fc, (p.t_star_min, p.t_star_max)])
 }
@@ -731,6 +733,9 @@ fn fit_one(x: &FitInputs<'_>, i: usize, p: &FitParams) -> Fit {
 pub fn fit_spectra(x: &FitInputs<'_>, p: &FitParams) -> Result<Vec<Fit>> {
     p.validate()?;
     let (n, nf) = x.signal.dim();
+    at_most("the number of spectra", n, MAX_ROWS)?;
+    at_most("the number of frequencies", nf, MAX_FREQUENCIES)?;
+    at_most("spectra times frequencies", n.saturating_mul(nf), MAX_CELLS)?;
     same_len(nf, &[("frequency", x.frequency.len())])?;
     for (name, a) in [("noise", &x.noise), ("weight", &x.weight)] {
         if a.dim() != (n, nf) {
@@ -909,6 +914,40 @@ mod tests {
     }
 
     #[test]
+    fn equal_noise_weights_start_as_uniform_ones() {
+        // SourceSpec's fallback for a noise window of zeros gives equal
+        // weights, which have no maximum to start a noise-weighted fit from.
+        let c = case(3.0, 6.0, 0.02, 1e4, 1);
+        let fits = fit_spectra(&inputs(&c), &FitParams::default()).unwrap();
+        assert_eq!(fits[0].status, 0);
+        assert_relative_eq!(fits[0].fc.value, 6.0, max_relative = 1e-3);
+    }
+
+    #[test]
+    fn explicit_corner_frequency_bounds_hold() {
+        let c = case(3.0, 6.0, 0.02, 1e4, 1);
+        for (lo, hi) in [
+            (Some(9.0), Some(12.0)),
+            (Some(9.0), None),
+            (None, Some(3.0)),
+        ] {
+            let p = FitParams {
+                fc_min: lo,
+                fc_max: hi,
+                ..FitParams::default()
+            };
+            let fit = &fit_spectra(&inputs(&c), &p).unwrap()[0];
+            let fc = fit.fc.value;
+            assert!(
+                fc >= lo.unwrap_or(0.0) * (1.0 - 1e-12)
+                    && fc <= hi.unwrap_or(f64::INFINITY) * (1.0 + 1e-12),
+                "{lo:?} {hi:?}: {fc}"
+            );
+            assert_ne!(fit.status, 0, "{lo:?} {hi:?}: {fc}");
+        }
+    }
+
+    #[test]
     fn overflowing_coefficients_fail_the_fit() {
         // Found by fuzzing: an infinite moment coefficient gave NaN bounds.
         let mut c = case(3.0, 4.0, 0.02, 1e4, 1);
@@ -1053,10 +1092,6 @@ mod tests {
             },
             FitParams {
                 t_star_min: 0.3,
-                ..FitParams::default()
-            },
-            FitParams {
-                t_star_0: f64::NAN,
                 ..FitParams::default()
             },
             FitParams {
