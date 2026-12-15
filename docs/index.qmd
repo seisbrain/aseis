@@ -38,6 +38,8 @@ From waveforms to picks, association, location, relocation and focal mechanisms,
 | Relocate | [HypoDD](user-guide/hypodd.qmd) | starting locations |
 | Mechanisms | [HASH](user-guide/hash.qmd) | P polarities; optional S/P ratios |
 
+: {.table-stack}
+
 ## Install
 
 ```bash

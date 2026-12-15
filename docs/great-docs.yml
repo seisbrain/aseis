@@ -44,6 +44,9 @@ hero:
   tagline: "A complete earthquake seismology environment in Python."
   badges: false
 
+# Repository link as an icon (the widget's star and fork counts add little)
+repo_style: icon
+
 announcement:
   content: "**Experimental:** aseis is an experiment in agentic engineering. It is tested against the original programs; check results before relying on them."
   type: warning
@@ -53,6 +56,7 @@ quarto:
   format:
     html:
       css: [assets/aseis.css]
+      include-after-body: [assets/mobile-toc.html]
       toc-depth: 3
 
 user_guide:
