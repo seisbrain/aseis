@@ -18,7 +18,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from shared import SAMPLE_SEED, Draws, run_with_threads, slow
 
-from aseis.hash import DEFAULTS, TakeoffTable, focal_mechanisms_from_arrays
+from aseis.hash import LIMITS, TakeoffTable, focal_mechanisms_arrays
 from aseis.testing import (
     assert_runs_on_aseis_pool,
     double_couple_tensor,
@@ -82,9 +82,7 @@ def test_inputs_reach_rust_without_copies(table):
     ev["sp_ratio"] = np.zeros(24)
     ev["stream"] = np.array([5, 9], np.int64)
     for arrays in (ev, {k: strided(v) for k, v in ev.items()}):
-        out = focal_mechanisms_from_arrays(
-            **arrays, n_trials=2, _debug_input_addresses=True
-        )
+        out = focal_mechanisms_arrays(**arrays, n_trials=2, _debug_input_addresses=True)
         seen = out["_input_addresses"]
         assert set(seen) == set(arrays)
         for key, value in arrays.items():
@@ -96,12 +94,12 @@ def test_inputs_reach_rust_without_copies(table):
     }
     by_tables["depth"] = np.array([5.0, 9.0])
     by_tables["depth_sigma"] = np.array([1.0, 1.0])
-    out = focal_mechanisms_from_arrays(
+    out = focal_mechanisms_arrays(
         **by_tables, tables=[table], n_trials=2, _debug_input_addresses=True
     )
     for key, value in by_tables.items():
         assert out["_input_addresses"][key] == value.ctypes.data, key
-    assert "_input_addresses" not in focal_mechanisms_from_arrays(**ev, n_trials=1)
+    assert "_input_addresses" not in focal_mechanisms_arrays(**ev, n_trials=1)
 
 
 def test_misaligned_or_odd_strided_inputs_are_rejected(table):
@@ -123,12 +121,12 @@ def test_misaligned_or_odd_strided_inputs_are_rejected(table):
         TakeoffTable(np.zeros(12, dtype=[("t", "u1"), ("d", "f8")])["d"], np.ones(12))
     # The public API passes such arrays on unchanged: same error.
     with pytest.raises(ValueError, match="ascontiguousarray"):
-        focal_mechanisms_from_arrays(**dict(ev, azimuth=record["az"]))
+        focal_mechanisms_arrays(**dict(ev, azimuth=record["az"]))
 
 
 def test_outputs_are_moved_not_copied():
     out = run(**events(), n_trials=3)
-    assert set(out) >= {"failure", "strike", "acceptable_event", "used_takeoff"}
+    assert set(out) >= {"status", "strike", "acceptable_event", "used_takeoff"}
     for key, arr in out.items():
         assert arr.flags.owndata is False, key
         assert arr.base is not None, key
@@ -164,7 +162,7 @@ def test_tables_source(table):
         depth_sigma=np.array([1.0, 2.0, 3.0]),
         n_trials=6,
     )
-    assert len(out["failure"]) == 3
+    assert len(out["status"]) == 3
     # The deep event's perturbed depths leave the 20 km table, the shallow
     # one's go above the surface.
     assert out["n_depth_below_table"][1] > 0
@@ -180,9 +178,7 @@ def test_validation(table):
         dict(ev, offsets=np.array([0, 30, 20, 48], np.int64)),
         dict(
             ev,
-            offsets=np.broadcast_to(
-                np.zeros(1, np.int64), (DEFAULTS["max_events"] + 2,)
-            ),
+            offsets=np.broadcast_to(np.zeros(1, np.int64), (LIMITS["max_events"] + 2,)),
         ),
         dict(ev, stream=np.zeros(2, np.int64)),
         dict(ev, n_trials=-1),
@@ -201,7 +197,7 @@ def test_validation(table):
     with pytest.raises(TypeError):
         run(**dict(ev, polarity=ev["polarity"].astype(np.int8)))
     with pytest.raises(ValueError, match="one-dimensional"):
-        focal_mechanisms_from_arrays(**dict(ev, azimuth=ev["azimuth"].reshape(3, 16)))
+        focal_mechanisms_arrays(**dict(ev, azimuth=ev["azimuth"].reshape(3, 16)))
     with pytest.raises(ValueError):
         TakeoffTable(*LAYERS, n_rays=-1)
     with pytest.raises(ValueError):
@@ -251,9 +247,9 @@ def test_invalid_observation_fails_only_its_event():
     ev = events()
     ev["takeoff"][20] = np.nan
     out = run(**ev, n_trials=2)
-    assert list(out["failure"])[1] == 4
+    assert list(out["status"])[1] == 4
     assert out["invalid_observation"][1] == 20
-    assert out["failure"][0] != 4 and out["failure"][2] != 4
+    assert out["status"][0] != 4 and out["status"][2] != 4
     assert out["invalid_observation"][0] == -1
 
 
@@ -374,10 +370,10 @@ def check_focal_mechanisms(case, outcomes: Counter) -> None:
         return
     assert not must_fail, perturb
     n_events = len(kw["offsets"]) - 1
-    assert len(out["failure"]) == n_events
-    assert np.all(np.isin(out["failure"], [0, 1, 2, 3, 4]))
+    assert len(out["status"]) == n_events
+    assert np.all(np.isin(out["status"], [0, 1, 2, 3, 4]))
     assert np.all(np.diff(out["solution_event"]) >= 0)
-    ok = out["failure"] == 0
+    ok = out["status"] == 0
     assert np.all(np.bincount(out["solution_event"], minlength=n_events)[ok] >= 1)
     assert np.all(np.isfinite(out["strike"]))
     assert np.all(

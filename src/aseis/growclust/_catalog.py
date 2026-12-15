@@ -15,11 +15,13 @@ import numpy as np
 import pandas as pd
 
 from aseis.core import tables as T
+from aseis.core.params import reject_unknown
 from aseis.core.select import reference_origins
 from aseis.core.stations import StationsLike, channel_table
 from aseis.core.velocity import VelocityModel
 from aseis.growclust.core import (
     _KEYWORDS,
+    _REPLACED,
     DEFAULTS,
     PROGRAM,
     _check_sizes,
@@ -138,7 +140,7 @@ def relocate(
     grids: Mapping | None = None,
     projection=None,
     min_cc: float | None = None,
-    max_station_distance_km: float | None = None,
+    max_station_distance: float | None = None,
     max_rms: float | None = None,
     min_pair_cc: float | None = None,
     min_cc_keep: float | None = None,
@@ -165,8 +167,8 @@ def relocate(
     shallow: str | None = None,
     output: str | None = None,
     inplace: bool = False,
-    return_results: bool = False,
-    **replaced,
+    return_arrays: bool = False,
+    **extra,
 ):
     """
     Relocate a catalog with GrowClust or GrowClust3D.
@@ -192,7 +194,7 @@ def relocate(
         The GrowClust3D frame; selects GrowClust3D.
     min_cc : float, default 0.6
         Smallest correlation of a "good" observation (``rmin``).
-    max_station_distance_km : float, default 80.0
+    max_station_distance : float, default 80.0
         Largest station distance (km) of a good observation (``delmax``).
     max_rms : float, default 0.2
         Largest RMS residual (s) of a cluster merge (``rmsmax``).
@@ -246,7 +248,7 @@ def relocate(
         ``"pydantic"``, ``"obspy"`` or ``"tables"``; None: the kind of ``catalog``.
     inplace : bool, default False
         Add the new origins to the events of ``catalog`` and return it.
-    return_results : bool, default False
+    return_arrays : bool, default False
         Also return the engine's result dictionary.
 
     Returns
@@ -259,9 +261,9 @@ def relocate(
         ``quality.standard_error`` and, with enough bootstrap resamples,
         the MAD uncertainties (horizontal in ``origin_uncertainty``, depth
         and time errors). Other events keep their origins. With
-        ``return_results``, the tuple ``(catalog, results)``: the binding's
+        ``return_arrays``, the tuple ``(catalog, results)``: the binding's
         dict (see :func:`aseis.growclust.relocate_arrays`; depths in km)
-        with ``catalog_index`` (the position in ``catalog`` of the event of
+        with ``event_index`` (the position in ``catalog`` of the event of
         each result row: for a mapping of tables, the row of its ``events``
         table, -1 for an event only other tables name; events the tables
         leave out have none) and ``timings`` (seconds: ``catalog`` (reading
@@ -308,7 +310,7 @@ def relocate(
     result table of :func:`aseis.growclust.relocate_tables`: the cluster,
     cluster size, pair and differential-time counts and ``rms_p`` and
     ``rms_s`` of each event are in its new origin's comment, and per result
-    row in ``results["events"]`` with ``return_results``. For the table
+    row in ``results["events"]`` with ``return_arrays``. For the table
     call ``relocate_tables(events_table(catalog), ...)``.
 
     Without ``inplace``, ``catalog`` is not changed; an object output of the
@@ -317,9 +319,8 @@ def relocate(
     avoided. Deep-copy the result to edit those objects. Every output event
     has its own lists.
     """
-    if replaced:
-        # The former names and the binding's names name their replacement.
-        _config(replaced, True)
+    # The original's and the binding's names name their replacement.
+    reject_unknown("relocate", extra, _REPLACED)
     if isinstance(catalog, pd.DataFrame):
         raise TypeError(
             "catalog must be a Catalog, Event or event tables; for an events "
@@ -348,11 +349,11 @@ def relocate(
         velocity_model,
         grids=grids,
         projection=projection,
-        return_results=True,
+        return_arrays=True,
         **options,
     )
-    results["catalog_index"] = T.source_positions(catalog, events["event_id"])[
-        results["catalog_index"]
+    results["event_index"] = T.source_positions(catalog, events["event_id"])[
+        results["event_index"]
     ]
     timings = results["timings"]
     timings["catalog"] = convert
@@ -361,7 +362,7 @@ def relocate(
         catalog, tables, {"origins": origin_rows(table)}, output=output, inplace=inplace
     )
     timings["output"] = _time.perf_counter() - tic
-    return (out, results) if return_results else out
+    return (out, results) if return_arrays else out
 
 
 __all__ = ["events_table", "origin_rows", "relocate"]

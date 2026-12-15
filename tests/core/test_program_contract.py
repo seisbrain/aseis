@@ -97,9 +97,7 @@ def _catalog_data(**kw):
 def _growclust_data():
     from aseis.growclust import catalog_differential_times
 
-    data = _catalog_data(
-        n_events=12, event_radius_km=2.0, depth_range_km=(8.0, 10.0), seed=5
-    )
+    data = _catalog_data(n_events=12, event_radius=2.0, depth_range=(8.0, 10.0), seed=5)
     data.dts = catalog_differential_times(data.input)
     return data
 
@@ -175,17 +173,6 @@ PROGRAMS = {
 #: The program packages whose docstrings are checked: the registry's and
 #: those without a catalog.
 DOC_PACKAGES = sorted({p.package for p in PROGRAMS.values()} | {"aseis.pick"})
-
-#: Public callables whose numpydoc Parameters section does not (yet) name
-#: exactly the parameters of their signature, with the difference. The
-#: test fails when one of them is fixed, so that it leaves this list.
-DOC_MISMATCHES = {
-    "aseis.pyocto.associate": (
-        "documents its settings as **settings, but location_model, padding, "
-        "solver and table_spacing are keywords of the signature"
-    ),
-    "aseis.pick.trigger": "delete_long is not documented",
-}
 
 
 def skip_unless_applies(p: Program, item: str) -> None:
@@ -422,11 +409,4 @@ def test_docstrings_document_every_parameter(name):
     Parameters entry per parameter and no others."""
     package, attr = name.rsplit(".", 1)
     obj = getattr(importlib.import_module(package), attr)
-    if name in DOC_MISMATCHES:
-        assert not documented_parameters_match(obj), f"fixed: remove {name}"
-    else:
-        assert documented_parameters_match(obj), name
-
-
-def test_doc_mismatches_name_public_callables():
-    assert set(DOC_MISMATCHES) <= set(_public_callables())
+    assert documented_parameters_match(obj), name

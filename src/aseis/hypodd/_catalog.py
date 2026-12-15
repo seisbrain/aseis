@@ -503,7 +503,7 @@ def _comment(row) -> str:
 def results(frame: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """
     New rows (:func:`aseis.core.tables.new_rows`) of a
-    :func:`aseis.hypodd.relocate_df` table: an origin (depth in m below
+    :func:`aseis.hypodd.relocate_tables` table: an origin (depth in m below
     sea level; the errors, 1.96 sigma, as uncertainties at the 95%
     confidence level) that becomes the preferred origin of each relocated
     event, with a comment on its cluster and data, and a comment on each

@@ -26,6 +26,7 @@ from aseis.growclust._warnings import (
 )
 from aseis.growclust.core import (
     DEFAULTS,
+    LIMITS,
     RESULT_COLUMNS,
     Projection,
     TravelTimeGrid,
@@ -40,6 +41,7 @@ from aseis.growclust.core import (
 
 __all__ = [
     "DEFAULTS",
+    "LIMITS",
     "RESULT_COLUMNS",
     "DifferentialTimeWarning",
     "GrowClustWarning",

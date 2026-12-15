@@ -136,7 +136,9 @@ def write_hypodd_files(
     columns = ("id", "time", "latitude", "longitude", "depth")
     events = pd.DataFrame({k: inputs.events[k] for k in columns})
     ph2dt = {k: SMALL[k] for k in ("min_links", "min_observations", "max_distance")}
-    dt = hypodd.ph2dt(inputs.events, inputs.stations, picks, **ph2dt)["dt"]
+    dt = hypodd.catalog_differential_times_arrays(
+        inputs.events, inputs.stations, picks, **ph2dt
+    )["dt"]
     ct = pd.DataFrame(
         {
             "id_1": ids[dt["event_1"]],

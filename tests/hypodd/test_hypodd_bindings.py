@@ -33,7 +33,9 @@ def arrays():
 
 def ph2dt_run(arrays, **kw):
     inputs, picks, _ = arrays
-    return hypodd.ph2dt(inputs.events, inputs.stations, picks, **{**PH2DT, **kw})
+    return hypodd.catalog_differential_times_arrays(
+        inputs.events, inputs.stations, picks, **{**PH2DT, **kw}
+    )
 
 
 def catalog_dt(arrays):
@@ -179,11 +181,13 @@ def test_invalid_values_fail_single_events(arrays):
     inputs, picks, _ = arrays
     ev = {k: v.copy() for k, v in inputs.events.items()}
     ev["latitude"][3] = np.nan
-    out = hypodd.ph2dt(ev, inputs.stations, picks, **PH2DT)
+    out = hypodd.catalog_differential_times_arrays(ev, inputs.stations, picks, **PH2DT)
     assert out["status"][3] == 2 and (np.delete(out["status"], 3) == 0).all()
     bad = {k: v.copy() for k, v in picks.items()}
     bad["time"][5] = np.inf
-    out = hypodd.ph2dt(inputs.events, inputs.stations, bad, **PH2DT)
+    out = hypodd.catalog_differential_times_arrays(
+        inputs.events, inputs.stations, bad, **PH2DT
+    )
     row = int(bad["event"][5])
     assert out["status"][row] == 3 and out["invalid_row"][row] == 5
     ct = catalog_dt(arrays)
@@ -280,7 +284,9 @@ def ph2dt_and_relocate(case) -> str:
     ValueError may be raised."""
     events, stations, picks, params = case
     try:
-        out = hypodd.ph2dt(events, stations, picks, **params)
+        out = hypodd.catalog_differential_times_arrays(
+            events, stations, picks, **params
+        )
     except ValueError:
         return "ph2dt error"
     assert len(out["status"]) == len(events["id"])
@@ -427,7 +433,7 @@ def relocate_outcome(case) -> str:
     except ValueError:
         return f"{perturb}: error"
     assert len(r["events"]["status"]) == len(events["id"])
-    assert np.isin(r["events"]["status"], list(hypodd.EVENT_STATUS)).all()
+    assert np.isin(r["events"]["status"], list(hypodd.STATUS)).all()
     ok = r["events"]["status"] == 0
     assert np.isfinite(r["events"]["latitude"][ok]).all()
     return f"{perturb}: relocated" if ok.any() else f"{perturb}: ok"
@@ -553,8 +559,8 @@ def _window(n_values: int, width: int) -> np.ndarray:
     ],
 )
 def test_broadcast_rays_are_bounded_before_any_copy(name, inputs):
-    """More than MAX_BROADCAST_RAYS rays are a ValueError unless an input
-    holds a value for every ray in memory of its own; it is raised from
+    """More than ``LIMITS["max_broadcast_rays"]`` rays are a ValueError
+    unless an input holds a value for every ray in memory of its own; it is raised from
     the inputs as given, before anything is converted, broadcast,
     flattened or allocated."""
     import tracemalloc
@@ -562,7 +568,9 @@ def test_broadcast_rays_are_bounded_before_any_copy(name, inputs):
     source_x, receiver_x = inputs()
     tracemalloc.start()
     try:
-        with pytest.raises(ValueError, match="more than MAX_BROADCAST_RAYS"):
+        with pytest.raises(
+            ValueError, match=r"more than LIMITS\['max_broadcast_rays'\]"
+        ):
             hypodd.travel_times(MODEL, "P", source_x, 0.0, 5.0, receiver_x, 0.0, 0.0)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
@@ -596,7 +604,7 @@ def test_the_ray_limit_counts_stored_memory(monkeypatch, name, source_x, exempt)
     any dtype), but not broadcast or overlapping-window views."""
     from aseis.hypodd import core
 
-    monkeypatch.setattr(core, "MAX_BROADCAST_RAYS", 1000)
+    monkeypatch.setattr(core, "LIMITS", {**core.LIMITS, "max_broadcast_rays": 1000})
     x = source_x()
     receiver_x = 10.0 if np.ndim(x) else np.broadcast_to(10.0, 2000)
     args = (MODEL, "P", x, 0.0, 5.0, receiver_x, 0.0, 0.0)
@@ -632,7 +640,7 @@ def test_broadcast_grids_are_traced_flat():
 def test_stored_inputs_are_not_limited():
     """An input holding one value per ray lifts the limit: 2**25 + 1 rays
     of one stored array and broadcast scalars (about 4 GiB of results)."""
-    n = hypodd.MAX_BROADCAST_RAYS + 1
+    n = hypodd.LIMITS["max_broadcast_rays"] + 1
     receiver_x = np.linspace(1.0, 50.0, n)
     r = hypodd.travel_times(MODEL, "P", 0.0, 0.0, 5.0, receiver_x, 0.0, 0.0)
     assert len(r["time"]) == n and np.isfinite(r["time"][[0, -1]]).all()
@@ -709,8 +717,9 @@ import aseis.hypodd as hypodd
 d = make_synthetic_dataset(n_events=16, pick_noise=0.01, seed=5)
 inputs = collect(d.catalog, d.inventory, d.model)
 picks, _ = catalog_picks(inputs)
-p = hypodd.ph2dt(inputs.events, inputs.stations, picks, min_links=2,
-                 min_observations=4, max_distance=200.0)
+p = hypodd.catalog_differential_times_arrays(
+    inputs.events, inputs.stations, picks, min_links=2, min_observations=4,
+    max_distance=200.0)
 ct = {k: v for k, v in p["dt"].items() if k not in ("pick_1", "pick_2")}
 out = []
 for solver in ("svd", "lsqr"):
@@ -741,14 +750,16 @@ _POOL_SETUP = (
     "p, _ = catalog_picks(i)\n"
 )
 _POOL_DT = (
-    "dt = h.ph2dt(i.events, i.stations, p, min_links=2, min_observations=4)['dt']\n"
+    "dt = h.catalog_differential_times_arrays(i.events, i.stations, p,"
+    " min_links=2, min_observations=4)['dt']\n"
     "ct = {k: v for k, v in dt.items() if k not in ('pick_1', 'pick_2')}\n"
 )
 
 #: One call of each binding entry point that runs rayon work.
 POOL_CODE = {
     "ph2dt": _POOL_SETUP
-    + "h.ph2dt(i.events, i.stations, p, min_links=2, min_observations=4)\n",
+    + "h.catalog_differential_times_arrays(i.events, i.stations, p,"
+    " min_links=2, min_observations=4)\n",
     "relocate_arrays": _POOL_SETUP
     + _POOL_DT
     + "h.relocate_arrays(i.events, i.stations, d.model, catalog_dt=ct,"

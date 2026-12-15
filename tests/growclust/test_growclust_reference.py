@@ -56,7 +56,7 @@ CASES = {
         dict(
             min_pair_cc=0.2,
             min_good=6,
-            max_station_distance_km=40.0,
+            max_station_distance=40.0,
             hshiftmax=4.0,
             vshiftmax=3.0,
             norm=3,
@@ -79,8 +79,8 @@ def dataset():
     ds = make_synthetic_dataset(
         n_events=16,
         n_stations=20,
-        event_radius_km=2.5,
-        depth_range_km=(6.0, 10.0),
+        event_radius=2.5,
+        depth_range=(6.0, 10.0),
         seed=21,
     )
     for event in ds.catalog:

@@ -190,14 +190,14 @@ class TestRelative:
         before = (
             len(select.phase_picks(T.to_tables(cat))),
             len(events.pick_table(cat)),
-            relative.catalog_differential_times(cat, max_separation_km=1000.0),
+            relative.catalog_differential_times(cat, max_separation=1000.0),
         )
         pick.phase_hint = "pP"
         picks = select.phase_picks(T.to_tables(cat))
         assert len(picks) == before[0] - 1
         assert pick.resource_id.id not in set(picks["resource_id"])
         assert len(events.pick_table(cat)) == before[1] - 1
-        dt = relative.catalog_differential_times(cat, max_separation_km=1000.0)
+        dt = relative.catalog_differential_times(cat, max_separation=1000.0)
         station = pick.waveform_id.station_code
         lost = (
             (before[2]["event_id_1"] == cat.events[0].resource_id.id)
@@ -210,7 +210,7 @@ class TestRelative:
 
     def test_catalog_differential_times(self, small_synthetic):
         cat = small_synthetic.catalog
-        dt = relative.catalog_differential_times(cat, max_separation_km=1000.0)
+        dt = relative.catalog_differential_times(cat, max_separation=1000.0)
         assert list(dt.columns) == relative.DT_ALL_COLUMNS
         n_pairs = len(cat.events) * (len(cat.events) - 1) // 2
         assert len(dt) == n_pairs * 12
@@ -249,7 +249,7 @@ class TestRelative:
         dup.time += 5.0
         e[2].picks.append(dup)
         e[3].origins, e[3].preferred_origin_id = [], None
-        got = relative.catalog_differential_times(cat, max_separation_km=15.0)
+        got = relative.catalog_differential_times(cat, max_separation=15.0)
         assert len(got) and got["cc"].isna().all()
         assert set(got["weight"]) == {1.0, 0.75}
         expected = _brute_force_dt(cat, 15.0)

@@ -11,7 +11,7 @@ from aseis._aseis import hypoinverse as _hyp
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.checks import as_1d
-from aseis.core.params import Defaults
+from aseis.core.params import Defaults, reject_unknown
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import VelocityModel, require_1d
 from aseis.hypoinverse import _catalog
@@ -478,7 +478,8 @@ def locate(
     legacy_hypoinverse141: bool | None = None,
     output: str | None = None,
     inplace: bool = False,
-    **replaced,
+    return_arrays: bool = False,
+    **extra,
 ):
     """
     Locate the events of a catalog with the Hypoinverse rewrite.
@@ -597,6 +598,8 @@ def locate(
         ``catalog`` (events that were not located, and the picks and other
         origins of the others), so deepcopy the result to edit those. Every
         output event has its own lists.
+    return_arrays : bool, default False
+        Also return the dict of arrays of :func:`locate_arrays`.
 
     Returns
     -------
@@ -606,7 +609,8 @@ def locate(
         sea level) with arrivals linked to the picks (residual, weight,
         distance, azimuth and takeoff angle), quality, uncertainties and
         comments with the model depth, depth datum, principal errors,
-        remark and quality letter. Other events are unchanged.
+        remark and quality letter. Other events are unchanged. With
+        ``return_arrays``, the tuple ``(catalog, arrays)``.
 
     Warns
     -----
@@ -652,10 +656,7 @@ def locate(
     tables leave out are unchanged, with the shared
     ``EventSkippedWarning`` (:mod:`aseis.core.tables`).
     """
-    for key in replaced:
-        if key in _REPLACED:
-            raise TypeError(f"locate() does not take {key!r}: {_REPLACED[key]}")
-        raise TypeError(f"locate() got an unexpected keyword argument {key!r}")
+    reject_unknown("locate", extra, _REPLACED)
     output = T.check_output(output, source=catalog, inplace=inplace)
     settings = DEFAULTS.collect(locals(), _SETTINGS)
     use_catalog_trial = DEFAULTS.value("use_catalog_trial", use_catalog_trial)
@@ -682,13 +683,14 @@ def locate(
         **s_kw,
         **settings,
     )
-    return T.output_results(
+    result = T.output_results(
         catalog,
         inputs.tables,
         _results(inputs, out),
         output=output,
         inplace=inplace,
     )
+    return (result, out) if return_arrays else result
 
 
 def _check(p_model, s_kw: dict, settings: dict) -> None:

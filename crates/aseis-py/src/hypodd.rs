@@ -466,7 +466,7 @@ fn relocation<'py>(py: Python<'py>, r: Relocation) -> PyResult<Bound<'py, PyDict
 /// by default the ``iterations_<data>`` of ``DEFAULTS`` for the data
 /// given. The other parameters (``**params``) are those of ``DEFAULTS``
 /// (see :func:`check_params`). Returns a dict of tables (dicts of
-/// columns): ``events`` (one row per input event; see ``EVENT_STATUS``),
+/// columns): ``events`` (one row per input event; see ``aseis.hypodd.STATUS``),
 /// ``clusters``, ``stations``, ``residuals``, ``iterations``, and the
 /// ``selection`` counts.
 #[pyfunction]

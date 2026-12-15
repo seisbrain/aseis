@@ -298,6 +298,9 @@ def trigger(
         Longest trigger (s); a longer one ends after ``max_length`` (a new
         one can start where the function is above ``on`` again), or with
         ``delete_long`` is dropped. ``None``: no limit.
+    delete_long
+        Drop triggers longer than ``max_length`` instead of ending them
+        there (``None`` takes ``DEFAULTS["trigger"]``).
     phases
         Phase hint by component, the last letter of the channel code
         (default ``DEFAULTS["phases"]``: ``{"Z": "P"}``, so only vertical
@@ -340,7 +343,7 @@ def trigger(
 # ------------------------------------------------------------ filterpicker
 
 
-def filterpicker_arrays(data, sampling_rate, **config) -> pd.DataFrame:
+def filterpicker_arrays(data, sampling_rate, **params) -> pd.DataFrame:
     """
     FilterPicker on arrays (see :func:`filterpicker`). Returns one row per
     pick: ``trace``, ``index`` (pick sample), ``trigger`` (trigger sample),
@@ -349,13 +352,13 @@ def filterpicker_arrays(data, sampling_rate, **config) -> pd.DataFrame:
     """
     arrays = _array_traces(data)
     r = _pick.filterpicker(
-        arrays, _rates(sampling_rate, len(arrays)), **_given("filterpicker", config)
+        arrays, _rates(sampling_rate, len(arrays)), **_given("filterpicker", params)
     )
     return pd.DataFrame({k: r[k] for k in r})
 
 
 def filterpicker(
-    stream, *, phases: Mapping[str, str] | None = None, **config
+    stream, *, phases: Mapping[str, str] | None = None, **params
 ) -> pd.DataFrame:
     """
     Pick onsets with FilterPicker (Lomax, Satriano & Vassallo, 2012).
@@ -377,7 +380,7 @@ def filterpicker(
     phases
         Phase hint by component (see :func:`trigger`; default only vertical
         components, as P).
-    **config
+    **params
         ``filter_window``, ``long_window``, ``up_window`` (s),
         ``trigger_threshold``, ``pick_threshold``, ``period_ratio`` and
         ``legacy_filterpicker110`` (reproduce filterpicker 1.1.0); see
@@ -389,15 +392,15 @@ def filterpicker(
     trigger) and ``polarity``; ``strength`` is the characteristic function
     at the trigger and ``period`` the trigger band's corner period.
     """
-    config = _given("filterpicker", config)
-    config.pop("on", None)
-    config.pop("off", None)
+    params = _given("filterpicker", params)
+    params.pop("on", None)
+    params.pop("off", None)
     picked = _phased(_stream(stream), phases)
     traces = [tr for tr, _ in picked]
     r = _pick.filterpicker(
         [_data(tr) for tr in traces],
         np.array([tr.stats.sampling_rate for tr in traces], dtype=np.float64),
-        **config,
+        **params,
     )
     return _table(
         "filterpicker",
@@ -415,18 +418,18 @@ def filterpicker(
 # -------------------------------------------------------------------- baer
 
 
-def baer_arrays(data, sampling_rate, **config) -> pd.DataFrame:
+def baer_arrays(data, sampling_rate, **params) -> pd.DataFrame:
     """
     Baer-Kradolfer picks of arrays (see :func:`baer`): at most one row per
     trace with ``trace``, ``index``, ``polarity`` (1, -1, 0), ``quality``
     (0 best to 4) and ``amplitude_ratio``.
     """
     arrays = _array_traces(data)
-    r = _pick.baer(arrays, _rates(sampling_rate, len(arrays)), **_given("baer", config))
+    r = _pick.baer(arrays, _rates(sampling_rate, len(arrays)), **_given("baer", params))
     return pd.DataFrame({k: r[k] for k in r})
 
 
-def baer(stream, *, phases: Mapping[str, str] | None = None, **config) -> pd.DataFrame:
+def baer(stream, *, phases: Mapping[str, str] | None = None, **params) -> pd.DataFrame:
     """
     The first P onset of each trace by the Baer & Kradolfer (1987) picker
     (ObsPy's ``pk_baer``).
@@ -437,7 +440,7 @@ def baer(stream, *, phases: Mapping[str, str] | None = None, **config) -> pd.Dat
         An ObsPy Stream, Trace or sequence of traces.
     phases
         Phase hint by component (see :func:`trigger`).
-    **config
+    **params
         ``max_down``, ``min_up``, ``noise_window`` and ``amplitude_window``
         (s; ObsPy's ``tdownmax``, ``tupevent``, ``preset_len`` and
         ``p_dur`` in samples), ``trigger_threshold`` and
@@ -454,7 +457,7 @@ def baer(stream, *, phases: Mapping[str, str] | None = None, **config) -> pd.Dat
     r = _pick.baer(
         [_data(tr) for tr in traces],
         np.array([tr.stats.sampling_rate for tr in traces], dtype=np.float64),
-        **_given("baer", config),
+        **_given("baer", params),
     )
     return _table(
         "baer",
@@ -471,7 +474,7 @@ def baer(stream, *, phases: Mapping[str, str] | None = None, **config) -> pd.Dat
 # ------------------------------------------------------------------ ar_aic
 
 
-def ar_aic_arrays(z, n, e, sampling_rate, **config) -> pd.DataFrame:
+def ar_aic_arrays(z, n, e, sampling_rate, **params) -> pd.DataFrame:
     """
     AR-AIC picks of three-component arrays (see :func:`ar_aic`): ``z``,
     ``n`` and ``e`` hold one trace each per station (1-D, 2-D rows or
@@ -480,7 +483,7 @@ def ar_aic_arrays(z, n, e, sampling_rate, **config) -> pd.DataFrame:
     """
     zs, ns, es = _array_traces(z), _array_traces(n), _array_traces(e)
     r = _pick.ar_aic(
-        zs, ns, es, _rates(sampling_rate, len(zs)), **_given("ar_aic", config)
+        zs, ns, es, _rates(sampling_rate, len(zs)), **_given("ar_aic", params)
     )
     return pd.DataFrame({k: r[k] for k in r})
 
@@ -542,7 +545,7 @@ def _aligned(group: tuple[Trace, Trace, Trace]) -> list[Trace] | None:
     return list(st)
 
 
-def ar_aic(stream, **config) -> pd.DataFrame:
+def ar_aic(stream, **params) -> pd.DataFrame:
     """
     P and S onsets of three-component stations by the AR-AIC picker
     (Akazawa, 2004; Leonard & Kennett, 1999; ObsPy's ``ar_pick``).
@@ -559,7 +562,7 @@ def ar_aic(stream, **config) -> pd.DataFrame:
     ----------
     stream
         An ObsPy Stream or sequence of traces.
-    **config
+    **params
         ``low`` and ``high`` (band-pass corners, Hz), ``lta_p``, ``sta_p``,
         ``lta_s``, ``sta_s``, ``window_p``, ``window_s`` (s), ``order_p``,
         ``order_s`` (autoregressive orders), ``s_pick`` and
@@ -591,7 +594,7 @@ def ar_aic(stream, **config) -> pd.DataFrame:
         [_data(g[1]) for g in groups],
         [_data(g[2]) for g in groups],
         rates,
-        **_given("ar_aic", config),
+        **_given("ar_aic", params),
     )
     traces, trace, index, hint = [], [], [], []
     for i, g in enumerate(groups):

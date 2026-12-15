@@ -29,9 +29,9 @@ EVENT_COLUMNS = {
     "time_offset",
     "cluster",
     "cluster_size",
-    "x_km",
-    "y_km",
-    "z_km",
+    "x",
+    "y",
+    "z",
     "n_pairs",
     "n_dt_p",
     "n_dt_s",
@@ -220,15 +220,15 @@ def test_config_parameters(data, tables):
         nboot=0,
     )
     assert out["summary"]["n_dt_s"] == 0
-    assert out["datum_km"] == 0.1
+    assert out["datum"] == 0.1
     assert out["bootstrap"] is None
     assert np.isnan(out["events"]["mad_h"]).all()
     stations = run(data, tables, datum="stations")
-    assert stations["datum_km"] == 0.0
+    assert stations["datum"] == 0.0
     # None (and "zero") give the Rust default.
     for default in (None, "zero"):
         same = run(data, tables, datum=default, rmsmax=None)
-        assert same["datum_km"] == 0.0
+        assert same["datum"] == 0.0
         np.testing.assert_array_equal(
             same["events"]["depth"], stations["events"]["depth"]
         )
@@ -544,7 +544,7 @@ for samp in (1, 2):
     out.append((r["events"], r["merges"], r["bootstrap"]))
 d = heterogeneous_dataset(n_events=8, n_stations=6)
 _, r = relocate(d["catalog"], d["stations"], d["dts"], grids=d["grids"],
-                n_bootstrap=5, seed=4, return_results=True)
+                n_bootstrap=5, seed=4, return_arrays=True)
 out.append((r["events"], r["merges"], r["bootstrap"]))
 sys.stdout.buffer.write(pickle.dumps(out))
 """
