@@ -176,3 +176,78 @@ def test_null_angles_are_nan():
     )
     assert (out["ray_quality"][:2] == 0).all()
     assert np.isfinite(out["takeoff_angle"][2]) and out["ray_quality"][2] > 0
+
+
+def _velocity(scale: float = 1.0, shape=(4, 5, 6)) -> xr.DataArray:
+    i, j, k = np.meshgrid(*(np.arange(n) for n in shape), indexing="ij")
+    return G.make_grid(
+        ((i + 2 * j + 3 * k) * scale + 1).astype(np.float32),
+        origin=(-1.0, 2.0, 0.5),
+        spacing=(0.5, 1.0, 0.25),
+        grid_type="VELOCITY",
+        projection=PROJECTION,
+    )
+
+
+@pytest.mark.parametrize("same_root", [True, False])
+def test_writing_a_mapped_grid(tmp_path, same_root):
+    """A memory-mapped grid written to its own root does not truncate the
+    file it is mapped from (files are replaced, not overwritten)."""
+    g = _velocity()
+    root = G.write_grid(tmp_path / "v", g)
+    mapped = G.read_grid(root)
+    assert is_mapped(mapped.values)
+    target = root if same_root else tmp_path / "w"
+    out = G.write_grid(target, mapped)
+    np.testing.assert_array_equal(mapped.values, g.values)  # the map is intact
+    back = G.read_grid(out, mmap=False)
+    np.testing.assert_array_equal(back.values, g.values)
+    assert G.grid_header(back) == G.grid_header(g)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        {"v.hdr", "v.buf", f"{target.name}.hdr", f"{target.name}.buf"}
+    )
+
+
+def test_replacing_a_mapped_file_keeps_the_old_map(tmp_path):
+    """Writing new values over files that live grids and views map works on
+    every OS (Windows included: the rename has POSIX semantics); the maps
+    keep the old values and a new read gets the new ones."""
+    g = _velocity()
+    root = G.write_grid(tmp_path / "v", g)
+    row = G.read_grid(root).values[1]  # a view alone holds this map
+    other = G.read_grid(root)
+    new = _velocity(2.0)
+    assert G.write_grid(root, new) == root
+    np.testing.assert_array_equal(row, g.values[1])
+    np.testing.assert_array_equal(other.values, g.values)
+    np.testing.assert_array_equal(G.read_grid(root).values, new.values)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["v.buf", "v.hdr"]
+
+
+@pytest.mark.parametrize("failing", ["buf", "hdr"])
+def test_a_failed_write_keeps_the_old_pair(tmp_path, failing):
+    """A write that fails part way (a directory stands at its .buf or .hdr
+    path) keeps the old pair and leaves no other file; a later write
+    succeeds. (Rust tests the rollback of a rename that fails after others
+    succeeded: ``aseis_core::grid::buf::tests``.)"""
+    old = _velocity()
+    root = G.write_grid(tmp_path / "v", old)
+    new = _velocity(2.0, shape=(1, 2, 3))
+
+    def check_old_pair():
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["v.buf", "v.hdr"]
+        back = G.read_grid(root, mmap=False)
+        assert G.grid_header(back) == G.grid_header(old)
+        np.testing.assert_array_equal(back.values, old.values)
+
+    blocked = tmp_path / f"v.{failing}"
+    blocked.rename(tmp_path / "keep")
+    blocked.mkdir()
+    with pytest.raises(OSError, match="is a directory"):
+        G.write_grid(root, new)
+    blocked.rmdir()
+    (tmp_path / "keep").rename(blocked)
+    check_old_pair()
+    G.write_grid(root, new)
+    np.testing.assert_array_equal(G.read_grid(root, mmap=False).values, new.values)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["v.buf", "v.hdr"]

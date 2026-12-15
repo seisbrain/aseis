@@ -451,6 +451,12 @@ def travel_time_grids(
     projection = as_projection(projection)
     assert projection is not None  # (not None in, not None out)
     x, y = projection.to_xy(lat, lon)
+    outside = [k for k, a, b in zip(rows, x, y, strict=True) if not np.isfinite(a + b)]
+    if outside:
+        raise ValueError(
+            f"stations outside the domain of projection {projection.to_string()!r}: "
+            f"{outside}"
+        )
     xyz = np.column_stack([x, y, z])[np.isin(list(rows), lab)]
     if not three_d:
         model = cast(VelocityModel, velocity_model)

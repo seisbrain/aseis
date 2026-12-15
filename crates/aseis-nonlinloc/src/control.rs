@@ -720,4 +720,42 @@ LOCTOPO_SURFACE topo.grd 1
         assert_eq!(fmt_f(-2.5e-7), "-2.5e-7");
         assert_eq!(fmt_f(f64::NAN), "NaN");
     }
+
+    /// `TRANS LAMBERT` and `TRANS_MERC` (the shared projection): a
+    /// degenerate Lambert cone is refused, where the original computes
+    /// garbage; a transverse Mercator point beyond the series' domain is
+    /// not finite (an error for a station), where the original's series
+    /// silently degrades.
+    #[test]
+    fn lambert_and_trans_merc() {
+        let p = |t: &str| {
+            Control::parse(&format!("TRANS {t}\n"))
+                .unwrap()
+                .projection()
+        };
+        let lcc = p("LAMBERT WGS-84 35 -118 33.5 36.5 -15").unwrap();
+        let (x, y) = lcc.to_xy(35.5, -117.5);
+        // pinned; tests/grids.rs checks LAMBERT against Grid2Time's headers
+        assert!((x - 29.4234153).abs() < 1e-6 && (y - 65.4120516).abs() < 1e-6);
+        for degenerate in [
+            "LAMBERT WGS-84 0 0 -10 10 0",
+            "LAMBERT WGS-84 0 0 -0.01 0.02 0",
+        ] {
+            let e = p(degenerate).unwrap_err().to_string();
+            assert!(e.contains("TRANS") && e.contains("parallels"), "{e}");
+        }
+        let tm = p("TRANS_MERC WGS-84 0 0 0").unwrap();
+        let (x, y) = tm.to_xy(0.0, 85.0);
+        assert!(!x.is_finite() && !y.is_finite());
+        let st = Control::parse(
+            "TRANS TRANS_MERC WGS-84 0 0 0\nGTSRCE FAR LATLON 0 85 0 0\nGTSRCE NEAR LATLON 0 1 0 0\n",
+        )
+        .unwrap()
+        .stations()
+        .unwrap();
+        assert!(!st[0].x.is_finite() && st[1].x.is_finite());
+        assert!(tm.to_xy(0.0, 60.0).0.is_finite());
+        let utm = p("TRANS_MERC WGS-84 35 -118 0 1 500000 0.9996").unwrap();
+        assert!((utm.to_xy(35.0, -118.0).0 - 500.0).abs() < 1e-9);
+    }
 }

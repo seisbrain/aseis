@@ -330,11 +330,16 @@ fn low_velocity_zone_matches_original() {
 #[test]
 fn projections_match_original() {
     let Some(bin) = bin_dir() else { return };
+    let mut worst = 0.0f64;
     for (k, trans) in [
         "SIMPLE 35.0 -118.0 20.0",
         "SDC 35.0 -118.0 -15.0",
         "AZIMUTHAL_EQUIDIST WGS-84 35.0 -118.0 30.0",
         "AZIMUTHAL_EQUIDIST GRS-80 35.0 -118.0 0.0",
+        // Krueger's series, not the original's Snyder series (PORTING)
+        "TRANS_MERC WGS-84 35 -118 20",
+        "TRANS_MERC WGS-84 35 -118 0 1 500000 0.9996",
+        "LAMBERT WGS-84 35 -118 33.5 36.5 -15",
     ]
     .iter()
     .enumerate()
@@ -367,6 +372,9 @@ fn projections_match_original() {
                 "{trans} {}",
                 st.label
             );
+            if trans.starts_with("TRANS_MERC") {
+                worst = worst.max((x - src.x).abs()).max((y - src.y).abs());
+            }
             let (lat, lon) = proj.to_latlon(x, y);
             assert!((lat - st.lat).abs() < 1e-9 && (lon - st.lon).abs() < 1e-9);
             n += 1;
@@ -381,6 +389,7 @@ fn projections_match_original() {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+    eprintln!("TRANS_MERC: largest difference {worst:.2e} km");
 }
 
 fn h_transform(dir: &std::path::Path) -> String {

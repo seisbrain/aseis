@@ -708,6 +708,16 @@ def test_travel_time_grids_options():
     assert (p.latitude, p.longitude) == pytest.approx((40.0, -120.0), abs=0.05)
     with pytest.raises(ValueError, match="VelocityModel"):
         nll.travel_time_grids(sta, "model")
+    # transverse Mercator: stations beyond its domain (85 degrees from the
+    # central meridian on the equator) are refused
+    tm = Projection.from_trans("TRANS_MERC WGS-84 40 -120 0")
+    assert len(nll.travel_time_grids(sta, MODEL, projection=tm, max_depth=5.0)) == 16
+    with pytest.raises(ValueError, match=r"domain .*\['XX_S00_--'\]"):
+        nll.travel_time_grids(
+            sta.assign(latitude=[0.0] + [40.0] * 7, longitude=[-35.0] + [-120.0] * 7),
+            MODEL,
+            projection=tm,
+        )
 
 
 def test_travel_time_grids_solvers(tmp_path):
