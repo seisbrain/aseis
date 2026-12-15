@@ -679,8 +679,7 @@ fn butterworth_sos<'py>(
     };
     let d = design(&spec, sampling_rate).map_err(value_error)?;
     let n = d.sos.len();
-    let flat: Vec<f64> = d.sos.into_iter().flatten().collect();
-    let a = Array2::from_shape_vec((n, 6), flat).map_err(value_error)?;
+    let a = Array2::from_shape_vec((n, 6), d.sos.into_flattened()).map_err(value_error)?;
     Ok((a.into_pyarray(py), d.became_highpass))
 }
 

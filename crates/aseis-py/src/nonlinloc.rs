@@ -1269,7 +1269,7 @@ fn control_inputs<'py>(
     let n = rows.len();
     d.set_item(
         "layers",
-        Array2::from_shape_vec((n, 7), rows.into_iter().flatten().collect())
+        Array2::from_shape_vec((n, 7), rows.into_flattened())
             .expect("7 per row")
             .into_pyarray(py),
     )?;
