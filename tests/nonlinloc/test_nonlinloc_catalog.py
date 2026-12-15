@@ -15,6 +15,7 @@ import pytest
 from obsplus.events import schema
 from obspy import Catalog
 from obspy.core.event import Event, Pick, QuantityError
+from shared import Unreadable
 
 from aseis import nonlinloc as nll
 from aseis.core import tables as T
@@ -195,7 +196,7 @@ def test_inplace(synthetic, two):
     # before any work: the catalog is not read
     with pytest.raises(ValueError, match="inplace=True modifies the input"):
         nll.locate(
-            Catalog.__new__(Unreadable),
+            Unreadable(),
             ds.inventory,
             ds.model,
             output="tables",
@@ -203,20 +204,12 @@ def test_inplace(synthetic, two):
         )
 
 
-class Unreadable(Catalog):
-    """An ObsPy catalog whose events cannot be read."""
-
-    @property
-    def events(self):
-        raise AssertionError("catalog read")
-
-
 def test_parameters_fail_before_the_catalog_is_read(synthetic):
     """Parameter and output errors come before the catalog is read (the
     sentinel itself fails when read)."""
     ds = synthetic
-    cat = Catalog.__new__(Unreadable)
-    with pytest.raises(AssertionError, match="catalog read"):
+    cat = Unreadable()
+    with pytest.raises(AssertionError, match="was read"):
         nll.locate(cat, ds.inventory, ds.model, **KW)
     for kwargs in (
         {"pick_uncertainty": math.inf},
@@ -309,7 +302,8 @@ def test_defaults_are_read_only():
     with pytest.raises(TypeError):
         nll.DEFAULTS["pick_uncertainty"] = 1.0  # type: ignore[index]
     with pytest.raises(TypeError):
-        nll.DEFAULTS["limits"]["max_grid_nodes"] = 1  # type: ignore[index]
+        nll.LIMITS["max_grid_nodes"] = 1  # type: ignore[index]
+    assert "limits" not in nll.DEFAULTS
     phase_ids = nll.DEFAULTS["phase_ids"]
     assert isinstance(phase_ids, tuple)
     assert all(isinstance(codes, tuple) for _, codes in phase_ids)

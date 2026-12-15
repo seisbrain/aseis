@@ -18,7 +18,8 @@ import pytest
 from aseis._aseis import nonlinloc as _nll
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from nll_helpers import PROJECTION, SAMPLE_SEED, Draws, pick_arrays, small_grids
+from nll_helpers import PROJECTION, Draws, pick_arrays, small_grids
+from shared import SAMPLE_SEED
 
 from aseis import nonlinloc as nll
 
