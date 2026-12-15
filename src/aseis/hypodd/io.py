@@ -456,7 +456,7 @@ def write_hypodd_inp(
     if params.get("iterations") is not None:
         params["iterations"] = np.asarray(params["iterations"], dtype=np.float64)
     if params.get("event_ids") is not None:
-        params["event_ids"] = np.asarray(params["event_ids"], dtype=np.int64)
+        params["event_ids"] = integer_ids(params["event_ids"], "event_ids")
     _write(
         path,
         _hypodd.format_hypodd_inp(

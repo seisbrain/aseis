@@ -140,6 +140,12 @@ def test_hypoinverse(files, tmp_path):
         hypo.locate(tables, ds.inventory, files["3d"])
 
 
+def test_hypoinverse_layered_model(files):
+    want = hypo.layered_model(dataset().model, "S").parameters()
+    for key, value in hypo.layered_model(files["csv"], "S").parameters().items():
+        np.testing.assert_array_equal(value, want[key])
+
+
 def test_hypoinverse_crh_path_is_the_crust_model(tmp_path):
     """The P layers of a CRH path are the CrustModel Hypoinverse reads from
     it, bit for bit."""
@@ -258,7 +264,11 @@ def test_pyocto(files, tmp_path):
     assert len(want.events)
     with pytest.raises(ValueError, match="PyOcto supports 1D velocity models only"):
         octo.associate(picks, ds.inventory, files["3d"], zlim=(0, 30))
+    a = octo.travel_time_table(files["csv"], xdist=50.0, zdist=20.0)
+    b = octo.travel_time_table(ds.model, xdist=50.0, zdist=20.0)
+    np.testing.assert_array_equal(a.p_times, b.p_times)
     # a file that is neither a model nor a table
-    (tmp_path / "junk").write_bytes(b"\x00" * 20)
-    with pytest.raises(aio.FormatError, match="nor is it a PyOcto travel-time table"):
-        octo.associate(picks, ds.inventory, tmp_path / "junk", zlim=(0, 30))
+    for size in (20, 10):  # (shorter than a table's header, or not)
+        (tmp_path / "junk").write_bytes(b"\x00" * size)
+        with pytest.raises(aio.FormatError, match="nor is it a PyOcto travel-time"):
+            octo.associate(picks, ds.inventory, tmp_path / "junk", zlim=(0, 30))

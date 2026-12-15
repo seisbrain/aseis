@@ -249,6 +249,30 @@ def test_layer_errors():
         aio.read_velocity_model(
             text="LAYER 4 5 0 2.9 0 2.7 0\nLAYER 0 6 0 3.5 0 2.7 0\n"
         )
+    # statements that change the model beyond its layers are not dropped
+    for other in ("SPHERE 5 0 0 2 7 4 2.7", "INCLUDE more.in"):
+        text = f"LAYER 0 5 0 3 0 2.7 0\n{other}\n"
+        with pytest.raises(ValueError, match="1D model of its LAYERs would drop"):
+            aio.read_velocity_model(text=text, format="nonlinloc.layer")
+        with pytest.raises(aio.FormatError):
+            aio.read_velocity_model(text=text)
+
+
+def test_layer_detection_past_the_prefix():
+    """A control file whose LAYERs come after long comments is detected; text
+    that is not a control file is not read whole."""
+    text = "# model comment\n" * 4600 + "LAYER 0 5 0 3 0 2.7 0\n"
+    got = aio.read_velocity_model(text=text)
+    xr.testing.assert_identical(got, velocity.layered_model([0.0], [5.0], [3.0]))
+    with pytest.raises(aio.FormatError):
+        aio.read_velocity_model(text="x y\n" * 20000 + "LAYER 0 5 0 3 0 2.7 0\n")
+    with pytest.raises(aio.FormatError):
+        aio.read_velocity_model(text="# comment\n" * 5000)
+
+
+def test_grid_header_is_not_a_growclust_model():
+    with pytest.raises(aio.FormatError):
+        aio.read_velocity_model(text="2 6 3 0 0 0 1 1 1 VELOCITY FLOAT\n")
 
 
 def _write_model_grids(folder: Path, model: xr.Dataset, p_type: str = "SLOW_LEN"):
@@ -299,6 +323,9 @@ def test_model_grids(tmp_path, p_type):
             np.testing.assert_allclose(got[var], model[var], rtol=1e-6)
     # the grid files themselves are grids
     assert aio.detect_format(tmp_path / "m.P.mod.hdr") == "nonlinloc.grid"
+    # resolved for a program, the values are read, not mapped from the files
+    got = aio.as_velocity_model(tmp_path / "m", program="X")
+    assert all(got[var].values.flags.writeable for var in ("vp", "vs"))
 
 
 def test_model_grids_errors(tmp_path):

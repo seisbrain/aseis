@@ -152,6 +152,11 @@ def _read_vzmodel(
 
 
 def _vzmodel_points(text: str) -> None:
+    """Detection only: lines of numbers alone (GrowClust reads the first three
+    of each line, so text such as a NonLinLoc grid header would read too)."""
+    for line in text.splitlines():
+        for token in line.split():
+            float(token)
     if not len(_growclust.parse_velocity_model(text, "")["depth"]):
         raise ValueError("no points")
 
@@ -159,20 +164,76 @@ def _vzmodel_points(text: str) -> None:
 # --------------------------------------------------------------- NonLinLoc
 
 
-def _layer_lines(text: str) -> list[str]:
-    """The ``LAYER`` statements of control-file text."""
-    return [
-        line for line in text.splitlines() if line.split(maxsplit=1)[:1] == ["LAYER"]
+#: Vel2Grid statements that change the model beyond its LAYERs (velmod.c
+#: and Vel2Grid3D.c), and INCLUDE, whose file may hold more statements.
+_NOT_LAYERS = frozenset(
+    [
+        "SURFACE",
+        "ROUGH",
+        "VGRID",
+        "DISK",
+        "SPHERE",
+        "2DTO3DTRANS",
+        "VERTEX",
+        "EDGE",
+        "POLYGON2",
+        "POLYGON3",
+        "SOLID",
+        "VGINP",
+        "INCLUDE",
     ]
+)
+
+
+def _statements(text: str) -> list[tuple[str, str]]:
+    """The first token and the line of each statement of control-file text."""
+    out = []
+    for line in text.splitlines():
+        head = line.split(maxsplit=1)[:1]
+        if head:
+            out.append((head[0], line))
+    return out
 
 
 def _layers(text: str) -> np.ndarray:
     """The ``(n, 7)`` LAYER array (depth, vp, its gradient, vs, its gradient,
-    density, its gradient) of control-file text, at least one row."""
-    lines = _layer_lines(text)
+    density, its gradient) of control-file text, at least one row; a
+    statement that changes the model otherwise is refused, as the layers
+    alone would not be the model."""
+    statements = _statements(text)
+    other = sorted({key for key, _ in statements if key in _NOT_LAYERS})
+    if other:
+        raise ValueError(
+            f"it has {', '.join(other)} statements, which a 1D model of its "
+            "LAYERs would drop: build the model grids with Vel2Grid and read "
+            "those (format='nonlinloc.model')"
+        )
+    lines = [line for key, line in statements if key == "LAYER"]
     if not lines:
         raise ValueError("no LAYER statements")
     return _nll.control_inputs("\n".join(lines))["layers"]
+
+
+def _sniff_layer(src: Source, kind: str | None) -> bool:
+    """LAYER statements in the prefix; or, when the prefix holds only
+    comments and statements (a control file) and ends before any LAYER, in
+    the whole text."""
+    head = _head(src)
+    if head is None:
+        return False
+    text, truncated = head
+    if truncated and not any(key == "LAYER" for key, _ in _statements(text)):
+        control = all(
+            key.startswith("#") or key.isupper() for key, _ in _statements(text)
+        )
+        if not control:
+            return False
+        text = src.text()
+    try:
+        _layers(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _read_layer(src: Source, kind: str, gradient_step=None) -> xr.Dataset:
@@ -239,7 +300,8 @@ def model_roots(path: Path) -> dict[str, Path]:
 
 def _model_grid(root: Path) -> tuple[np.ndarray, xr.DataArray]:
     """The velocities (km/s) of the model grid at ``root``, and the grid."""
-    grid = _grid.read_grid(root)
+    # (read, not mapped: the model outlives no open file)
+    grid = _grid.read_grid(root, mmap=False)
     grid_type = grid.attrs["grid_type"]
     convert = _MODEL_TYPES.get(grid_type)
     if convert is None:
@@ -357,7 +419,7 @@ FORMATS = (
         reads=_KIND,
         writes=(),
         read=_read_layer,
-        sniff=lambda src, kind: _parses(src, _layers),
+        sniff=_sniff_layer,
         read_options=("gradient_step",),
     ),
     Format(

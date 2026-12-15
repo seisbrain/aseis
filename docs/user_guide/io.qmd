@@ -42,7 +42,7 @@ aio.formats()[["name", "reads", "writes", "extensions"]]
 | `hypoinverse.crh` | 1D velocity models | a Hypoinverse CRH file of one wave's layers; the other wave from `vp_vs=` or a second CRH file (`s_source=`), else `ValueError` |
 | `hypoinverse.crt` | none | a travel-time table, not a model: reading it raises `ValueError` |
 | `growclust.vzmodel` | 1D velocity models | GrowClust's depth, vp, vs points, layered as GrowClust layers them (`datum=`, `vpvs_factor=`, `gradient_step=`, default 0.25 km) |
-| `nonlinloc.layer` | 1D velocity models | the `LAYER` statements of a NonLinLoc control file; layers with gradients only with `gradient_step=` (km), which splits them into constant layers; densities are dropped |
+| `nonlinloc.layer` | 1D velocity models | the `LAYER` statements of a NonLinLoc control file; layers with gradients only with `gradient_step=` (km), which splits them into constant layers; densities are dropped; a file with other model statements (`SPHERE`, `VERTEX`, `INCLUDE`, ...) is refused: read its Vel2Grid model grids instead |
 | `nonlinloc.model` | 3D velocity models | NonLinLoc model grids `<root>.P.mod` and `<root>.S.mod` (each with its `.hdr`), any velocity or slowness grid type, named by `<root>` or either grid |
 | `hypodd.inp` | 1D velocity models | the layered model of a `hypoDD.inp` control file, only with `format="hypodd.inp"` (its first layer top is the surface) |
 | `quakeml` | events, picks | through ObsPy |

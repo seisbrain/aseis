@@ -94,6 +94,9 @@ def test_integer_ids():
     assert integer_ids(np.array([3, -1]), "id").tolist() == [3, -1]
     assert integer_ids(pd.Series(["3", "0"], dtype="str"), "id").tolist() == [3, 0]
     assert integer_ids([4.0, 5, np.int32(6)], "id").tolist() == [4, 5, 6]
+    with pytest.raises(ValueError, match="event id 9223372036854775808"):
+        integer_ids(np.array([2**63], dtype="uint64"), "id")
+    assert integer_ids(np.array([7], dtype="uint8"), "id").tolist() == [7]
     for bad in ("smi:a", "007", "+1", " 1", 1.5, float("nan"), True, None, 2**64):
         with pytest.raises(ValueError, match=r"aseis\.io\.number_events"):
             integer_ids(["1", bad], "id")
@@ -147,6 +150,10 @@ def test_hypodd_writers_refuse_text_ids(tmp_path):
         )
     with pytest.raises(ValueError, match="ids: event id 'a'"):
         hio.write_res(tmp_path / "hypoDD.res", {}, ["a"], ["A"])
+    with pytest.raises(ValueError, match=r"event_ids: event id 1\.9"):
+        hio.write_hypodd_inp(
+            tmp_path / "hypoDD.inp", {}, [0.0], [5.0], [3.0], data="ct", event_ids=[1.9]
+        )
     # decimal text writes as its number
     hio.write_events(tmp_path / "event.dat", events.assign(id=["1", "2"]))
     assert hio.read_events(tmp_path / "event.dat")["id"].tolist() == [1, 2]

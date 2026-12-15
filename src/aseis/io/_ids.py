@@ -104,7 +104,7 @@ def integer_ids(values, what: str) -> np.ndarray:
     :func:`number_events`; ids are never numbered or truncated here.
     """
     series = pd.Series(values, copy=False)
-    if series.dtype.kind in "iu":
+    if series.dtype.kind == "i":
         return np.ascontiguousarray(series.to_numpy(np.int64))
     out = np.empty(len(series), dtype=np.int64)
     for k, v in enumerate(series.tolist()):
