@@ -11,7 +11,9 @@ from pathlib import Path
 
 import numpy as np
 
+from aseis._aseis import common as _common
 from aseis._aseis import nonlinloc as _nll
+from aseis.core.proj import as_projection
 
 CONTROL_FIELDS = {k: tuple(v) for k, v in _nll.CONTROL_FIELDS.items()}
 """Field names of the parsed control statements, by keyword."""
@@ -383,9 +385,15 @@ def parse_grid_header(path=None, *, text: str | None = None) -> dict:
     dict
         ``shape``, ``origin``, ``spacing`` (km), ``grid_type``,
         ``float_type`` (``FLOAT`` or ``DOUBLE``), ``source`` (label, x, y, z;
-        or None) and ``projection`` (TRANS arguments; or None).
+        or None), ``projection`` (a :class:`aseis.core.proj.Projection`, or
+        None for ``TRANSFORM NONE``) and ``transform`` (the ``TRANSFORM``
+        line as written, or None).
+
+    See Also
+    --------
+    aseis.core.grid.read_grid : Read a grid file as an xarray grid.
     """
-    return _nll.parse_grid_header(_text(path, text))
+    return _common.parse_grid_header(_text(path, text))
 
 
 def format_grid_header(
@@ -403,27 +411,33 @@ def format_grid_header(
     spacing : sequence of float
         Node spacing (km) along x, y and z.
     grid_type : str
-        One of :data:`GRID_TYPES`, e.g. ``"TIME2D"`` or ``"PROB_DENSITY"``.
+        One of :data:`aseis.core.grid.GRID_TYPES`, e.g. ``"TIME2D"`` or
+        ``"PROB_DENSITY"``.
     float_type : str, default "FLOAT"
         ``"FLOAT"`` or ``"DOUBLE"``.
     source : tuple of (str, float, float, float), optional
         Source label and x, y, z (km); required by travel-time and angle
         grid types, refused by the others.
-    projection : str, optional
-        TRANS arguments, e.g. ``"AZIMUTHAL_EQUIDIST WGS-84 40.0 -120.0
-        0.0"``; ``TRANSFORM NONE`` if not given.
+    projection : Projection or str, optional
+        A :class:`aseis.core.proj.Projection` NonLinLoc can express, or
+        its text (e.g. TRANS arguments ``"AZIMUTHAL_EQUIDIST WGS-84 40.0
+        -120.0 0.0"``); ``TRANSFORM NONE`` if not given.
 
     Returns
     -------
     str
         The header text.
+
+    See Also
+    --------
+    aseis.core.grid.grid_header : The header of an xarray grid.
     """
-    return _nll.format_grid_header(
+    return _common.format_grid_header(
         list(shape),
         list(origin),
         list(spacing),
         grid_type,
         float_type=float_type,
         source=None if source is None else tuple(source),
-        projection=projection,
+        projection=as_projection(projection),
     )

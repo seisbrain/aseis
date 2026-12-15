@@ -12,7 +12,7 @@ use aseis_nonlinloc::control::Control as Ctl;
 use aseis_nonlinloc::hyp::{HypMeta, format_hyp, parse_hyp, value};
 use aseis_nonlinloc::io::{read_scatter, read_time_grid};
 use aseis_nonlinloc::{
-    EventLocation, Events, MapProjection, ModelGridType, ObsOptions, Observations, Solver, Station,
+    EventLocation, Events, ModelGridType, ObsOptions, Observations, Projection, Solver, Station,
     TimeGrid, TimeGridOptions, TravelTimeGrid, WaveType, grid2time, locate_events, parse_nlloc_obs,
     vel2grid,
 };
@@ -470,7 +470,10 @@ fn compare_hyp_text(name: &str, reference: &str, r: &Reference, loc: &EventLocat
         signature: "aseis".into(),
         comment: "differential test".into(),
         grid: cfg.grid,
-        transform: MapProjection::parse(TRANS).unwrap().transform_string(),
+        transform: Projection::from_nll_trans(TRANS)
+            .unwrap()
+            .nll_transform_line()
+            .unwrap(),
     };
     let ours = format_hyp(loc, &r.obs.arrivals, &meta, true);
     let skip = [

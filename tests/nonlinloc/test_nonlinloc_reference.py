@@ -18,11 +18,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import xarray as xr
 from aseis._aseis import nonlinloc as _nll
 from conftest import requires_reference
 from nll_helpers import epicentral_km, is_mapped
 
 from aseis import nonlinloc as nll
+from aseis.core import grid as G
 from aseis.reference.nonlinloc import locate as reference_locate
 from aseis.testing import make_synthetic_dataset
 
@@ -278,9 +280,10 @@ def test_locations_with_the_original_files_match_the_hyp_files(run):
     obs = nll.parse_obs(
         wd / "aseis.obs", qual2err=inputs["qual2err"], phase_ids=inputs["phase_ids"]
     )
-    grids = [nll.read_grid(p) for p in sorted((wd / "time").glob("*.time.hdr"))]
-    assert len(grids) == 32 and all(is_mapped(g.data) for g in grids)
-    assert all(g.data.dtype == np.float32 and not g.data.flags.writeable for g in grids)
+    grids = [G.read_grid(p) for p in sorted((wd / "time").glob("*.time.hdr"))]
+    times = [g["time"].values for g in grids]
+    assert len(grids) == 32 and all(map(is_mapped, times))
+    assert all(t.dtype == np.float32 and not t.flags.writeable for t in times)
     res = nll.locate_arrays(
         obs["station"],
         obs["phase"],
@@ -293,8 +296,8 @@ def test_locations_with_the_original_files_match_the_hyp_files(run):
         **inputs["locate"],
     )
     addresses = res.pop("_input_addresses")
-    for i, g in enumerate(grids):
-        assert addresses[f"grid_times[{i}]"] == _nll._data_address(g.data)
+    for i, t in enumerate(times):
+        assert addresses[f"grid_times[{i}]"] == _nll._data_address(t)
     assert list(res["status"]) == [0] * 6
     for row, path in enumerate(hyp_files(wd)):
         (h,) = nll.parse_hyp(path)
@@ -348,10 +351,10 @@ def test_travel_times_match_grid2time(run, solver, measured):
     PORTING.md)."""
     ds, _, wd = run
     ref = {
-        (g.source.label, g.phase): g
-        for g in map(nll.read_grid, sorted((wd / "time").glob("*.time.hdr")))
+        (g.attrs["station"], g.attrs["phase"]): g
+        for g in map(G.read_grid, sorted((wd / "time").glob("*.time.hdr")))
     }
-    proj = next(iter(ref.values())).projection
+    proj = G.projection_of(next(iter(ref.values())))
     new = nll.travel_time_grids(
         ds.inventory,
         ds.model,
@@ -361,7 +364,7 @@ def test_travel_times_match_grid2time(run, solver, measured):
         max_depth=40.0,
         solver=solver,
     )
-    assert {(g.source.label, g.phase) for g in new} == set(ref)
+    assert set(new) == set(ref)
     rng = np.random.default_rng(0)
     x, y, z = (
         rng.uniform(-40, 40, 400),
@@ -369,11 +372,11 @@ def test_travel_times_match_grid2time(run, solver, measured):
         rng.uniform(0, 30, 400),
     )
     rel, dangle = [], []
-    for g in new:
-        r = ref[(g.source.label, g.phase)]
-        assert g.source.x == pytest.approx(r.source.x, abs=1e-3)
-        a = g.travel_time(x, y, z, with_angles=True)
-        b = r.travel_time(x, y, z, with_angles=True)
+    for key, g in new.items():
+        r = ref[key]
+        assert g.attrs["source"][0] == pytest.approx(r.attrs["source"][0], abs=1e-3)
+        a = G.travel_time(g, x, y, z, with_angles=True)
+        b = G.travel_time(r, x, y, z, with_angles=True)
         assert np.all(np.isfinite(a["time"])) and np.all(np.isfinite(b["time"]))
         rel.append(np.abs(a["time"] - b["time"]) / (1 + b["time"]))
         dangle.append(np.abs(a["takeoff_angle"] - b["takeoff_angle"]))
@@ -397,13 +400,19 @@ def test_grid_files_round_trip(run, tmp_path):
         wd / "time" / "layer.S.XX_S003_--.angle",
     ]
     for path in paths:
-        g = nll.read_grid(path)
-        assert is_mapped(g.data)
+        # each grid alone: the time grid without its angles
+        g = (
+            G.read_grid(path, phase="S")
+            if path.suffix == ".time"
+            else G.read_grid(path)
+        )
+        g = g["time"] if isinstance(g, xr.Dataset) else g
+        assert is_mapped(g.values)
         h = nll.parse_grid_header(path.with_name(path.name + ".hdr"))
-        assert g.shape == tuple(h["shape"])
-        out = g.write(tmp_path / path.name)
+        assert G.nll_arrays(g)[0].shape == tuple(h["shape"])
+        out = G.write_grid(tmp_path / path.name, g)
         written = out.with_name(out.name + ".buf").read_bytes()
-        assert len(written) == 4 * g.data.size
+        assert len(written) == 4 * g.size
         assert (
             path.with_name(path.name + ".buf").read_bytes()[: len(written)] == written
         )
@@ -411,19 +420,21 @@ def test_grid_files_round_trip(run, tmp_path):
             out.with_name(out.name + ".hdr").read_text()
             == path.with_name(path.name + ".hdr").read_text()
         )
-        loaded = nll.read_grid(str(path) + ".buf", mmap=False)
-        assert not is_mapped(loaded.data)
-        np.testing.assert_array_equal(loaded.data, g.data)
-    model = nll.read_grid(paths[0])
-    assert model.grid_type == "SLOW_LEN" and model.source is None
-    angles = nll.read_grid(paths[2])
-    az, dip, q = angles.angle_values()
+        loaded = G.read_grid(str(path) + ".buf", mmap=False)
+        loaded = loaded["time"] if isinstance(loaded, xr.Dataset) else loaded
+        assert not is_mapped(loaded.values)
+        np.testing.assert_array_equal(loaded.values, g.values)
+    model = G.read_grid(paths[0])
+    assert model.attrs["grid_type"] == "SLOW_LEN" and "source" not in model.attrs
+    angles = G.read_grid(paths[2])
+    u = G.unpack_angles(angles)
+    az, dip, q = (u[k].values for k in ("azimuth_flag", "dip", "quality"))
     assert np.all((q >= 0) & (q <= 10)) and (q > 0).mean() > 0.9
     # Edge nodes hold NonLinLoc's null angles (azimuth 400, dip 200),
     # unpacked as NaN.
     assert np.all((dip[q > 0] >= 0) & (dip[q > 0] <= 180))
     assert np.all(np.isnan(dip[q == 0])) and np.all(np.isnan(az[q == 0]))
-    words = angles.data.view(np.uint32)
+    words = angles.values.view(np.uint32)
     assert np.all(words[q == 0] == (4000 << 16) | (2000 * 16))
 
 

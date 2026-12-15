@@ -14,8 +14,8 @@ mod common;
 use aseis_nonlinloc::angles::{AngleValues, angles_from_times};
 use aseis_nonlinloc::io::{GridData, read_grid};
 use aseis_nonlinloc::{
-    GridGeometry, Layer, MapProjection, ModelGridType, Solver, Station, TimeGridMode,
-    TimeGridOptions, WaveType, grid2time, vel2grid,
+    GridGeometry, Layer, ModelGridType, Projection, Solver, Station, TimeGridMode, TimeGridOptions,
+    WaveType, grid2time, station_from_latlon, vel2grid,
 };
 use common::*;
 
@@ -102,7 +102,7 @@ fn check(case: &Case) -> Option<f64> {
         loc: vec![],
     };
     ctl.run_grids(&bin, &dir);
-    let proj = MapProjection::parse(&ctl.trans).unwrap();
+    let proj = Projection::from_nll_trans(&ctl.trans).unwrap();
     let name = case.name;
     let mut worst: f64 = 0.0;
     let mut measured = Vec::new();
@@ -121,7 +121,7 @@ fn check(case: &Case) -> Option<f64> {
         let stas: Vec<Station> = ctl
             .stations
             .iter()
-            .map(|s| Station::from_latlon(s.label, s.lat, s.lon, s.depth, s.elev, &proj))
+            .map(|s| station_from_latlon(s.label, s.lat, s.lon, s.depth, s.elev, &proj))
             .collect();
         for (solver, want) in [
             (Solver::FastMarching, case.fmm),
@@ -349,7 +349,7 @@ fn projections_match_original() {
             loc: vec![],
         };
         ctl.run_grids(&bin, &dir);
-        let proj = MapProjection::parse(trans).unwrap();
+        let proj = Projection::from_nll_trans(trans).unwrap();
         let mut n = 0;
         for st in &ctl.stations {
             let h = aseis_nonlinloc::io::read_header(
@@ -375,7 +375,7 @@ fn projections_match_original() {
         // the header's TRANSFORM line parses back to the same projection
         let tline = h_transform(&dir);
         assert_eq!(
-            MapProjection::from_transform(&tline).unwrap(),
+            Projection::from_nll_transform(&tline).unwrap().unwrap(),
             proj,
             "{tline}"
         );

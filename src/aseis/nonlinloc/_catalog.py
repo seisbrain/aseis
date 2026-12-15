@@ -10,21 +10,22 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
+import xarray as xr
 from obspy.geodetics import kilometers2degrees
 
 from aseis.core import tables as T
 from aseis.core._objects import event_keys
 from aseis.core.geo import EARTH_RADIUS_KM
+from aseis.core.grid import geometry, projection_of
+from aseis.core.proj import Projection, as_projection
 from aseis.core.select import join_stations, phase_picks
 from aseis.core.stations import StationsLike
 from aseis.core.times import epoch_seconds, to_datetime64
-from aseis.core.velocity import VelocityModel
-from aseis.nonlinloc._grid import Grid, Projection, as_projection
+from aseis.core.velocity import VelocityModel, check_velocity_grid
 from aseis.nonlinloc.core import (
     DEFAULTS,
     DROP_REASONS,
@@ -38,8 +39,10 @@ from aseis.nonlinloc.core import (
     PickSkippedWarning,
     _centre_projection,
     _default,
+    _grid_list,
     _solver,
     _station_rows,
+    _time_and_angles,
     _warn,
     locate_arrays,
     station_label,
@@ -74,6 +77,14 @@ def _renamed_keywords(func):
     return wrapper
 
 
+def _nodes_inside(lo: float, hi: float, spacing: float) -> int:
+    """Nodes ``lo + i * spacing`` from ``lo`` up to ``hi`` at most."""
+    n = math.floor((hi - lo) / spacing) + 1
+    if n > 1 and lo + (n - 1) * spacing > hi:  # rounded past hi
+        n -= 1
+    return n
+
+
 def _search_grid(xy_points, z_top, max_depth, margin, spacing):
     """
     The automatic search grid: horizontally, nodes from the stations' box
@@ -85,13 +96,40 @@ def _search_grid(xy_points, z_top, max_depth, margin, spacing):
     origin, shape = [], []
     for v in xy_points:
         lo, hi = min(v) - margin, max(v) + margin
-        n = math.floor((hi - lo) / spacing) + 1
-        if n > 1 and lo + (n - 1) * spacing > hi:  # rounded past hi
-            n -= 1
         origin.append(lo)
-        shape.append(n)
+        shape.append(_nodes_inside(lo, hi, spacing))
     nz = math.ceil((max_depth - z_top) / spacing - 1e-9) + 1
     return [*shape, nz], [*origin, z_top], [spacing] * 3
+
+
+def _model_search_grid(model: xr.Dataset, search_grid, max_depth, spacing):
+    """
+    The search grid of a 3D model: by default its nodes from the model's
+    first node to its last (to ``max_depth``); a given ``search_grid`` or
+    ``max_depth`` must lie inside the model.
+    """
+    origin, sp, shape = geometry(model["vp"])
+    hi = [o + (n - 1) * s for o, s, n in zip(origin, sp, shape, strict=True)]
+    if max_depth is not None:
+        if not origin[2] < float(max_depth) <= hi[2]:
+            raise ValueError(
+                f"max_depth {max_depth} is outside the 3D velocity model "
+                f"(depth {origin[2]} to {hi[2]} km)"
+            )
+        hi[2] = float(max_depth)
+    if search_grid is None:
+        n = [_nodes_inside(lo, h, spacing) for lo, h in zip(origin, hi, strict=True)]
+        return n, list(origin), [spacing] * 3
+    g_shape, g_origin, g_sp = search_grid
+    for a, name in enumerate(("x", "y", "depth")):
+        lo = float(g_origin[a])
+        top = lo + (int(g_shape[a]) - 1) * float(g_sp[a])
+        if lo < origin[a] or top > hi[a]:
+            raise ValueError(
+                f"search_grid {name} {lo} to {top} km is outside the 3D velocity "
+                f"model ({origin[a]} to {hi[a]} km)"
+            )
+    return search_grid
 
 
 def _positive(name: str, value) -> float:
@@ -108,34 +146,39 @@ def _projection(grids, projection: Projection | None) -> Projection | None:
     longitudes, so grids without one (``TRANSFORM NONE``) need
     ``projection``, and ``NONE`` itself is refused.
     """
-    if projection is not None and projection.name == "NONE":
+    if projection is not None and projection.kind == "identity":
         raise ValueError("locating a catalog needs a map projection, not NONE")
     if grids is None:
         return projection
-    found = {"NONE" if g.projection is None else g.projection.trans for g in grids}
+    found = set()
+    for g in grids:
+        p = projection_of(g)
+        found.add("NONE" if p is None or p.kind == "identity" else p.to_string())
     if len(found) > 1:
         raise ValueError(
             "the grids use different projections (NONE: no projection): "
             f"{sorted(found)}"
         )
-    (trans,) = found or {"NONE"}
-    if trans == "NONE":
+    (text,) = found or {"NONE"}
+    if text == "NONE":
         if projection is None:
             raise ValueError(
                 "the grids have no map projection (TRANSFORM NONE); give projection="
             )
         return projection
-    if projection is not None and projection.trans != trans:
+    if projection is not None and projection.to_string() != text:
         raise ValueError(
-            f"projection {projection.trans!r} is not that of the grids ({trans!r})"
+            f"projection {projection.to_string()!r} is not that of the grids ({text!r})"
         )
-    return as_projection(trans)
+    return Projection.from_string(text)
 
 
 def _known_phases(grids, phase_ids) -> set[str]:
     """Phase codes NLLoc resolves: those of the grids and phase ids."""
     ids = DEFAULTS["phase_ids"] if phase_ids is None else phase_ids
-    return {g.phase for g in grids} | {c for p, codes in ids for c in (p, *codes)}
+    phases = {_time_and_angles(g)[0].attrs.get("phase") for g in grids}
+    known = {p for p in phases if isinstance(p, str)}
+    return known | {c for p, codes in ids for c in (p, *codes)}
 
 
 def _check_parameters(search_grid, params: dict) -> None:
@@ -235,9 +278,9 @@ def _collect(tables: T.EventTables, stations: StationsLike, uncertainty: float):
 def locate(
     catalog,
     stations: StationsLike,
-    velocity_model: VelocityModel | None = None,
+    velocity_model: VelocityModel | xr.Dataset | None = None,
     *,
-    grids: Sequence[Grid] | None = None,
+    grids=None,
     projection=None,
     search_grid=None,
     grid_spacing: float | None = None,
@@ -275,14 +318,16 @@ def locate(
     Locate the events of a catalog, as NLLoc does.
 
     Travel times come from ``grids`` (e.g. :func:`travel_time_grids` or
-    :func:`read_grid` of Grid2Time files, labelled ``NET_STA_LOC``) or are
-    computed from ``velocity_model`` for the picked stations (2D grids; see
+    :func:`aseis.core.grid.read_grid` of Grid2Time files, labelled
+    ``NET_STA_LOC``) or are computed from ``velocity_model`` for the picked
+    stations (2D grids of a 1D model, 3D grids of a 3D model; see
     :func:`travel_time_grids` for how their times compare with
     NonLinLoc's). Each event's P and S picks are located by oct-tree search
     on a grid covering all ``stations`` plus ``margin`` km (its nodes within
-    ``margin`` of the stations' box), down to ``max_depth`` km. The search
-    grid, projection and depths depend only on the stations and parameters,
-    so an event gets the same location alone or with others (events outside
+    ``margin`` of the stations' box), down to ``max_depth`` km, or with a 3D
+    model on the model's own volume (see Notes). The search grid,
+    projection and depths depend only on the stations and parameters, so
+    an event gets the same location alone or with others (events outside
     the grid end on its boundary and are rejected). Parameters that are None
     take their value from :data:`DEFAULTS`.
 
@@ -294,26 +339,30 @@ def locate(
         :func:`aseis.core.tables.to_tables` reads).
     stations : Inventory or DataFrame
         Coordinates of the picked channels.
-    velocity_model : VelocityModel, optional
-        Layered model (depths km below sea level), if ``grids`` is None.
-    grids : sequence of Grid, optional
-        Travel-time grids; their projection is used.
+    velocity_model : VelocityModel or xarray.Dataset, optional
+        Layered model (depths km below sea level), or a 3D model grid
+        (:func:`aseis.core.velocity.velocity_grid`), if ``grids`` is None.
+    grids : mapping or iterable of grids, optional
+        Travel-time grids, as in :func:`locate_arrays`; their projection is
+        used.
     projection : Projection or str, optional
-        Map projection or TRANS string; by default that of the grids, or
-        azimuthal equidistant around ``stations``.
+        Map projection (:class:`aseis.core.proj.Projection` or its text); by
+        default that of the grids or of a 3D model, or azimuthal
+        equidistant around ``stations``.
     search_grid : tuple, optional
         ``(shape, origin, spacing)`` of the search grid (km, depth below
         sea level), instead of the automatic one.
     grid_spacing : float, default 0.5
-        Node spacing (km) of computed travel-time grids.
+        Node spacing (km) of travel-time grids computed from a 1D model.
     search_spacing : float, default 1.0
         Node spacing (km) of the automatic search grid.
     margin : float, default 30.0
         Horizontal margin (km) of the automatic search grid around the
-        stations.
+        stations; not with a 3D model.
     max_depth : float, default 40.0
         Bottom (km below sea level) of the automatic search grid; with
-        ``grids``, by default the bottom of the shallowest grid (see Notes).
+        ``grids``, by default the bottom of the shallowest grid, with a 3D
+        model that of the model (see Notes).
     pick_uncertainty : float, default 0.05
         Error (s) of picks without a time uncertainty.
     solver : str, default "plfd"
@@ -413,6 +462,15 @@ def locate(
     grids are dropped as ``grid_too_small`` with a
     :class:`PickSkippedWarning`.
 
+    With a 3D model, the travel-time grids are on the model's nodes and in
+    its frame (:func:`travel_time_grids`), and the automatic search grid
+    spans the model, from its first node to its last (to ``max_depth``)
+    with ``search_spacing``. ``grid_spacing`` and ``margin`` are refused, a
+    ``projection`` other than the model's, a ``max_depth`` or a
+    ``search_grid`` outside the model raise ``ValueError``, and picks of
+    stations outside the model are dropped (with a
+    :class:`GridFailedWarning` and a :class:`PickSkippedWarning`).
+
     The random stream of each event is :func:`aseis.core.tables.stream_ids`
     of its row of the event tables: of its resource id (a repeat shares
     the stream of the first), or of its content when it has none.
@@ -449,6 +507,22 @@ def locate(
     output = T.check_output(output, source=catalog, inplace=inplace)
     if grids is None and velocity_model is None:
         raise ValueError("give a velocity_model or grids")
+    grids = None if grids is None else _grid_list(grids)
+    model = None
+    if grids is None and isinstance(velocity_model, xr.Dataset):
+        if grid_spacing is not None or margin is not None:
+            raise ValueError(
+                "grid_spacing and margin: a 3D velocity model fixes the grids and "
+                "the search volume (its nodes and bounds); leave them out"
+            )
+        model = check_velocity_grid(velocity_model, cubic=True)
+        frame = projection_of(model)
+        if projection is not None and as_projection(projection) != frame:
+            raise ValueError(
+                f"projection {projection!r} is not the frame of the 3D velocity "
+                f"model ({model.attrs['projection']!r}); leave it out"
+            )
+        projection = frame
     uncertainty = _positive(
         "pick_uncertainty", _default("pick_uncertainty", pick_uncertainty)
     )
@@ -490,23 +564,30 @@ def locate(
     lab = list(dict.fromkeys(picks["label"]))
     ax, ay = projection.to_xy(lat, lon)
     az = np.array([v[2] for v in every.values()])
-    if max_depth is None:
-        max_depth = (
-            DEFAULTS["max_depth"]
-            if grids is None
-            else min(g.origin[2] + (g.shape[2] - 1) * g.spacing[2] for g in grids)
-        )
+    if model is not None:
+        search_grid = _model_search_grid(model, search_grid, max_depth, spacing)
     if search_grid is None:
+        if max_depth is None:
+            max_depth = (
+                DEFAULTS["max_depth"]
+                if grids is None
+                else min(
+                    o[-1] + (n[-1] - 1) * s[-1] for o, s, n in map(geometry, grids)
+                )
+            )
+        bottom = float(max_depth)
         z_top = math.floor(az.min() / spacing) * spacing - spacing
         if grids is not None:
             # inside the grids: NLLoc rejects grids the search grid leaves
-            z_top = max([z_top, *(g.origin[2] for g in grids)])
-            max_depth = (
-                z_top + math.floor((float(max_depth) - z_top) / spacing) * spacing
-            )
-        search_grid = _search_grid((ax, ay), z_top, float(max_depth), margin, spacing)
+            z_top = max([z_top, *(geometry(g)[0][-1] for g in grids)])
+            bottom = z_top + math.floor((bottom - z_top) / spacing) * spacing
+        search_grid = _search_grid((ax, ay), z_top, bottom, margin, spacing)
     shape, origin, sp = search_grid
-    if grids is None:
+    if model is not None:
+        grids = list(
+            travel_time_grids(stations, model, labels=lab, solver=solver).values()
+        )
+    elif grids is None:
         # reach from each station to the far corners of the search grid,
         # and the top above every station: the grids of the picked stations
         # are those computed for all stations
@@ -522,10 +603,9 @@ def locate(
         top = min(
             origin[2], math.floor(az.min() / grid_spacing) * grid_spacing - grid_spacing
         )
-        assert velocity_model is not None  # (checked: one of the two is given)
-        grids = travel_time_grids(
+        computed = travel_time_grids(
             stations,
-            velocity_model,
+            cast(VelocityModel, velocity_model),
             projection=projection,
             grid_spacing=grid_spacing,
             max_distance=1.05 * reach + 2 * grid_spacing,
@@ -535,6 +615,7 @@ def locate(
             labels=lab,
             solver=solver,
         )
+        grids = list(computed.values())
 
     known = _known_phases(grids, phase_ids)
     # the pick's own phase code (Pn, Pg...) selects grids, phase ids,
@@ -627,7 +708,7 @@ def _results(
             f"NonLinLoc (aseis): {info[j]}; prob_max {res['prob_max'][k]:.6g}; "
             f"Vp/Vs {res['vp_vs'][k]:.4g} ({int(res['vp_vs_pairs'][k])} pairs)",
             f"rectangular x {hypo[j, 0]:.4f} y {hypo[j, 1]:.4f} km "
-            f"({projection.trans})",
+            f"({projection.trans or projection.to_string()})",
         )
         for j, k in enumerate(rows)
     ]

@@ -7,15 +7,15 @@
 //! that do not parse) keep their text as a single `text` field and are
 //! written back unchanged.
 
+use crate::GridGeometry;
+use crate::Projection;
 use crate::error::{NllError, Result, parse_err};
-use crate::geometry::GridGeometry;
 use crate::grid2time::{Station, TimeGridMode};
 use crate::locate::{
     DuplicatePolicy, Exclude, Gaussian, Gaussian2, LocateConfig, Method, OctTreeParams, Search,
     StationDelay,
 };
 use crate::obs::PhaseIds;
-use crate::projection::MapProjection;
 use crate::velocity::Layer;
 
 /// Field type of a statement schema.
@@ -369,10 +369,10 @@ impl Control {
     }
 
     /// `TRANS` projection (`NONE` if absent).
-    pub fn projection(&self) -> Result<MapProjection> {
+    pub fn projection(&self) -> Result<Projection> {
         match self.last("TRANS") {
-            None => Ok(MapProjection::none()),
-            Some(s) => MapProjection::parse(&s.text()["TRANS".len()..]),
+            None => Ok(Projection::identity()),
+            Some(s) => Ok(Projection::from_nll_trans(&s.text()["TRANS".len()..])?),
         }
     }
 
@@ -435,7 +435,9 @@ impl Control {
                         y: c[1],
                         z: c[2] - c[3],
                     }),
-                    "LATLON" => Ok(Station::from_latlon(label, c[0], c[1], c[2], c[3], &proj)),
+                    "LATLON" => Ok(crate::station_from_latlon(
+                        label, c[0], c[1], c[2], c[3], &proj,
+                    )),
                     t => Err(NllError::InvalidParameter(format!(
                         "GTSRCE type {t} not supported"
                     ))),
@@ -585,11 +587,11 @@ fn grid(s: &Statement) -> Result<GridGeometry> {
     let n = |k: &str| -> Result<usize> {
         usize::try_from(s.int(k)?).map_err(|_| missing(&s.keyword, k))
     };
-    GridGeometry::new(
+    Ok(GridGeometry::new(
         [n("x_num")?, n("y_num")?, n("z_num")?],
         [s.num("x_orig")?, s.num("y_orig")?, s.num("z_orig")?],
         [s.num("dx")?, s.num("dy")?, s.num("dz")?],
-    )
+    )?)
 }
 
 #[cfg(test)]
@@ -685,7 +687,7 @@ LOCTOPO_SURFACE topo.grd 1
         assert!(c.model_grid().is_err());
         assert!(c.time_mode().is_err());
         assert!(c.locate_config().is_err());
-        assert_eq!(c.projection().unwrap(), MapProjection::none());
+        assert_eq!(c.projection().unwrap(), Projection::identity());
         assert!(c.phase_ids().is("Pn", "P"));
         assert!(c.qual2err().is_none());
         let base =
