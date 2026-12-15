@@ -159,6 +159,8 @@ The reference build is `$ASEIS_BIN_DIR/growclust` (single precision). The differ
 
 The relocation of two clusters starts with both at their common centroid and runs a greedy shrinking-box grid search. With few stations it can stop in a local minimum even with exact data, mostly trading depth against origin time (e.g. 8 stations, one event pair: 0.4 km depth error, 8 ms RMS). This is the original's behavior and is reproduced exactly (checked against the double-precision build); the recovery properties in `tests/properties.rs` use 16 stations and state their bounds accordingly.
 
+Event pairs with equal similarity (`rfactor`) are merged in the order `INDEXX` leaves them, which depends on their order in the input, in the original as in the port (the heapsort is reproduced, not made stable). Correlations given to a few decimals make such ties common enough to matter: in the property tests' synthetic data (correlations to 0.001, 15 pairs) 15 of 1000 seeds have a tie, and moving the tied pairs changes which merges first and the result by up to 31 m in depth. Without ties the input order of the pairs changes the results only by the rounding of sums over several pairs (at most 1.7e-18 over those 1000 seeds). Tests: `tests/properties.rs::tied_similarities_follow_pair_order`, `::pair_order_does_not_matter` (ties excluded; its regression file replays the seed that found this).
+
 ## Golden results
 
 `tests/golden.rs` pins the whole `Output` of both drivers (small fixture and synthetic data, nboot 0 and 3 or 4, tables and grids with power-of-two and other spacings) and the travel-time tables of a grid with 0.7 and 1.3 km steps, three ways:
