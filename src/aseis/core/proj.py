@@ -38,8 +38,23 @@ def as_projection(projection) -> Projection | None:
     """
     A `Projection` from one, from text, or None.
 
-    Text is either the lossless form of ``Projection.to_string()`` or
-    NonLinLoc ``TRANS`` arguments or a ``TRANSFORM`` line.
+    Parameters
+    ----------
+    projection : Projection, str or None
+        A `Projection` or None, returned as they are, or text: either the
+        lossless form of ``Projection.to_string()`` or NonLinLoc ``TRANS``
+        arguments or a ``TRANSFORM`` line.
+
+    Returns
+    -------
+    Projection or None
+        The projection, or None when ``projection`` is None.
+
+    Raises
+    ------
+    ValueError
+        If ``projection`` is neither a `Projection`, text nor None, or the text
+        is not a projection.
     """
     if projection is None or isinstance(projection, Projection):
         return projection

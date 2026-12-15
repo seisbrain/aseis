@@ -88,34 +88,59 @@ def associate_arrays(
     """
     Associate picks into events from arrays.
 
-    Stations are rows of the ``station_*`` arrays: x and y (km, in a local
-    projection), z (km below the datum, i.e. minus the elevation in km) and
-    the P and S residuals (s, added to the predicted travel times; default
-    0). Picks are rows of ``pick_time`` (s, any epoch), ``pick_station``
-    (a station row, or -1 to leave the pick out) and ``pick_phase`` (0 for
-    P, 1 for S). ``model`` is the association model and ``location_model``
-    (default ``model``) the location model, `TravelTimeModel` objects.
-    The search volume is ``xlim``, ``ylim`` and ``zlim`` (km); ``time_before``
-    (s, at least the longest travel time through the network) is the
-    overlap of the time slices.
+    Stations are rows of the ``station_*`` arrays and picks rows of the
+    ``pick_*`` arrays. Arrays of the right dtype (float64, int64) are used
+    without copying.
 
-    ``params`` are the association settings (``None`` takes the value of
-    `DEFAULTS`; PyOcto's names and meanings): ``time_slicing``, ``min_node_size``,
-    ``min_node_size_location``, ``pick_match_tolerance``,
-    ``min_interevent_time``, ``exponential_edt``, ``edt_pick_std``,
-    ``max_pick_overlap``, ``n_picks``, ``n_p_picks``, ``n_s_picks``,
-    ``n_p_and_s_picks``, ``refinement_iterations``,
-    ``queue_memory_protection_dfs_size``, ``location_split_depth``,
-    ``location_split_return``, ``min_pick_fraction`` and
-    ``legacy_pyocto`` (reproduce PyOcto 0.2.2's results exactly; see the
-    crate's PORTING.md). Arrays of the right dtype (float64, int64) are
-    used without copying.
+    Parameters
+    ----------
+    station_x, station_y : array_like of float
+        Station coordinates (km, in a local projection).
+    station_z : array_like of float
+        Station depth (km below the datum, i.e. minus the elevation in km).
+    pick_time : array_like of float
+        Pick times (s, any epoch).
+    pick_station : array_like of int
+        The station row of each pick, or -1 to leave the pick out.
+    pick_phase : array_like of int
+        The phase of each pick: 0 for P, 1 for S.
+    model : TravelTimeModel
+        The association model.
+    xlim, ylim, zlim : tuple of float
+        The search volume (km).
+    time_before : float
+        The overlap of the time slices (s, at least the longest travel time
+        through the network).
+    location_model : TravelTimeModel, optional
+        The location model (default ``model``).
+    station_p_residual, station_s_residual : array_like of float, optional
+        P and S station residuals (s, added to the predicted travel times;
+        default 0).
+    **params
+        The association settings (``None`` takes the value of `DEFAULTS`;
+        PyOcto's names and meanings): ``time_slicing``, ``min_node_size``,
+        ``min_node_size_location``, ``pick_match_tolerance``,
+        ``min_interevent_time``, ``exponential_edt``, ``edt_pick_std``,
+        ``max_pick_overlap``, ``n_picks``, ``n_p_picks``, ``n_s_picks``,
+        ``n_p_and_s_picks``, ``refinement_iterations``,
+        ``queue_memory_protection_dfs_size``, ``location_split_depth``,
+        ``location_split_return``, ``min_pick_fraction`` and
+        ``legacy_pyocto`` (reproduce PyOcto 0.2.2's results exactly; see the
+        crate's PORTING.md).
 
-    Returns a dict of columns: per event (in time order) ``time`` (s),
-    ``x``, ``y``, ``z`` (km) and ``n_picks``; per assignment (grouped by
-    event) ``assignment_event``, ``assignment_pick`` (pick row) and
-    ``assignment_residual`` (s, observed minus predicted). A pick belongs to
-    at most a few events (``max_pick_overlap``), usually one.
+    Returns
+    -------
+    dict of numpy.ndarray
+        Columns per event (in time order): ``time`` (s), ``x``, ``y``, ``z``
+        (km) and ``n_picks``; per assignment (grouped by event):
+        ``assignment_event``, ``assignment_pick`` (pick row) and
+        ``assignment_residual`` (s, observed minus predicted). A pick belongs
+        to at most a few events (``max_pick_overlap``), usually one.
+
+    Raises
+    ------
+    TypeError
+        If ``params`` holds an unknown setting.
     """
     f, i = np.float64, np.int64
     extra = {} if _debug_input_addresses is None else {"_debug_input_addresses": True}
@@ -152,16 +177,53 @@ def resolve_model(
     zdist: float | None = None,
 ) -> TravelTimeModel:
     """
-    A `TravelTimeModel` of ``model``: one as is; a PyOcto-style model
-    object (``VelocityModel0D``, ``VelocityModel1D``,
-    ``StationSpecificVelocityModel1D``) for the stations ``station_ids``;
-    a pair of P and S velocities (km/s, homogeneous); a
-    `TravelTimeTable`; a table file or a directory of station tables
-    (path); or a 1D aseis velocity model (a Dataset,
-    `aseis.core.velocity.layered_model()`) or a DataFrame with depth,
-    vp and vs, whose table (``table_spacing`` km, ``solver``) covers
-    ``xdist`` and ``zdist`` km. The other settings are those of
-    `DEFAULTS` (``None`` takes the default).
+    Convert a model of any supported kind to a `TravelTimeModel`.
+
+    Parameters
+    ----------
+    model : object
+        A `TravelTimeModel` (returned as is); a PyOcto-style model object
+        (``VelocityModel0D``, ``VelocityModel1D``,
+        ``StationSpecificVelocityModel1D``); a pair of P and S velocities
+        (km/s, homogeneous); a `TravelTimeTable`; a table file or a
+        directory of station tables (path); or a 1D aseis velocity model (a
+        Dataset, `aseis.core.velocity.layered_model()`) or a DataFrame with
+        depth, vp and vs, whose table is built.
+    station_ids : sequence of str, optional
+        The stations, in station order, of a station-specific model.
+    tolerance : float, optional
+        Tolerance of the arrival windows (s), see `DEFAULTS`.
+    association_cutoff_distance : float, optional
+        Cutoff distance (km) of the association, for models given as
+        velocities, tables or files; see `DEFAULTS`.
+    location_cutoff_distance : float, optional
+        Cutoff distance (km) of the location, for models given as
+        velocities, tables or files; see `DEFAULTS`.
+    table_spacing : float, optional
+        Node spacing (km) of a table built from a velocity model, see
+        `DEFAULTS`.
+    solver : str, optional
+        The eikonal solver of a table built from a velocity model, see
+        `DEFAULTS`.
+    xdist : float, optional
+        Epicentral distance (km) a table built from a velocity model
+        covers; required for one.
+    zdist : float, optional
+        Depth (km) a table built from a velocity model covers; required
+        for one.
+
+    Returns
+    -------
+    TravelTimeModel
+        The model. Settings left ``None`` take the value of `DEFAULTS`.
+
+    Raises
+    ------
+    TypeError
+        If ``model`` is of none of these kinds.
+    ValueError
+        If a table is to be built from a velocity model without ``xdist``
+        and ``zdist``, or the velocity model is not 1D.
     """
     if isinstance(model, TravelTimeModel):
         return model
@@ -211,9 +273,24 @@ def resolve_model(
 
 def table_extent(sx, sy, xlim, ylim, zlim, margin: float) -> tuple[float, float]:
     """
-    The epicentral distance and depth (km) a travel-time table needs: from
-    every station to the farthest corner of the search area, and to the
-    bottom of the search volume, each plus ``margin``.
+    The epicentral distance and depth (km) a travel-time table needs.
+
+    Parameters
+    ----------
+    sx, sy : array_like of float
+        Station coordinates (km).
+    xlim, ylim, zlim : tuple of float
+        The search volume (km).
+    margin : float
+        Added to both (km).
+
+    Returns
+    -------
+    xdist : float
+        Distance from every station to the farthest corner of the search
+        area, plus ``margin``.
+    zdist : float
+        Depth of the bottom of the search volume, plus ``margin``.
     """
     sx, sy = np.asarray(sx, dtype=float), np.asarray(sy, dtype=float)
     dx = np.maximum(np.abs(sx - xlim[0]), np.abs(sx - xlim[1]))
@@ -249,11 +326,36 @@ def _frames(out: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 def pick_codes(picks: pd.DataFrame, station_ids) -> tuple[np.ndarray, np.ndarray]:
     """
-    Station rows and phase codes (0 P, 1 S) of a PyOcto pick table:
-    ``station`` ids of ``station_ids`` and ``phase`` strings whose first
-    character is ``"P"`` or ``"S"`` (as PyOcto reads them). Picks at
-    unknown stations (`MissingStationWarning`) or of other phases
-    (`PickSkippedWarning`) get station -1, which leaves them out.
+    Station rows and phase codes (0 P, 1 S) of a PyOcto pick table.
+
+    Parameters
+    ----------
+    picks : pandas.DataFrame
+        PyOcto picks: ``station`` ids of ``station_ids`` and ``phase``
+        strings whose first character is ``"P"`` or ``"S"`` (as PyOcto reads
+        them).
+    station_ids : sequence of str
+        The station ids, in station order; unique.
+
+    Returns
+    -------
+    station : numpy.ndarray
+        The station row of each pick (int64); -1, which leaves the pick
+        out, at unknown stations or for other phases.
+    phase : numpy.ndarray
+        The phase code of each pick (int64).
+
+    Raises
+    ------
+    ValueError
+        If ``station_ids`` repeats an id.
+
+    Warns
+    -----
+    MissingStationWarning
+        For picks at unknown stations.
+    PickSkippedWarning
+        For picks of other phases.
     """
     index = pd.Index(list(station_ids))
     if index.has_duplicates:
@@ -288,9 +390,30 @@ def run_df(
     settings: Mapping,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    PyOcto's events and bare assignments (event_idx, pick_idx: the row of
-    ``picks``, residual) of PyOcto tables, with resolved models;
-    ``settings`` are those of `associate_arrays()` with the limits.
+    Associate PyOcto tables with resolved models.
+
+    Parameters
+    ----------
+    picks : pandas.DataFrame
+        PyOcto picks: columns station, phase and time (s).
+    stations : pandas.DataFrame
+        PyOcto stations: columns id, x, y, z (km) and optionally p_residual
+        and s_residual (s; NaN is 0).
+    model : TravelTimeModel
+        The association model.
+    location_model : TravelTimeModel or None
+        The location model (None for ``model``).
+    settings : Mapping
+        The settings of `associate_arrays()` with the limits (``xlim``,
+        ``ylim``, ``zlim``, ``time_before``).
+
+    Returns
+    -------
+    events : pandas.DataFrame
+        PyOcto's events: idx, time, x, y, z and picks.
+    assignments : pandas.DataFrame
+        Bare assignments: event_idx, pick_idx (the row of ``picks``) and
+        residual.
     """
     require_columns(stations, ("id", "x", "y", "z"), "stations")
     require_columns(picks, ("station", "phase", "time"), "picks")
@@ -340,25 +463,51 @@ def associate_tables(
     **params,
 ):
     """
-    Associate a PyOcto pick table with a PyOcto station table, returning
-    PyOcto's ``(events, assignments)``.
+    Associate a PyOcto pick table with a PyOcto station table.
 
-    ``picks`` has columns station (an id of ``stations``), phase (``"P"`` or
-    ``"S"``, by its first character) and time (s, any epoch); its columns
-    are carried into the assignments. ``stations`` has id, x, y, z (km; z
-    is minus the elevation in km) and optionally p_residual and s_residual
-    (s; NaN is 0). Picks at unknown stations or of other phases are left
-    out with a warning. ``velocity_model`` (the association model) and
-    ``location_model`` (default ``velocity_model``) are anything
-    `resolve_model()` takes, which also takes
-    ``tolerance``, the cutoffs, ``table_spacing`` and ``solver`` from
-    ``params``; the other arguments and ``params`` are those of
-    `associate_arrays()`.
+    Picks at unknown stations or of other phases are left out with a
+    warning.
 
-    Returns ``events`` (idx, time, x, y, z, picks: the number of picks) and
-    ``assignments`` (event_idx, pick_idx: the row of ``picks``, residual,
-    and the columns of ``picks``). `associate_arrays()` gives the raw
-    arrays.
+    Parameters
+    ----------
+    picks : pandas.DataFrame
+        Columns station (an id of ``stations``), phase (``"P"`` or ``"S"``,
+        by its first character) and time (s, any epoch); its columns are
+        carried into the assignments.
+    stations : pandas.DataFrame
+        Columns id, x, y, z (km; z is minus the elevation in km) and
+        optionally p_residual and s_residual (s; NaN is 0).
+    velocity_model : object
+        The association model: anything `resolve_model()` takes.
+    xlim, ylim, zlim : tuple of float
+        The search volume (km), as for `associate_arrays()`.
+    time_before : float
+        The overlap of the time slices (s), as for `associate_arrays()`.
+    location_model : object, optional
+        The location model (default ``velocity_model``), of the same kinds.
+    **params
+        ``tolerance``, the cutoffs, ``table_spacing`` and ``solver``, passed
+        to `resolve_model()`; the others are those of `associate_arrays()`.
+
+    Returns
+    -------
+    events : pandas.DataFrame
+        PyOcto's events: idx, time, x, y, z and picks (the number of
+        picks).
+    assignments : pandas.DataFrame
+        event_idx, pick_idx (the row of ``picks``), residual, and the columns
+        of ``picks``.
+
+    Raises
+    ------
+    TypeError
+        If ``params`` holds an unknown setting.
+    ValueError
+        If a setting has a bad value.
+
+    See Also
+    --------
+    associate_arrays : Gives the raw arrays.
     """
     model_kw = {k: params.pop(k) for k in _MODEL_SETTINGS if k in params}
     # Bad values fail before the picks are read.
@@ -386,8 +535,24 @@ def associate_tables(
 
 
 def merge_picks(assignments: pd.DataFrame, picks: pd.DataFrame) -> pd.DataFrame:
-    """The assignments followed by the columns of their pick rows (a pick
-    of two events twice, also from picks that forbid duplicate labels)."""
+    """
+    The assignments followed by the columns of their pick rows.
+
+    A pick of two events appears twice, also from picks that forbid
+    duplicate labels.
+
+    Parameters
+    ----------
+    assignments : pandas.DataFrame
+        Assignments with a pick_idx column (the row of ``picks``).
+    picks : pandas.DataFrame
+        The picks.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per assignment.
+    """
     rows = picks.set_flags(allows_duplicate_labels=True)
     rows = rows.iloc[assignments["pick_idx"].to_numpy()].reset_index(drop=True)
     return pd.concat([assignments.reset_index(drop=True), rows], axis=1)
@@ -398,9 +563,23 @@ def merge_picks(assignments: pd.DataFrame, picks: pd.DataFrame) -> pd.DataFrame:
 
 def station_projection(latitude, longitude) -> Projection:
     """
-    A transverse Mercator projection (WGS84, km) centred on the middle of
-    the given coordinates, across the antimeridian when they span more
-    than 180 degrees of longitude (PyOcto's ``get_crs``).
+    A transverse Mercator projection centred on the given coordinates.
+
+    The projection (WGS84, km) is centred on the middle of the coordinates,
+    across the antimeridian when they span more than 180 degrees of
+    longitude (PyOcto's ``get_crs``).
+
+    Parameters
+    ----------
+    latitude : array_like of float
+        Latitudes (degrees).
+    longitude : array_like of float
+        Longitudes (degrees).
+
+    Returns
+    -------
+    aseis.core.proj.Projection
+        The projection.
     """
     lat = np.asarray(latitude, dtype=float)
     lon = np.asarray(longitude, dtype=float)

@@ -106,16 +106,46 @@ PREFERRED = {
 
 class EventTables:
     """
-    Event data as one DataFrame per object type (see `aseis.core.schema`
-    for the columns). Construct it with `to_tables()`; the constructor
-    normalizes and validates the frames it is given (missing tables are
-    empty, missing columns take their missing value, dtypes are set,
+    Event data as one DataFrame per object type.
+
+    See `aseis.core.schema` for the columns. Construct it with `to_tables()`;
+    the constructor normalizes and validates the frames it is given (missing
+    tables are empty, missing columns take their missing value, dtypes are set,
     enumerations checked, links verified, bad events left out).
 
     ``unread`` names the tables that were not read (``to_tables(...,
     read_picks=False)``: `PICK_TABLES`), so that they are not taken
     for empty ones: `output_results()` checks new rows of those
     tables against the source's objects instead.
+
+    Parameters
+    ----------
+    events : pandas.DataFrame, optional
+        The events table. An obsplus ``events_to_df`` style events table
+        (``time``, ``latitude``, ``longitude``, ``depth``, ``magnitude``
+        columns) also gives the origins and magnitudes when those tables are
+        not given.
+    origins : pandas.DataFrame, optional
+        The origins table.
+    picks : pandas.DataFrame, optional
+        The picks table.
+    arrivals : pandas.DataFrame, optional
+        The arrivals table. Arrivals without an ``event_id`` take the event of
+        their origin.
+    amplitudes : pandas.DataFrame, optional
+        The amplitudes table.
+    focal_mechanisms : pandas.DataFrame, optional
+        The focal mechanisms table.
+    magnitudes : pandas.DataFrame, optional
+        The magnitudes table.
+
+    Raises
+    ------
+    TypeError
+        If a table is not a DataFrame.
+    ValueError
+        If a column cannot take its schema dtype or an enumerated column holds
+        a value that is not allowed.
     """
 
     #: The names of the tables that were not read (empty, but not empty
@@ -734,13 +764,7 @@ PICK_TABLES = ("picks", "arrivals", "amplitudes")
 
 def to_tables(obj, *, need_origin: bool = True, read_picks: bool = True) -> EventTables:
     """
-    Event tables of ``obj``: `EventTables` (returned as is), a mapping
-    of table names to DataFrames (normalized; e.g. ``{"events":
-    obsplus.events_to_df(cat), "picks": obsplus.picks_to_df(cat)}``, where
-    an ``events_to_df``-style events table also gives the origins and
-    magnitudes), an obsplus pydantic Catalog or Event, or an ObsPy Catalog
-    or Event (read directly, without obsplus extractors; the input is
-    never modified).
+    Event tables of an ObsPy or pydantic catalog, or of a mapping of tables.
 
     Events that repeat an event id get unique ids in the tables (``x#2``,
     see `aseis.core.schema.EVENT_SCHEMA`); other ids may repeat across
@@ -748,23 +772,42 @@ def to_tables(obj, *, need_origin: bool = True, read_picks: bool = True) -> Even
     that cannot be used are left out, and times out of range stored as NaT,
     with warnings (see the module docstring).
 
-    ``need_origin`` (default True) is for programs that read the event's
-    reference origin (its preferred one, else its last): an event whose
-    reference origin time cannot be held is left out whole. A program that
-    never reads it (e.g. one that locates from the picks alone) passes
-    False: that origin is left out like any other (with a
-    ``TimeOutOfRangeWarning``), the event is kept, and its preferred origin
-    id is cleared if it named that origin.
+    Parameters
+    ----------
+    obj : EventTables, Mapping, or an ObsPy or obsplus pydantic Catalog or Event
+        `EventTables` (returned as is, whatever the options), a mapping of
+        table names to DataFrames (normalized; e.g. ``{"events":
+        obsplus.events_to_df(cat), "picks": obsplus.picks_to_df(cat)}``, where
+        an ``events_to_df``-style events table also gives the origins and
+        magnitudes), an obsplus pydantic Catalog or Event, or an ObsPy Catalog
+        or Event (read directly, without obsplus extractors; the input is
+        never modified).
+    need_origin : bool, default True
+        For programs that read the event's reference origin (its preferred
+        one, else its last): an event whose reference origin time cannot be
+        held is left out whole. A program that never reads it (e.g. one that
+        locates from the picks alone) passes False: that origin is left out
+        like any other (with a ``TimeOutOfRangeWarning``), the event is kept,
+        and its preferred origin id is cleared if it named that origin.
+    read_picks : bool, default True
+        False is for programs that read no picks (e.g. ones that take their
+        data from differential time tables): the tables of `PICK_TABLES` are
+        left empty, unread (and so unchecked), which saves most of the time on
+        catalogs with picks. Everything else is read and checked as usual, and
+        the partial tables work with `output_results()` (the source's picks
+        stay in an object output) and `to_obspy()` and `to_pydantic()` (events
+        without picks).
 
-    ``read_picks=False`` is for programs that read no picks (e.g. ones
-    that take their data from differential time tables): the tables of
-    `PICK_TABLES` are left empty, unread (and so unchecked), which
-    saves most of the time on catalogs with picks. Everything else is read
-    and checked as usual, and the partial tables work with
-    `output_results()` (the source's picks stay in an object output)
-    and `to_obspy()` and `to_pydantic()` (events without picks).
+    Returns
+    -------
+    EventTables
+        The tables of ``obj``.
 
-    An `EventTables` input is returned as is whatever the options.
+    Raises
+    ------
+    TypeError
+        If ``obj`` is none of the accepted kinds, or a mapping names unknown
+        tables.
     """
     kind = object_kind(obj)
     if kind == "tables":
@@ -815,31 +858,60 @@ def _frame(columns: dict, name: str) -> pd.DataFrame:
 
 def to_obspy(obj):
     """
-    ``obj`` (anything `to_tables()` accepts) as an ObsPy ``Catalog``
-    (an ``Event`` for one Event), with every field ObsPy holds and without
-    validation. The result shares nothing with a pydantic input; of an
-    ObsPy input it is a shallow copy as `output_results()` makes it.
-    Event tables are built into objects: only what the tables hold is
-    built (see the module docstring).
+    An ObsPy catalog of any catalog input.
+
+    The result holds every field ObsPy holds and is made without validation.
+    It shares nothing with a pydantic input; of an ObsPy input it is a shallow
+    copy as `output_results()` makes it. Event tables are built into objects:
+    only what the tables hold is built (see the module docstring).
+
+    Parameters
+    ----------
+    obj : EventTables, Mapping, or an ObsPy or obsplus pydantic Catalog or Event
+        Anything `to_tables()` accepts.
+
+    Returns
+    -------
+    obspy.Catalog or obspy.core.event.Event
+        An ObsPy ``Catalog`` (an ``Event`` for one Event).
     """
     return _converted(obj, "obspy")
 
 
 def to_pydantic(obj):
     """
-    ``obj`` (anything `to_tables()` accepts) as an obsplus pydantic
-    ``Catalog`` (an ``Event`` for one Event), with every field obsplus
-    holds and without validation. Use it, not
-    ``obsplus.events.schema.Catalog.model_validate(obspy_catalog)``, to make
-    a pydantic catalog of an ObsPy one: obsplus's validators write into the
-    ObsPy input (``seed_string`` onto every ``WaveformStreamID``, with
+    An obsplus pydantic catalog of any catalog input.
+
+    The result holds every field obsplus holds and is made without validation.
+    Use it, not ``obsplus.events.schema.Catalog.model_validate(obspy_catalog)``,
+    to make a pydantic catalog of an ObsPy one: obsplus's validators write into
+    the ObsPy input (``seed_string`` onto every ``WaveformStreamID``, with
     ObsPy's ``Setting attribute "seed_string"`` warning) and reject valid
     QuakeML (None location codes, objects without ids). The result shares
     nothing with an ObsPy input; of a pydantic input it is a shallow copy
     as `output_results()` makes it. Event tables are built into
     objects: only what the tables hold is built (see the module
-    docstring). Events with an origin without a time are left out, with a
-    warning (one Event of that kind raises ``ValueError``).
+    docstring).
+
+    Parameters
+    ----------
+    obj : EventTables, Mapping, or an ObsPy or obsplus pydantic Catalog or Event
+        Anything `to_tables()` accepts.
+
+    Returns
+    -------
+    obsplus pydantic Catalog or Event
+        An obsplus pydantic ``Catalog`` (an ``Event`` for one Event).
+
+    Raises
+    ------
+    ValueError
+        If ``obj`` is one Event with an origin without a time.
+
+    Warns
+    -----
+    aseis.core.warnings.EventSkippedWarning
+        Events with an origin without a time are left out, with one warning.
     """
     return _converted(obj, "pydantic")
 

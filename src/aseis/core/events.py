@@ -60,19 +60,34 @@ def _none(values) -> list:
 
 def pick_table(catalog, phases=("P", "S"), *, need_origin: bool = True) -> pd.DataFrame:
     """
-    One row per pick of the given phases (`aseis.core.select.phase_picks()`
-    on the catalog's tables), with ``time`` as ``UTCDateTime`` and
-    ``event_index`` the event's position in ``catalog.events``.
+    One row per pick of the given phases.
 
-    ``phase`` is P or S; ``phase_hint`` is the pick's hint, or the phase of
-    the reference origin's arrival that uses the pick. Missing text is None.
+    The picks are those of `aseis.core.select.phase_picks()` on the catalog's
+    tables.
 
-    Rows come in catalog order: ``event_index`` never decreases, and every
-    row has an event (no -1). Within an event, picks keep their order.
-    Events that `aseis.core.tables.to_tables()` leaves out (with a
-    warning) have no rows; ``need_origin`` is passed to it (False keeps an
-    event whose reference origin time cannot be held, for programs that do
-    not read that origin).
+    Parameters
+    ----------
+    catalog : obspy.Catalog
+        The catalog.
+    phases : tuple of str, default ("P", "S")
+        The phases of the picks to return.
+    need_origin : bool, default True
+        Passed to `aseis.core.tables.to_tables()`: False keeps an event whose
+        reference origin time cannot be held, for programs that do not read
+        that origin.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The columns of `PICK_COLUMNS`, with ``time`` as ``UTCDateTime`` and
+        ``event_index`` the event's position in ``catalog.events``. ``phase``
+        is P or S; ``phase_hint`` is the pick's hint, or the phase of the
+        reference origin's arrival that uses the pick. Missing text is None.
+
+        Rows come in catalog order: ``event_index`` never decreases, and every
+        row has an event (no -1). Within an event, picks keep their order.
+        Events that `aseis.core.tables.to_tables()` leaves out (with a
+        warning) have no rows.
     """
     events = tables.events_of(catalog)
     picks = select.phase_picks(

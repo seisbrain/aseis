@@ -115,13 +115,43 @@ def make_synthetic_dataset(
     double-couple mechanism) and an S pick on HHE at each station. The
     catalog origins are the true locations shifted by a few km, as a
     starting catalog would be; ``truth`` has the exact parameters.
-    ``station_radius`` and ``event_radius`` (km) are the radii of the
-    station ring and of the event cluster around ``center``;
-    ``depth_range`` (km below sea level) bounds the event depths.
 
-    ``model`` (default `DEFAULT_MODEL`) is copied: each dataset's
-    ``model`` is its own, with its own arrays, so changing it changes
-    neither the model given nor any other dataset.
+    Parameters
+    ----------
+    n_events : int, default 6
+        Number of events, one per hour from ``start``.
+    n_stations : int, default 16
+        Number of stations (network ``XX``).
+    model : xarray.Dataset, optional
+        Layered velocity model (default `DEFAULT_MODEL`). It is copied: each
+        dataset's ``model`` is its own, with its own arrays, so changing it
+        changes neither the model given nor any other dataset.
+    center : tuple of float, default (40.0, -120.0)
+        Latitude and longitude (degrees) of the center of the station ring and
+        of the event cluster.
+    station_radius : float, default 40.0
+        Radius (km) of the station ring around ``center``.
+    event_radius : float, default 8.0
+        Radius (km) of the event cluster around ``center``.
+    depth_range : tuple of float, default (6.0, 14.0)
+        Bounds of the event depths (km below sea level).
+    mechanism : tuple of float, default (30.0, 60.0, 90.0)
+        Strike, dip and rake (degrees) of the double-couple mechanism that
+        gives the P polarities.
+    pick_noise : float, default 0.0
+        Standard deviation (s) of Gaussian noise added to the pick times;
+        0 gives exact picks.
+    seed : int, default 42
+        Seed of the random generator.
+    start : obspy.UTCDateTime, optional
+        Time of the first hour of events (default 2024-05-01T12:00:00).
+
+    Returns
+    -------
+    SyntheticDataset
+        The ``catalog``, ``inventory``, ``model`` and ``truth`` (one row per
+        event: ``event_id``, ``time``, ``latitude``, ``longitude`` and
+        ``depth_km``).
     """
     given = check_layered_model(DEFAULT_MODEL if model is None else model)
     model = layered_model(

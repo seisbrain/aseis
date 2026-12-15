@@ -114,14 +114,30 @@ def check_options(fmt: Format, options: dict, mode: str, function: str) -> None:
 
 def formats(kind: str | None = None) -> pd.DataFrame:
     """
-    The formats of `aseis.io`, one row each (those that read or write
-    ``kind`` when given): ``name`` (pass it as ``format=``), ``aliases``,
-    ``reads`` and ``writes`` (the kinds), ``extensions`` (that detect it),
-    ``detect`` (whether its content is recognized), ``module`` (its
-    lossless functions) and ``description``. ObsPy's event and inventory
-    formats are read and written too, by name (``format="NORDIC"``), and
-    content no format recognizes is tried with ObsPy for events, picks and
-    stations.
+    List the formats of `aseis.io`, one row each.
+
+    ObsPy's event and inventory formats are read and written too, by name
+    (``format="NORDIC"``), and content no format recognizes is tried with
+    ObsPy for events, picks and stations.
+
+    Parameters
+    ----------
+    kind : str, optional
+        List only the formats that read or write this kind (one of
+        `aseis.io.KINDS`); every format when None.
+
+    Returns
+    -------
+    DataFrame
+        One row per format: ``name`` (pass it as ``format=``), ``aliases``,
+        ``reads`` and ``writes`` (the kinds), ``extensions`` (that detect it),
+        ``detect`` (whether its content is recognized), ``module`` (its
+        lossless functions) and ``description``.
+
+    Raises
+    ------
+    ValueError
+        If ``kind`` is not one of `aseis.io.KINDS`.
     """
     check_kind(kind)
     rows = [

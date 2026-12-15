@@ -77,11 +77,17 @@ def write_inventory(stations, path, format: str, **options) -> None:
 
 def write_stationxml(stations, path) -> None:
     """
-    Write ``stations`` (an ObsPy or aseis Inventory, or a station or channel
-    table) as FDSN StationXML to ``path`` (a path, written atomically and
-    compressed by a ``.gz``, ``.bz2``, ``.xz`` or ``.zst`` suffix, or a
-    binary file object). A table gives networks, stations and channels with
-    coordinates only.
+    Write stations as FDSN StationXML.
+
+    A table gives networks, stations and channels with coordinates only.
+
+    Parameters
+    ----------
+    stations : Inventory or DataFrame
+        An ObsPy or aseis Inventory, or a station or channel table.
+    path : str, os.PathLike or file object
+        A path, written atomically and compressed by a ``.gz``, ``.bz2``,
+        ``.xz`` or ``.zst`` suffix, or a binary file object.
     """
     write_inventory(stations, path, "STATIONXML")
 

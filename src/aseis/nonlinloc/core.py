@@ -459,8 +459,7 @@ def travel_time_angle_grids(
     solver: str | None = None,
 ) -> dict[tuple[str, str], xr.Dataset]:
     """
-    Compute travel-time grids with take-off angles for each station and
-    phase.
+    Compute travel-time grids with take-off angles for each station and phase.
 
     `travel_time_grids()` (it takes the same parameters) with Grid2Time's
     take-off angles: each grid is a Dataset of the ``time`` grid and its
@@ -468,7 +467,59 @@ def travel_time_angle_grids(
     `aseis.core.grid.unpack_angles()` and
     `aseis.core.grid.travel_time_and_angles()`), the grids
     `locate()` reports take-off angles from. With ``directory``, the
-    ``.angle`` files are written next to the ``.time`` files.
+    ``.angle`` files are written next to the ``.time`` files. See the Notes
+    of `travel_time_grids()` for the solvers, 3D models and ``max_memory``.
+
+    Parameters
+    ----------
+    stations : Inventory or DataFrame
+        Station coordinates (see `aseis.core.channel_table()`); one
+        grid per network, station and location, labelled ``NET_STA_LOC``
+        (`aseis.core.grid.station_label()`), at the first channel's
+        coordinates (elevation and burial depth honoured).
+    velocity_model : xarray.Dataset
+        1D model (`aseis.core.velocity.layered_model()`), depths in km
+        below sea level; the top layer is extended up to the highest
+        station. Or a 3D model grid
+        (`aseis.core.velocity.velocity_grid()`, equal spacings on all
+        axes): the grids are on its nodes and in its frame.
+    projection : Projection or str, optional
+        Map projection (`aseis.core.proj.Projection` or its text) of
+        the rectangular frame; by default azimuthal equidistant around the
+        mean station position, or the frame of a 3D model (any other is a
+        ``ValueError``).
+    phases : sequence of str, default ("P", "S")
+        Phases to compute: ``"P"`` and/or ``"S"``.
+    grid_spacing : float, default 0.5
+        Node spacing (km); 1D models only.
+    margin : float, default 30.0
+        Horizontal margin (km) around the stations; the grids cover the
+        stations plus ``margin``, which holds the default search grid of
+        `locate()` (2D grids reach from each station to the far
+        corners of that box); 1D models only.
+    max_distance : float, optional
+        Reach (km) of 2D grids from each station, instead of ``margin``.
+    max_depth : float, default 40.0
+        Bottom of the grids (km below sea level); 1D models only.
+    top : float, optional
+        Top of the grids (km below sea level, negative above); the grids
+        always reach one node above the highest station, so a deeper
+        ``top`` has no effect; 1D models only.
+    mode : str, default "2D" ("3D" with a 3D model)
+        ``"2D"`` (distance-depth grids, enough for a 1D model) or ``"3D"``.
+    labels : sequence of str, optional
+        Compute the grids of these station labels only; they are still
+        sized, and the default projection centred, from all ``stations``.
+        A label not among ``stations`` raises ``ValueError``.
+    directory : str or Path, optional
+        Write each grid there as it is computed, as Grid2Time does
+        (``<directory>/aseis.<phase>.<label>.time`` and ``.angle``), and
+        return the grids memory-mapped from those files.
+    max_memory : int, default 2147483648
+        Bytes of working memory of the stations computed at the same time
+        (see `travel_time_grids()`); at least one station runs.
+    solver : str, default "plfd"
+        ``"plfd"`` (Podvin-Lecomte) or ``"fmm"`` (fast marching).
 
     Returns
     -------
