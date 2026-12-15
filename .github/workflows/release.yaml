@@ -11,9 +11,10 @@
 #   1. On PyPI, add a trusted publisher for the project `aseis`: owner
 #      seisbrain, repository aseis, workflow release.yaml, environment pypi.
 #   2. In the repository settings, create the environment `pypi` with a
-#      required reviewer and a deployment rule allowing only `v*` tags.
+#      deployment rule allowing only `v*` tags (no required reviewer: pushing
+#      the tag is the release).
 #   3. Set the version in pyproject.toml, then push a tag `v<that version>`.
-#      The publish job waits for an approval in the `pypi` environment.
+#      The publish job uploads as soon as the checks pass.
 
 name: release
 
@@ -21,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish to PyPI (only when run on a v* tag; needs approval in the pypi environment)"
+        description: "Publish to PyPI (only when run on a v* tag)"
         type: boolean
         default: false
   push:
