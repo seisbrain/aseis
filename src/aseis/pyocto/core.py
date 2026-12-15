@@ -336,33 +336,59 @@ def _model_top(model: xr.Dataset | pd.DataFrame) -> float:
     return float(depth[0]) if len(depth) else 0.0
 
 
-def _check_search_depths(model: TravelTimeModel, zlim, name: str = "model") -> None:
+def _check_search_depths(
+    model: TravelTimeModel, zlim, station_z, name: str = "model"
+) -> None:
     """
-    Refuse a search volume that reaches above the top of a table model.
+    Refuse a search the travel times of a table model cannot serve.
+
+    A table model (``kind == "table"``) has no travel times above its top
+    (its ``datum``), and it moves every station vertically to its top: a
+    station below the top gets a negative correction, which is wrong (even
+    a negative travel time) for sources above the station. PyOcto accepts
+    that approximation below sea level (stations in boreholes), which is
+    kept; a search above sea level that reaches above such a station is
+    refused.
 
     Parameters
     ----------
     model : TravelTimeModel
-        A resolved model; only a table model (``kind == "table"``) has a
-        top (its ``datum``).
+        A resolved model; other kinds are not checked.
     zlim : tuple of float
         The search volume's depths (km below sea level).
+    station_z : array_like of float
+        The stations' depths (km below sea level).
     name : str, default "model"
         The model's name in the message.
 
     Raises
     ------
     ValueError
-        If ``zlim[0]`` is above the table's top, from which the table has
-        no travel times.
+        If ``zlim[0]`` is above the table's top, or above sea level and
+        above a station that is below the table's top.
     """
-    if model.kind == "table" and float(zlim[0]) < model.datum:
+    if model.kind != "table":
+        return
+    top, z0 = model.datum, float(zlim[0])
+    if z0 < top:
         raise ValueError(
-            f"zlim[0] = {float(zlim[0])} km is above the top of the {name}'s "
-            f"travel-time table ({model.datum} km below sea level), which has no "
-            "travel times from sources above it: raise zlim[0], or give a velocity "
-            "model that starts at or above it (a table built from a 1D model starts "
-            "at the model's top, or at sea level)"
+            f"zlim[0] = {z0} km is above the top of the {name}'s travel-time table "
+            f"({top} km below sea level), which has no travel times from sources "
+            "above it: raise zlim[0], or give a velocity model that starts at or "
+            "above it (a table built from a 1D model starts at the model's top, or "
+            "at sea level)"
+        )
+    sz = np.asarray(station_z, dtype=float)
+    below = sz[(sz > top) & (z0 < np.minimum(sz, 0.0))]
+    if len(below):
+        deepest = float(below.max())
+        raise ValueError(
+            f"zlim[0] = {z0} km reaches above {len(below)} station(s) below the top "
+            f"of the {name}'s travel-time table ({top} km below sea level), the "
+            f"deepest at {deepest} km: one table moves the stations to its top, "
+            "which gives wrong travel times from sources above a station below it; "
+            f"set zlim[0] to at least {min(deepest, 0.0)} km, or give one table per "
+            "station (StationSpecificVelocityModel1D)"
         )
 
 
@@ -622,11 +648,11 @@ def associate_tables(
         2 * float(DEFAULTS.value("padding", None)),
     )
     assoc = resolve_model(velocity_model, ids, xdist=xdist, zdist=zdist, **model_kw)
-    _check_search_depths(assoc, zlim, "velocity model")
+    _check_search_depths(assoc, zlim, stations["z"], "velocity model")
     loc = None
     if location_model is not None:
         loc = resolve_model(location_model, ids, xdist=xdist, zdist=zdist, **model_kw)
-        _check_search_depths(loc, zlim, "location model")
+        _check_search_depths(loc, zlim, stations["z"], "location model")
 
     limits = {"xlim": xlim, "ylim": ylim, "zlim": zlim, "time_before": time_before}
     events, assignments = run_df(picks, stations, assoc, loc, limits | params)
@@ -793,7 +819,9 @@ def associate(
     ValueError
         If ``zlim`` reaches above the top of a travel-time table (a table
         model has no travel times from sources above its top; one built
-        from a 1D model starts at the model's top or at sea level).
+        from a 1D model starts at the model's top or at sea level), or
+        above sea level and above a station that is below the table's top
+        (the table moves stations to its top).
     """
     # Bad values fail before the picks are read.
     _po.check_params(**_settings(params, "associate"))
@@ -845,7 +873,10 @@ def associate(
     xlim = xlim or (float(sx.min()) - pad, float(sx.max()) + pad)
     ylim = ylim or (float(sy.min()) - pad, float(sy.max()) + pad)
     zlim = tuple(DEFAULTS.value("zlim", zlim))
-    xdist, zdist = table_extent(sx, sy, xlim, ylim, zlim, 2 * pad)
+    # at least a node beyond the search volume: a table's last node is
+    # not reached by its interpolation
+    spacing = float(DEFAULTS.value("table_spacing", table_spacing))
+    xdist, zdist = table_extent(sx, sy, xlim, ylim, zlim, max(2 * pad, spacing))
 
     def resolve(m) -> TravelTimeModel:
         return resolve_model(
@@ -861,11 +892,11 @@ def associate(
         )
 
     assoc = resolve(velocity_model)
-    _check_search_depths(assoc, zlim, "velocity model")
+    _check_search_depths(assoc, zlim, sz, "velocity model")
     loc = assoc
     if location_model is not None:
         loc = resolve(location_model)
-        _check_search_depths(loc, zlim, "location model")
+        _check_search_depths(loc, zlim, sz, "location model")
     if time_before is None:
         time_before = _time_before(loc, sx, sy, sz, xlim, ylim, zlim)
         time_before += float(DEFAULTS.value("tolerance", tolerance))

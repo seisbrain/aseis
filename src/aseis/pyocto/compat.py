@@ -541,15 +541,17 @@ class OctoAssociator:
                 "Use the transform_stations function to add it or add it manually."
             )
         passes = [self._settings()]
-        if self.second_pass_overwrites is not None:
+        second = self.second_pass_overwrites
+        iterations = 0 if second is None else second.get("iterations", 1)
+        if iterations > 0:  # (PyOcto reads the overwrites only then)
             passes.append(self._settings(second_pass=True))
         assoc, loc = self._models(stations, passes)
         events, assignments = run_df(picks, stations, assoc, loc, passes[0])
         picks_org = picks.copy(deep=False)
         picks_org["idx"] = np.arange(len(picks_org))
-        if self.second_pass_overwrites is not None:
+        if iterations > 0:
             settings = passes[1]
-            for i in range(self.second_pass_overwrites.get("iterations", 1)):
+            for i in range(iterations):
                 rest = picks_org[~picks_org["idx"].isin(assignments["pick_idx"])]
                 events2, assignments2 = run_df(rest, stations, assoc, loc, settings)
                 if len(events2) == 0:
@@ -589,24 +591,34 @@ class OctoAssociator:
     def _models(self, stations: pd.DataFrame, passes: list[dict]):
         """The association and location models. A table built from a 1D
         velocity model covers the search volumes of all ``passes`` (their
-        settings), which must not reach above its top."""
-        margin = 2 * float(DEFAULTS.value("padding", None))
-        extents = [
-            table_extent(
-                stations["x"], stations["y"], s["xlim"], s["ylim"], s["zlim"], margin
-            )
-            for s in passes
-        ]
-        xdist = max(e[0] for e in extents)
-        zdist = max(e[1] for e in extents)
+        settings), which it must be able to serve (`_check_search_depths()`
+        of `aseis.pyocto.core`)."""
         ids = stations["id"].astype(str).tolist()
 
         def resolve(value, name: str):
             model = model_file(value)
-            out = resolve_model(model, ids, xdist=xdist, zdist=zdist)
-            if isinstance(model, xr.Dataset | pd.DataFrame):
-                for s in passes:
-                    _check_search_depths(out, s["zlim"], name)
+            if not isinstance(model, xr.Dataset | pd.DataFrame):
+                return resolve_model(model, ids)
+            margin = 2 * float(DEFAULTS.value("padding", None))
+            extents = [
+                table_extent(
+                    stations["x"],
+                    stations["y"],
+                    s["xlim"],
+                    s["ylim"],
+                    s["zlim"],
+                    margin,
+                )
+                for s in passes
+            ]
+            out = resolve_model(
+                model,
+                ids,
+                xdist=max(e[0] for e in extents),
+                zdist=max(e[1] for e in extents),
+            )
+            for s in passes:
+                _check_search_depths(out, s["zlim"], stations["z"], name)
             return out
 
         assoc = resolve(self.velocity_model_association, "velocity model")
