@@ -1153,8 +1153,7 @@ def test_dropped_pick_warnings_of_locate_arrays():
         "1 pick(s) dropped by the location: duplicate (P 1)"
     )
     assert messages[nll.PickSkippedWarning] == (
-        "3 pick(s) dropped by the location: no_grid (P 1, '' 1), "
-        "dollar_phase ($ 1)"
+        "3 pick(s) dropped by the location: no_grid (P 1, '' 1), dollar_phase ($ 1)"
     )
 
 
