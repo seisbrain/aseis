@@ -298,10 +298,10 @@ def assert_runs_on_aseis_pool(
     A program test passes the calls of its entry points::
 
         assert_runs_on_aseis_pool(
-            "from aseis.testing import make_synthetic_dataset\n"
-            "import aseis.hash as h\n"
-            "d = make_synthetic_dataset()\n"
-            "h.focal_mechanisms(d.catalog, d.inventory, d.model)\n",
+            "import aseis.hash as ahash\n"
+            "from aseis import testing\n"
+            "d = testing.make_synthetic_dataset()\n"
+            "ahash.focal_mechanisms(d.catalog, d.inventory, d.model)\n",
             threads=3,
         )
 

@@ -104,13 +104,15 @@ def control_inputs(path=None, *, text: str | None = None) -> dict:
     --------
     Locate the picks of an NLLOC_OBS file as NLLoc's control file says::
 
-        control = control_inputs("nlloc.in")
-        picks = obs_inputs(
+        import aseis.nonlinloc as nll
+
+        control = nll.control_inputs("nlloc.in")
+        picks = nll.obs_inputs(
             "picks.obs",
             qual2err=control["qual2err"],
             phase_ids=control["phase_ids"],
         )
-        out = locate_arrays(**picks, grids=grids, **control["locate"])
+        out = nll.locate_arrays(**picks, grids=grids, **control["locate"])
     """
     out = _nll.control_inputs(_text(path, text))
     loc = out["locate"]
