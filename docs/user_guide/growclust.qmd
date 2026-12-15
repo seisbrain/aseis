@@ -79,7 +79,7 @@ Travel-time grids from elsewhere go in as `grids`, keyed by station label and ph
 ```{python}
 import aseis.nonlinloc as nll
 
-grids = nll.travel_time_grids(ex3.inventory, ex3.model, angles=False)
+grids = nll.travel_time_grids(ex3.inventory, ex3.model)
 print(next(iter(grids)))
 same = grow.relocate_tables(*args, grids=grids)
 print(same[["latitude", "depth"]].equals(three_d[["latitude", "depth"]]))

@@ -228,13 +228,21 @@ def test_result_kind_is_fixed(prog):
         assert isinstance(result, T.EventTables)
 
 
-@pytest.mark.parametrize("name", ["output", "return_arrays"])
+@pytest.mark.parametrize("name", ["output", "return_arrays", "with_angles"])
 def test_no_keyword_chooses_the_return_type(name):
-    """No public program function takes a keyword that chooses its return
-    type: other kinds come from ``aseis.core.to_obspy``, ``to_pydantic``
-    and ``to_tables``, raw arrays from ``<verb>_arrays``."""
+    """No public program or core function takes a keyword that chooses its
+    return type: other kinds come from ``aseis.core.to_obspy``,
+    ``to_pydantic`` and ``to_tables``, raw arrays from ``<verb>_arrays``,
+    take-off angles from their own functions
+    (``aseis.core.grid.travel_time_and_angles``,
+    ``aseis.nonlinloc.travel_time_angle_grids``)."""
     takers = []
-    for package in DOC_PACKAGES:
+    for package in [
+        *DOC_PACKAGES,
+        "aseis.core",
+        "aseis.core.grid",
+        "aseis.core.tables",
+    ]:
         module = importlib.import_module(package)
         for attr in module.__all__:
             obj = getattr(module, attr)

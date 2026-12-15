@@ -61,20 +61,22 @@ def test_a_1d_model_on_the_grid_nodes_gives_the_1d_grids(solver):
     converts each cell velocity as Vel2Grid does."""
     sta = stations()
     kw = dict(grid_spacing=0.5, max_depth=8.0, margin=4.0, solver=solver)
-    one = nll.travel_time_grids(sta, MODEL, projection=PROJECTION, mode="3D", **kw)
+    one = nll.travel_time_angle_grids(
+        sta, MODEL, projection=PROJECTION, mode="3D", **kw
+    )
     first = next(iter(one.values()))["time"]
     assert all(geometry(g["time"]) == geometry(first) for g in one.values())
     model = layered_to_grid(
         MODEL, first["x"].values, first["y"].values, first["depth"].values, PROJECTION
     )
-    three = nll.travel_time_grids(sta, model, solver=solver)
+    three = nll.travel_time_angle_grids(sta, model, solver=solver)
     assert list(three) == list(one) and len(one) == 16
     for key, g in one.items():
         xr.testing.assert_identical(three[key], g)
         assert three[key]["time"].attrs == g["time"].attrs
     # and in float32 the values are the float32 model's
     model32 = model.astype(np.float32)
-    three32 = nll.travel_time_grids(sta, model32, solver=solver, angles=False)
+    three32 = nll.travel_time_grids(sta, model32, solver=solver)
     for key, g in three32.items():
         assert np.abs(g.values - one[key]["time"].values).max() < 1e-4
 
@@ -167,9 +169,9 @@ def test_invalid_3d_arguments(ex):
         (dict(max_distance=10.0), "max_distance: a 3D"),
     ]:
         with pytest.raises(ValueError, match=match):
-            nll.travel_time_grids(sta, model, **kw)
+            nll.travel_time_angle_grids(sta, model, **kw)
     with pytest.raises(ValueError, match="phase S needs vs"):
-        nll.travel_time_grids(sta, model[["vp"]])
+        nll.travel_time_angle_grids(sta, model[["vp"]])
     stretched = velocity_grid(
         model["vp"].values[:, :, :10],
         model["vs"].values[:, :, :10],
@@ -179,7 +181,7 @@ def test_invalid_3d_arguments(ex):
         projection=model.attrs["projection"],
     )
     with pytest.raises(ValueError, match="equal spacings"):
-        nll.travel_time_grids(sta, stretched)
+        nll.travel_time_angle_grids(sta, stretched)
     with pytest.raises(ValueError, match="equal spacings"):
         nll.locate(cat, sta, velocity_model=stretched)
 
@@ -189,7 +191,7 @@ def test_stations_outside_the_model(ex):
     picks are dropped and the events are located from the others."""
     small = ex.model.isel(x=slice(30, 61), y=slice(30, 61))  # -15 to 15 km
     with pytest.warns(nll.GridFailedWarning, match="not inside the model grid"):
-        grids = nll.travel_time_grids(ex.inventory, small, phases=["P"])
+        grids = nll.travel_time_angle_grids(ex.inventory, small, phases=["P"])
     assert 0 < len(grids) < 16
     with (
         pytest.warns(nll.GridFailedWarning),
@@ -215,7 +217,7 @@ def test_a_p_only_model(ex):
 def test_cropped_mapped_grids_are_borrowed(ex, tmp_path, monkeypatch):
     """Grids written to files, memory-mapped and cropped with ``isel`` reach
     the location without a copy (strided views of the maps)."""
-    written = nll.travel_time_grids(ex.inventory, ex.model, directory=tmp_path)
+    written = nll.travel_time_angle_grids(ex.inventory, ex.model, directory=tmp_path)
     cropped = [
         g.isel(x=slice(2, -2), y=slice(3, -3), depth=slice(1, None))
         for g in written.values()
@@ -248,7 +250,7 @@ from aseis import examples, nonlinloc as nll
 warnings.simplefilter("ignore")
 solver = {solver!r}
 ex = examples.load("synthetic3d")
-grids = nll.travel_time_grids(ex.inventory, ex.model, solver=solver)
+grids = nll.travel_time_angle_grids(ex.inventory, ex.model, solver=solver)
 _, arrays = with_arrays(
     nll.locate, ex.catalog, ex.inventory, velocity_model=ex.model, solver=solver,
     keep_scatter=True,
@@ -295,7 +297,7 @@ def test_spacings_rounded_from_the_node_coordinates():
     )
     x, y = PROJECTION.to_latlon(np.array([100.1]), np.array([0.1]))
     sta = sta.assign(latitude=x, longitude=y, elevation=[0.0])
-    grids = nll.travel_time_grids(sta, model)
+    grids = nll.travel_time_angle_grids(sta, model)
     g = grids["XX_A_--", "P"]["time"]
     assert g.shape == (4, 4, 4) and geometry(g)[1] == (sp[0],) * 3
     _, *bounds, _ = _velocity_model(model, None)
@@ -319,19 +321,19 @@ def test_model_checks(ex):
         )
     )
     with pytest.raises(ValueError, match="vs is in projection"):
-        nll.travel_time_grids(ex.inventory, rotated)
+        nll.travel_time_angle_grids(ex.inventory, rotated)
     with pytest.raises(ValueError, match="vs is in projection"):
         nll.locate(ex.catalog, ex.inventory, velocity_model=rotated)
     # variables without a grid_type are velocity grids
     bare = model.copy()
     for v in bare.data_vars.values():
         del v.attrs["grid_type"]
-    assert len(nll.travel_time_grids(ex.inventory, bare, phases=["P"])) == 16
+    assert len(nll.travel_time_angle_grids(ex.inventory, bare, phases=["P"])) == 16
     # sizes are checked before any value is looked at
     huge = np.broadcast_to(np.float32(5.0), (2048, 2048, 64))
     big = xr.Dataset({"vp": (("x", "y", "depth"), huge)}, attrs=model.attrs)
     with pytest.raises(ValueError, match="more than 134217728 nodes"):
-        nll.travel_time_grids(ex.inventory, big)
+        nll.travel_time_angle_grids(ex.inventory, big)
     # the model's bounds are checked also without events to locate
     with pytest.raises(ValueError, match=r"max_depth 100\.0 is outside"):
         nll.locate(ex.catalog[:0], ex.inventory, velocity_model=model, max_depth=100.0)
@@ -352,7 +354,7 @@ def test_control_inputs_without_a_projection():
             elevation=[0.0],
         )
     )
-    grids = nll.travel_time_grids(
+    grids = nll.travel_time_angle_grids(
         sta, MODEL, projection=p, grid_spacing=0.5, margin=2.0, max_depth=3.0
     )
     assert grids["XX_A_--", "P"].attrs["source"][:2] == (1.0, 2.0)
@@ -361,7 +363,7 @@ def test_control_inputs_without_a_projection():
 def test_dataset_phases_select_grids():
     """A grid Dataset's own phase is known to the pick-phase selection, as
     to the location."""
-    g = nll.travel_time_grids(stations(), MODEL, projection=PROJECTION)[
+    g = nll.travel_time_angle_grids(stations(), MODEL, projection=PROJECTION)[
         "XX_S00_--", "P"
     ]
     g = g.assign(time=g["time"].copy())

@@ -1070,7 +1070,6 @@ def _model_grids(model: xr.Dataset, stas: pd.DataFrame, arrays: dict):
         model,
         phases=phases,
         mode="3D",
-        angles=False,
     )
 
 

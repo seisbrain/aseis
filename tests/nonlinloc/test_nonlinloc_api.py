@@ -313,7 +313,7 @@ def test_given_grids_and_their_projection(synthetic):
     """Grids carry the projection; locate uses it, and refuses a mix."""
     ds = synthetic
     proj = Projection.from_trans("AZIMUTHAL_EQUIDIST WGS-84 40.0 -120.0 20.0")
-    grids = nll.travel_time_grids(
+    grids = nll.travel_time_angle_grids(
         ds.inventory, ds.model, projection=proj, max_distance=150.0, max_depth=40.0
     )
     assert len(grids) == 32 and {p for _, p in grids} == {"P", "S"}
@@ -398,7 +398,7 @@ def test_default_grids_cover_the_default_search(synthetic, margin):
     (with any margin used for both) and the gaps are those of the truth."""
     ds = synthetic
     kw = {} if margin is None else {"margin": margin}
-    grids = nll.travel_time_grids(ds.inventory, ds.model, **kw)
+    grids = nll.travel_time_angle_grids(ds.inventory, ds.model, **kw)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         out, res = with_arrays(nll.locate, ds.catalog, ds.inventory, grids=grids, **kw)
@@ -409,7 +409,7 @@ def test_default_grids_cover_the_default_search(synthetic, margin):
         gap = _true_gap(truth.latitude, truth.longitude, ds.inventory)
         assert q.azimuthal_gap == pytest.approx(gap, abs=1.0)
     # grids too small for the search grid: one aggregated warning
-    small = nll.travel_time_grids(ds.inventory, ds.model, max_distance=60.0)
+    small = nll.travel_time_angle_grids(ds.inventory, ds.model, max_distance=60.0)
     with pytest.warns(nll.NonLinLocWarning) as record:
         nll.locate(ds.catalog, ds.inventory, grids=small)
     msg = {type(w.message): str(w.message) for w in record}
@@ -425,7 +425,7 @@ def test_grids_cover_the_search_for_any_search_spacing(synthetic, mode):
     no pick is dropped as ``grid_too_small``."""
     ds = synthetic
     grids = nll.travel_time_grids(
-        ds.inventory, ds.model, mode=mode, grid_spacing=1.0, margin=5.0, angles=False
+        ds.inventory, ds.model, mode=mode, grid_spacing=1.0, margin=5.0
     )
     for spacing in (0.7, 2.0, 3.0, 4.5, 11.0):
         with warnings.catch_warnings():
@@ -455,9 +455,9 @@ def test_grids_of_some_stations_are_those_of_all(synthetic, mode):
     ``locate``, which drops no pick."""
     ds = synthetic
     kw = dict(mode=mode, grid_spacing=1.0, phases=["P", "S"])
-    every = nll.travel_time_grids(ds.inventory, ds.model, **kw)
+    every = nll.travel_time_angle_grids(ds.inventory, ds.model, **kw)
     labels = sorted({label for label, _ in every})[:3]
-    some = nll.travel_time_grids(ds.inventory, ds.model, labels=labels, **kw)
+    some = nll.travel_time_angle_grids(ds.inventory, ds.model, labels=labels, **kw)
     same = {k: g for k, g in every.items() if k[0] in labels}
     assert len(some) == len(same) == 6 and list(some) == list(same)
     for k, a in some.items():
@@ -552,7 +552,7 @@ def test_phase_codes_select_grids(synthetic):
     """A Pn pick uses a Pn grid; Pg and Pn picks of one station are two
     phases (not duplicates), and Pg uses the P grid through the phase ids."""
     ds = synthetic
-    grids = nll.travel_time_grids(
+    grids = nll.travel_time_angle_grids(
         ds.inventory, ds.model, projection=PROJECTION, max_distance=150.0
     )
     pn = {
@@ -607,7 +607,7 @@ def test_rotation_does_not_change_geographic_results(synthetic):
     out = []
     for rot in (0.0, 30.0):
         proj = Projection.from_trans(f"AZIMUTHAL_EQUIDIST WGS-84 40.0 -120.0 {rot}")
-        grids = nll.travel_time_grids(
+        grids = nll.travel_time_angle_grids(
             ds.inventory, ds.model, projection=proj, max_distance=150.0, max_depth=30.0
         )
         located = nll.locate(
@@ -658,7 +658,6 @@ def test_travel_time_grids_options():
         grid_spacing=1.0,
         margin=5.0,
         max_depth=10.0,
-        angles=False,
         phases=["P"],
         labels=["XX_S00_--", "XX_S01_--"],
     )
@@ -676,33 +675,35 @@ def test_travel_time_grids_options():
     t = G.travel_time(g, sx + 3.0, sy + 4.0, 0.0)
     assert t == pytest.approx(5.0 / 5.0, rel=0.02)
     with pytest.raises(ValueError, match="mode"):
-        nll.travel_time_grids(sta, MODEL, mode="1D")
+        nll.travel_time_angle_grids(sta, MODEL, mode="1D")
     with pytest.raises(ValueError, match=r"not among the stations: \['nope'\]"):
-        nll.travel_time_grids(sta, MODEL, labels=["XX_S00_--", "nope"])
+        nll.travel_time_angle_grids(sta, MODEL, labels=["XX_S00_--", "nope"])
     with pytest.raises(ValueError, match="no stations"):
-        nll.travel_time_grids(sta, MODEL, labels=[])
+        nll.travel_time_angle_grids(sta, MODEL, labels=[])
     with pytest.raises(ValueError, match="no phases"):
-        nll.travel_time_grids(sta, MODEL, phases=[])
+        nll.travel_time_angle_grids(sta, MODEL, phases=[])
     # a station below the grid fails alone
     deep = sta.assign(depth=[0.0] * 7 + [50000.0])
     with pytest.warns(nll.GridFailedWarning, match="XX_S07_--"):
-        grids = nll.travel_time_grids(deep, MODEL, max_depth=10.0, phases=["P"])
+        grids = nll.travel_time_angle_grids(deep, MODEL, max_depth=10.0, phases=["P"])
     assert len(grids) == 7
     # default projection: centred on the stations
-    g = nll.travel_time_grids(
+    g = nll.travel_time_angle_grids(
         sta, MODEL, max_depth=5.0, grid_spacing=1.0, phases=["S"]
     )["XX_S00_--", "S"]
     p = G.projection_of(g)
     assert p.kind == "aeqd_sphere" and p.rotation == 0.0
     assert (p.latitude, p.longitude) == pytest.approx((40.0, -120.0), abs=0.05)
     with pytest.raises(TypeError, match=r"1D \(.*\) or 3D"):
-        nll.travel_time_grids(sta, "model")
+        nll.travel_time_angle_grids(sta, "model")
     # transverse Mercator: stations beyond its domain (85 degrees from the
     # central meridian on the equator) are refused
     tm = Projection.from_trans("TRANS_MERC WGS-84 40 -120 0")
-    assert len(nll.travel_time_grids(sta, MODEL, projection=tm, max_depth=5.0)) == 16
+    assert (
+        len(nll.travel_time_angle_grids(sta, MODEL, projection=tm, max_depth=5.0)) == 16
+    )
     with pytest.raises(ValueError, match=r"domain .*\['XX_S00_--'\]"):
-        nll.travel_time_grids(
+        nll.travel_time_angle_grids(
             sta.assign(latitude=[0.0] + [40.0] * 7, longitude=[-35.0] + [-120.0] * 7),
             MODEL,
             projection=tm,
@@ -721,7 +722,7 @@ def test_travel_time_grids_solvers(tmp_path):
     kw = dict(projection=PROJECTION, grid_spacing=1.0, max_depth=10.0, margin=5.0)
     by_solver = {}
     for solver in ("fmm", "plfd"):
-        grids = nll.travel_time_grids(sta, MODEL, solver=solver, **kw)
+        grids = nll.travel_time_angle_grids(sta, MODEL, solver=solver, **kw)
         assert list(grids) == [(k, p) for p in "PS" for k in labels]
         by_solver[solver] = grids
     for k, a in by_solver["fmm"].items():
@@ -731,7 +732,7 @@ def test_travel_time_grids_solvers(tmp_path):
     out = tmp_path / "grids"
     for bad, match in [({"solver": "PLFD"}, "solver"), ({"mode": "4D"}, "mode")]:
         with pytest.raises(ValueError, match=match):
-            nll.travel_time_grids(sta, MODEL, directory=out, **kw, **bad)
+            nll.travel_time_angle_grids(sta, MODEL, directory=out, **kw, **bad)
         assert not out.exists()
 
 
@@ -756,9 +757,9 @@ def test_travel_time_grids_to_a_directory(tmp_path):
     values as in memory, for any memory budget."""
     sta = stations()
     kw = dict(projection=PROJECTION, grid_spacing=1.0, max_depth=10.0)
-    mem = nll.travel_time_grids(sta, MODEL, **kw)
+    mem = nll.travel_time_angle_grids(sta, MODEL, **kw)
     with pytest.warns(nll.GridFailedWarning, match="XX_S07_--"):
-        files = nll.travel_time_grids(
+        files = nll.travel_time_angle_grids(
             sta.assign(depth=[0.0] * 7 + [50000.0]),
             MODEL,
             directory=tmp_path / "grids",
@@ -785,14 +786,13 @@ def test_travel_time_grids_to_a_directory(tmp_path):
             a.values.view(np.uint32), m["angles"].values.view(np.uint32)
         )
     # rerun into the same directory without angles: the old angle grids go
-    kw_plain = {**kw, "angles": False}
-    again = nll.travel_time_grids(sta, MODEL, directory=tmp_path / "grids", **kw_plain)
+    again = nll.travel_time_grids(sta, MODEL, directory=tmp_path / "grids", **kw)
     assert all(isinstance(g, xr.DataArray) for g in again.values())
     assert not list((tmp_path / "grids").glob("*.angle.*"))
     with pytest.raises(ValueError, match="max_memory"):
-        nll.travel_time_grids(sta, MODEL, max_memory=-1, **kw)
+        nll.travel_time_angle_grids(sta, MODEL, max_memory=-1, **kw)
     with pytest.raises(ValueError, match="file name"):
-        nll.travel_time_grids(
+        nll.travel_time_angle_grids(
             sta.assign(station="a/b"), MODEL, directory=tmp_path, **kw
         )
     assert nll.DEFAULTS["max_memory"] == 2**31
@@ -800,7 +800,7 @@ def test_travel_time_grids_to_a_directory(tmp_path):
 
 def test_dataframe_stations_with_locations():
     sta = stations().assign(location="00", channel="HHZ", depth=0.0)
-    ((key, g),) = nll.travel_time_grids(
+    ((key, g),) = nll.travel_time_angle_grids(
         sta, MODEL, labels=["XX_S03_00"], phases=["P"], max_depth=5.0
     ).items()
     assert key == ("XX_S03_00", "P")
@@ -972,7 +972,7 @@ def test_station_frame_dataframe():
     """Station DataFrames with elevation in m and burial depth in m."""
     sta = stations()
     assert isinstance(sta, pd.DataFrame)
-    (g,) = nll.travel_time_grids(
+    (g,) = nll.travel_time_angle_grids(
         sta.assign(depth=[100.0] + [0.0] * 7),
         MODEL,
         labels=["XX_S00_--"],

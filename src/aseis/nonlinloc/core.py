@@ -306,16 +306,16 @@ def travel_time_grids(
     max_depth: float | None = None,
     top: float | None = None,
     mode: str | None = None,
-    angles: bool | None = None,
     labels: Sequence[str] | None = None,
     directory=None,
     max_memory: int | None = None,
     solver: str | None = None,
-) -> dict[tuple[str, str], xr.DataArray | xr.Dataset]:
+) -> dict[tuple[str, str], xr.DataArray]:
     """
     Compute travel-time grids for each station and phase.
 
-    This is NonLinLoc's Vel2Grid and Grid2Time in one call, for a 1D model
+    This is NonLinLoc's Vel2Grid and Grid2Time (without take-off angles;
+    see :func:`travel_time_angle_grids`) in one call, for a 1D model
     or a 3D model grid. Two solvers compute the times (``solver``), neither
     reproducing Grid2Time's numbers exactly (see Notes). To reproduce NLLoc
     numbers, compute the grids with NonLinLoc's Grid2Time and read them
@@ -358,9 +358,6 @@ def travel_time_grids(
         ``top`` has no effect; 1D models only.
     mode : str, default "2D" ("3D" with a 3D model)
         ``"2D"`` (distance-depth grids, enough for a 1D model) or ``"3D"``.
-    angles : bool, default True
-        Also compute take-off angles (packed, see
-        :func:`aseis.core.grid.unpack_angles`).
     labels : sequence of str, optional
         Compute the grids of these station labels only; they are still
         sized, and the default projection centred, from all ``stations``.
@@ -380,10 +377,10 @@ def travel_time_grids(
     dict
         ``{(label, phase): grid}``: a ``TIME2D`` or ``TIME`` grid
         (:mod:`aseis.core.grid`) per station and phase with ``station``,
-        ``source``, ``phase`` and ``projection`` attrs, or with ``angles`` a
-        Dataset of ``time`` and packed ``angles``. Stations whose grid
+        ``source``, ``phase`` and ``projection`` attrs. Stations whose grid
         fails (e.g. below the grid, or outside a 3D model) are left out
-        with a :class:`GridFailedWarning`.
+        with a :class:`GridFailedWarning`. :func:`travel_time_angle_grids`
+        also computes take-off angles.
 
     Notes
     -----
@@ -425,6 +422,100 @@ def travel_time_grids(
     few MB with ``"plfd"``. Finished grids are not counted; with
     ``directory`` they are not held in memory either.
     """
+    return _travel_time_grids(
+        stations,
+        velocity_model,
+        False,
+        projection=projection,
+        phases=phases,
+        grid_spacing=grid_spacing,
+        margin=margin,
+        max_distance=max_distance,
+        max_depth=max_depth,
+        top=top,
+        mode=mode,
+        labels=labels,
+        directory=directory,
+        max_memory=max_memory,
+        solver=solver,
+    )
+
+
+def travel_time_angle_grids(
+    stations: StationsLike,
+    velocity_model: xr.Dataset,
+    *,
+    projection=None,
+    phases: Sequence[str] = ("P", "S"),
+    grid_spacing: float | None = None,
+    margin: float | None = None,
+    max_distance: float | None = None,
+    max_depth: float | None = None,
+    top: float | None = None,
+    mode: str | None = None,
+    labels: Sequence[str] | None = None,
+    directory=None,
+    max_memory: int | None = None,
+    solver: str | None = None,
+) -> dict[tuple[str, str], xr.Dataset]:
+    """
+    Compute travel-time grids with take-off angles for each station and
+    phase.
+
+    :func:`travel_time_grids` (it takes the same parameters) with Grid2Time's
+    take-off angles: each grid is a Dataset of the ``time`` grid and its
+    packed ``angles`` (``ANGLE2D`` or ``ANGLE``; see
+    :func:`aseis.core.grid.unpack_angles` and
+    :func:`aseis.core.grid.travel_time_and_angles`), the grids
+    :func:`locate` reports take-off angles from. With ``directory``, the
+    ``.angle`` files are written next to the ``.time`` files.
+
+    Returns
+    -------
+    dict
+        ``{(label, phase): grid}``: a Dataset of ``time`` and packed
+        ``angles`` per station and phase, with the attrs of
+        :func:`travel_time_grids`' grids. Stations whose grid fails are
+        left out with a :class:`GridFailedWarning`.
+    """
+    return _travel_time_grids(
+        stations,
+        velocity_model,
+        True,
+        projection=projection,
+        phases=phases,
+        grid_spacing=grid_spacing,
+        margin=margin,
+        max_distance=max_distance,
+        max_depth=max_depth,
+        top=top,
+        mode=mode,
+        labels=labels,
+        directory=directory,
+        max_memory=max_memory,
+        solver=solver,
+    )
+
+
+def _travel_time_grids(
+    stations,
+    velocity_model,
+    angles: bool,
+    *,
+    projection,
+    phases,
+    grid_spacing,
+    margin,
+    max_distance,
+    max_depth,
+    top,
+    mode,
+    labels,
+    directory,
+    max_memory,
+    solver,
+):
+    """:func:`travel_time_grids`, with angles :func:`travel_time_angle_grids`."""
     three_d = _is_3d(velocity_model)
     if three_d:
         given = [
@@ -448,7 +539,6 @@ def travel_time_grids(
     margin = float(DEFAULTS.value("margin", margin))
     max_depth = float(DEFAULTS.value("max_depth", max_depth))
     mode = DEFAULTS.value("mode", mode)
-    angles = DEFAULTS.value("angles", angles)
     max_memory = int(DEFAULTS.value("max_memory", max_memory))
     solver = _solver(solver)
     if max_memory < 0:
@@ -1314,7 +1404,7 @@ def locate(
         # the phases the model has velocities of; picks of the others have
         # no grid
         phases = [p for p in ("P", "S") if _MODEL_VARIABLE[p] in model.data_vars]
-        computed = travel_time_grids(
+        computed = travel_time_angle_grids(
             stations, model, phases=phases, labels=lab, solver=solver
         )
         grids = list(computed.values())
@@ -1335,7 +1425,7 @@ def locate(
         top = min(
             origin[2], math.floor(az.min() / grid_spacing) * grid_spacing - grid_spacing
         )
-        computed = travel_time_grids(
+        computed = travel_time_angle_grids(
             stations,
             velocity_model,
             projection=projection,

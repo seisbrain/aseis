@@ -23,10 +23,10 @@ print(f"horizontal error {error:.0f} m (68% confidence)")
 
 First-arrival P and S picks only ([which phases](basics.qmd#events-and-picks)) · [full signature](../reference/nonlinloc.locate.qmd)
 
-Grids take most of the time; compute them once (one per station and phase) and reuse them:
+Grids take most of the time; compute them once (one per station and phase) and reuse them. `travel_time_angle_grids` also computes the take-off angles that `locate` reports; `travel_time_grids` computes travel times only:
 
 ```{python}
-grids = nll.travel_time_grids(ex.inventory, ex.model)
+grids = nll.travel_time_angle_grids(ex.inventory, ex.model)
 located = nll.locate(ex.catalog, ex.inventory, grids=grids)
 len(grids)
 ```
@@ -166,7 +166,7 @@ plt.show()
 
 ## From NonLinLoc files
 
-`control_inputs` (control file), `obs_inputs` (NLLOC_OBS picks) and `aseis.core.grid.read_grid` (Grid2Time grids) go straight into `locate_arrays`. The files were written from the example data with `travel_time_grids(directory=...)` and `write_obs`:
+`control_inputs` (control file), `obs_inputs` (NLLOC_OBS picks) and `aseis.core.grid.read_grid` (Grid2Time grids) go straight into `locate_arrays`. The files were written from the example data with `travel_time_angle_grids(directory=...)` and `write_obs`:
 
 ```{python}
 #| echo: false
@@ -179,7 +179,7 @@ from pathlib import Path
 
 home = os.getcwd()
 os.chdir(tempfile.mkdtemp())
-grids = nll.travel_time_grids(ex.inventory, ex.model, directory="time")
+grids = nll.travel_time_angle_grids(ex.inventory, ex.model, directory="time")
 
 station, component, phase, time, error, offsets = [], [], [], [], [], [0]
 for event in ex.catalog:
@@ -310,7 +310,9 @@ Every reader and writer: [NonLinLoc files](../reference/index.qmd#nonlinloc-file
 
 ### travel_time_grids options
 
-::: {.callout-note collapse="true" title="All 13 options of travel_time_grids"}
+`travel_time_angle_grids` takes the same options and also computes the take-off angle grids (Grid2Time's `GTMODE` `ANGLES_YES`).
+
+::: {.callout-note collapse="true" title="All 12 options of travel_time_grids"}
 | Option | Default | Original | Meaning |
 |---|---|---|---|
 | `projection` | azimuthal equidistant, or a 3D model's | `TRANS` | Map projection. |
@@ -321,7 +323,6 @@ Every reader and writer: [NonLinLoc files](../reference/index.qmd#nonlinloc-file
 | `max_depth` | 40.0 | `VGGRID` `z_num` | Grid bottom (km); 1D models. |
 | `top` | above the highest station | `VGGRID` `z_orig` | Grid top (km; negative above sea level); 1D models. |
 | `mode` | `"2D"` (`"3D"` with a 3D model) | `GTMODE` `GRID2D`/`GRID3D` | `"2D"` (distance-depth) or `"3D"`. |
-| `angles` | `True` | `GTMODE` `ANGLES_YES` | Take-off angle grids too. |
 | `labels` | all stations | `GTSRCE` | Only these labels; sized from all stations. |
 | `directory` | None | `GTFILES` | Write grids there; return them memory-mapped. |
 | `max_memory` | 2147483648 | none | Working memory (bytes). |

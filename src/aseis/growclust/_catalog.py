@@ -333,7 +333,9 @@ def relocate(
     _check_model(velocity_model, projection, legacy_growclust)
     _check_sizes(_n_events(catalog), None, len(differential_times), config)
 
-    tables = T.to_tables(catalog, read_picks=False)
+    # GrowClust reads no picks, but the result of tables input is built from
+    # the tables, which must keep them (objects keep their own)
+    tables = T.to_tables(catalog, read_picks=T.object_kind(catalog) == "tables")
     table = relocate_tables(
         _events(tables),
         channel_table(stations),

@@ -16,7 +16,11 @@ from aseis.core.grid import station_label, travel_time
 from aseis.core.proj import Projection
 from aseis.core.velocity import layered_model, layered_to_grid, velocity_grid
 from aseis.growclust import MissingStationWarning, relocate
-from aseis.nonlinloc import GridFailedWarning, travel_time_grids
+from aseis.nonlinloc import (
+    GridFailedWarning,
+    travel_time_angle_grids,
+    travel_time_grids,
+)
 
 #: The frame of the medium below: the dataset's (36°N 117°W, rotated 20°)
 #: in NonLinLoc's TRANS_MERC.
@@ -42,7 +46,7 @@ def medium(projection: Projection) -> tuple[np.ndarray, np.ndarray]:
 def grids_in(projection: Projection, stations) -> dict:
     vp, vs = medium(projection)
     model = velocity_grid(vp, vs, x=AXIS, y=AXIS, depth=DEPTH, projection=projection)
-    return travel_time_grids(stations, model, phases=("P",), angles=False)
+    return travel_time_grids(stations, model, phases=("P",))
 
 
 @pytest.fixture(scope="module")
@@ -187,7 +191,7 @@ def test_a_three_d_velocity_model():
     assert res3["summary"]["rms_p"] < 0.85 * res1["summary"]["rms_p"]
     # The same as the model's grids given as grids (Datasets of time and
     # angles, whose times are used).
-    grids = travel_time_grids(ex.inventory, ex.model)
+    grids = travel_time_angle_grids(ex.inventory, ex.model)
     assert all(isinstance(g, xr.Dataset) for g in grids.values())
     _, again = with_arrays(relocate, *args, grids=grids)
     for name in ("latitude", "longitude", "depth"):

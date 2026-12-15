@@ -186,6 +186,42 @@ def test_results_reach_the_events_of_a_mapping_of_tables(dataset, dts, dropped):
         assert out.origins["method_id"].str.endswith("growclust").sum() == 12
 
 
+def test_a_mapping_of_tables_keeps_its_picks(dataset, dts):
+    """A mapping of tables gives what its EventTables give: its picks,
+    arrivals and amplitudes stay in the result (GrowClust reads none of
+    them, but the result is built from the tables)."""
+    tables = to_tables(dataset.catalog)
+    pick = tables.picks.iloc[:1]
+    origin = tables.origins[tables.origins["event_id"] == pick["event_id"].iloc[0]]
+    common = {
+        "event_id": pick["event_id"].to_numpy(),
+        "pick_id": pick["resource_id"].to_numpy(),
+    }
+    arrivals = pd.DataFrame(
+        {
+            **common,
+            "origin_id": origin["resource_id"].to_numpy()[:1],
+            "resource_id": ["smi:x/arrival"],
+            "phase": pick["phase_hint"].to_numpy(),
+        }
+    )
+    amplitudes = pd.DataFrame(
+        {**common, "resource_id": ["smi:x/amplitude"], "generic_amplitude": [1e-6]}
+    )
+    given = dict(tables.as_dict(), arrivals=arrivals, amplitudes=amplitudes)
+    tables = to_tables(given)
+    args = (dataset.inventory, dts, dataset.model)
+    want = relocate(tables, *args, **SHIFTS)
+    got = relocate(tables.as_dict(), *args, **SHIFTS)
+    for name in ("picks", "arrivals", "amplitudes"):
+        assert len(getattr(tables, name)), name
+        pd.testing.assert_frame_equal(getattr(got, name), getattr(want, name))
+    ids = ["resource_id", "creation_time", "comments"]  # (new ids per call)
+    pd.testing.assert_frame_equal(
+        got.origins.drop(columns=ids), want.origins.drop(columns=ids)
+    )
+
+
 def test_repeated_ids_warn_and_change_nothing(dataset, dts, clean):
     """A repeated origin id warns (``DuplicateWarning``); a repeated pick
     id is not seen, since picks are not read, and both change nothing."""
