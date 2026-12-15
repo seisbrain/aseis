@@ -91,7 +91,7 @@ len(dt)
 
 ## From HypoDD files
 
-`aseis.hypodd.io` reads and writes `hypoDD.inp`, `station.dat`, `event.dat`, `phase.dat`, `dt.ct` and `dt.cc`, with HypoDD's column names; `read_inputs` turns a `hypoDD.inp` and its files into the keywords of `relocate_tables`. These files hold the example data:
+`aseis.hypodd.io` reads and writes `hypoDD.inp`, `station.dat`, `event.dat`, `phase.dat`, `dt.ct` and `dt.cc`, with HypoDD's column names; `aseis.hypodd.io.read_inputs` turns a `hypoDD.inp` and its files into the keywords of `aseis.hypodd.relocate_tables`. These files hold the example data:
 
 ```{python}
 #| echo: false

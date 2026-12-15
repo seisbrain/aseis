@@ -46,6 +46,7 @@ stations = core.station_table(ex.inventory)
 import pandas as pd
 
 import aseis
+from aseis import core
 
 events = pd.DataFrame({"event_id": picks["event_id"].unique()})
 tables = {"events": events, "picks": picks}

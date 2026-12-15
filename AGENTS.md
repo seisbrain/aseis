@@ -60,7 +60,7 @@ Every program package has the same shape and the same names. A new program copie
 
 ## Imports in docs and examples
 
-Docs (`docs/**/*.qmd`, `README.md`), docstring examples and example scripts import every aseis module the same way, with the same alias everywhere, and call through it (`hypo.locate(...)`), never `from aseis.<program> import ...` or `aseis.<program>.<function>(...)`. Prose that names a module or function keeps the full name (`aseis.hypoinverse.locate`). Library code and tests may import as they need.
+Docs (`docs/**/*.qmd`, `README.md`), docstring examples and example scripts import every aseis module the same way, with the same alias everywhere, and call through it (`hypo.locate(...)`), never `from aseis.<program> import ...` or `aseis.<program>.<function>(...)`. Prose that names a module or function keeps the full name (`aseis.hypoinverse.locate`). Library code, tests and hidden setup chunks in the docs (`#| echo: false`, which readers never see) may import as they need.
 
 | Module | Import |
 |---|---|
@@ -79,7 +79,7 @@ Docs (`docs/**/*.qmd`, `README.md`), docstring examples and example scripts impo
 | `aseis.core` submodules | by module name: `from aseis.core import grid, proj, velocity`, then `proj.Projection(...)` |
 | a program's file readers | through the alias: `grow.io.read_events(...)`, `hdd.io.read_inputs(...)` |
 | ObsPy | `import obspy`, then `obspy.UTCDateTime(...)`; import directly only what has no top-level name (`from obspy.imaging.beachball import beach`) |
-| numpy, pandas, xarray, matplotlib | `np`, `pd`, `xr`, `plt` |
+| numpy, pandas, xarray, matplotlib.pyplot | `np`, `pd`, `xr`, `plt` |
 
 An alias is the module name or the community's short name; where that name is taken (the builtin `hash`, the stdlib `io`, the variables `pick` and `inv`), it gets an `a` prefix, as `aw` is `aseis.core.warnings`. Do not name variables after these aliases or the imported core submodules. A new module adds its alias here first. (Existing PyOcto scripts may still `import aseis.pyocto as pyocto` to run unchanged; aseis's own docs use `octo`.)
 
