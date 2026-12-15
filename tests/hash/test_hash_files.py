@@ -344,6 +344,12 @@ def test_sniffers_reject_other_content():
     assert aio.detect_format(data.replace(b"\n", b"\r")) == "hash.stations"
     # hash_driver4's Hypoinverse archive is none of them; nor are the
     # station lists with their separator columns filled
+    # blank lines between events and between stations are allowed
+    north2 = (HASH / "north2.phase").read_text().splitlines()[:40]
+    trailer = next(i for i, x in enumerate(north2) if not x[:4].strip())
+    north2.insert(trailer + 1, "")
+    assert claims("\n".join(north2) + "\n") == {"hash.scedc_phase"}
+    assert claims(line + "\n\n" + line + "\n") == {"hash.stations"}
     north4 = (HASH / "north4.phase").read_text()
     assert claims(north4) == set()
     assert claims(line[:4] + "x" + line[5:] + "\n") == set()
