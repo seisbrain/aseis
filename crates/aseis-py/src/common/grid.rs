@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use aseis_core::grid::angles::{self, AngleValues, TakeOff};
+use aseis_core::grid::angles::{self, AngleValues};
 use aseis_core::grid::interp::{interp_value, interp3, locate_cell};
 use aseis_core::grid::{
     FloatType, GRID_TYPES, GridError, GridGeometry, GridHeader, GridValues, MAX_GRID_NODES,
@@ -236,34 +236,40 @@ fn grid_travel_times<'py>(
         }
     };
     let n = x.len();
-    let res: Vec<(f64, TakeOff)> = detach(py, || {
-        (0..n)
-            .into_par_iter()
-            .map(|i| {
-                let q = point(i);
-                let t = interp3(&g, |k| tv.get(k), q)
-                    .filter(|&v| v >= 0.0)
-                    .unwrap_or(f64::NAN);
-                let mut a = av
-                    .as_ref()
-                    .and_then(|a| angles::interp_angles(&g, a, q, two_d))
-                    .unwrap_or(angles::NULL_ANGLES)
-                    .or_nan();
-                if two_d && a.azimuth.is_finite() {
-                    // the 2D grid stores a toward/away flag (as NLLoc)
-                    let toward = src.azimuth_from(x[i], y[i]);
-                    a.azimuth = angles::resolve_2d_azimuth(a.azimuth, toward);
-                }
-                (t, a)
-            })
-            .collect()
-    })?;
+    let time = |q: [f64; 3]| {
+        interp3(&g, |k| tv.get(k), q)
+            .filter(|&v| v >= 0.0)
+            .unwrap_or(f64::NAN)
+    };
     let d = Columns::new(py);
-    d.put("time", res.iter().map(|r| r.0).collect())?;
-    if av.is_some() {
-        d.put("ray_azimuth", res.iter().map(|r| r.1.azimuth).collect())?
-            .put("takeoff_angle", res.iter().map(|r| r.1.dip).collect())?
-            .put("ray_quality", res.iter().map(|r| r.1.quality).collect())?;
+    if let Some(av) = &av {
+        type Rows = (Vec<f64>, (Vec<f64>, (Vec<f64>, Vec<i64>)));
+        let (t, (azimuth, (dip, quality))): Rows = detach(py, || {
+            (0..n)
+                .into_par_iter()
+                .map(|i| {
+                    let q = point(i);
+                    let mut a = angles::interp_angles(&g, av, q, two_d)
+                        .unwrap_or(angles::NULL_ANGLES)
+                        .or_nan();
+                    if two_d && a.azimuth.is_finite() {
+                        // the 2D grid stores a toward/away flag (as NLLoc)
+                        let toward = src.azimuth_from(x[i], y[i]);
+                        a.azimuth = angles::resolve_2d_azimuth(a.azimuth, toward);
+                    }
+                    (time(q), (a.azimuth, (a.dip, a.quality)))
+                })
+                .unzip()
+        })?;
+        d.put("time", t)?
+            .put("ray_azimuth", azimuth)?
+            .put("takeoff_angle", dip)?
+            .put("ray_quality", quality)?;
+    } else {
+        let t = detach(py, || {
+            (0..n).into_par_iter().map(|i| time(point(i))).collect()
+        })?;
+        d.put("time", t)?;
     }
     let d = d.into_dict();
     addresses.attach(&d)?;
