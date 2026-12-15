@@ -593,8 +593,8 @@ def _read_one(root: Path, mmap: bool, phase: str | None) -> xr.DataArray:
     )
 
 
-def _check_companion(time, angles, root: Path, aroot: Path) -> None:
-    """The angle grid read with a time grid must be on the same nodes."""
+def _check_companion(time, angles, what: str) -> None:
+    """The angle grid of a time grid (``what``) must be on the same nodes."""
     want = time.attrs["grid_type"].replace("TIME", "ANGLE")
     same = (
         angles.attrs["grid_type"] == want
@@ -606,8 +606,8 @@ def _check_companion(time, angles, root: Path, aroot: Path) -> None:
     )
     if not same:
         raise ValueError(
-            f"{aroot} is not on the nodes of {root} (grid type, origin, spacing, "
-            "shape, projection and source must match)"
+            f"{what} (grid type, origin, spacing, shape, projection and source "
+            "must match)"
         )
 
 
@@ -634,8 +634,8 @@ def read_grid(path, *, mmap: bool = True, phase: str | None = None):
         aroot = root.with_suffix(".angle")
         if aroot.with_name(aroot.name + ".hdr").exists():
             angles = _read_one(aroot, mmap, phase)
-            _check_companion(da, angles, root, aroot)
-            return time_dataset(da, angles)
+            _check_companion(da, angles, f"{aroot} is not on the nodes of {root}")
+            return xr.Dataset({"time": da, "angles": angles}, attrs=_time_attrs(da))
     return da
 
 
@@ -644,11 +644,21 @@ def time_dataset(time: xr.DataArray, angles: xr.DataArray) -> xr.Dataset:
     A travel-time grid with take-off angles: a Dataset of a ``TIME`` or
     ``TIME2D`` grid ``time`` and the packed ``ANGLE``/``ANGLE2D`` grid
     ``angles`` on the same nodes, with the time grid's projection, source
-    and 2D header attrs.
+    and 2D header attrs. The angle grid must be the time grid's: its
+    ``ANGLE`` type, on the same nodes, with the same projection and source.
     """
+    check_grid(time)
+    check_grid(angles)
+    if not time.attrs["grid_type"].startswith("TIME"):
+        raise ValueError("time must be a TIME or TIME2D grid")
+    _check_companion(time, angles, "the angle grid is not on the time grid's nodes")
+    return xr.Dataset({"time": time, "angles": angles}, attrs=_time_attrs(time))
+
+
+def _time_attrs(time: xr.DataArray) -> dict:
+    """The attrs of a travel-time Dataset: those of its time grid."""
     keep = ("projection", "nll_transform", "station", "source", "phase", "x0", "dx")
-    attrs = {k: time.attrs[k] for k in keep if k in time.attrs}
-    return xr.Dataset({"time": time, "angles": angles}, attrs=attrs)
+    return {k: time.attrs[k] for k in keep if k in time.attrs}
 
 
 def unpack_angles(grid) -> xr.Dataset:

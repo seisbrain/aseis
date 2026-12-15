@@ -120,8 +120,12 @@ pub fn replace_file_with(
     path: &Path,
     write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
 ) -> Result<()> {
+    // one file: a direct rename, atomic where the OS makes it so
     let tmp = write_temporary(path, write)?;
-    Ok(replace_files(&[(path.to_path_buf(), tmp)])?)
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.into()
+    })
 }
 
 /// A name next to `path`, unique in this process.

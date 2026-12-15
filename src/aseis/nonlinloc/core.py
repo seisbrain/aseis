@@ -230,20 +230,56 @@ def _time_grid(r: dict, mode, origin, spacing, projection, attrs):
     return time_dataset(t, make_grid(angles, grid_type=f"ANGLE{two}", **kw))
 
 
-def _model_inputs(model: xr.Dataset, phases: list[str], projection, mode):
-    """``(models, origin, spacing, projection)`` of a 3D velocity model."""
-    model = check_velocity_grid(model, cubic=True)
+def _velocity_model(model, projection):
+    """
+    ``(model, origin, spacing, shape, frame)`` of a 3D velocity model: checked
+    (:func:`aseis.core.velocity.check_velocity_grid`) within the node
+    limit, every variable in the model's frame (which ``projection``, if
+    given, must be), and cubic cells to rounding of the node coordinates,
+    whose common spacing is returned for all three axes.
+    """
+    limit = DEFAULTS["limits"]["max_grid_nodes"]
+    if isinstance(model, xr.Dataset) and any(
+        v.size > limit for v in model.data_vars.values()
+    ):
+        raise ValueError(f"the 3D velocity model has more than {limit} nodes")
+    model = check_velocity_grid(model)
+    # variables without a grid_type are velocity grids (check_velocity_grid)
+    model = model.assign(
+        {
+            name: v.assign_attrs(grid_type="VELOCITY")
+            for name, v in model.data_vars.items()
+            if "grid_type" not in v.attrs
+        }
+    )
     frame = projection_of(model)
+    assert frame is not None  # (check_velocity_grid)
+    for name, v in model.data_vars.items():
+        own = projection_of(v)
+        if own is not None and own != frame:
+            raise ValueError(
+                f"{name} is in projection {own.to_string()!r}, not the model's "
+                f"{frame.to_string()!r}"
+            )
     if projection is not None and as_projection(projection) != frame:
         raise ValueError(
             f"projection {projection!r} is not the frame of the 3D velocity model "
             f"({model.attrs['projection']!r}); leave it out"
         )
+    origin, spacing, shape = geometry(model["vp"])
+    # spacings inferred from node coordinates differ in the last bits
+    if not np.allclose(spacing, spacing[0], rtol=1e-9, atol=0.0):
+        raise ValueError(f"the model needs equal spacings on all axes, not {spacing}")
+    return model, list(origin), [spacing[0]] * 3, list(shape), frame
+
+
+def _model_inputs(model: xr.Dataset, phases: list[str], projection, mode):
+    """``(models, origin, spacing, projection)`` of a 3D velocity model."""
+    model, origin, spacing, _, frame = _velocity_model(model, projection)
     if mode != "3D":
         raise ValueError(
             "a 3D velocity model needs mode='3D' (2D grids assume a 1D model)"
         )
-    origin, spacing, _ = geometry(model["vp"])
     models = []
     for phase in phases:
         name = _MODEL_VARIABLE.get(phase)
@@ -253,7 +289,7 @@ def _model_inputs(model: xr.Dataset, phases: list[str], projection, mode):
             raise ValueError(f"phase {phase} needs {name} in the 3D velocity model")
         # SLOW_LEN = spacing / velocity of each cell, as Vel2Grid makes it
         models.append(_nll.model_grid(model[name].data, spacing[0]))
-    return models, list(origin), list(spacing), frame
+    return models, origin, spacing, frame
 
 
 def travel_time_grids(
@@ -575,6 +611,11 @@ def _time_and_angles(g) -> tuple[xr.DataArray, xr.DataArray | None]:
     return g["time"], g.get("angles")
 
 
+def _grid_phase(g):
+    """The phase of a travel-time grid: of its time grid, else its own."""
+    return _time_and_angles(g)[0].attrs.get("phase", g.attrs.get("phase"))
+
+
 def _grid_inputs(grids) -> dict:
     """The parallel ``grid_*`` lists of the binding."""
     times, angles, labels, phases, modes, origins, spacings, sources = (
@@ -583,7 +624,7 @@ def _grid_inputs(grids) -> dict:
     for g in _grid_list(grids):
         t, a = _time_and_angles(g)
         kind = t.attrs["grid_type"]
-        phase = t.attrs.get("phase", g.attrs.get("phase"))
+        phase = _grid_phase(g)
         if kind not in ("TIME", "TIME2D") or not isinstance(phase, str):
             raise ValueError(
                 f"locate needs TIME/TIME2D grids with a station, a source and a "

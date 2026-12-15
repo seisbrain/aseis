@@ -93,7 +93,8 @@ def control_inputs(path=None, *, text: str | None = None) -> dict:
         density, density gradient), ``model_grid`` (shape, origin, spacing,
         grid type; or None), ``mode`` and ``angles`` (``GTMODE``),
         ``station`` and ``station_xyz`` (``GTSRCE``, km), ``projection``
-        (``TRANS``), ``qual2err`` (``LOCQUAL2ERR``), ``phase_ids``
+        (``TRANS``, a :class:`aseis.core.proj.Projection`; the identity for
+        ``NONE`` or no ``TRANS``), ``qual2err`` (``LOCQUAL2ERR``), ``phase_ids``
         (``LOCPHASEID``) and ``locate``: keyword arguments of
         :func:`locate_arrays` from the ``LOC*`` statements and ``TRANS``,
         ``search_grid`` (``LOCGRID``) included, or None if ``LOCGRID`` or
@@ -397,7 +398,15 @@ def parse_grid_header(path=None, *, text: str | None = None) -> dict:
 
 
 def format_grid_header(
-    shape, origin, spacing, grid_type, *, float_type=None, source=None, projection=None
+    shape,
+    origin,
+    spacing,
+    grid_type,
+    *,
+    float_type=None,
+    source=None,
+    projection=None,
+    transform=None,
 ) -> str:
     """
     Write grid header text, the inverse of :func:`parse_grid_header`.
@@ -422,6 +431,9 @@ def format_grid_header(
         A :class:`aseis.core.proj.Projection` NonLinLoc can express, or
         its text (e.g. TRANS arguments ``"AZIMUTHAL_EQUIDIST WGS-84 40.0
         -120.0 0.0"``); ``TRANSFORM NONE`` if not given.
+    transform : str, optional
+        A ``TRANSFORM`` line (as :func:`parse_grid_header` returns it), used
+        when ``projection`` is not given.
 
     Returns
     -------
@@ -439,5 +451,5 @@ def format_grid_header(
         grid_type,
         float_type=float_type,
         source=None if source is None else tuple(source),
-        projection=as_projection(projection),
+        projection=as_projection(transform if projection is None else projection),
     )

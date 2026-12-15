@@ -271,12 +271,16 @@ Not a difference: the scatter count. Each oct-tree leaf (`_getScatterSampleResul
     - Tests: `tests/grids.rs::projections_match_original` (TRANS_MERC rotated and with UTM scale and false easting, LAMBERT); `tests/nlloc.rs::grid_gau_analytic_3d_trans_merc_matches_original` (Grid2Time, NLLoc and the hyp file in a rotated TRANS_MERC frame: hypocentre exact, geographic hypocentre within 1.5e-6°); `aseis_core::proj::tests::trans_merc_and_lambert_match_nonlinloc_c`.
 34. **Degenerate `LAMBERT` cones are refused.**
     - Original: `vlamb` (`map_project.c`) accepts any standard parallels; parallels (nearly) symmetric about the equator make the cone constant 0 or tiny, and the projection returns infinities or garbage.
-    - Port: `TRANS LAMBERT` with a cone constant below 1e-3 (or opposite parallels) is a control-file error naming the parallels; use `TRANS_MERC` or Mercator there. LAMBERT otherwise matches the original to 1e-6 mm.
+    - Port: `TRANS LAMBERT` with a cone constant below 1e-3 (or opposite parallels) is a control-file error naming the parallels; use `TRANS_MERC` or Mercator there. LAMBERT otherwise matches the original to 1e-6 mm in local frames (but see 36).
     - Tests: `control::tests::lambert_and_trans_merc`; `tests/grids.rs::projections_match_original`.
 35. **`TRANS_MERC` has a domain.**
     - Original: `tm` has no limit; its series silently degrades with distance from the central meridian (0.41 m at 1000 km, then worse).
     - Port: points more than 2.623395162778 normalized easting from the central meridian (about 150° of arc; PROJ `tmerc`'s limit, where Krüger's series stops converging, e.g. 85° from the central meridian on the equator) project to infinity and invert to NaN. A station outside the domain is a per-station error (`InvalidParameter`, as any non-finite station), and `travel_time_grids` raises `ValueError` naming such stations.
     - Tests: `control::tests::lambert_and_trans_merc`; `tests/nonlinloc/test_nonlinloc_api.py::test_travel_time_grids_options`; `aseis_core::proj::tests::transverse_mercator_domain_scale_and_false_easting`.
+36. **The `LAMBERT` inverse keeps the longitude's quadrant.**
+    - Original: `ilamb` (`map_project.c`) computes the cone angle as `atan(x / (rho0 - y))`, which loses the quadrant once a point is more than 90° of cone angle from the central meridian (e.g. `LAMBERT Sphere 89 0 89 89 0` at 89°N 120°E inverts to about 60°W).
+    - Port: `atan2`, so inverse projections (hyp file and catalog latitudes and longitudes) return the point's own longitude. Within the original's working range (local frames) the two agree to 1e-6 mm (`projections_match_original`).
+    - Test: `tests/projection.rs::lambert_inverse_keeps_the_quadrant`.
 
 ### Python layer (`aseis.nonlinloc`)
 

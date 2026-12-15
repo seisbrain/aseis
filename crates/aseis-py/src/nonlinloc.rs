@@ -372,9 +372,10 @@ fn transform_line(projection: Option<&PyProjection>) -> PyResult<String> {
     })
 }
 
-/// A shared ``Projection``, or None for ``TRANS NONE``.
-fn projection_object(p: Projection) -> Option<PyProjection> {
-    (p.kind() != aseis_core::proj::ProjectionKind::Identity).then_some(PyProjection { inner: p })
+/// A shared ``Projection`` (the identity for ``TRANS NONE``, so passing it
+/// on keeps the frame).
+fn projection_object(p: Projection) -> PyProjection {
+    PyProjection { inner: p }
 }
 
 fn parse_mode(m: &str) -> PyResult<TimeGridMode> {

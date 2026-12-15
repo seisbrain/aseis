@@ -25,7 +25,7 @@ from aseis.core.proj import Projection, as_projection
 from aseis.core.select import join_stations, phase_picks
 from aseis.core.stations import StationsLike
 from aseis.core.times import epoch_seconds, to_datetime64
-from aseis.core.velocity import VelocityModel, check_velocity_grid
+from aseis.core.velocity import VelocityModel
 from aseis.nonlinloc.core import (
     _MODEL_VARIABLE,
     DEFAULTS,
@@ -41,9 +41,10 @@ from aseis.nonlinloc.core import (
     _centre_projection,
     _default,
     _grid_list,
+    _grid_phase,
     _solver,
     _station_rows,
-    _time_and_angles,
+    _velocity_model,
     _warn,
     locate_arrays,
     station_label,
@@ -103,14 +104,16 @@ def _search_grid(xy_points, z_top, max_depth, margin, spacing):
     return [*shape, nz], [*origin, z_top], [spacing] * 3
 
 
-def _model_search_grid(model: xr.Dataset, search_grid, max_depth, spacing):
+def _model_search_grid(bounds, search_grid, max_depth, spacing):
     """
-    The search grid of a 3D model: by default its nodes from the model's
-    first node to its last (to ``max_depth``); a given ``search_grid`` or
-    ``max_depth`` must lie inside the model.
+    The search grid of a 3D model with node ``(origin, spacing, shape)``
+    ``bounds``: by default nodes from the model's first node to its last
+    (to ``max_depth``); a given ``search_grid`` or ``max_depth`` must lie
+    inside the model.
     """
-    origin, sp, shape = geometry(model["vp"])
+    origin, sp, shape = bounds
     hi = [o + (n - 1) * s for o, s, n in zip(origin, sp, shape, strict=True)]
+    model_hi = list(hi)
     if max_depth is not None:
         if not origin[2] < float(max_depth) <= hi[2]:
             raise ValueError(
@@ -119,7 +122,16 @@ def _model_search_grid(model: xr.Dataset, search_grid, max_depth, spacing):
             )
         hi[2] = float(max_depth)
     if search_grid is None:
-        n = [_nodes_inside(lo, h, spacing) for lo, h in zip(origin, hi, strict=True)]
+        n = []
+        for lo, h, top in zip(origin, hi, model_hi, strict=True):
+            # a whole number of steps rounded below it keeps its last node
+            # while that node is inside the model (and the grids)
+            count = (h - lo) / spacing
+            k = round(count)
+            if abs(count - k) < 1e-9 and lo + k * spacing <= top:
+                n.append(k + 1)
+            else:
+                n.append(_nodes_inside(lo, h, spacing))
         return n, list(origin), [spacing] * 3
     g_shape, g_origin, g_sp = search_grid
     for a, name in enumerate(("x", "y", "depth")):
@@ -177,7 +189,7 @@ def _projection(grids, projection: Projection | None) -> Projection | None:
 def _known_phases(grids, phase_ids) -> set[str]:
     """Phase codes NLLoc resolves: those of the grids and phase ids."""
     ids = DEFAULTS["phase_ids"] if phase_ids is None else phase_ids
-    phases = {_time_and_angles(g)[0].attrs.get("phase") for g in grids}
+    phases = {_grid_phase(g) for g in grids}
     known = {p for p in phases if isinstance(p, str)}
     return known | {c for p, codes in ids for c in (p, *codes)}
 
@@ -517,14 +529,7 @@ def locate(
                 "grid_spacing and margin: a 3D velocity model fixes the grids and "
                 "the search volume (its nodes and bounds); leave them out"
             )
-        model = check_velocity_grid(velocity_model, cubic=True)
-        frame = projection_of(model)
-        if projection is not None and as_projection(projection) != frame:
-            raise ValueError(
-                f"projection {projection!r} is not the frame of the 3D velocity "
-                f"model ({model.attrs['projection']!r}); leave it out"
-            )
-        projection = frame
+        model, *bounds, projection = _velocity_model(velocity_model, projection)
     uncertainty = _positive(
         "pick_uncertainty", _default("pick_uncertainty", pick_uncertainty)
     )
@@ -537,6 +542,8 @@ def locate(
     if max_depth is not None and not math.isfinite(float(max_depth)):
         raise ValueError(f"max_depth must be finite, got {max_depth!r}")
     projection = _projection(grids, as_projection(projection))
+    if model is not None:
+        search_grid = _model_search_grid(bounds, search_grid, max_depth, spacing)
     _check_parameters(search_grid, params)
 
     # NonLinLoc reads picks (and the phases of the reference origin's
@@ -566,8 +573,6 @@ def locate(
     lab = list(dict.fromkeys(picks["label"]))
     ax, ay = projection.to_xy(lat, lon)
     az = np.array([v[2] for v in every.values()])
-    if model is not None:
-        search_grid = _model_search_grid(model, search_grid, max_depth, spacing)
     if search_grid is None:
         if max_depth is None:
             max_depth = (

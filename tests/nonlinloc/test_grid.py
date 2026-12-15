@@ -133,6 +133,12 @@ def test_header_functions():
         ]
         is None
     )
+    # the parsed dict formats back to the same header, also from the
+    # TRANSFORM line alone
+    assert nll.format_grid_header(**h) == text
+    assert nll.format_grid_header(**{**h, "projection": None}) == text
+    none = text.replace(h["transform"], "TRANSFORM  NONE")
+    assert nll.format_grid_header(**nll.parse_grid_header(text=none)) == none
     with pytest.raises(ValueError):
         nll.parse_grid_header(text="1 2")
     with pytest.raises(ValueError, match="NonLinLoc"):

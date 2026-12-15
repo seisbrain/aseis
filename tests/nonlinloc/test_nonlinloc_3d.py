@@ -16,6 +16,7 @@ import sys
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 from aseis._aseis import nonlinloc as _nll
@@ -24,8 +25,10 @@ from nll_helpers import MODEL, PROJECTION, is_mapped, stations
 from aseis import examples
 from aseis import nonlinloc as nll
 from aseis.core.grid import geometry, projection_of
+from aseis.core.proj import Projection
 from aseis.core.velocity import velocity_grid
 from aseis.nonlinloc import _catalog
+from aseis.nonlinloc.core import _velocity_model
 
 
 @pytest.fixture(scope="module")
@@ -279,3 +282,104 @@ def test_thread_count_does_not_change_3d_results(solver):
     for x, y in zip(t1 + g1, t4 + g4, strict=True):
         np.testing.assert_array_equal(x, y)
     assert len(t1) == 32 and (a1["status"] == 0).all()
+
+
+def small_model(x0: float = 100.0, n: int = 4, spacing: float = 0.1):
+    """A homogeneous model whose node coordinates are inferred with
+    rounding (x from ``x0``)."""
+    x = x0 + spacing * np.arange(n)
+    return velocity_grid(
+        np.full((n, n, n), 5.0),
+        1.75,
+        x=x,
+        y=spacing * np.arange(n),
+        depth=spacing * np.arange(n),
+        projection=PROJECTION,
+    )
+
+
+def test_spacings_rounded_from_the_node_coordinates():
+    """Spacings inferred from node coordinates differ in their last bits;
+    the model is still cubic, and the automatic search keeps every plane of
+    nodes."""
+    model = small_model()
+    _, sp, _ = geometry(model["vp"])
+    assert sp[0] != sp[1]
+    sta = pd.DataFrame(
+        dict(network="XX", station=["A"], latitude=[40.0], longitude=[-120.0])
+    )
+    x, y = PROJECTION.to_latlon(np.array([100.1]), np.array([0.1]))
+    sta = sta.assign(latitude=x, longitude=y, elevation=[0.0])
+    grids = nll.travel_time_grids(sta, model)
+    g = grids["XX_A_--", "P"]["time"]
+    assert g.shape == (4, 4, 4) and geometry(g)[1] == (sp[0],) * 3
+    _, *bounds, _ = _velocity_model(model, None)
+    assert _catalog._model_search_grid(bounds, None, None, sp[0]) == (
+        [4, 4, 4],
+        bounds[0],
+        [sp[0]] * 3,
+    )
+    # a search spacing that does not fit keeps the nodes inside
+    shape = _catalog._model_search_grid(bounds, None, None, 0.25)[0]
+    assert shape == [2, 2, 2]
+
+
+def test_model_checks(ex):
+    model = ex.model
+    rotated = model.assign(
+        vs=model["vs"].assign_attrs(
+            projection=Projection.from_trans(
+                "AZIMUTHAL_EQUIDIST WGS-84 40 -120 90"
+            ).to_string()
+        )
+    )
+    with pytest.raises(ValueError, match="vs is in projection"):
+        nll.travel_time_grids(ex.inventory, rotated)
+    with pytest.raises(ValueError, match="vs is in projection"):
+        nll.locate(ex.catalog, ex.inventory, velocity_model=rotated)
+    # variables without a grid_type are velocity grids
+    bare = model.copy()
+    for v in bare.data_vars.values():
+        del v.attrs["grid_type"]
+    assert len(nll.travel_time_grids(ex.inventory, bare, phases=["P"])) == 16
+    # sizes are checked before any value is looked at
+    huge = np.broadcast_to(np.float32(5.0), (2048, 2048, 64))
+    big = xr.Dataset({"vp": (("x", "y", "depth"), huge)}, attrs=model.attrs)
+    with pytest.raises(ValueError, match="more than 134217728 nodes"):
+        nll.travel_time_grids(ex.inventory, big)
+    # the model's bounds are checked also without events to locate
+    with pytest.raises(ValueError, match=r"max_depth 100\.0 is outside"):
+        nll.locate(ex.catalog[:0], ex.inventory, velocity_model=model, max_depth=100.0)
+
+
+def test_control_inputs_without_a_projection():
+    """``TRANS NONE`` (or none) is the identity projection, which passed on
+    keeps rectangular coordinates."""
+    inputs = nll.control_inputs(text="TRANS NONE\n")
+    p = inputs["projection"]
+    assert p.kind == "identity" and nll.control_inputs(text="")["projection"] == p
+    sta = pd.DataFrame(
+        dict(
+            network="XX",
+            station=["A"],
+            latitude=[2.0],
+            longitude=[1.0],
+            elevation=[0.0],
+        )
+    )
+    grids = nll.travel_time_grids(
+        sta, MODEL, projection=p, grid_spacing=0.5, margin=2.0, max_depth=3.0
+    )
+    assert grids["XX_A_--", "P"].attrs["source"][:2] == (1.0, 2.0)
+
+
+def test_dataset_phases_select_grids():
+    """A grid Dataset's own phase is known to the pick-phase selection, as
+    to the location."""
+    g = nll.travel_time_grids(stations(), MODEL, projection=PROJECTION)[
+        "XX_S00_--", "P"
+    ]
+    g = g.assign(time=g["time"].copy())
+    del g["time"].attrs["phase"]
+    g.attrs["phase"] = "Pb"
+    assert "Pb" in _catalog._known_phases([g], None)

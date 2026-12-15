@@ -454,6 +454,23 @@ class TestTravelTime:
             G.unpack_angles(ds["time"])
 
 
+def test_time_dataset_checks_its_angles():
+    """``time_dataset`` pairs a time grid with its own angle grid only."""
+    src = dict(station="S", source=(0.0, 0.0, 0.0), phase="P")
+    time = linear(np.float32, "TIME", **src)
+    angles = linear(np.float32, "ANGLE", **src)
+    ds = G.time_dataset(time, angles)
+    assert list(ds.data_vars) == ["time", "angles"] and ds.attrs["station"] == "S"
+    assert ds.attrs["phase"] == "P" and ds["time"].shape == time.shape
+    shifted = angles.assign_coords(x=angles["x"] + SPACING[0])
+    other = linear(np.float32, "ANGLE", **{**src, "station": "T"})
+    for bad in (shifted, other, linear(np.float32, "TIME", **src)):
+        with pytest.raises(ValueError, match="not on the time grid's nodes"):
+            G.time_dataset(time, bad)
+    with pytest.raises(ValueError, match="TIME or TIME2D"):
+        G.time_dataset(angles, angles)
+
+
 class TestFiles:
     @pytest.mark.parametrize("dtype", [np.float32, np.float64])
     @pytest.mark.parametrize("mmap", [True, False])

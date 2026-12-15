@@ -78,6 +78,18 @@ fn header_text_round_trips() {
     assert!(Projection::from_nll_transform("TRANSFORM LAMBERT").is_err());
 }
 
+/// The LAMBERT inverse keeps the longitude's quadrant (PORTING 36): the
+/// original's `ilamb` takes `atan(x / (rho0 - y))` and returns about -60
+/// degrees for this point 120 degrees east of the central meridian.
+#[test]
+fn lambert_inverse_keeps_the_quadrant() {
+    let p = trans("LAMBERT Sphere 89 0 89 89 0");
+    let (x, y) = p.to_xy(89.0, 120.0);
+    let (lat, lon) = p.to_latlon(x, y);
+    assert_abs_diff_eq!(lat, 89.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(lon, 120.0, epsilon = 1e-9);
+}
+
 #[test]
 fn rotation_and_angles() {
     let p = trans("SIMPLE 0 0 90");
@@ -134,7 +146,12 @@ proptest! {
             1 => format!("SDC {lat0} {lon0} {rot}"),
             2 => format!("AZIMUTHAL_EQUIDIST WGS-84 {lat0} {lon0} {rot}"),
             3 => format!("TRANS_MERC WGS-84 {lat0} {lon0} {rot}"),
-            _ => format!("LAMBERT WGS-84 {lat0} {lon0} {} {} {rot}", lat0 - 1.5, lat0 + 1.5),
+            // standard parallels on lat0's side of the equator: a proper cone
+            _ => {
+                let side = if lat0 < 0.0 { -1.0 } else { 1.0 };
+                let (p1, p2) = (side * (lat0.abs() + 1.0), side * (lat0.abs() + 3.0));
+                format!("LAMBERT WGS-84 {lat0} {lon0} {p1} {p2} {rot}")
+            }
         });
         let (lat, lon) = (lat0 + dlat, lon0 + dlon);
         let (x, y) = p.to_xy(lat, lon);
