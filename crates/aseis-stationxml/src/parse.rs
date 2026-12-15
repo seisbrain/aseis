@@ -11,6 +11,7 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 
 use aseis_response::model::C;
 use rayon::prelude::*;
@@ -38,12 +39,11 @@ fn unsupported(at: usize, msg: impl Into<String>) -> Error {
 
 /// The declared encoding of `bytes` (from an XML declaration at the start).
 fn declared_encoding(bytes: &[u8]) -> Option<String> {
-    let head = &bytes[..bytes.len().min(512)];
-    if !head.starts_with(b"<?xml") {
+    if !bytes.starts_with(b"<?xml") {
         return None;
     }
-    let end = head.windows(2).position(|w| w == b"?>")?;
-    let decl = std::str::from_utf8(&head[..end]).ok()?;
+    let end = bytes.windows(2).position(|w| w == b"?>")?;
+    let decl = std::str::from_utf8(&bytes[..end]).ok()?;
     let i = decl.find("encoding")?;
     let rest = decl[i + "encoding".len()..]
         .trim_start()
@@ -62,6 +62,14 @@ pub fn decode(bytes: &[u8]) -> Result<Cow<'_, str>> {
         return Err(unsupported(0, "UTF-16 documents are not supported"));
     }
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        // (Character data before the root, which quick-xml would skip.)
+        return Err(Error::new(
+            ErrorKind::Malformed,
+            0,
+            "a second byte order mark",
+        ));
+    }
     let utf8 = || {
         std::str::from_utf8(bytes)
             .map(Cow::Borrowed)
@@ -325,11 +333,12 @@ fn check_operator(x: &mut Xml<'_>, e: &Elem<'_>) -> Result<()> {
 
 /// ``Comment``: a negative ``id`` is refused; authors are persons.
 fn check_comment(x: &mut Xml<'_>, e: &Elem<'_>) -> Result<()> {
-    if let Some(id) = e.attr("id")?
-        && let Num::Ok(v) = py_int(&id)
-        && v < 0
-    {
-        return Err(invalid(e.start, "negative Comment id"));
+    if let Some(id) = e.attr("id")? {
+        match py_int(&id) {
+            Num::Ok(v) if v < 0 => return Err(invalid(e.start, "negative Comment id")),
+            Num::Unsure => return Err(unsupported(e.start, "Comment id: an unusual integer")),
+            _ => {}
+        }
     }
     x.children(e, |x, c| {
         if c.is("Author") {
@@ -1073,7 +1082,9 @@ enum Slot {
     Done(Box<StationOut>),
     Later {
         span: Range<usize>,
-        bindings: Vec<Binding>,
+        /// The bindings around the station (shared by the stations of a
+        /// network; its own are read again with it).
+        bindings: Arc<[Binding]>,
     },
 }
 
@@ -1093,10 +1104,13 @@ fn network(
     let mut children = Vec::new();
     let mut avail = false;
     let first_slot = slots.len();
+    let mut outer: Option<Arc<[Binding]>> = None;
     let (end, _) = x.children(e, |x, c| {
         if c.is("Station") {
             if later {
-                let bindings = x.bindings().to_vec();
+                let bindings = outer
+                    .get_or_insert_with(|| x.outer_bindings().into())
+                    .clone();
                 x.skip_raw(&c)?;
                 slots.push(Slot::Later {
                     span: c.start..x.position(),
@@ -1224,7 +1238,7 @@ fn parse_with(text: &str, parallel: bool) -> Result<Document> {
         match slot {
             Slot::Done(s) => Ok(*s),
             Slot::Later { span, bindings } => {
-                let mut y = Xml::new(&text[span.clone()], span.start, bindings);
+                let mut y = Xml::new(&text[span.clone()], span.start, bindings.to_vec());
                 let Tok::Start(e) = y.token()? else {
                     unreachable!("a station starts its range");
                 };

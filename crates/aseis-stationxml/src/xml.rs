@@ -285,6 +285,13 @@ impl<'a> Xml<'a> {
         &self.bindings
     }
 
+    /// The namespace bindings in scope around the element just returned by
+    /// [`Xml::token`] (without its own declarations).
+    pub fn outer_bindings(&self) -> &[Binding] {
+        let mark = *self.marks.last().expect("an open element");
+        &self.bindings[..mark]
+    }
+
     /// The namespace URI of `elem`, the element just returned by
     /// [`Xml::token`].
     pub fn namespace(&self, elem: &Elem<'_>) -> Result<String> {
@@ -395,7 +402,10 @@ impl<'a> Xml<'a> {
         }
         // The name as written, borrowed from the input (after the `<`).
         let rel = start - self.base + 1;
-        let qname: &'a str = &self.src[rel..rel + tag.name().0.len()];
+        let qname: &'a str = self
+            .src
+            .get(rel..rel + tag.name().0.len())
+            .ok_or_else(|| malformed(start, "a start tag out of place"))?;
         if qname != self.checked_name {
             check_name(qname, start)?;
             self.checked_name = qname;
@@ -506,6 +516,10 @@ impl<'a> Xml<'a> {
     }
 
     /// Consume the rest of `elem` (after its start tag).
+    ///
+    /// ObsPy's ``_read_extra`` fails on a comment, a processing
+    /// instruction or an element without a namespace inside an element of
+    /// another namespace than FDSN's, so those are left to it.
     pub fn skip(&mut self, elem: &Elem<'_>) -> Result<()> {
         if std::mem::take(&mut self.pending_pop) {
             self.close();
@@ -513,9 +527,21 @@ impl<'a> Xml<'a> {
         if elem.empty {
             return Ok(());
         }
+        let extension = !elem.fdsn;
+        let unsupported = |at| {
+            Error::new(
+                ErrorKind::Unsupported,
+                at,
+                "a comment, processing instruction or element without a namespace in an extension",
+            )
+        };
         let mut depth = 0usize;
         loop {
             match self.token()? {
+                Tok::Start(e) if extension && self.namespace(&e)?.is_empty() => {
+                    return Err(unsupported(e.start));
+                }
+                Tok::Node if extension => return Err(unsupported(elem.start)),
                 Tok::Start(e) if !e.empty => depth += 1,
                 Tok::End(_) if depth == 0 => return Ok(()),
                 Tok::End(_) => depth -= 1,

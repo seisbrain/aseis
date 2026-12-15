@@ -109,6 +109,15 @@ def test_documents_read_like_obspy():
 
 # Documents with ObsPy's errors, warnings and edge cases, each read by the
 # Rust reader (``rust``) or left to ObsPy.
+
+
+def extension(inner: str) -> bytes:
+    """A network with an element of another namespace holding `inner`."""
+    return document(network("A", f"<x:a>{inner}</x:a>")).replace(
+        b"<Network ", b'<Network xmlns:x="http://example.com/x" '
+    )
+
+
 CASES = {
     "codes_stripped": (
         True,
@@ -252,6 +261,26 @@ CASES = {
             )
         ),
     ),
+    "comment_id_beyond_int64": (
+        False,
+        document(
+            network(
+                "A", '<Comment id="-9223372036854775809"><Value>x</Value></Comment>'
+            )
+        ),
+    ),
+    "comment_in_extension": (False, extension("<!--c-->")),
+    "unqualified_element_in_extension": (False, extension('<b xmlns="">1</b>')),
+    "fdsn_element_in_extension": (True, extension("<b>1</b>")),
+    "extension": (True, extension("<x:b>1</x:b>")),
+    "latin1_declared_late": (
+        True,
+        document(network("A", station("S")))
+        .replace(b"site S", "site \u00e9".encode())
+        .replace(b"UTF-8", b"ISO-8859-1")
+        .replace(b"?>", b" " * 600 + b"?>"),
+    ),
+    "two_byte_order_marks": (False, b"\xef\xbb\xbf" * 2 + document(network("A"))),
     "not_stationxml": (False, b"<root/>"),
     "not_xml": (False, b"<root"),
 }

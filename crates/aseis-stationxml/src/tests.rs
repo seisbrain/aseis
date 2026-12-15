@@ -141,6 +141,25 @@ fn namespaces_and_foreign_elements() {
 }
 
 #[test]
+fn stations_declare_their_own_namespaces() {
+    let sta = |decl: &str, p: &str| {
+        format!(
+            r#"<Station code="S" {decl}><{p}Latitude>1</{p}Latitude><{p}Longitude>2</{p}Longitude><{p}Elevation>3</{p}Elevation><{p}Site><{p}Name>n</{p}Name></{p}Site></Station>"#
+        )
+    };
+    let g = r#"xmlns:g="http://www.fdsn.org/xml/station/1""#;
+    let both = |second: &str| {
+        doc(&format!(
+            r#"<Network code="N">{}{second}</Network>"#,
+            sta(g, "g:")
+        ))
+    };
+    assert_eq!(ok(&both(&sta("", ""))).stations.len(), 2);
+    // (The second station does not see the first one's declarations.)
+    assert_eq!(kind(&both(&sta("", "g:"))), ErrorKind::Malformed);
+}
+
+#[test]
 fn every_unknown_child_is_skipped() {
     // An unknown element (and an empty one) wherever the reader looks.
     let x = "<x><y/>t</x><z/>";
@@ -362,6 +381,11 @@ fn invalid_as_obspy_raises() {
 fn unsupported_left_to_obspy() {
     let unsupported = [
         doc(r#"<Network code="N" sourceID="nocolon"/>"#),
+        net(r#"<Comment id="-9223372036854775809"><Value>x</Value></Comment>"#),
+        net(r#"<x:a xmlns:x="u"><x:b><!--c--></x:b></x:a>"#),
+        net(r#"<x:a xmlns:x="u"><?p?></x:a>"#),
+        net(r#"<x:a xmlns:x="u"><b xmlns=""/></x:a>"#),
+        net(r#"<a xmlns=""><!--c--></a>"#),
         sta("").replace(r#"code="S""#, r#"code="S" sourceID=" :x""#),
         cha(r#"code="C" locationCode="" sourceID="x: ""#, ""),
         sta("").replace("<Latitude>1</Latitude>", "<Latitude>x</Latitude>"),
@@ -547,6 +571,14 @@ fn encodings() {
     let bom = [&[0xef, 0xbb, 0xbf][..], doc("").as_bytes()].concat();
     let (text, _) = read(&bom, false).expect("bom");
     assert!(text.starts_with("<?xml"));
+    // (quick-xml would skip a second one, and lxml refuses it.)
+    for rest in [doc(""), "<a/>".to_owned()] {
+        let two = [&[0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf][..], rest.as_bytes()].concat();
+        assert_eq!(
+            read(&two, false).expect_err("two").kind,
+            ErrorKind::Malformed
+        );
+    }
 }
 
 // --------------------------------------------------------------------------

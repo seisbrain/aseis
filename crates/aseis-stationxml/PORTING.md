@@ -30,7 +30,9 @@ The reader never guesses. Where ObsPy would warn, or where its outcome depends o
 - a root in another StationXML namespace than `http://www.fdsn.org/xml/station/1` (ObsPy reads none of its elements);
 - values ObsPy warns about and drops (`_read_floattype` on text that is not a number, or NaN);
 - non-ASCII numbers and codes (Python's Unicode digits and whitespace), integers beyond 64 bits;
-- identifiers and `sourceID` attributes that are not URIs (ObsPy warns), and transfer function types with non-ASCII text.
+- identifiers and `sourceID` attributes that are not URIs (ObsPy warns), and transfer function types with non-ASCII text;
+- poles and zeros without a `NormalizationFactor` (ObsPy 1.5 calculates one with numpy, or raises for digital stages), and NaN in coefficient lists (ObsPy raises);
+- `Comment` ids beyond 64 bits (ObsPy raises for negative ones), and comments, processing instructions or elements without a namespace inside an element of another namespace (ObsPy's `_read_extra` raises).
 
 `aseis.read_inventory` also leaves to ObsPy: other formats and levels, URLs, several files, compressed files, and StationXML without `schemaVersion` when the format is detected (ObsPy's detection refuses it).
 
