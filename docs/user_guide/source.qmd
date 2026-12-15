@@ -17,9 +17,9 @@ import numpy as np
 import pandas as pd
 
 import aseis.source as asrc
-from aseis.source._synthetic import make_source_dataset
+from aseis import testing
 
-data = make_source_dataset(
+data = testing.make_source_dataset(
     n_events=2, n_stations=8, mw=[2.5, 3.5], fc=[8.0, 3.0], t_star=0.02
 )
 data.truth
@@ -62,13 +62,17 @@ params = asrc.source_parameters(fits)
 params[["event_id", "mw", "mw_lower", "fc", "t_star", "stress_drop", "energy", "me"]]
 ```
 
-Both moment magnitudes are within 0.005 of the truth, the corner frequencies within 2%, and t* within 0.001 s. Write the averages into the catalog as `Mw` and `Me` magnitudes:
+Both moment magnitudes are within 0.005 of the truth, the corner frequencies within 2%, and t* within 0.001 s. Write the averages into the catalog as `Mw` and `Me` magnitudes, with a station magnitude per fit and its weight in the average:
 
 ```{python}
-cat = asrc.spectral_magnitudes(data.catalog, params)
+cat = asrc.spectral_magnitudes(data.catalog, fits, params)
 for event in cat:
     print([f"{m.magnitude_type} {m.mag:.2f}" for m in event.magnitudes])
 print(cat[0].magnitudes[0].comments[0].text)
+mw = cat[0].magnitudes[0]
+contribution = mw.station_magnitude_contributions[0]
+station_mag = contribution.station_magnitude_id.get_referred_object()
+print(station_mag.waveform_id.get_seed_string(), f"Mw {station_mag.mag:.2f}, weight {contribution.weight:.3f}")
 ```
 
 ## Which function
@@ -78,11 +82,11 @@ print(cat[0].magnitudes[0].comments[0].text)
 | catalog with picks, velocity records | displacement spectra with noise and weights | `asrc.spectra` |
 | spectra, stations, 1D model | per-station Mw, fc, t*, M0, radius, stress drop, Er, Me | `asrc.fit_spectra` |
 | per-station fits | event averages with uncertainties, outliers rejected | `asrc.source_parameters` |
-| event averages | `Mw` and `Me` magnitudes in the catalog | `asrc.spectral_magnitudes` |
+| fits and their event averages | `Mw` and `Me` magnitudes with station magnitudes in the catalog | `asrc.spectral_magnitudes` |
 | records in m, m/s or m/s² | PGD, PGV or PGA per trace | `asrc.peak_ground_motion` |
 | two horizontal components | larger, geometric mean, vector sum, RotD50, RotD100 | `asrc.horizontal_peaks` |
 | velocity records | Wood-Anderson records | `asrc.wood_anderson` |
-| Wood-Anderson records, catalog with picks | `ML` magnitudes and `AML` amplitudes in the catalog | `asrc.local_magnitudes` |
+| Wood-Anderson records, catalog with picks, stations | `ML` magnitudes, station magnitudes and `AML` amplitudes in the catalog | `asrc.local_magnitudes` |
 | numbers | conversions | `asrc.moment_magnitude`, `asrc.seismic_moment`, `asrc.energy_magnitude`, `asrc.local_magnitude`, `asrc.brune_spectrum`, `asrc.radiation_pattern` |
 
 Each step is one call; none removes the instrument response, filters or reads files. With real data, remove the response first: `st.remove_response(inventory, output="VEL")`.
@@ -95,13 +99,13 @@ Simulate the Wood-Anderson seismometer, then read the peak amplitude of each hor
 
 ```{python}
 wa = asrc.wood_anderson(data.stream)
-cat = asrc.local_magnitudes(cat, wa, data.inventory)
+cat = asrc.local_magnitudes(cat, data.inventory, wa)
 for event in cat:
     ml = [m for m in event.magnitudes if m.magnitude_type == "ML"][0]
     print(f"ML {ml.mag:.2f} ± {ml.mag_errors.uncertainty:.2f} from {ml.station_count} stations")
 ```
 
-The default distance correction is Hutton & Boore (1987), for southern California; `distance_correction="bakun_joyner_1984"` uses Bakun & Joyner (1984), as ObsPy's `estimate_magnitude`. Each channel's amplitude is in the catalog as an `AML` amplitude (zero-to-peak, m) with its pick and window. The station magnitudes are listed in the magnitude's comment: the shared catalog layer cannot attach `StationMagnitude` objects yet.
+The default distance correction is Hutton & Boore (1987), for southern California; `distance_correction="bakun_joyner_1984"` uses Bakun & Joyner (1984), as ObsPy's `estimate_magnitude`. Each channel's amplitude is in the catalog as an `AML` amplitude (zero-to-peak, m) with its pick and window, and its `ML` as a station magnitude that refers to it. The magnitude's station magnitude contributions give each channel its station's equal share of the average (0 for an outlier station), split between the station's channels.
 
 ## Peak ground motion
 

@@ -102,7 +102,7 @@ def _growclust_data():
 @cache
 def _source_data():
     import aseis.source as asrc
-    from aseis.source._synthetic import make_source_dataset
+    from aseis.testing import make_source_dataset
 
     ds = make_source_dataset(n_events=2, n_stations=6)
     return SimpleNamespace(
@@ -195,7 +195,7 @@ PROGRAMS = {
         package="aseis.source",
         verb="local_magnitudes",
         data=_source_data,
-        call=lambda f, x, d, **kw: f(x, d.wa, d.inventory, **kw),
+        call=lambda f, x, d, **kw: f(x, d.inventory, d.wa, **kw),
         bad=(dict(n_iqr=-1.0), "n_iqr"),
         summary=magnitudes,
     ),

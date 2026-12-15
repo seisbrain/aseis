@@ -245,8 +245,11 @@ def magnitude_rows(
     count,
     comments,
     preferred,
+    contributions,
 ) -> pd.DataFrame:
-    """New magnitude rows of ``kind`` (``"Mw"``, ``"Me"``, ``"ML"``)."""
+    """New magnitude rows of ``kind`` (``"Mw"``, ``"Me"``, ``"ML"``), each
+    with its cell of station magnitude contributions
+    (`aseis.core.tables.magnitude_contributions()`)."""
     lower = np.asarray(lower, dtype=np.float64)
     upper = np.asarray(upper, dtype=np.float64)
     return T.new_rows(
@@ -265,6 +268,96 @@ def magnitude_rows(
         evaluation_mode=["automatic"] * len(lower),
         comments=list(comments),
         preferred=np.asarray(preferred, dtype=bool),
+        station_magnitude_contributions=list(contributions),
+    )
+
+
+def contribution_cells(rows: pd.DataFrame) -> dict:
+    """Per event, the contributions cell of the station magnitude
+    ``rows`` (with ``event_id``, ``resource_id``, ``weight`` and
+    ``residual`` columns)."""
+    return {
+        event: T.magnitude_contributions(
+            part["resource_id"], part["weight"], part["residual"]
+        )
+        for event, part in rows.groupby("event_id", sort=False)
+    }
+
+
+def fit_station_magnitudes(
+    good: pd.DataFrame, column: str, weight, event_value: pd.Series, refs, kind: str
+) -> tuple[pd.DataFrame, dict]:
+    """
+    Station magnitudes of ``kind`` from the ``column`` of the fits
+    ``good`` (of `_averages()`, with their ``weight`` in the event
+    average), one per fit with a value of an event of ``event_value``
+    (the event magnitudes, by event id), and their contributions cells.
+    """
+    fits = good.assign(weight=weight)
+    if column not in fits.columns:
+        fits[column] = np.nan
+    fits = fits[
+        fits["event_id"].isin(event_value.dropna().index)
+        & np.isfinite(fits[column].to_numpy(dtype=np.float64))
+    ]
+    mag = fits[column].to_numpy(dtype=np.float64)
+    events = fits["event_id"].to_numpy(dtype=object)
+
+    def error(suffix):
+        name = f"{column}{suffix}"
+        if name in fits.columns:
+            return fits[name].to_numpy(dtype=np.float64)
+        return np.full(len(fits), np.nan)
+
+    def text(name):
+        if name in fits.columns:
+            return fits[name].fillna("").astype(str).to_numpy(dtype=object)
+        return np.full(len(fits), "", dtype=object)
+
+    rows = pd.DataFrame(
+        {
+            "event_id": events,
+            "resource_id": T.new_ids(PROGRAM, "station_magnitude", len(fits)),
+            "mag": mag,
+            "mag_lower_uncertainty": error("_lower"),
+            "mag_upper_uncertainty": error("_upper"),
+            "origin_id": refs.loc[events, "resource_id"].to_numpy(dtype=object),
+            "network": fits["network"].to_numpy(dtype=object),
+            "station": fits["station"].to_numpy(dtype=object),
+            "location": text("location"),
+            "channel": np.array([c[:-1] for c in text("channel")], dtype=object),
+            "amplitude_id": "",
+            "station_magnitude_type": kind,
+            "weight": fits["weight"].to_numpy(dtype=np.float64),
+            "residual": mag - event_value.reindex(events).to_numpy(dtype=np.float64),
+        }
+    )
+    return rows, contribution_cells(rows)
+
+
+def station_magnitude_events(rows: pd.DataFrame) -> pd.DataFrame:
+    """The events results that attach the station magnitude ``rows``."""
+    columns = [
+        "event_id",
+        "resource_id",
+        "mag",
+        "mag_lower_uncertainty",
+        "mag_upper_uncertainty",
+        "origin_id",
+        "network",
+        "station",
+        "location",
+        "channel",
+        "amplitude_id",
+        "station_magnitude_type",
+    ]
+    return T.new_station_magnitudes(
+        PROGRAM,
+        method_id=[
+            f"smi:local/aseis/method/{PROGRAM}/{kind}"
+            for kind in rows["station_magnitude_type"]
+        ],
+        **{c: rows[c].to_numpy() for c in columns},
     )
 
 

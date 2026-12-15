@@ -85,7 +85,7 @@ def test_wood_anderson_matches_obspy():
 def test_local_magnitudes_of_the_synthetic_catalog():
     d = dataset()
     wa = asrc.wood_anderson(d.stream)
-    cat = asrc.local_magnitudes(d.catalog, wa, d.inventory)
+    cat = asrc.local_magnitudes(d.catalog, d.inventory, wa)
     tables = T.to_tables(cat)
     amps = tables.amplitudes
     assert len(amps) == 2 * 8 * 2  # N and E at each station
@@ -99,7 +99,22 @@ def test_local_magnitudes_of_the_synthetic_catalog():
     # Larger events have larger ML.
     assert ml.mag.iloc[1] - ml.mag.iloc[0] == pytest.approx(MW[1] - MW[0], abs=0.3)
     assert cat[0].preferred_magnitude().magnitude_type == "ML"
-    assert "XX.S000=" in cat[0].magnitudes[0].comments[0].text
+    # One ML station magnitude per amplitude; the contributions' weighted
+    # mean is the event's ML, and the outlier station weighs nothing.
+    for event in cat:
+        ml_mag = event.magnitudes[0]
+        assert not ml_mag.comments
+        sms = {s.resource_id.id: s for s in event.station_magnitudes}
+        assert len(sms) == 16
+        amp_ids = {a.resource_id.id for a in event.amplitudes}
+        assert {s.amplitude_id.id for s in sms.values()} == amp_ids
+        contrib = ml_mag.station_magnitude_contributions
+        w = np.array([c.weight for c in contrib])
+        m = np.array([sms[c.station_magnitude_id.id].mag for c in contrib])
+        assert w.sum() == pytest.approx(1.0)
+        assert (w == 0).sum() == 2 * (16 // 2 - ml_mag.station_count)
+        assert w @ m == pytest.approx(ml_mag.mag, abs=1e-12)
+        assert contrib[0].residual == pytest.approx(m[0] - ml_mag.mag)
     # The amplitude is the largest absolute WA value in the window.
     a = amps.iloc[0]
     tr = next(
@@ -120,8 +135,8 @@ def test_local_magnitudes_options_and_failures():
     with pytest.warns(asrc.MissingWaveformWarning, match="S000"):
         cat = asrc.local_magnitudes(
             d.catalog,
-            st,
             d.inventory,
+            st,
             distance_correction="bakun_joyner_1984",
             n_iqr=np.inf,
             signal_pre_time=0.0,
@@ -130,20 +145,20 @@ def test_local_magnitudes_options_and_failures():
     assert all(m.station_count == 7 for ev in cat for m in ev.magnitudes)
     # Without horizontal channels no event gets an ML.
     with pytest.warns(asrc.MagnitudeFailedWarning):
-        out = asrc.local_magnitudes(d.catalog, wa.select(channel="HHZ"), d.inventory)
+        out = asrc.local_magnitudes(d.catalog, d.inventory, wa.select(channel="HHZ"))
     assert not sum(len(ev.magnitudes) for ev in out)
     # Inplace with tables.
     tables = T.to_tables(d.catalog)
-    assert asrc.local_magnitudes(tables, wa, d.inventory, inplace=True) is tables
+    assert asrc.local_magnitudes(tables, d.inventory, wa, inplace=True) is tables
     for kw, match in [
         (dict(ml_window_length=0.0), "ml_window_length"),
         (dict(n_iqr=-1.0), "n_iqr"),
         (dict(distance_correction="x"), "distance_correction"),
     ]:
         with pytest.raises(ValueError, match=match):
-            asrc.local_magnitudes(d.catalog, wa, d.inventory, **kw)
+            asrc.local_magnitudes(d.catalog, d.inventory, wa, **kw)
     with pytest.raises(TypeError):
-        asrc.local_magnitudes(d.catalog, wa, d.inventory, window=3)
+        asrc.local_magnitudes(d.catalog, d.inventory, wa, window=3)
 
 
 def test_local_magnitudes_use_the_p_pick_without_s():
@@ -152,7 +167,7 @@ def test_local_magnitudes_use_the_p_pick_without_s():
     picks = tables.picks[tables.picks.phase_hint == "P"]
     tables = T.EventTables(**{**tables.as_dict(), "picks": picks})
     wa = asrc.wood_anderson(d.stream)
-    out = asrc.local_magnitudes(tables, wa, d.inventory)
+    out = asrc.local_magnitudes(tables, d.inventory, wa)
     amps = out.amplitudes
     assert len(amps) == 32
     assert set(amps.pick_id) <= set(picks.resource_id)

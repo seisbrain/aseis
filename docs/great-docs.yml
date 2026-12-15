@@ -331,3 +331,4 @@ reference:
         - examples.load
         - examples.Example
         - testing.make_synthetic_dataset
+        - testing.make_source_dataset

@@ -259,7 +259,7 @@ d = dataset()
 spec = asrc.spectra(d.catalog, d.stream)
 fits = asrc.fit_spectra(d.catalog, d.inventory, d.model, spec)
 wa = asrc.wood_anderson(d.stream)
-cat = asrc.local_magnitudes(d.catalog, wa, d.inventory)
+cat = asrc.local_magnitudes(d.catalog, d.inventory, wa)
 sys.stdout.buffer.write(pickle.dumps((
     spec.signal.values, fits.drop(columns=[]).to_numpy(dtype=object),
     [m.mag for ev in cat for m in ev.magnitudes],
@@ -279,6 +279,6 @@ def test_runs_on_the_aseis_pool():
         "d = dataset()\n"
         "spec = asrc.spectra(d.catalog, d.stream)\n"
         "asrc.fit_spectra(d.catalog, d.inventory, d.model, spec)\n"
-        "asrc.local_magnitudes(d.catalog, asrc.wood_anderson(d.stream), d.inventory)\n"
+        "asrc.local_magnitudes(d.catalog, d.inventory, asrc.wood_anderson(d.stream))\n"
         "asrc.horizontal_peaks(d.stream)\n"
     )

@@ -6,7 +6,7 @@ import warnings
 from functools import cache
 
 import aseis.source as asrc
-from aseis.source._synthetic import make_source_dataset
+from aseis.testing import make_source_dataset
 
 #: True parameters of the default dataset's two events.
 MW = (2.5, 3.5)

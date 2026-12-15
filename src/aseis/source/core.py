@@ -528,8 +528,8 @@ def spectra(
     Examples
     --------
     >>> import aseis.source as asrc
-    >>> from aseis.source._synthetic import make_source_dataset
-    >>> data = make_source_dataset(n_events=1, n_stations=4)
+    >>> from aseis import testing
+    >>> data = testing.make_source_dataset(n_events=1, n_stations=4)
     >>> spec = asrc.spectra(data.catalog, data.stream)
     >>> int(spec.combined.sum())
     4
@@ -858,8 +858,8 @@ def fit_spectra(
     Examples
     --------
     >>> import aseis.source as asrc
-    >>> from aseis.source._synthetic import make_source_dataset
-    >>> data = make_source_dataset(n_events=1, n_stations=4, mw=3.0)
+    >>> from aseis import testing
+    >>> data = testing.make_source_dataset(n_events=1, n_stations=4, mw=3.0)
     >>> spec = asrc.spectra(data.catalog, data.stream)
     >>> fits = asrc.fit_spectra(data.catalog, data.inventory, data.model, spec)
     >>> bool(abs(fits.mw.median() - 3.0) < 0.05)
@@ -963,16 +963,29 @@ def source_parameters(fits: pd.DataFrame, *, n_iqr=None) -> pd.DataFrame:
         (distances to the ends of its interval) and ``<name>_count``
         (fits averaged: one per instrument, as in SourceSpec), and
         ``mw_stations``, ``energy_stations`` and ``me_stations`` (distinct
-        stations among the fits averaged, the magnitudes' station count).
+        stations among the fits averaged, the magnitudes' station count),
+        and ``n_iqr`` (the outlier limit, ``inf`` for none, which
+        `spectral_magnitudes()` reads).
     """
     k = _n_iqr(n_iqr)
+    out = _averages(fits, k)[1]
+    out["n_iqr"] = np.inf if k is None else k
+    return out
+
+
+def _averages(fits: pd.DataFrame, k: float | None):
+    """
+    The good fits of ``fits`` (status 0) in event order, the table of
+    `source_parameters()` without its ``n_iqr`` column, and each good
+    fit's weight in its event's ``mw`` and ``energy`` averages.
+    """
     required = ("event_id", "network", "station", "status", "mw")
     missing = [c for c in required if c not in fits.columns]
     if missing:
         raise ValueError(f"fits must be a table of fit_spectra(); missing {missing}")
     good = fits[fits["status"].to_numpy() == 0]
     order = np.argsort(pd.factorize(good["event_id"])[0], kind="stable")
-    good = good.iloc[order]
+    good = good.iloc[order].reset_index(drop=True)
     codes, events = pd.factorize(good["event_id"])
     offsets = np.concatenate(
         [[0], np.cumsum(np.bincount(codes, minlength=len(events)))]
@@ -988,6 +1001,7 @@ def source_parameters(fits: pd.DataFrame, *, n_iqr=None) -> pd.DataFrame:
         return counts.reindex(range(len(events)), fill_value=0).to_numpy()
 
     out["n_stations"] = stations(np.ones(len(good), dtype=bool))
+    weights = {}
     for name, log in _AVERAGED:
 
         def column(suffix, name=name):
@@ -1009,8 +1023,8 @@ def source_parameters(fits: pd.DataFrame, *, n_iqr=None) -> pd.DataFrame:
         out[f"{name}_upper"] = s["upper"]
         out[f"{name}_count"] = s["n"]
         if name in ("mw", "energy"):
-            used = ~np.asarray(s["outlier"], dtype=bool) & np.isfinite(column(""))
-            out[f"{name}_stations"] = stations(used)
+            weights[name] = s["weight"]
+            out[f"{name}_stations"] = stations(s["weight"] > 0)
     er = out["energy"].to_numpy()
     me = energy_magnitude(er)
     out["me"] = me
@@ -1018,26 +1032,34 @@ def source_parameters(fits: pd.DataFrame, *, n_iqr=None) -> pd.DataFrame:
     out["me_upper"] = energy_magnitude(er + out["energy_upper"].to_numpy()) - me
     out["me_count"] = out["energy_count"]
     out["me_stations"] = out["energy_stations"]
-    return out
+    return good, out, weights
 
 
-def spectral_magnitudes(catalog, parameters: pd.DataFrame, *, inplace: bool = False):
+def spectral_magnitudes(
+    catalog, fits: pd.DataFrame, parameters: pd.DataFrame, *, inplace: bool = False
+):
     """
-    Add the moment and energy magnitudes of `source_parameters()` to their
-    events.
+    Add the moment and energy magnitudes of `source_parameters()`, with
+    their station magnitudes, to their events.
 
     Each event gets an ``Mw`` magnitude (with its lower and upper
-    uncertainties, station count and a comment with fc, the stress drop,
-    the radiated energy, t* and the source radius), and an ``Me``
-    magnitude where its energy is known. The Mw becomes the event's
-    preferred magnitude when it had none.
+    uncertainties, the number of distinct stations as its station count,
+    and a comment with fc, the stress drop, the radiated energy, t* and
+    the source radius), and an ``Me`` magnitude where its energy is known.
+    Each fit used gives an ``Mw`` (and ``Me``) station magnitude on its
+    instrument (channel: band and instrument code), and each magnitude
+    lists them as station magnitude contributions with their weight in
+    the average (0 for an outlier) and residual. The Mw becomes the
+    event's preferred magnitude when it had none.
 
     Parameters
     ----------
     catalog : obspy.core.event.Catalog, obsplus catalog or EventTables
         The events.
+    fits : pandas.DataFrame
+        The table of `fit_spectra()` that ``parameters`` averages.
     parameters : pandas.DataFrame
-        The table of `source_parameters()`.
+        The table of `source_parameters()` of ``fits``.
     inplace : bool, default False
         Change and return ``catalog`` itself.
 
@@ -1046,14 +1068,31 @@ def spectral_magnitudes(catalog, parameters: pd.DataFrame, *, inplace: bool = Fa
     obspy.core.event.Catalog, obsplus catalog or EventTables
         The catalog, of the kind of ``catalog``, with the magnitudes.
         Events without a magnitude raise a `MagnitudeFailedWarning`.
+
+    Raises
+    ------
+    ValueError
+        If ``parameters`` is not the table of `source_parameters()` of
+        ``fits``.
     """
     missing = [
-        c for c in ("event_id", "mw", "mw_lower", "me") if c not in parameters.columns
+        c
+        for c in ("event_id", "mw", "mw_lower", "me", "n_iqr")
+        if c not in parameters.columns
     ]
     if missing:
         raise ValueError(
             f"parameters must be a table of source_parameters(); missing {missing}"
         )
+    limit = pd.unique(parameters["n_iqr"].to_numpy(dtype=np.float64))
+    if len(limit) > 1:
+        raise ValueError("parameters must come from one source_parameters() call")
+    k = None if not len(limit) or np.isinf(limit[0]) else float(limit[0])
+    good, again, weights = _averages(fits, k)
+    mine = parameters.set_index("event_id")
+    redo = again.set_index("event_id").reindex(mine.index)
+    if not np.allclose(redo["mw"], mine["mw"], rtol=0, atol=1e-9, equal_nan=True):
+        raise ValueError("parameters are not the source_parameters() of fits")
     T.check_input(catalog, inplace=inplace)
     tables = T.to_tables(catalog)
     refs = C.origins(tables)
@@ -1072,6 +1111,17 @@ def spectral_magnitudes(catalog, parameters: pd.DataFrame, *, inplace: bool = Fa
         )
         for r in par.itertuples()
     ]
+    has_me = np.isfinite(par["me"].to_numpy(dtype=np.float64))
+    station_rows, contributions = [], {}
+    for kind, column, weight, events in (
+        ("Mw", "mw", weights["mw"], ids),
+        ("Me", "me", weights["energy"], ids[has_me]),
+    ):
+        rows, cells = C.fit_station_magnitudes(
+            good, column, weight, par.set_index("event_id")[column], refs, kind
+        )
+        station_rows.append(rows)
+        contributions[kind] = [cells.get(e, ()) for e in events]
     mw = C.magnitude_rows(
         ids,
         origin_ids,
@@ -1082,8 +1132,8 @@ def spectral_magnitudes(catalog, parameters: pd.DataFrame, *, inplace: bool = Fa
         par["mw_stations"],
         comments,
         C.without_preferred_magnitude(tables, ids),
+        contributions["Mw"],
     )
-    has_me = np.isfinite(par["me"].to_numpy(dtype=np.float64))
     me = C.magnitude_rows(
         ids[has_me],
         origin_ids[has_me],
@@ -1094,10 +1144,17 @@ def spectral_magnitudes(catalog, parameters: pd.DataFrame, *, inplace: bool = Fa
         par["me_stations"][has_me],
         [""] * int(has_me.sum()),
         np.zeros(int(has_me.sum()), dtype=bool),
+        contributions["Me"],
     )
     magnitudes = pd.concat([mw, me], ignore_index=True)
     return T.output_results(
-        catalog, tables, {"magnitudes": magnitudes}, inplace=inplace
+        catalog,
+        tables,
+        {
+            "magnitudes": magnitudes,
+            "events": C.station_magnitude_events(pd.concat(station_rows)),
+        },
+        inplace=inplace,
     )
 
 
@@ -1344,8 +1401,8 @@ def local_magnitudes_arrays(
 
 def local_magnitudes(
     catalog,
-    stream,
     stations,
+    stream,
     *,
     distance_correction=None,
     signal_pre_time=None,
@@ -1370,10 +1427,10 @@ def local_magnitudes(
     ----------
     catalog : obspy.core.event.Catalog, obsplus catalog or EventTables
         Events with picks.
-    stream : obspy.Stream
-        Wood-Anderson displacement (m), from `wood_anderson()`.
     stations : obspy.Inventory or pandas.DataFrame
         Station coordinates.
+    stream : obspy.Stream
+        Wood-Anderson displacement (m), from `wood_anderson()`.
     distance_correction : str, optional
         As for `local_magnitude()` (default ``"hutton_boore_1987"``).
     signal_pre_time : float, optional
@@ -1392,17 +1449,21 @@ def local_magnitudes(
     -------
     obspy.core.event.Catalog, obsplus catalog or EventTables
         The catalog, of the kind of ``catalog``, with an ``ML`` magnitude
-        per event (preferred when the event had no preferred magnitude;
-        its comment lists the station magnitudes) and an ``AML``
-        amplitude per channel (zero-to-peak, m, its pick and window).
+        per event (preferred when the event had no preferred magnitude), an
+        ``AML`` amplitude per channel (zero-to-peak, m, its pick and
+        window) and an ``ML`` station magnitude per amplitude. The
+        magnitude's station magnitude contributions weigh each channel by
+        its station's share of the average (equal shares, 0 for an
+        outlier) divided among the station's channels, so the weighted
+        mean of the channel magnitudes is the event's.
 
     Examples
     --------
     >>> import aseis.source as asrc
-    >>> from aseis.source._synthetic import make_source_dataset
-    >>> data = make_source_dataset(n_events=1, n_stations=4)
+    >>> from aseis import testing
+    >>> data = testing.make_source_dataset(n_events=1, n_stations=4)
     >>> wa = asrc.wood_anderson(data.stream)
-    >>> cat = asrc.local_magnitudes(data.catalog, wa, data.inventory)
+    >>> cat = asrc.local_magnitudes(data.catalog, data.inventory, wa)
     >>> cat[0].preferred_magnitude().magnitude_type
     'ML'
     """
@@ -1502,46 +1563,71 @@ def local_magnitudes(
         time_end=np.full(len(good), length - pre),
         evaluation_mode=["automatic"] * len(good),
     )
-    magnitudes = _event_local_magnitudes(tables, refs, good, k)
+    good = good.assign(amplitude_id=amplitudes["resource_id"].to_numpy(dtype=object))
+    magnitudes, station_rows = _event_local_magnitudes(tables, refs, good, k)
     return T.output_results(
         catalog,
         tables,
-        {"amplitudes": amplitudes, "magnitudes": magnitudes},
+        {
+            "amplitudes": amplitudes,
+            "magnitudes": magnitudes,
+            "events": C.station_magnitude_events(station_rows),
+        },
         inplace=inplace,
     )
 
 
 def _event_local_magnitudes(tables, refs, good: pd.DataFrame, k: float | None):
-    """The ML magnitude rows of `local_magnitudes()`."""
+    """The ML magnitude rows of `local_magnitudes()` and the station
+    magnitude rows (one per amplitude of ``good``) they average."""
     stations = (
         good.groupby(["event_id", "network", "station"], sort=False)["ml"]
-        .mean()
+        .agg(["mean", "size"])
         .reset_index()
     )
     codes, events = pd.factorize(stations["event_id"])
-    stations = stations.iloc[np.argsort(codes, kind="stable")]
+    stations = stations.iloc[np.argsort(codes, kind="stable")].reset_index(drop=True)
     codes, events = pd.factorize(stations["event_id"])
     counts = np.bincount(codes, minlength=len(events))
     offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
-    ml = np.ascontiguousarray(stations["ml"].to_numpy(dtype=np.float64))
+    ml = np.ascontiguousarray(stations["mean"].to_numpy(dtype=np.float64))
     nan = np.full(len(ml), np.nan)
     s = _src.summarize(ml, nan, nan, offsets, logarithmic=False, n_iqr=k)
     keep = np.isfinite(s["value"])
     ids = np.asarray(events, dtype=object)
     lost = sorted(set(refs.index) - set(ids[keep]))
     aw.warn_events(MagnitudeFailedWarning, "have no local magnitude", lost)
-    comments = []
-    for e in range(len(ids)):
-        part = stations.iloc[offsets[e] : offsets[e + 1]]
-        listed = ", ".join(
-            f"{n}.{st}={m:.2f}"
-            for n, st, m in zip(
-                part["network"], part["station"], part["ml"], strict=True
-            )
-        )
-        comments.append(f"aseis.source station ML: {listed}")
+    # Each channel's weight: its station's share over the station's channels.
+    stations["weight"] = s["weight"] / stations["size"].to_numpy()
+    stations["event_ml"] = s["value"][codes]
+    chan = good.merge(
+        stations[["event_id", "network", "station", "weight", "event_ml"]],
+        on=["event_id", "network", "station"],
+    )
+    chan = chan[chan["event_id"].isin(ids[keep])]
+    rows = pd.DataFrame(
+        {
+            "event_id": chan["event_id"].to_numpy(dtype=object),
+            "resource_id": T.new_ids(C.PROGRAM, "station_magnitude", len(chan)),
+            "mag": chan["ml"].to_numpy(dtype=np.float64),
+            "mag_lower_uncertainty": np.nan,
+            "mag_upper_uncertainty": np.nan,
+            "origin_id": refs.loc[chan["event_id"], "resource_id"].to_numpy(
+                dtype=object
+            ),
+            "network": chan["network"].to_numpy(dtype=object),
+            "station": chan["station"].to_numpy(dtype=object),
+            "location": chan["location"].to_numpy(dtype=object),
+            "channel": chan["channel"].to_numpy(dtype=object),
+            "amplitude_id": chan["amplitude_id"].to_numpy(dtype=object),
+            "station_magnitude_type": "ML",
+            "weight": chan["weight"].to_numpy(dtype=np.float64),
+            "residual": (chan["ml"] - chan["event_ml"]).to_numpy(dtype=np.float64),
+        }
+    )
+    cells = C.contribution_cells(rows)
     ids = ids[keep]
-    return C.magnitude_rows(
+    magnitudes = C.magnitude_rows(
         ids,
         refs.loc[ids, "resource_id"].to_numpy(dtype=object),
         "ML",
@@ -1549,6 +1635,8 @@ def _event_local_magnitudes(tables, refs, good: pd.DataFrame, k: float | None):
         s["lower"][keep],
         s["upper"][keep],
         s["n"][keep],
-        [c for c, ok in zip(comments, keep, strict=True) if ok],
+        [""] * len(ids),
         C.without_preferred_magnitude(tables, ids),
+        [cells.get(e, ()) for e in ids],
     )
+    return magnitudes, rows

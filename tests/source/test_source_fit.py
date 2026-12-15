@@ -113,6 +113,10 @@ def test_source_parameters_skip_failed_fits_and_need_a_fit_table():
     ]
     out = asrc.source_parameters(narrow)
     assert np.isnan(out.fc).all() and np.isfinite(out.mw).all()
+    # Their station magnitudes have no location or channel.
+    cat = asrc.spectral_magnitudes(dataset().catalog, narrow, out)
+    codes = {s.waveform_id.channel_code for s in cat[0].station_magnitudes}
+    assert codes <= {None, ""}
 
 
 def test_p_fits():
@@ -197,7 +201,7 @@ def test_bad_fit_inputs(spec, kw, match):
 def test_spectral_magnitudes():
     d = dataset()
     par = asrc.source_parameters(s_fits())
-    cat = asrc.spectral_magnitudes(d.catalog, par)
+    cat = asrc.spectral_magnitudes(d.catalog, s_fits(), par)
     assert cat is not d.catalog
     for ev, mw in zip(cat, MW, strict=True):
         types = {m.magnitude_type: m for m in ev.magnitudes}
@@ -207,26 +211,53 @@ def test_spectral_magnitudes():
         assert types["Mw"].station_count == 8
         assert "fc=" in types["Mw"].comments[0].text
         assert types["Mw"].origin_id == ev.preferred_origin().resource_id
+    # One Mw and one Me station magnitude per fit, on its instrument; the
+    # contributions' weighted mean is the event's magnitude.
+    for ev in cat:
+        sms = {s.resource_id.id: s for s in ev.station_magnitudes}
+        assert len(sms) == 2 * 8
+        assert {s.waveform_id.channel_code for s in sms.values()} == {"HH"}
+        for mag in ev.magnitudes:
+            contrib = mag.station_magnitude_contributions
+            w = np.array([c.weight for c in contrib])
+            m = np.array([sms[c.station_magnitude_id.id].mag for c in contrib])
+            types = {
+                sms[c.station_magnitude_id.id].station_magnitude_type for c in contrib
+            }
+            assert types == {mag.magnitude_type}
+            assert w.sum() == pytest.approx(1.0)
+            assert w @ m == pytest.approx(mag.mag, abs=1e-9)
     # An event with a preferred magnitude keeps it.
-    again = asrc.spectral_magnitudes(cat, par)
+    again = asrc.spectral_magnitudes(cat, s_fits(), par)
     assert again[0].preferred_magnitude().resource_id == cat[0].preferred_magnitude_id
     # Tables give tables, and inplace returns the input.
     tables = T.to_tables(d.catalog)
-    out = asrc.spectral_magnitudes(tables, par, inplace=True)
+    out = asrc.spectral_magnitudes(tables, s_fits(), par, inplace=True)
     assert out is tables and len(tables.magnitudes) == 4
 
 
 def test_spectral_magnitudes_warn_for_events_without_one():
     d = dataset()
-    par = asrc.source_parameters(s_fits())
-    par.loc[1, "mw"] = np.nan
-    par.loc[0, "me"] = np.nan
+    fits = s_fits().copy()
+    first = fits.event_id == fits.event_id[0]
+    fits.loc[~first, "status"] = 3  # no usable fit of the second event
+    fits.loc[first, "energy"] = np.nan  # no energy of the first
+    par = asrc.source_parameters(fits)
     with pytest.warns(asrc.MagnitudeFailedWarning, match="event/1"):
-        cat = asrc.spectral_magnitudes(d.catalog, par)
+        cat = asrc.spectral_magnitudes(d.catalog, fits, par)
     assert [m.magnitude_type for m in cat[0].magnitudes] == ["Mw"]
     assert not cat[1].magnitudes
+    assert {m.station_magnitude_type for m in cat[0].station_magnitudes} == {"Mw"}
     with pytest.raises(ValueError, match="source_parameters"):
-        asrc.spectral_magnitudes(d.catalog, par.drop(columns="me"))
+        asrc.spectral_magnitudes(d.catalog, fits, par.drop(columns="me"))
+    # Parameters of other fits, or of several calls, are refused.
+    other = fits.copy()
+    other.loc[0, "mw"] += 0.5
+    with pytest.raises(ValueError, match="not the source_parameters"):
+        asrc.spectral_magnitudes(d.catalog, other, par)
+    mixed = pd.concat([par, asrc.source_parameters(fits, n_iqr=1.0)])
+    with pytest.raises(ValueError, match="one source_parameters"):
+        asrc.spectral_magnitudes(d.catalog, fits, mixed)
 
 
 def test_geometry_uses_the_instrument_and_its_burial_depth():
@@ -272,3 +303,45 @@ def test_geometry_uses_the_instrument_and_its_burial_depth():
     np.testing.assert_allclose(
         geo.distance, [np.hypot(epi[0], 5100.0), np.hypot(epi[1], 5000.0)]
     )
+
+
+def test_station_magnitudes_round_trip(tmp_path):
+    """Station magnitudes, their amplitudes and the contributions survive
+    QuakeML and the event tables, for every input kind."""
+    import obspy
+
+    d = dataset()
+    fits = s_fits()
+    wa = asrc.wood_anderson(d.stream)
+
+    def summary(cat):
+        out = []
+        for ev in cat:
+            sms = {s.resource_id.id: s for s in ev.station_magnitudes}
+            amps = {a.resource_id.id for a in ev.amplitudes}
+            for mag in ev.magnitudes:
+                for c in mag.station_magnitude_contributions:
+                    sm = sms[c.station_magnitude_id.id]
+                    linked = sm.amplitude_id is None or sm.amplitude_id.id in amps
+                    out.append((mag.magnitude_type, round(sm.mag, 9), c.weight, linked))
+        return sorted(out)
+
+    want = None
+    for source in (d.catalog, T.to_tables(d.catalog), T.to_pydantic(d.catalog)):
+        par = asrc.source_parameters(fits)
+        out = asrc.spectral_magnitudes(source, fits, par)
+        out = asrc.local_magnitudes(out, d.inventory, wa)
+        cat = T.to_obspy(out)
+        got = summary(cat)
+        assert all(linked for *_, linked in got)
+        assert len(got) == 2 * (16 + 8 + 8)  # ML per channel; Mw, Me per fit
+        if want is None:
+            want = got
+        assert got == want
+        path = tmp_path / "cat.xml"
+        cat.write(str(path), format="QUAKEML")
+        back = obspy.read_events(str(path))
+        assert summary(back) == want
+        assert summary(T.to_obspy(T.to_tables(back))) == want
+        ref = back[0].magnitudes[-1].station_magnitude_contributions[0]
+        assert ref.station_magnitude_id.get_referred_object() is not None
