@@ -111,9 +111,10 @@ class EventTables:
     Construct it with `to_tables()`, or from your own DataFrames; the
     constructor normalizes and validates the frames it is given (missing
     tables are empty, missing columns take their missing value, dtypes are
-    set, enumerations checked, links verified, bad events left out). Every
-    program takes and returns it; `to_obspy()` and `to_pydantic()` convert
-    it to a catalog.
+    set, enumerations checked, links verified, bad events left out). The
+    location, relocation and focal-mechanism programs take it and return
+    it, and `aseis.pyocto.associate()` returns it; `to_obspy()` and
+    `to_pydantic()` convert it to a catalog.
 
     The tables and their main columns (units):
 
@@ -126,7 +127,9 @@ class EventTables:
     - ``picks``, one per pick: ``event_id``, ``resource_id``, ``network``,
       ``station``, ``location``, ``channel``, ``phase_hint``, ``time``
       (UTC), ``uncertainty`` (s), ``polarity``, ``onset``.
-    - ``arrivals``, one per pick used by an origin: ``event_id``,
+    - ``arrivals``, one per pick associated with an origin (its
+      ``time_weight``, and the origin's ``used_phase_count``, tell whether
+      it was used): ``event_id``,
       ``origin_id``, ``pick_id``, ``phase``, ``distance`` (epicentral,
       degrees), ``azimuth`` and ``takeoff_angle`` (degrees),
       ``time_residual`` (s), ``time_weight``.
@@ -138,8 +141,9 @@ class EventTables:
     Ids are text: ``event_id`` is the event's resource id (made unique) and
     links every table to its event, ``resource_id`` is a row's own id, and
     ``origin_id`` and ``pick_id`` link an arrival to its origin and pick.
-    Times are ``datetime64[ns]`` (UTC); depths are in m and distances in
-    degrees, as in QuakeML; missing text is ``""``, a missing number NaN.
+    Times are ``datetime64[ns]`` (UTC); depths are in m and epicentral
+    distances in degrees, as in QuakeML (uncertainties of a position, such
+    as ``horizontal_uncertainty``, in m); missing text is ``""``, a missing number NaN.
     Names follow obsplus (``picks_to_df``, ``arrivals_to_df``,
     ``events_to_df``), and ``aseis.core.schema.SCHEMAS`` lists every column
     of every table.

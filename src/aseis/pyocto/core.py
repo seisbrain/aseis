@@ -831,9 +831,11 @@ def associate(
         the location model from the search volume to a station, plus the
         tolerance.
     tolerance : float, optional
-        Half-width (s) of the arrival windows of the octree search, default
-        2.0. Larger for a cruder model or a sparser network. Not used for a
-        PyOcto model object, which carries its own.
+        Time (s) added on each side of a node's window of predicted arrival
+        times in the octree search (the window already spans the node's
+        extent), default 2.0. Larger for a cruder model or a sparser
+        network. A PyOcto model object carries its own search tolerance;
+        this one is still added to the default ``time_before``.
     association_cutoff_distance : float, optional
         Only picks at stations within this distance (km) of a search node
         take part in the octree search; default None, no cutoff. Not used

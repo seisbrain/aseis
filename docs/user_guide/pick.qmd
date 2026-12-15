@@ -49,7 +49,7 @@ fig.tight_layout()
 ::: {.callout-warning}
 ## Picks for association
 
-By default only vertical components are picked, and their picks are labeled P ([Phases](#phases)). PyOcto's default settings need S picks at 3 stations and both phases at 3, so P picks alone give no events: set its pick minima for P only ([P picks only](pyocto.qmd#p-picks-only)).
+The triggers, FilterPicker and Baer pick only vertical components by default and label their picks P ([Phases](#phases)); `ar_aic` gives P and S. PyOcto's default settings need S picks at 3 stations and both phases at 3, so a table of P picks alone gives no events: set its pick minima for P only ([P picks only](pyocto.qmd#p-picks-only)).
 :::
 
 The other pickers are called the same way:
@@ -57,7 +57,7 @@ The other pickers are called the same way:
 ```python
 apick.trigger(st, "recursive", on=3.5, off=1.5)    # STA/LTA triggers
 apick.baer(st)                                     # Baer-Kradolfer
-apick.ar_aic(three_component_stream)               # P and S
+apick.ar_aic(st)    # P and S; needs Z, N and E (or 1, 2) traces per station
 apick.refine(st, picks, window=(1.0, 0.5))         # AIC onsets
 apick.characteristic(st, "classic", sta=0.5, lta=10.0)  # a Stream of functions
 ```

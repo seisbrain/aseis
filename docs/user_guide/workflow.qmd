@@ -55,7 +55,7 @@ model = aio.read_velocity_model("model.csv")  # depth, vp, vs columns
 | `phase_hint` | `P`, `S` or another first arrival (`Pg`, `Sn`, ...). |
 | `time` | Pick time (UTC), as `datetime64`. |
 | `uncertainty` | Optional: pick error (s), which sets the weights. |
-| `location`, `channel` | Optional: SEED codes. |
+| `location`, `channel` | SEED codes; `""` where unknown. |
 | `polarity`, `onset` | For HASH: `positive`/`negative` and `impulsive`/`emergent`. |
 
 - Stations: a DataFrame with `network`, `station`, `latitude`, `longitude`, `elevation` (m), or an ObsPy inventory.
@@ -70,7 +70,7 @@ Picks without events: [PyOcto](pyocto.qmd) groups them into events, each with a 
 ```{python}
 import aseis.pyocto as octo
 
-tables = octo.associate(picks.drop(columns="event_id"), stations, model)
+tables = octo.associate(picks, stations, model)  # ignores any event_id
 assert len(tables.events) > 0, "no events: check PyOcto's pick minima"
 len(tables.events)
 ```

@@ -365,7 +365,8 @@ print(
 `control["layers"]` gives the depth, vp and vs columns that `velocity.layered_model` takes when the layers have no gradients. `aseis.io.read_velocity_model` reads the `LAYER`s of a control file too, but refuses one with `INCLUDE` (whose file could change the model), so a control file that includes its stations goes through `control_inputs`. NLLoc's `LOCFILES` observation path is a glob pattern; for several files, read each match of `project.glob(...)`.
 
 ```{python}
-#| echo: false
+#| code-fold: true
+#| code-summary: "Back to the starting directory"
 os.chdir(home)
 ```
 

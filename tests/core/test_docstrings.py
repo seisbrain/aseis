@@ -156,9 +156,9 @@ def parsed_docstrings():
 
 #: Sections whose entries have a name or type line and an indented description.
 ENTRY_SECTIONS = {"parameters", "other parameters", "returns", "yields", "raises"}
-#: A line Markdown renders as code outside a fence: a doctest prompt or
-#: continuation (``>>>``, ``...``).
-PROMPT = re.compile(r"^\s*(>>>|\.\.\.)")
+#: A line the renderer shows as code outside a fence: a doctest prompt or
+#: continuation followed by text (``>>> x``, ``... count``).
+PROMPT = re.compile(r"^\s*(?:>>>|\.\.\.) \S")
 
 
 def test_prose_lines_do_not_render_as_code():
@@ -212,9 +212,14 @@ def test_grouped_parameters_share_their_type():
         signature = getattr(target, "parameters", None)
         if signature is None or not any(s.kind.value == "parameters" for s in sections):
             continue
-        for line in inspect.cleandoc(target.docstring.value).splitlines():
+        lines = inspect.cleandoc(target.docstring.value).splitlines()
+        section = ""
+        for i, line in enumerate(lines):
+            if i + 1 < len(lines) and re.fullmatch(r"-{3,}", lines[i + 1]):
+                section = line.strip().lower()
             match = group.match(line)
-            if not match:
+            # Declarations only: unindented lines of a parameter section.
+            if not match or section not in ("parameters", "other parameters"):
                 continue
             names = [n.strip().lstrip("*") for n in match.group(1).split(",")]
             types = {str(signature[n].annotation) for n in names if n in signature}

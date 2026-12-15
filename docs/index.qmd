@@ -20,7 +20,7 @@ Python 3.14 or newer; see [Installation](user-guide/installation.qmd).
 import aseis.hypoinverse as hypo
 from aseis import examples
 
-ex = examples.load()  # 12 synthetic events, 16 stations, a 1D model
+ex = examples.load()
 located = hypo.locate(ex.catalog, ex.inventory, ex.model)
 depth = located[0].preferred_origin().depth / 1000
 print(f"depth {depth:.2f} km (true {ex.truth.depth_km[0]:.2f} km)")
@@ -76,7 +76,7 @@ relocated = hdd.relocate(located, inv, model)  # selects its own pairs
 mechanisms = ahash.focal_mechanisms(located, inv, model)
 ```
 
-Median distance from the true hypocenters (exact synthetic picks, not a benchmark):
+Median distance of the final catalog from the true hypocenters (exact synthetic picks, not a benchmark). GrowClust leaves events that no cluster takes at their Hypoinverse locations:
 
 ```{python}
 #| code-fold: true
@@ -89,9 +89,13 @@ from aseis import core
 truth = ex.truth.set_index("event_id")
 
 
+def preferred(catalog):
+    return core.to_tables(catalog).origins.query("preferred").set_index("event_id")
+
+
 def median_error(catalog):
     """Median distance (m) of the preferred origins from the truth."""
-    o = core.to_tables(catalog).origins.query("preferred").set_index("event_id")
+    o = preferred(catalog)
     t = truth.loc[o.index]
     m_per_degree = 111_195
     east = (o.longitude - t.longitude) * np.cos(np.radians(t.latitude))
@@ -109,7 +113,13 @@ results = {
     "HypoDD": relocated,
 }
 pd.DataFrame(
-    {"median error (m)": [round(median_error(c)) for c in results.values()]},
+    {
+        "median error (m)": [round(median_error(c)) for c in results.values()],
+        "events it moved": [
+            (preferred(c)["method_id"].str.endswith(name.lower())).sum()
+            for name, c in results.items()
+        ],
+    },
     index=list(results),
 )
 ```

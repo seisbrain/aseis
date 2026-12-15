@@ -2,7 +2,7 @@
 title: "Inputs and outputs"
 ---
 
-The catalog programs take the same inputs in the same order: events, stations, velocity model.
+The location, relocation and focal-mechanism programs take events, then stations; the table gives each call.
 
 | Step | Call |
 |---|---|
@@ -99,7 +99,7 @@ Every program uses the same names, so what you learn for one carries over:
 | | Rule | Example |
 |---|---|---|
 | Functions | `<verb>` for catalogs and event tables, `<verb>_arrays` for numpy arrays, `<verb>_tables` only where noted above | `relocate`, `relocate_tables`, `relocate_arrays` |
-| Inputs | events, `stations`, velocity model, in that order | `hypo.locate(cat, inv, model)` |
+| Inputs | events, then `stations`; the rest as in the table at the top | `hypo.locate(cat, inv, model)` |
 | Results | the kind of the input, and `inplace=`; convert with `core.to_obspy`, `core.to_pydantic`, `core.to_tables` | `core.to_obspy(hypo.locate(tables, ...))` |
 | Status | `STATUS` maps the codes of the `status` column | `aseis.hash.STATUS` |
 | Limits | `LIMITS` holds the largest inputs a call takes | `aseis.hypodd.LIMITS["max_events"]` |
@@ -111,7 +111,7 @@ Names carry no unit suffixes (`max_station_distance`, not `max_station_distance_
 |---|---|---|---|
 | Distance | epicentral distance in degrees (QuakeML) | km | km (x east, y north) |
 | Depth | m below sea level | km | km below sea level |
-| Time | `UTCDateTime`, `datetime64` | s (times in arrays: s since 1970) | s |
+| Time | `UTCDateTime`, `datetime64` | s: travel times and differences; absolute times as each function states (usually s since 1970) | s |
 | Velocity | | km/s | km/s |
 
 Elevations are in m, in station tables too. Angles are in degrees: takeoff from the downward vertical, azimuth clockwise from north. Each docstring states its units. Hypoinverse's layer depths are below its depth datum, not sea level ([Depth datum](hypoinverse.qmd#depth-datum)).
