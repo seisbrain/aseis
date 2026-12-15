@@ -12,6 +12,7 @@ aseis rewrites established seismology programs in Rust, exposes them to Python t
 | Pickers (FilterPicker, ObsPy triggers) | `crates/aseis-pick` | `aseis.pick` | not vendored: PyPI `filterpicker==1.1.0` (MIT, optional, installed locally) and `obspy.signal.trigger` (LGPL-3.0) |
 | PyOcto 0.2.2 | `crates/aseis-pyocto` | `aseis.pyocto` | not vendored; the PyPI package `pyocto==0.2.2` (MIT), installed locally for tests |
 | Waveform processing (ObsPy `Trace`/`Stream` methods) | `crates/aseis-waveform` | `aseis.waveform` | not vendored: ObsPy 1.5.2 (LGPL-3.0) and SciPy (BSD-3-Clause), run from Python as the oracle |
+| Source parameters and magnitudes (SourceSpec method, Wood-Anderson ML, peak ground motion) | `crates/aseis-source` | `aseis.source` | not vendored: SourceSpec 1.8 (reference; CeCILL-2.1), PyPI `sourcespec==1.8` installed locally for tests; ObsPy 1.5.2 (LGPL-3.0) for Wood-Anderson and ML |
 
 ## Layout
 
@@ -78,6 +79,7 @@ Setup that a reader needs to run the next visible block (example data, files) go
 | `aseis.waveform` | `import aseis.waveform as wf` |
 | `aseis.inventory` | `import aseis.inventory as ainv` |
 | `aseis.io` | `import aseis.io as aio` |
+| `aseis.source` | `import aseis.source as asrc` |
 | `aseis.core`, `aseis.examples`, `aseis.testing` | `from aseis import core, examples, testing`, then `core.to_tables(...)`, `examples.load()` |
 | `aseis.core` submodules | by module name: `from aseis.core import grid, proj, velocity`, then `proj.Projection(...)` |
 | a program's file readers | through the alias: `grow.io.read_events(...)`, `hdd.io.read_inputs(...)` |
