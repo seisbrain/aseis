@@ -59,7 +59,11 @@ def env_flag(name: str) -> bool:
 ORACLE = False
 
 #: The pip packages that are oracles, with the version the tests compare with.
-ORACLE_PACKAGES = {"pyocto": PYOCTO_VERSION, "filterpicker": "1.1.0"}
+ORACLE_PACKAGES = {
+    "pyocto": PYOCTO_VERSION,
+    "filterpicker": "1.1.0",
+    "sourcespec": "1.8",
+}
 
 #: The HypoDD example data (``hypodd_examples``) is an oracle too.
 HYPODD_EXAMPLES = "hypodd_examples"

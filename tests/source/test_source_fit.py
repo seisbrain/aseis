@@ -1,0 +1,220 @@
+"""aseis.source fits, event averages and spectral magnitudes against the
+synthetic truth."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+from source_helpers import FC, MW, T_STAR, dataset, s_fits, s_spectra
+
+import aseis.source as asrc
+from aseis.core import tables as T
+from aseis.source import _catalog as C
+
+
+def test_fits_recover_the_truth():
+    fits = s_fits()
+    d = dataset()
+    assert (fits.status == 0).all()
+    assert len(fits) == 16
+    for e, row in d.truth.iterrows():
+        f = fits[fits.event_id == row.event_id]
+        np.testing.assert_allclose(f.mw, MW[e], atol=0.01)
+        np.testing.assert_allclose(f.fc, FC[e], rtol=0.03)
+        np.testing.assert_allclose(f.t_star, T_STAR, atol=0.002)
+    # Derived parameters follow their formulas.
+    np.testing.assert_allclose(fits.m0, asrc.seismic_moment(fits.mw))
+    np.testing.assert_allclose(fits.stress_drop, 7 / 16 * fits.m0 / fits.radius**3)
+    np.testing.assert_allclose(fits.quality_factor, fits.travel_time / fits.t_star)
+    np.testing.assert_allclose(fits.me, asrc.energy_magnitude(fits.energy))
+    assert (fits.mw_lower > 0).all() and (fits.mw_lower == fits.mw_upper).all()
+    assert (fits.m0_lower < fits.m0_upper).all()
+    assert set(fits.phase) == {"S"}
+    # The apparent stress interval comes from the moment's (SourceSpec 1.8
+    # adds the value to its upper end).
+    mu_er = fits.apparent_stress * fits.m0
+    m0_low = fits.m0 - fits.m0_lower
+    np.testing.assert_allclose(
+        fits.apparent_stress + fits.apparent_stress_upper, mu_er / m0_low, rtol=1e-9
+    )
+
+
+def test_radiated_energy_matches_the_brune_closed_form():
+    """SourceSpec's S-wave energy of a Brune source,
+    ``8π ρ β F⁻² ∫ (2π f r Ω(f))² df (1 + 1/15.6)`` with the attenuation
+    removed, is ``8π ρ β F⁻² π³ (r Ω0)² fc³ (1 + 1/15.6)`` over the whole
+    band; the band-limited estimate with the finite-bandwidth correction
+    is within 8% of it (the correction uses the fitted fc, 1.5% off at
+    most, and the noise and smoothing add the rest)."""
+    fits = s_fits()
+    d = dataset()
+    refs = C.origins(T.to_tables(d.catalog))
+    rho, free, rad = 2500.0, 2.0, 0.62
+    beta_r = C.velocity_si(d.model, 0.0, "S")
+    for e, row in d.truth.iterrows():
+        f = fits[fits.event_id == row.event_id]
+        beta_s = C.velocity_si(d.model, refs.loc[row.event_id, "depth"], "S")
+        coeff = 4 * np.pi * rho * beta_s**2.5 * beta_r**0.5 / (free * rad)
+        r_omega0 = row.m0 / coeff
+        er = (
+            8
+            * np.pi
+            * rho
+            * beta_r
+            / free**2
+            * np.pi**3
+            * r_omega0**2
+            * FC[e] ** 3
+            * (1 + 1 / 15.6)
+        )
+        np.testing.assert_allclose(f.energy, er, rtol=0.08)
+        assert f.me.median() < MW[e]
+
+
+def test_source_parameters_average_the_stations():
+    fits = s_fits()
+    par = asrc.source_parameters(fits)
+    assert list(par.event_id) == list(dataset().truth.event_id)
+    np.testing.assert_allclose(par.mw, MW, atol=0.005)
+    np.testing.assert_allclose(par.fc, FC, rtol=0.02)
+    assert (par.n_stations == 8).all() and (par.mw_count == 8).all()
+    np.testing.assert_allclose(par.me, asrc.energy_magnitude(par.energy))
+    assert (par.stress_drop_lower > 0).all()
+    # Every fit is kept with an infinite limit; outliers are left out.
+    keep = asrc.source_parameters(fits, n_iqr=np.inf)
+    assert (keep.mw_count == 8).all()
+    bad = fits.copy()
+    bad.loc[0, "mw"] = 6.0
+    out = asrc.source_parameters(bad)
+    assert out.mw_count[0] == 7
+    assert out.mw[0] == pytest.approx(par.mw[0], abs=0.005)
+
+
+def test_source_parameters_skip_failed_fits_and_need_a_fit_table():
+    fits = s_fits().copy()
+    fits.loc[fits.event_id == fits.event_id[0], "status"] = 3
+    par = asrc.source_parameters(fits)
+    assert len(par) == 1
+    with pytest.raises(ValueError, match="fit_spectra"):
+        asrc.source_parameters(pd.DataFrame({"mw": [1.0]}))
+    with pytest.raises(ValueError, match="n_iqr"):
+        asrc.source_parameters(fits, n_iqr=-1.0)
+    # Columns of fit_spectra_arrays without some parameters still average.
+    narrow = s_fits()[["event_id", "status", "mw", "mw_lower", "mw_upper"]]
+    out = asrc.source_parameters(narrow)
+    assert np.isnan(out.fc).all() and np.isfinite(out.mw).all()
+
+
+def test_p_fits():
+    d = dataset()
+    spec = asrc.spectra(d.catalog, d.stream, phase="P")
+    fits = asrc.fit_spectra(d.catalog, d.inventory, d.model, spec)
+    assert set(fits.phase) == {"P"}
+    par = asrc.source_parameters(fits)
+    np.testing.assert_allclose(par.mw, MW, atol=0.01)
+    np.testing.assert_allclose(par.fc, FC, rtol=0.05)
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        dict(weighting="uniform"),
+        dict(geometric_spreading="boatwright", spreading_cutoff=1e5),
+        dict(radius_constant=0.21, energy_freq_min=1.0, energy_freq_max=20.0),
+        dict(fc_min=0.5, fc_max=40.0, t_star_min=0.0, t_star_max=0.1),
+    ],
+)
+def test_fit_options(kw):
+    d = dataset()
+    fits = asrc.fit_spectra(d.catalog, d.inventory, d.model, s_spectra(), **kw)
+    assert (fits.status == 0).all()
+    np.testing.assert_allclose(asrc.source_parameters(fits).mw, MW, atol=0.02)
+    if "radius_constant" in kw:
+        k = kw["radius_constant"] / 0.3724
+        np.testing.assert_allclose(fits.radius, s_fits().radius * k, rtol=0.05)
+
+
+def test_failed_fits_warn_and_keep_their_rows():
+    d = dataset()
+    with pytest.warns(asrc.FitFailedWarning, match="status 5"):
+        fits = asrc.fit_spectra(
+            d.catalog, d.inventory, d.model, s_spectra(), max_misfit=1e-9
+        )
+    assert (fits.status == 5).all() and len(fits) == 16
+    assert asrc.source_parameters(fits).empty
+
+
+def test_density_scales_the_moment():
+    d = dataset()
+    fits = asrc.fit_spectra(d.catalog, d.inventory, d.model, s_spectra(), density=5000)
+    np.testing.assert_allclose(fits.m0 / s_fits().m0, 2.0, rtol=1e-3)
+
+
+def test_missing_station_coordinates_warn():
+    d = dataset()
+    inv = d.inventory.select(station="S00[1-7]")
+    with pytest.warns(asrc.MissingStationWarning, match="S000"):
+        fits = asrc.fit_spectra(d.catalog, inv, d.model, s_spectra())
+    assert "S000" not in set(fits.station)
+
+
+@pytest.mark.parametrize(
+    ("spec", "kw", "match"),
+    [
+        (xr_empty := None, {}, "Dataset of spectra"),
+        ("no_phase", {}, "phase"),
+        ("ok", dict(density=0.0), "density"),
+        ("ok", dict(free_surface=-1.0), "free_surface"),
+        ("ok", dict(weighting="snr"), "weighting"),
+    ],
+)
+def test_bad_fit_inputs(spec, kw, match):
+    import xarray as xr
+
+    d = dataset()
+    spectra = {
+        None: xr.Dataset(),
+        "no_phase": s_spectra().assign_attrs(phase=None),
+        "ok": s_spectra(),
+    }[spec]
+    with pytest.raises(ValueError, match=match):
+        asrc.fit_spectra(d.catalog, d.inventory, d.model, spectra, **kw)
+    with pytest.raises(TypeError, match="phase"):
+        asrc.fit_spectra(d.catalog, d.inventory, d.model, s_spectra(), phase="P")
+    assert xr_empty is None
+
+
+def test_spectral_magnitudes():
+    d = dataset()
+    par = asrc.source_parameters(s_fits())
+    cat = asrc.spectral_magnitudes(d.catalog, par)
+    assert cat is not d.catalog
+    for ev, mw in zip(cat, MW, strict=True):
+        types = {m.magnitude_type: m for m in ev.magnitudes}
+        assert set(types) == {"Mw", "Me"}
+        assert ev.preferred_magnitude().magnitude_type == "Mw"
+        assert types["Mw"].mag == pytest.approx(mw, abs=0.005)
+        assert types["Mw"].station_count == 8
+        assert "fc=" in types["Mw"].comments[0].text
+        assert types["Mw"].origin_id == ev.preferred_origin().resource_id
+    # An event with a preferred magnitude keeps it.
+    again = asrc.spectral_magnitudes(cat, par)
+    assert again[0].preferred_magnitude().resource_id == cat[0].preferred_magnitude_id
+    # Tables give tables, and inplace returns the input.
+    tables = T.to_tables(d.catalog)
+    out = asrc.spectral_magnitudes(tables, par, inplace=True)
+    assert out is tables and len(tables.magnitudes) == 4
+
+
+def test_spectral_magnitudes_warn_for_events_without_one():
+    d = dataset()
+    par = asrc.source_parameters(s_fits())
+    par.loc[1, "mw"] = np.nan
+    par.loc[0, "me"] = np.nan
+    with pytest.warns(asrc.MagnitudeFailedWarning, match="event/1"):
+        cat = asrc.spectral_magnitudes(d.catalog, par)
+    assert [m.magnitude_type for m in cat[0].magnitudes] == ["Mw"]
+    assert not cat[1].magnitudes
+    with pytest.raises(ValueError, match="source_parameters"):
+        asrc.spectral_magnitudes(d.catalog, par.drop(columns="me"))
