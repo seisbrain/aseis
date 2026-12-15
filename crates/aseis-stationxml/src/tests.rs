@@ -337,6 +337,12 @@ fn invalid_as_obspy_raises() {
         ),
         resp(r#"<Stage number="1"><FIR><NumeratorCoefficient/></FIR></Stage>"#),
         resp(
+            r#"<Stage number="1"><FIR><NumeratorCoefficient>nan</NumeratorCoefficient></FIR></Stage>"#,
+        ),
+        resp(
+            r#"<Stage number="1"><Coefficients><Numerator> NaN </Numerator></Coefficients></Stage>"#,
+        ),
+        resp(
             r#"<Stage number="1"><ResponseList><ResponseListElement><Frequency>1</Frequency><Amplitude>1</Amplitude></ResponseListElement></ResponseList></Stage>"#,
         ),
         resp(
@@ -550,7 +556,7 @@ fn encodings() {
 #[test]
 fn poles_and_zeros() {
     let s = stage(&pz(
-        "<NormalizationFrequency>1</NormalizationFrequency><Zero><Real>-0.0</Real><Imaginary>x</Imaginary></Zero><Pole><Real/><Imaginary>2</Imaginary></Pole>",
+        "<NormalizationFactor>nan</NormalizationFactor><NormalizationFrequency>1</NormalizationFrequency><Zero><Real>-0.0</Real><Imaginary>x</Imaginary></Zero><Pole><Real/><Imaginary>2</Imaginary></Pole>",
     ));
     let Filter::PolesZeros {
         transfer,
@@ -563,7 +569,7 @@ fn poles_and_zeros() {
         panic!("{s:?}");
     };
     assert_eq!(transfer, "LAPLACE (RADIANS/SECOND)");
-    assert_eq!(*normalization_factor, 1.0);
+    assert!(normalization_factor.is_nan());
     assert!(zeros[0].re.is_sign_positive() && zeros[0].re == 0.0 && zeros[0].im == 0.0);
     assert_eq!((poles[0].re, poles[0].im), (0.0, 2.0));
     assert_eq!(
@@ -583,13 +589,15 @@ fn poles_and_zeros() {
         };
         assert_eq!(transfer, want);
     }
-    let s = stage(&pz(NORM).replace(
-        "<NormalizationFactor>2</NormalizationFactor>",
+    // Without a factor ObsPy 1.5 calculates one, or raises.
+    for factor in [
         "<NormalizationFactor>x</NormalizationFactor>",
-    ));
-    assert!(
-        matches!(s.filter, Filter::PolesZeros { normalization_factor, .. } if normalization_factor == 1.0)
-    );
+        "<NormalizationFactor/>",
+        "",
+    ] {
+        let xml = resp(&pz(NORM).replace("<NormalizationFactor>2</NormalizationFactor>", factor));
+        assert_eq!(kind(&xml), ErrorKind::Unsupported, "{xml}");
+    }
 }
 
 #[test]

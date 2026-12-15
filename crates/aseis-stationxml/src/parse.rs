@@ -184,12 +184,13 @@ fn check_int_attr(e: &Elem<'_>, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// An item of ``_read_floattype_list``: ``float(elem.text)`` (raising),
-/// and the integer attribute `number` (``number`` or ``i``).
+/// An item of ``_read_floattype_list``: ``cls(float(elem.text))``
+/// (raising, also for NaN, which is outside the class's bounds), and the
+/// integer attribute `number` (``number`` or ``i``).
 fn list_float(x: &mut Xml<'_>, e: &Elem<'_>, number: &str) -> Result<f64> {
     check_int_attr(e, number)?;
     match x.text(e)?.as_deref().map(py_float) {
-        Some(Num::Ok(v)) => Ok(v),
+        Some(Num::Ok(v)) if !v.is_nan() => Ok(v),
         Some(Num::Unsure) => Err(unsupported(
             e.start,
             format!("{}: non-ASCII number", e.local),
@@ -656,8 +657,14 @@ fn filter(x: &mut Xml<'_>, e: &Elem<'_>) -> Result<Parsed> {
     let filter = match kind {
         "PolesZeros" => {
             let transfer = transfer_type(e, transfer.as_deref(), "laplace", "radian", PZ_TYPES)?;
-            // (ObsPy's default for a missing or invalid factor.)
-            let a0 = a0.flatten().unwrap_or(1.0);
+            // Without a factor (missing or not a number), ObsPy 1.5
+            // calculates one from the poles and zeros with numpy, or raises.
+            let Some(a0) = a0.flatten() else {
+                return Err(unsupported(
+                    e.start,
+                    "PolesZeros without a NormalizationFactor (ObsPy calculates it)",
+                ));
+            };
             let Some(nf) = nf else {
                 return Err(invalid(
                     e.start,
