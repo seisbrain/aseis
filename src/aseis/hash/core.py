@@ -9,19 +9,21 @@ import pandas as pd
 
 from aseis._aseis import hash as _hash
 from aseis.core import tables as T
+from aseis.core import warnings as aw
 from aseis.core.checks import as_1d
 from aseis.core.params import Defaults
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import VelocityModel
 from aseis.hash._catalog import (
-    DepthClampedWarning,
-    EventSkippedWarning,
-    MechanismFailedWarning,
     check_sp_ratios,
     collect,
     mechanism_rows,
     models,
-    warn,
+)
+from aseis.hash._warnings import (
+    DepthClampedWarning,
+    EventSkippedWarning,
+    MechanismFailedWarning,
 )
 
 TakeoffTable = _hash.TakeoffTable
@@ -74,6 +76,30 @@ Meaning of the ``failure`` codes of :func:`focal_mechanisms_from_arrays`.
 Code 0 means a mechanism was found. The quality letter (E for code 2, F
 for the others) is in the ``quality`` column.
 """
+
+
+#: The search parameters of the binding, which fills their defaults.
+_ENGINE_KEYWORDS = (
+    "min_observations",
+    "max_azimuthal_gap",
+    "max_takeoff_gap",
+    "grid_spacing",
+    "n_trials",
+    "max_mechanisms",
+    "max_output",
+    "bad_fraction",
+    "max_distance",
+    "cutoff_angle",
+    "min_multiple_probability",
+    "use_sp_ratios",
+    "sp_noise",
+    "seed",
+    "legacy_hash_v12",
+)
+#: Those that :func:`focal_mechanisms` takes (it sets the other two).
+_CATALOG_KEYWORDS = tuple(
+    k for k in _ENGINE_KEYWORDS if k not in ("max_output", "use_sp_ratios")
+)
 
 
 def kernel() -> str:
@@ -306,21 +332,7 @@ def focal_mechanisms_from_arrays(
         depth_sigma=as_1d(depth_sigma, np.float64, "depth_sigma"),
         sp_ratio=as_1d(sp_ratio, np.float64, "sp_ratio"),
         stream=as_1d(stream, np.int64, "stream"),
-        min_observations=min_observations,
-        max_azimuthal_gap=max_azimuthal_gap,
-        max_takeoff_gap=max_takeoff_gap,
-        grid_spacing=grid_spacing,
-        n_trials=n_trials,
-        max_mechanisms=max_mechanisms,
-        max_output=max_output,
-        bad_fraction=bad_fraction,
-        max_distance=max_distance,
-        cutoff_angle=cutoff_angle,
-        min_multiple_probability=min_multiple_probability,
-        use_sp_ratios=use_sp_ratios,
-        sp_noise=sp_noise,
-        seed=seed,
-        legacy_hash_v12=legacy_hash_v12,
+        **DEFAULTS.collect(locals(), _ENGINE_KEYWORDS),
         _debug_input_addresses=_debug_input_addresses,
     )
     for key in ("quality", "solution_quality"):
@@ -527,23 +539,10 @@ def focal_mechanisms(
     if model_list and stations is None:
         raise ValueError("stations are needed when velocity_models are given")
     check_sp_ratios(sp_ratios)
-    params = DEFAULTS.given(
-        min_observations=min_observations,
-        max_azimuthal_gap=max_azimuthal_gap,
-        max_takeoff_gap=max_takeoff_gap,
-        grid_spacing=grid_spacing,
-        n_trials=n_trials,
-        max_mechanisms=max_mechanisms,
-        max_output=0,
-        bad_fraction=bad_fraction,
-        max_distance=max_distance,
-        cutoff_angle=cutoff_angle,
-        min_multiple_probability=min_multiple_probability,
-        use_sp_ratios=sp_ratios is not None,
-        sp_noise=sp_noise,
-        seed=seed,
-        legacy_hash_v12=legacy_hash_v12,
-    )
+    params = DEFAULTS.collect(locals(), _CATALOG_KEYWORDS) | {
+        "max_output": 0,
+        "use_sp_ratios": sp_ratios is not None,
+    }
     azimuth_uncertainty = float(
         DEFAULTS.value("azimuth_uncertainty", azimuth_uncertainty)
     )
@@ -570,7 +569,11 @@ def focal_mechanisms(
         takeoff_uncertainty=takeoff_uncertainty,
         bottom=min(float(t.depths[-1]) for t in tables) if tables else None,
     )
-    warn(EventSkippedWarning, "skipped", inputs.skipped)
+    aw.warn_events(
+        EventSkippedWarning,
+        "skipped",
+        inputs.skipped,
+    )
     ev, obs = inputs.events, inputs.observations
     rays: dict = {}
     if tables:
@@ -597,7 +600,7 @@ def focal_mechanisms(
         )
         results["focal_mechanisms"] = mechanism_rows(inputs, _solutions(out))
         ids = ev["event_id"].to_numpy(dtype=object)
-        warn(
+        aw.warn_events(
             MechanismFailedWarning,
             "without a mechanism",
             [
@@ -606,7 +609,7 @@ def focal_mechanisms(
                 if code
             ],
         )
-        warn(
+        aw.warn_events(
             DepthClampedWarning,
             "with trial depths below the takeoff tables",
             [

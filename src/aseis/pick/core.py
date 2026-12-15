@@ -13,6 +13,10 @@ from aseis._aseis import pick as _pick
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.params import Defaults
+from aseis.pick._warnings import (
+    PickSkippedWarning,
+    StationSkippedWarning,
+)
 
 #: Defaults of the parameters left ``None``, from the Rust binding, by
 #: method: ``"classic"``, ``"recursive"``, ``"delayed"``, ``"carl"``,
@@ -35,22 +39,6 @@ EXTRA_COLUMNS = ("strength", "end_time", "period")
 _POLARITY = {1: "positive", -1: "negative", 0: "undecidable"}
 
 
-class PickWarning(aw.AseisWarning):
-    """Base class of the warnings of :mod:`aseis.pick`."""
-
-
-class PickSkippedWarning(PickWarning, aw.PickSkippedWarning):
-    """Picks :func:`refine` leaves unchanged: no trace holds them."""
-
-
-class StationSkippedWarning(PickWarning):
-    """
-    Stations :func:`ar_aic` leaves out: no vertical and two horizontals at
-    the same time, or components of different sampling rates or sample
-    times.
-    """
-
-
 # ------------------------------------------------------------------ inputs
 
 
@@ -68,8 +56,9 @@ def _method_params(method: str, params: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _given(section: str, params: Mapping[str, Any]) -> dict[str, Any]:
-    """The parameters of ``DEFAULTS[section]`` that are not None."""
-    return DEFAULTS[section].given(**params)
+    """The parameters of ``DEFAULTS[section]`` that are not None
+    (``TypeError`` for others)."""
+    return DEFAULTS[section].collect(params, params)
 
 
 def _array_traces(data) -> list[np.ndarray]:

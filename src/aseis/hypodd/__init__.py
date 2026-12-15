@@ -10,7 +10,7 @@ arrays, and :mod:`aseis.hypodd.io` for the HypoDD files.
 """
 
 from aseis.hypodd import io
-from aseis.hypodd._catalog import (
+from aseis.hypodd._warnings import (
     DataDroppedWarning,
     EventSkippedWarning,
     HypoddWarning,

@@ -21,16 +21,17 @@ from aseis.hypodd import io
 from aseis.hypodd._catalog import (
     SKIPPED,
     Dropped,
-    HypoddWarning,
     Inputs,
-    NotRelocatedWarning,
     catalog_picks,
     collect,
     differential_time_columns,
     dt_frame,
     model_columns,
     results,
-    warn,
+)
+from aseis.hypodd._warnings import (
+    HypoddWarning,
+    NotRelocatedWarning,
 )
 
 #: Defaults of the parameters left ``None``, from the Rust crate: ph2dt's
@@ -931,7 +932,11 @@ def _origin_frame(inputs: Inputs, result: dict) -> pd.DataFrame:
         for k, r in enumerate(rows)
         if ev["status"][k] != 0
     ]
-    warn(NotRelocatedWarning, "not relocated", failed)
+    aw.warn_events(
+        NotRelocatedWarning,
+        "not relocated",
+        failed,
+    )
     return frame
 
 

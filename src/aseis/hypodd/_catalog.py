@@ -37,6 +37,12 @@ from aseis.core.select import (
 from aseis.core.stations import StationsLike, channel_table, first_channels
 from aseis.core.times import epoch_seconds
 from aseis.core.velocity import VelocityModel
+from aseis.hypodd._warnings import (
+    DataDroppedWarning,
+    EventSkippedWarning,
+    MissingStationWarning,
+    PickWeightChangeWarning,
+)
 from aseis.hypodd.io import _phase_codes
 
 PROGRAM = "hypodd"
@@ -51,53 +57,6 @@ SKIPPED = -1
 #: travel_time_2`` in a differential time table (the core table rounds
 #: travel times to microseconds).
 DT_TOLERANCE = 2e-6
-
-
-class HypoddWarning(aw.AseisWarning):
-    """Base class of the warnings of :mod:`aseis.hypodd`."""
-
-
-class EventSkippedWarning(HypoddWarning, aw.EventSkippedWarning):
-    """Events left out: no origin, or one without a time, latitude,
-    longitude or depth."""
-
-
-class DataDroppedWarning(HypoddWarning):
-    """Differential times not used: of unknown (or skipped) events, or
-    with a negative weight."""
-
-
-class MissingStationWarning(HypoddWarning, aw.MissingStationWarning):
-    """Picks or differential times at stations without coordinates,
-    dropped."""
-
-
-class PickWeightChangeWarning(HypoddWarning, FutureWarning):
-    """
-    Shown once per session: pick weights now follow aseis's catalog rule
-    (:func:`aseis.core.select.pick_weights`), and some picks of the
-    catalog weigh otherwise than under the rule before (1 up to 0.05 s of
-    pick uncertainty, then ``(0.05 / uncertainty)**2``; the
-    ``reference_uncertainty`` keyword).
-    """
-
-
-class NotRelocatedWarning(HypoddWarning, aw.LocationFailedWarning):
-    """Events that kept their origins because HypoDD did not relocate them."""
-
-
-def warn(
-    category: type[HypoddWarning],
-    what: str,
-    items,
-    *,
-    noun: str = "event(s)",
-    count: int | None = None,
-) -> None:
-    """One warning of ``category`` (:func:`aseis.core.warnings.warn_events`):
-    ``count`` (default: the number of distinct ``items``) ``noun`` ``what``,
-    listing the ``items``."""
-    aw.warn_events(category, what, items, noun=noun, count=count)
 
 
 #: Whether :class:`PickWeightChangeWarning` was shown.
@@ -275,7 +234,7 @@ def collect(
         else:
             reasons.append(f"no {', '.join(absent)} in its origin" if absent else "")
     rows = np.flatnonzero([not r for r in reasons])
-    warn(
+    aw.warn_events(
         EventSkippedWarning,
         "without a complete origin skipped (returned unchanged)",
         [f"{ids[i]} ({reasons[i]})" for i in range(len(ids)) if reasons[i]],
@@ -333,7 +292,7 @@ def catalog_picks(inputs: Inputs) -> tuple[dict[str, np.ndarray], pd.DataFrame]:
     time = picks["time"].to_numpy(dtype="datetime64[ns]")
     usable = (event >= 0) & ~np.isnat(time)
     known = station >= 0
-    warn(
+    aw.warn_events(
         MissingStationWarning,
         "at stations without coordinates dropped",
         [".".join(keys[k]) for k in np.flatnonzero(usable & ~known)],
@@ -382,14 +341,14 @@ class Dropped:
 
     def warn(self) -> None:
         """At most one warning per cause."""
-        warn(
+        aw.warn_events(
             DataDroppedWarning,
             "of unknown (or skipped) events dropped",
             self.events,
             noun="differential time(s)",
             count=self.event_rows,
         )
-        warn(
+        aw.warn_events(
             MissingStationWarning,
             "at stations without coordinates dropped",
             self.stations,
@@ -592,19 +551,12 @@ def results(frame: pd.DataFrame) -> dict[str, pd.DataFrame]:
 __all__ = [
     "PROGRAM",
     "SKIPPED",
-    "DataDroppedWarning",
     "Dropped",
-    "EventSkippedWarning",
-    "HypoddWarning",
     "Inputs",
-    "MissingStationWarning",
-    "NotRelocatedWarning",
-    "PickWeightChangeWarning",
     "catalog_picks",
     "collect",
     "differential_time_columns",
     "dt_frame",
     "model_columns",
     "results",
-    "warn",
 ]

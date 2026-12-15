@@ -12,7 +12,8 @@ module re-exports them read-only::
     DEFAULTS = Defaults(_hash.DEFAULTS)
 
     def focal_mechanisms(catalog, *, n_trials=None, seed=None, max_depth=None):
-        _hash.focal_mechanisms(..., **DEFAULTS.given(n_trials=n_trials, seed=seed))
+        params = DEFAULTS.collect(locals(), ("n_trials", "seed"))
+        _hash.focal_mechanisms(..., **params)
         depth = DEFAULTS.value("max_depth", max_depth)  # where Python needs it
 
 :class:`Defaults` is a ``dict`` that refuses changes: ``DEFAULTS.copy()``,
@@ -22,7 +23,7 @@ dicts to edit, and ``json.dumps(DEFAULTS)`` works.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 
@@ -76,13 +77,35 @@ class Defaults(dict):
         self._check([name])
         return self[name] if value is None else value
 
-    def given(self, **kwargs: Any) -> dict[str, Any]:
+    def collect(
+        self, scope: Mapping[str, Any], names: Iterable[str] | None = None
+    ) -> dict[str, Any]:
         """
-        The keyword arguments that are not None, to pass on to a binding
-        that fills the defaults itself. Unknown names raise ``TypeError``.
+        The keyword arguments of a call to pass on to a binding that fills
+        the defaults itself: the values in ``scope`` (a function's
+        ``locals()``) of ``names`` (default: every key of the defaults)
+        that are not None. A name that is not a default raises
+        ``TypeError`` and one missing from ``scope`` ``KeyError``: both are
+        programming errors, not a caller's.
         """
-        self._check(kwargs)
-        return {k: v for k, v in kwargs.items() if v is not None}
+        names = tuple(self) if names is None else tuple(names)
+        self._check(names)
+        return {k: scope[k] for k in names if scope[k] is not None}
 
 
-__all__ = ["Defaults"]
+def reject_unknown(
+    function: str, extra: Mapping[str, Any], replaced: Mapping[str, str] | None = None
+) -> None:
+    """
+    Raise ``TypeError`` for the first keyword in ``extra`` (the ``**extra``
+    of a public function), as Python does for an unexpected keyword
+    argument. A keyword of ``replaced`` (names of the original program or
+    of its reference wrapper) names what replaces it.
+    """
+    for key in extra:
+        message = f"{function}() got an unexpected keyword argument {key!r}"
+        hint = (replaced or {}).get(key)
+        raise TypeError(message if hint is None else f"{message}: {hint}")
+
+
+__all__ = ["Defaults", "reject_unknown"]

@@ -15,13 +15,12 @@ import numpy as np
 import pandas as pd
 
 from aseis.core import tables as T
-from aseis.core._keys import id_strings
-from aseis.core._objects import event_keys
-from aseis.core.select import preferred_origins
+from aseis.core.select import reference_origins
 from aseis.core.stations import StationsLike, channel_table
 from aseis.core.velocity import VelocityModel
 from aseis.growclust.core import (
     _KEYWORDS,
+    DEFAULTS,
     PROGRAM,
     _check_sizes,
     _config,
@@ -35,25 +34,13 @@ def _events(tables: T.EventTables) -> pd.DataFrame:
     event's id and reference origin (:func:`aseis.core.select.preferred_origins`:
     the preferred origin, else the last), NaN or NaT where it has none.
     """
-    ev = tables.events
-    ref = preferred_origins(tables)
-    pos = pd.Index(ref.index).get_indexer(ev["event_id"])
-    given = pos >= 0
-
-    def column(values, missing):
-        values = np.asarray(values)
-        out = np.full(len(ev), missing, dtype=values.dtype)
-        out[given] = values[pos[given]]
-        return out
-
+    ref = reference_origins(tables)
     return pd.DataFrame(
         {
-            "event_id": ev["event_id"].to_numpy(dtype=object),
-            "time": column(
-                ref["time"].to_numpy("datetime64[ns]"), np.datetime64("NaT", "ns")
-            ),
+            "event_id": ref["event_id"].to_numpy(dtype=object),
+            "time": ref["time"].to_numpy("datetime64[ns]"),
             **{
-                c: column(ref[c].to_numpy(np.float64), np.nan)
+                c: ref[c].to_numpy(np.float64)
                 for c in ("latitude", "longitude", "depth")
             },
         }
@@ -80,30 +67,6 @@ def events_table(catalog) -> pd.DataFrame:
         without one).
     """
     return _events(T.to_tables(catalog, read_picks=False))
-
-
-def _positions(catalog, event_ids) -> np.ndarray:
-    """
-    The position in ``catalog`` of each event of its tables (``event_ids``),
-    which leave out events they cannot read: for objects, the event whose
-    table id (:func:`aseis.core._objects.event_keys`) it is; for a mapping
-    of tables, the row of its ``events`` table with that id (their ids are
-    unique), -1 for an event that only other tables name; for
-    :class:`aseis.core.tables.EventTables`, the row itself (returned as
-    given, nothing is left out).
-    """
-    if isinstance(catalog, T.EventTables):
-        return np.arange(len(event_ids), dtype=np.int64)
-    if T.object_kind(catalog) == "tables":
-        given = catalog.get("events")
-        if given is None:
-            return np.full(len(event_ids), -1, dtype=np.int64)
-        keys = id_strings(given["event_id"].reset_index(drop=True))
-    else:
-        keys = event_keys(T.events_of(catalog))
-    pos = pd.Index(keys).get_indexer(event_ids).astype(np.int64)
-    assert T.object_kind(catalog) == "tables" or (pos >= 0).all()
-    return pos
 
 
 def _n_events(catalog) -> int:
@@ -364,7 +327,7 @@ def relocate(
             "aseis.growclust.relocate_tables"
         )
     output = T.check_output(output, source=catalog, inplace=inplace)
-    options = {k: v for k, v in locals().items() if k in _KEYWORDS}
+    options = DEFAULTS.collect(locals(), _KEYWORDS)
     if (velocity_model is None) == (grids is None):
         raise ValueError("give either a velocity_model or grids")
     # Parameters and sizes are checked before anything is read or copied.
@@ -388,7 +351,7 @@ def relocate(
         return_results=True,
         **options,
     )
-    results["catalog_index"] = _positions(catalog, events["event_id"])[
+    results["catalog_index"] = T.source_positions(catalog, events["event_id"])[
         results["catalog_index"]
     ]
     timings = results["timings"]

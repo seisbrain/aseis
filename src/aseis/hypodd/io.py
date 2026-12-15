@@ -20,6 +20,7 @@ import pandas as pd
 from aseis._aseis import hypodd as _hypodd
 from aseis.core import warnings as aw
 from aseis.core.velocity import VelocityModel
+from aseis.hypodd._warnings import DataDroppedWarning
 
 PathLike = str | os.PathLike
 
@@ -582,9 +583,6 @@ def read_inputs(path: PathLike) -> dict:
         cc = read_dt_cc(file("dt_cc"), events, stations)
         otc = cc["origin_time_correction"]
         if otc.isna().any():
-            # _catalog imports this module.
-            from aseis.hypodd._catalog import DataDroppedWarning
-
             unknown = otc.isna().to_numpy()
             pairs = cc.loc[unknown, ["id_1", "id_2"]].drop_duplicates()
             aw.warn(

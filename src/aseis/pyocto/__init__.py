@@ -9,12 +9,14 @@ and the model classes take PyOcto's arguments, so PyOcto scripts only need
 ``import aseis.pyocto as pyocto``.
 """
 
-from aseis.pyocto.compat import OctoAssociator
-from aseis.pyocto.core import (
-    DEFAULTS,
+from aseis.pyocto._warnings import (
     MissingStationWarning,
     PickSkippedWarning,
     PyOctoWarning,
+)
+from aseis.pyocto.compat import OctoAssociator
+from aseis.pyocto.core import (
+    DEFAULTS,
     associate,
     associate_arrays,
     associate_df,

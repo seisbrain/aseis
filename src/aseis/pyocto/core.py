@@ -20,6 +20,10 @@ from aseis.core.select import join_stations, phase_kind
 from aseis.core.stations import StationsLike
 from aseis.core.times import from_seconds, seconds_since, to_datetime64
 from aseis.core.velocity import VelocityModel
+from aseis.pyocto._warnings import (
+    MissingStationWarning,
+    PickSkippedWarning,
+)
 from aseis.pyocto.models import (
     StationSpecificVelocityModel1D,
     TravelTimeModel,
@@ -51,18 +55,6 @@ DEFAULTS = Defaults(
 
 #: Settings passed to the binding (the association settings).
 _SETTINGS = frozenset(_po.DEFAULTS)
-
-
-class PyOctoWarning(aw.AseisWarning):
-    """Base class of the PyOcto port's warnings."""
-
-
-class MissingStationWarning(PyOctoWarning, aw.MissingStationWarning):
-    """Picks at stations without coordinates are left out."""
-
-
-class PickSkippedWarning(PyOctoWarning, aw.PickSkippedWarning):
-    """Picks that are not P or S (or have no time) are left out."""
 
 
 def _settings(settings: Mapping) -> dict:

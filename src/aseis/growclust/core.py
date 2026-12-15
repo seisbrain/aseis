@@ -22,6 +22,15 @@ from aseis.core.relative import DT_COLUMNS, check_differential_times, dt_events
 from aseis.core.stations import StationsLike, channel_table, first_channels
 from aseis.core.times import checked_ns, epoch_seconds
 from aseis.core.velocity import VelocityModel
+from aseis.growclust._warnings import (
+    DifferentialTimeWarning,
+    MissingCorrelationWarning,
+    MissingStationWarning,
+    TimeOutOfRangeWarning,
+    TravelTimeWarning,
+    UnknownEventWarning,
+    UnusableEventWarning,
+)
 
 PROGRAM = "growclust"
 
@@ -165,54 +174,6 @@ and project to infinity, as in PROJ. ``forward`` and ``inverse`` convert
 arrays of coordinates, and ``Projection.from_nll`` reads a NonLinLoc
 ``TRANSFORM``.
 """
-
-
-class GrowClustWarning(aw.AseisWarning):
-    """Base class of the warnings of :mod:`aseis.growclust`."""
-
-
-class UnusableEventWarning(GrowClustWarning, aw.EventSkippedWarning):
-    """Events without a usable origin (time, latitude, longitude) are left out."""
-
-
-class UnknownEventWarning(GrowClustWarning):
-    """Differential times name events that are not relocated; they are dropped."""
-
-
-class MissingStationWarning(GrowClustWarning, aw.MissingStationWarning):
-    """Differential times at stations without coordinates or travel-time grids."""
-
-
-class TravelTimeWarning(GrowClustWarning):
-    """Events lie outside the velocity model or travel-time grids."""
-
-
-class DifferentialTimeWarning(GrowClustWarning):
-    """Differential times larger than ``tdifmax`` in magnitude are dropped."""
-
-
-class TimeOutOfRangeWarning(GrowClustWarning, aw.TimeOutOfRangeWarning):
-    """
-    Relocated origin times outside ``datetime64[ns]``.
-
-    Those events are reported as not relocated (time NaT).
-    """
-
-
-class MissingCorrelationWarning(GrowClustWarning, aw.MissingCorrelationWarning):
-    """
-    Differential times lack a correlation.
-
-    Cross-correlation differential times (``kind`` "cc") without a
-    correlation (``cc`` NaN: failed) are left out; or rows without a
-    ``kind`` and with ``cc`` NaN are read as catalog times (rxcor 1.0) next
-    to cross-correlation ones.
-    """
-
-
-def _warn(category: type[GrowClustWarning], what: str, items, noun: str) -> None:
-    """One warning ``"<n> <noun> <what>: a, b and <m> more"`` (distinct items)."""
-    aw.warn_events(category, what, items, noun=noun)
 
 
 @dataclass(frozen=True)
@@ -849,11 +810,11 @@ def _inputs(
     )
     depth = np.where(np.isnan(depth), 0.0, depth)
     usable = (ns != _NAT) & np.isfinite(lat) & np.isfinite(lon)
-    _warn(
+    aw.warn_events(
         UnusableEventWarning,
         "without a usable origin (time, latitude and longitude) left out",
         ids[~usable],
-        "event(s)",
+        noun="event(s)",
     )
     rows = np.flatnonzero(usable)
     index = pd.Index(ids[rows])
@@ -869,11 +830,11 @@ def _inputs(
     st_row = st_keys.get_indexer(keys)
     good = st_row >= 0
     good[good] = np.isfinite(coords[st_row[good]]).all(axis=1)
-    _warn(
+    aw.warn_events(
         MissingStationWarning,
         "without coordinates, their differential times left out",
         keys[~good],
-        "station(s)",
+        noun="station(s)",
     )
     # The stations kept, in station-table order.
     st_rows = np.sort(st_row[good])
@@ -883,12 +844,12 @@ def _inputs(
 
     found = dt_events(dts, index)
     event1, event2, known = found.event_1, found.event_2, found.known
-    _warn(
+    aw.warn_events(
         UnknownEventWarning,
         "not in the catalog or without a usable origin, their differential "
         "times left out",
         found.unknown,
-        "event(s)",
+        noun="event(s)",
     )
     dt = dts["dt"].to_numpy(np.float64)
     large = np.flatnonzero(np.abs(dt) > tdifmax)
@@ -956,14 +917,14 @@ def _station_grids(grids: Mapping, stas: pd.DataFrame, arrays: dict, projection)
     without = (p_idx < 0) & (s_idx < 0)
     rows = without[arrays["station"]]
     if rows.any():
-        _warn(
+        aw.warn_events(
             MissingStationWarning,
             "without travel-time grids, their differential times left out",
             (
                 f"{stas['network'][k]}.{stas['station'][k]}"
                 for k in np.unique(arrays["station"][rows])
             ),
-            "station(s)",
+            noun="station(s)",
         )
         for name in ("event1", "event2", "station", "phase", "dt", "rxcor"):
             arrays[name] = arrays[name][~rows]
@@ -1246,7 +1207,7 @@ def relocate_tables(
     sea level; a station with only one phase uses it scaled by
     ``vpvs_factor`` for the other.
     """
-    options = {k: v for k, v in locals().items() if k in DEFAULTS}
+    options = DEFAULTS.collect(locals())
     if not isinstance(events, pd.DataFrame):
         raise TypeError(
             "events must be a pandas DataFrame (see events_table); for a "
@@ -1368,12 +1329,12 @@ def _result_table(ids, ns, events: pd.DataFrame, rows, results: dict) -> pd.Data
     moved = ev["cluster_size"] > 1
     times = _shifted(ns[rows], ev["time_offset"])
     lost = moved & (times == _NAT)
-    _warn(
+    aw.warn_events(
         TimeOutOfRangeWarning,
         "with a relocated time outside datetime64[ns] (1677-09-21 to "
         "2262-04-11) reported as not relocated, with time NaT",
         ids[rows[lost]],
-        "event(s)",
+        noun="event(s)",
     )
     out["time"][rows[lost]] = _NAT
     moved &= ~lost

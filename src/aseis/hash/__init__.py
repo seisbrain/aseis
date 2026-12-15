@@ -7,7 +7,7 @@ variable ``ASEIS_HASH_KERNEL`` selects the grid-search build and is read
 once per process; see :func:`kernel`.
 """
 
-from aseis.hash._catalog import (
+from aseis.hash._warnings import (
     DepthClampedWarning,
     EventSkippedWarning,
     HashWarning,
