@@ -157,6 +157,14 @@ fn stations_declare_their_own_namespaces() {
     assert_eq!(ok(&both(&sta("", ""))).stations.len(), 2);
     // (The second station does not see the first one's declarations.)
     assert_eq!(kind(&both(&sta("", "g:"))), ErrorKind::Malformed);
+    // A station in another default namespace is not a station; the one
+    // after it is.
+    let other = doc(&format!(
+        r#"<Network code="N">{}{}</Network>"#,
+        sta(r#"xmlns="urn:x""#, ""),
+        sta("", "")
+    ));
+    assert_eq!(ok(&other).stations.len(), 1);
 }
 
 #[test]

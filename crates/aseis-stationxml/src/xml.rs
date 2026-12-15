@@ -115,6 +115,9 @@ pub struct Xml<'a> {
     pending_pop: bool,
     /// The element name checked last (names repeat).
     checked_name: &'a str,
+    /// Whether the default namespace in scope is FDSN's (most elements
+    /// have no prefix).
+    default_fdsn: bool,
 }
 
 /// The offset of the first character of `b` (UTF-8) that may not appear
@@ -264,7 +267,7 @@ impl<'a> Xml<'a> {
         let config = reader.config_mut();
         config.check_end_names = true;
         config.check_comments = true;
-        Self {
+        let mut x = Self {
             src,
             reader,
             base,
@@ -272,7 +275,15 @@ impl<'a> Xml<'a> {
             marks: Vec::new(),
             pending_pop: false,
             checked_name: "",
-        }
+            default_fdsn: false,
+        };
+        x.scope_changed();
+        x
+    }
+
+    fn scope_changed(&mut self) {
+        let default = self.bindings.iter().rev().find(|b| b.prefix.is_empty());
+        self.default_fdsn = default.is_some_and(|b| b.uri == FDSN);
     }
 
     /// The byte offset of the reader in the document.
@@ -344,6 +355,7 @@ impl<'a> Xml<'a> {
                 prefix: prefix.to_owned(),
                 uri,
             });
+            self.scope_changed();
         }
         Ok(())
     }
@@ -414,7 +426,11 @@ impl<'a> Xml<'a> {
             Some((p, l)) => (p, l),
             None => ("", qname),
         };
-        let fdsn = self.resolve(prefix, start)? == FDSN;
+        let fdsn = if prefix.is_empty() {
+            self.default_fdsn
+        } else {
+            self.resolve(prefix, start)? == FDSN
+        };
         if empty {
             self.pending_pop = true;
         }
@@ -431,7 +447,10 @@ impl<'a> Xml<'a> {
 
     fn close(&mut self) {
         let mark = self.marks.pop().expect("an open element");
-        self.bindings.truncate(mark);
+        if mark < self.bindings.len() {
+            self.bindings.truncate(mark);
+            self.scope_changed();
+        }
     }
 
     /// The next token.
@@ -454,7 +473,14 @@ impl<'a> Xml<'a> {
             // (The characters of the document are checked by
             // [`check_document`].)
             Event::Text(t) => {
-                let text = t.xml10_content();
+                // (The text as it is in the input, already valid UTF-8,
+                // unless line ends are to be normalized.)
+                let raw = &self.src[start - self.base..self.position() - self.base];
+                let text = if raw.as_bytes().contains(&b'\r') {
+                    t.xml10_content()
+                } else {
+                    Cow::Borrowed(raw)
+                };
                 if text.as_bytes().contains(&b']') && text.contains("]]>") {
                     return Err(malformed(start, "']]>' in character data"));
                 }
