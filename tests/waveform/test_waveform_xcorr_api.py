@@ -15,7 +15,7 @@ from obspy.signal.cross_correlation import (
     xcorr_max,
     xcorr_pick_correction,
 )
-from xcorr_helpers import RATE, dataset_with_waveforms, shifted_pair
+from waveform_helpers import RATE, dataset_with_waveforms, shifted_pair
 
 import aseis.growclust as grow
 import aseis.hypodd as hdd
@@ -150,6 +150,20 @@ def test_traces_are_matched_by_location_band_and_time():
     pd.testing.assert_frame_equal(
         wf.correlation_differential_times(noisy, st + other), full
     )
+    # Overlapping snippets first in the stream, holding the picks but too
+    # short for the windows: the trace in which the pick is farthest from
+    # its ends wins.
+    snippets = obspy.Stream()
+    for ev in noisy:
+        for pick in ev.picks:
+            letters = "Z" if pick.phase_hint == "P" else "NE"
+            for tr in st.select(station=pick.waveform_id.station_code):
+                inside = tr.stats.starttime < pick.time < tr.stats.endtime
+                if tr.stats.channel[-1] in letters and inside:
+                    snippets += tr.slice(pick.time - 0.3, pick.time + 0.2)
+    pd.testing.assert_frame_equal(
+        wf.correlation_differential_times(noisy, snippets + st), full
+    )
     # Picks with a location: only that location's traces.
     located = noisy.copy()
     for ev in located:
@@ -245,8 +259,28 @@ def test_arrays_accept_two_dimensional_data_and_components():
         [[300.0, 0]],
     )
     assert out["status"].tolist() == [0] and out["n_components"].tolist() == [1]
-    one = wf.correlation_differential_times_arrays(a, RATE, [0], [300.0], [0], [300.0])
-    assert one["lag"][0] == pytest.approx(0.0, abs=1e-4 / RATE)
+    # Two picks on one trace within the search: the window would find
+    # itself (status 8); far enough apart, they are measured.
+    one = wf.correlation_differential_times_arrays(a, RATE, [0], [300.0], [0], [310.0])
+    assert one["status"].tolist() == [8] and np.isnan(one["lag"][0])
+    assert wf.CORRELATION_STATUS[8].startswith("both windows on the same samples")
+    two = wf.correlation_differential_times_arrays(
+        np.concatenate([a, a]), RATE, [0], [300.0], [0], [900.0]
+    )
+    assert two["status"].tolist() == [0]
+    assert two["lag"][0] == pytest.approx(0.0, abs=1e-4 / RATE)
+    # Masked samples (an ObsPy trace with gaps) count as missing data.
+    masked = np.ma.masked_array(b, mask=np.zeros(b.size, bool))
+    masked.mask[290:320] = True
+    out = wf.correlation_differential_times_arrays(
+        [a, masked], RATE, [0], [300.0], [1], [300.0]
+    )
+    assert out["status"].tolist() == [4]
+    masked.mask[:] = False
+    out = wf.correlation_differential_times_arrays(
+        [a, masked], RATE, [0], [300.0], [1], [300.0]
+    )
+    assert out["status"].tolist() == [0]
     with pytest.raises(ValueError, match="1-D or 2-D"):
         wf.correlation_differential_times_arrays(
             np.zeros((1, 1, 1)), RATE, [0], [0], [0], [0]

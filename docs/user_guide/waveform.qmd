@@ -133,11 +133,11 @@ relocated = grow.relocate(catalog, ex.inventory, pd.concat([ct, cc]), ex.model)
 | Choice | Default | Keywords |
 |---|---|---|
 | Window | 0.25 s before to 1 s after each pick, from the same trace for both events | `pre`, `post` |
-| Search | Delays up to ±0.3 s; a peak on the edge is a failure (status 6), not a measurement | `max_lag` |
+| Search | Delays up to ±0.3 s, in whole samples from the picks' nearest samples (the refined `lag` can exceed it by up to a sample); a peak on the edge is a failure (status 6), not a measurement | `max_lag` |
 | Filter | None; with `freqmin` and/or `freqmax`, a Butterworth filter of each trace segment (padded by three periods of the lowest corner and tapered), zero-phase so that it shifts no arrival | `freqmin`, `freqmax`, `corners`, `zerophase`, `padding` |
 | Channels | P on the vertical (`Z`), S on the horizontals (`N`, `E`, `1`, `2`) that both events have | `channels={"P": "Z", "S": "NE12"}` |
-| Components | Their correlation functions are averaged before the peak is found; `"best"` takes the component with the highest peak | `combine="mean"` |
-| Subsample | A cosine through the peak and its two neighbours [@cespedes1995], exact for a correlation peak shaped like a cosine; a parabola is biased by up to 0.05 samples at a quarter of the sampling rate | |
+| Components | Their correlation functions are averaged before the peak is found (moved onto one lag grid first where the picks fall at different fractions of a sample); `"best"` takes the component with the highest peak | `combine="mean"` |
+| Subsample | A cosine through the peak and its two neighbours [@cespedes1995], exact for a correlation peak shaped like a cosine; a parabola is biased by up to 0.05 samples at a quarter of the sampling rate. Where the cosine would peak above 1.01, the parabola, or the sample itself | |
 | Sign | Only positive peaks; a negative peak (reversed polarity) is a failure (status 7) | `allow_negative` |
 | Weight | `weight` is `cc²` (HypoDD's data weight); GrowClust selects on `cc` (`min_cc`) | |
 
@@ -145,15 +145,16 @@ relocated = grow.relocate(catalog, ex.inventory, pd.concat([ct, cc]), ex.model)
 
 - The correlation coefficient is Pearson's for each delay, both windows demeaned (ObsPy's `correlate_template(..., normalize="full")`; equal to 1e-9). Long windows use FFTs.
 - Pairs without a trace of the channels at both events, windows that leave a trace or cross a gap (masked traces are split at their gaps) and traces of different sampling rates are left out, with one `MissingWaveformWarning` that counts them. `wf.CORRELATION_STATUS` lists the reasons; `wf.correlation_differential_times_arrays` returns them per row.
-- A trace belongs to a pick if it matches its network, station and component letter and holds the pick time; the pick's location and band (`HH` of `HHZ`) are matched when the pick has them.
-- Rows are computed in parallel; the results do not depend on the thread count. 20,000 pairs on 64 traces take 0.45 s on one thread and 0.05 s on 16, 47 and 465 times faster than an ObsPy loop over the same windows.
+- A trace belongs to a pick if it matches its network, station and component letter and holds the pick time; the pick's location and band (`HH` of `HHZ`) are matched when the pick has them. Of overlapping traces, the one in which the pick is farthest from the ends is used.
+- Two events' picks on one continuous trace, so close that the search would reach the first window's own samples, are not measured (status 8): the window would match itself.
+- Rows are computed in parallel; the results do not depend on the thread count. 20,000 pairs on 64 traces take 0.46 s on one thread and 0.05 s on 16 (16 CPUs), 46 and 448 times faster than an ObsPy loop over the same windows (`correlate_template` and the same cosine refinement; lags agree to 1e-15 s).
 
-To run the original programs, write a dt.cc with `hdd.io.write_dt_cc` (`import aseis.hypodd as hdd`): integer event ids in `id_1` and `id_2`, `origin_time_correction` 0, and `dt` as above (travel time of event 1 minus event 2). HypoDD reads `weight` from the third column, GrowClust reads `cc` there, so give each program its own file:
+To run the original programs, write a dt.cc with `hdd.io.write_dt_cc` (`import aseis.hypodd as hdd`): integer event ids in `id_1` and `id_2`, the same numbers as in the event file you write with it, `origin_time_correction` 0, and `dt` as above (travel time of event 1 minus event 2). `aio.number_events` (`import aseis.io as aio`) gives the numbers of a catalog's events. dt.cc has no network column, so station codes must be unique across networks. HypoDD reads `weight` from the third column, GrowClust reads `cc` there, so give each program its own file:
 
 ```python
-ids = {e: k for k, e in enumerate(pd.unique(cc[["event_id_1", "event_id_2"]].values.ravel()), 1)}
+_, ids = aio.number_events(catalog)  # the numbers of your event file
 numbered = cc.assign(id_1=cc.event_id_1.map(ids), id_2=cc.event_id_2.map(ids))
-hdd.io.write_dt_cc("dt.cc", numbered)                            # HypoDD
+hdd.io.write_dt_cc("dt.cc", numbered)                                    # HypoDD
 hdd.io.write_dt_cc("xcordata.txt", numbered.assign(weight=numbered.cc))  # GrowClust, tdif_fmt 12
 ```
 

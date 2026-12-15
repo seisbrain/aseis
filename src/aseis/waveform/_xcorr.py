@@ -50,14 +50,20 @@ _MISSING = {
 
 def _array_traces(data) -> list[np.ndarray]:
     """A 1-D array, the rows of a 2-D array, or a sequence of 1-D arrays, as
-    float64 arrays (not copied when already float64)."""
+    float64 arrays (not copied when already float64 and not masked; masked
+    samples become NaN)."""
     if isinstance(data, np.ndarray) and data.ndim in (1, 2):
         rows = [data] if data.ndim == 1 else list(data)
     elif isinstance(data, np.ndarray):
         raise ValueError(f"data must be 1-D or 2-D, not {data.ndim}-D")
     else:
         rows = list(data)
-    return [np.asarray(r, dtype=np.float64) for r in rows]
+    return [
+        np.ma.filled(r.astype(np.float64), np.nan)
+        if np.ma.isMaskedArray(r)
+        else np.asarray(r, dtype=np.float64)
+        for r in rows
+    ]
 
 
 def correlation_differential_times_arrays(
@@ -200,11 +206,14 @@ class _Lookup:
         self.start = [tr.stats.starttime.ns for tr in traces]
 
     def find(self, pick: tuple, letter: str) -> tuple[int, float]:
-        """The first trace (in stream order) of the pick's station, its
-        location and band and instrument codes where the pick has them,
-        and component ``letter``, that holds the pick's time; and the
-        pick's sample position in it. (-1, NaN) if none."""
+        """The trace of the pick's station, its location and band and
+        instrument codes where the pick has them, and component
+        ``letter``, that holds the pick's time farthest from its ends
+        (overlapping traces: the one most likely to hold the windows; the
+        first in stream order of equals); and the pick's sample position
+        in it. (-1, NaN) if none."""
         net, sta, loc, cha, time = pick
+        best, margin = (-1, np.nan), -1.0
         for k in self.by_station.get((net, sta), ()):
             s = self.traces[k].stats
             if (loc and s.location != loc) or (
@@ -214,9 +223,10 @@ class _Lookup:
             if s.channel[-1:].upper() != letter:
                 continue
             index = (time - self.start[k]) * s.sampling_rate / 1e9
-            if 0.0 <= index <= s.npts - 1:
-                return k, index
-        return -1, np.nan
+            room = min(index, s.npts - 1 - index) / s.sampling_rate
+            if room >= 0.0 and room > margin:
+                best, margin = (k, index), room
+        return best
 
 
 def correlation_differential_times(
@@ -273,7 +283,10 @@ def correlation_differential_times(
     post : float, default 1.0
         Window end after the pick (s).
     max_lag : float, default 0.3
-        Largest lag searched either way (s).
+        Largest lag searched either way (s), in whole samples from the
+        picks' nearest samples; the refined ``lag``, which includes the
+        picks' offsets from those samples, can exceed it by up to a
+        sample.
     freqmin, freqmax : float, optional
         Corners (Hz) of a Butterworth filter applied first: bandpass with
         both, highpass with ``freqmin``, lowpass with ``freqmax``; no
@@ -290,8 +303,10 @@ def correlation_differential_times(
     combine : str, default "mean"
         How the components of a phase (the horizontals of an S pick) make
         one measurement: ``"mean"``, the mean of their correlation
-        functions, whose peak gives the lag and ``cc``; ``"best"``, the
-        component with the largest peak.
+        functions, whose peak gives the lag and ``cc`` (a component whose
+        picks fall at other fractions of a sample is first moved onto the
+        first component's lag grid by linear interpolation); ``"best"``,
+        the component with the largest peak.
     allow_negative : bool, default False
         Take the correlation peak largest in size, negative ones included
         (polarity reversals; ``cc`` is then negative), instead of the
@@ -320,7 +335,9 @@ def correlation_differential_times(
         channels at one event, a window outside its trace, different
         sampling rates, non-finite samples), counted by reason. Pairs
         whose correlation has no peak inside ``max_lag``, or no positive
-        one, are left out without a warning.
+        one, and pairs of picks on one trace so close that the search
+        reaches the first window's own samples, are left out without a
+        warning.
 
     Notes
     -----
@@ -332,9 +349,11 @@ def correlation_differential_times(
     ``normalize="full"``). The peak is refined between samples by a cosine
     through it and its two neighbours (Céspedes et al., 1995), exact for
     the cosine a band-limited correlation function is near its peak, where
-    a parabola pulls the lag towards whole samples (by up to 0.1 sample
-    at four samples per period). A peak at ``max_lag`` is not a
-    measurement. The picks' offsets from their nearest samples are part of
+    a parabola pulls the lag towards whole samples (by up to 0.05 sample
+    at four samples per period). Where the cosine through the three
+    samples would peak above 1.01, they are not a cosine and the parabola is
+    used, or failing that the sample itself. A peak at ``max_lag`` is not
+    a measurement. The picks' offsets from their nearest samples are part of
     ``lag``, so ``dt`` is the travel-time difference of the arrivals,
     whatever the picks' rounding.
 
@@ -350,7 +369,8 @@ def correlation_differential_times(
     traces of a pick are those of its station whose component is in
     ``channels`` for its phase, with the pick's location and band and
     instrument codes where it has them, and that hold the pick's time
-    (the first in stream order). Rows run in parallel in Rust; the
+    (of overlapping traces, the one in which the pick is farthest from
+    the ends; the first in stream order of equals). Rows run in parallel in Rust; the
     results do not depend on the number of threads.
     """
     params = DEFAULTS.collect(locals(), _KEYWORDS)

@@ -8,7 +8,7 @@ use aseis_waveform::filter::{Band, Butterworth, MAX_CORNERS, Sos, apply, design}
 use ndarray::{ArrayView1, ArrayView2};
 use rayon::prelude::*;
 
-use crate::correlate::{self, Method, Plans, Workspace, interpolate, peak, ramp};
+use crate::correlate::{self, Method, Plans, Workspace, interpolate, parabolic, peak, ramp};
 use crate::error::{Result, XcorrError};
 
 /// Most rows (pairs times components) of one call.
@@ -200,10 +200,13 @@ pub enum Status {
     /// No positive correlation (no correlation at all with
     /// `allow_negative`).
     NoPeak = 7,
+    /// Both picks are on one trace, so close that the search would
+    /// slide the second window onto the first window's own samples.
+    SameSamples = 8,
 }
 
 /// Every status code with its meaning.
-pub const STATUS: [(Status, &str); 8] = [
+pub const STATUS: [(Status, &str); 9] = [
     (Status::Measured, "measured"),
     (
         Status::NoComponent,
@@ -218,6 +221,10 @@ pub const STATUS: [(Status, &str); 8] = [
     (Status::Flat, "constant data in a window"),
     (Status::AtLagLimit, "correlation peak at max_lag"),
     (Status::NoPeak, "no positive correlation"),
+    (
+        Status::SameSamples,
+        "both windows on the same samples of one trace",
+    ),
 ];
 
 /// The rows to measure: `trace_k[[r, j]]` is the trace of event `k` of
@@ -471,9 +478,29 @@ fn pick(f: &Function, allow_negative: bool) -> std::result::Result<(f64, f64), S
     if k == 0 || k == v.len() - 1 {
         return Err(Status::AtLagLimit);
     }
-    let (d, value) = interpolate(sign * v[k - 1], y0, sign * v[k + 1]);
+    let (d, value) = refine(sign * v[k - 1], y0, sign * v[k + 1]);
     let lag = (k as f64 - f.lag as f64 + d + f.offset) / f.rate;
-    Ok((lag, sign * value.min(1.0)))
+    Ok((lag, sign * value))
+}
+
+/// How far above 1 a refined peak coefficient may reach (then clamped to
+/// 1): a near-perfect match whose correlation function is not exactly a
+/// cosine overshoots by much less (1e-4 in the tests).
+const OVERSHOOT: f64 = 0.01;
+
+/// The subsample offset and value of the peak `y0` between `ym` and `yp`:
+/// the cosine fit, else the parabola if the cosine's peak exceeds 1 by
+/// more than [`OVERSHOOT`] (the three samples are then far from a
+/// cosine), else the sample itself (`y0` at 1 is an exact match at its
+/// lag).
+fn refine(ym: f64, y0: f64, yp: f64) -> (f64, f64) {
+    for fit in [interpolate, parabolic] {
+        let (d, value) = fit(ym, y0, yp);
+        if value <= 1.0 + OVERSHOOT {
+            return (d, value.min(1.0));
+        }
+    }
+    (0.0, y0.min(1.0))
 }
 
 struct Measure<'a, 'r, T> {
@@ -507,6 +534,11 @@ impl<T: AsRef<[f64]> + Sync> Measure<'_, '_, T> {
         s1.window?;
         s2.search?;
         let g = self.call.geometry(t1);
+        // On one trace, the search reaches the template's own samples at
+        // the lag c1 - c2: a perfect, meaningless match.
+        if t1 == t2 && i128::from(c1).abs_diff(i128::from(c2)) <= g.lag as u128 {
+            return Err(Status::SameSamples);
+        }
         let n = g.n() as usize;
         let at = |s: &Slot, c: i64, back: i128| (i128::from(c) - back - s.start) as usize;
         let template = &s1.data[at(s1, c1, g.before)..][..n];
@@ -592,12 +624,8 @@ impl<T: AsRef<[f64]> + Sync> Measure<'_, '_, T> {
                 let mut mean = std::mem::take(&mut work.mean);
                 mean.clear();
                 mean.resize(first.values.len(), 0.0);
-                let mut offset = 0.0;
                 for f in &work.functions {
-                    for (m, v) in mean.iter_mut().zip(&f.values) {
-                        *m += v;
-                    }
-                    offset += f.offset;
+                    add_aligned(&mut mean, &f.values, f.offset - first.offset);
                 }
                 let scale = 1.0 / n as f64;
                 mean.iter_mut().for_each(|m| *m *= scale);
@@ -605,7 +633,7 @@ impl<T: AsRef<[f64]> + Sync> Measure<'_, '_, T> {
                     component: 0,
                     rate: first.rate,
                     lag: first.lag,
-                    offset: offset * scale,
+                    offset: first.offset,
                     values: mean,
                 };
                 let out = match pick(&stacked, negative) {
@@ -622,6 +650,26 @@ impl<T: AsRef<[f64]> + Sync> Measure<'_, '_, T> {
                 out
             }
         }
+    }
+}
+
+/// Adds `values` to `sum` on the lag grid of `sum`: `values[l]` is at lag
+/// `l + shift` samples of `sum`'s grid (components whose rounded picks
+/// fall differently between samples), so `sum[l]` gets `values` at
+/// `l - shift`, linearly interpolated and held at the ends. A zero shift
+/// adds the values as they are.
+fn add_aligned(sum: &mut [f64], values: &[f64], shift: f64) {
+    if shift == 0.0 {
+        sum.iter_mut().zip(values).for_each(|(m, v)| *m += v);
+        return;
+    }
+    let last = (values.len() - 1) as f64;
+    for (l, m) in sum.iter_mut().enumerate() {
+        let x = (l as f64 - shift).clamp(0.0, last);
+        let i = (x.floor() as usize).min(values.len() - 1);
+        let w = x - i as f64;
+        let next = values[(i + 1).min(values.len() - 1)];
+        *m += values[i] * (1.0 - w) + next * w;
     }
 }
 
@@ -661,13 +709,18 @@ fn check_rows(rows: &Rows<'_>, n_traces: usize) -> Result<usize> {
         ("travel_time_1", &rows.travel_time_1),
         ("travel_time_2", &rows.travel_time_2),
     ] {
-        if let Some(t) = t
-            && t.len() != n
-        {
-            return Err(XcorrError::invalid(format!(
-                "{name} has {} values but there are {n} rows",
-                t.len()
-            )));
+        if let Some(t) = t {
+            if t.len() != n {
+                return Err(XcorrError::invalid(format!(
+                    "{name} has {} values but there are {n} rows",
+                    t.len()
+                )));
+            }
+            if let Some((r, v)) = t.indexed_iter().find(|(_, v)| !v.is_finite()) {
+                return Err(XcorrError::invalid(format!(
+                    "{name}[{r}] is {v}; travel times must be finite"
+                )));
+            }
         }
     }
     for (name, t) in [("trace_1", &rows.trace_1), ("trace_2", &rows.trace_2)] {
@@ -999,6 +1052,63 @@ mod tests {
     }
 
     #[test]
+    fn refinement_stays_within_a_coefficient() {
+        // A cosine through these overshoots 1 (1.17); the parabola is
+        // used.
+        assert!(interpolate(-0.474, 0.28, -0.078).1 > 1.1);
+        let (d, v) = refine(-0.474, 0.28, -0.078);
+        assert!(v < 0.3 && d.abs() <= 0.5, "{d} {v}");
+        assert_eq!((d, v), parabolic(-0.474, 0.28, -0.078));
+        // Both fits overshoot: an exact match stays at its sample.
+        assert_eq!(refine(0.2, 1.0, 0.9), (0.0, 1.0));
+        // A true cosine peak is kept as it is.
+        let w = 0.3_f64;
+        let y = |k: f64| (w * (k - 0.2)).cos() * 0.8;
+        let (d, v) = refine(y(-1.0), y(0.0), y(1.0));
+        assert!((d - 0.2).abs() < 1e-12 && (v - 0.8).abs() < 1e-12);
+    }
+
+    #[test]
+    fn components_on_shifted_lag_grids() {
+        // values[l] is at lag l + shift of the sum's grid.
+        let values = [0.0, 1.0, 2.0, 3.0];
+        let mut sum = [0.0; 4];
+        add_aligned(&mut sum, &values, 0.5);
+        assert_eq!(sum, [0.0, 0.5, 1.5, 2.5]);
+        let mut sum = [0.0; 4];
+        add_aligned(&mut sum, &values, -1.25);
+        assert_eq!(sum, [1.25, 2.25, 3.0, 3.0]);
+        // Components whose traces start 0.9 samples apart, so that the
+        // same pick times round to different samples: the same 5 Hz
+        // wavelet arrives 0.45 samples before the pick of event 1 and
+        // 0.45 samples after that of event 2 on both components, which
+        // therefore agree on a lag of 0.9 samples. Unaligned, their
+        // correlation functions peak 1.8 samples apart.
+        let rate = 100.0;
+        let at = |t0| wavelet(400, rate, t0, 5.0, 0.0, 1);
+        let case = Case {
+            traces: vec![at(2.0), at(2.0), at(1.991), at(2.009)],
+            rates: vec![rate; 4],
+            t1: array![[0, 2]],
+            i1: array![[200.45, 199.55]],
+            t2: array![[1, 3]],
+            i2: array![[199.55, 200.45]],
+            tt: None,
+        };
+        let mean = case.run(&params()).unwrap();
+        let best = case
+            .run(&Params {
+                combine: Combine::Best,
+                ..params()
+            })
+            .unwrap();
+        assert_eq!((mean.status[0], best.status[0]), (0, 0));
+        assert!(mean.cc[0] > 0.99, "{}", mean.cc[0]);
+        assert!((mean.lag[0] - 0.009).abs() < 0.05 / rate, "{}", mean.lag[0]);
+        assert!((best.lag[0] - 0.009).abs() < 0.05 / rate, "{}", best.lag[0]);
+    }
+
+    #[test]
     fn statuses() {
         let rate = 20.0;
         let a = wavelet(200, rate, 5.0, 2.0, 0.01, 1);
@@ -1080,15 +1190,25 @@ mod tests {
         };
         assert_eq!(status(&c, &best), Status::NoPeak as i64);
         // Mean of components at different rates.
+        c.traces.push(c.traces[2].clone());
         c.rates[2] = 2.0 * rate;
+        c.rates.push(2.0 * rate);
         c.t1 = array![[0, 2]];
-        c.t2 = array![[1, 2]];
+        c.t2 = array![[1, 3]];
         assert_eq!(status(&c, &p), Status::RatesDiffer as i64);
         // All components failing: the first component's reason.
         c.t1 = array![[0, 0]];
         c.i1 = array![[f64::NAN, 100.0]];
         assert_eq!(status(&c, &p), Status::OutsideTrace as i64);
-        assert_eq!(STATUS.len(), 8);
+        // Two picks on one trace, closer than the search: the second
+        // window could slide onto the first's own samples.
+        let mut one = Case::pair(a.clone(), a.clone(), rate, 100.0, 103.0);
+        one.t2 = array![[0]];
+        assert_eq!(status(&one, &p), Status::SameSamples as i64);
+        let lag = p.max_lag * rate;
+        one.i2 = array![[100.0 + lag + 1.0]];
+        assert_ne!(status(&one, &p), Status::SameSamples as i64);
+        assert_eq!(STATUS.len(), 9);
         for (k, (s, _)) in STATUS.iter().enumerate() {
             assert_eq!(*s as i64, k as i64);
         }

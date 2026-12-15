@@ -13,7 +13,7 @@ from aseis._aseis.common import _data_address
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from shared import run_with_threads
-from xcorr_helpers import RATE, shifted_pair
+from waveform_helpers import RATE, shifted_pair
 
 import aseis.waveform as wf
 from aseis.testing import assert_runs_on_aseis_pool
@@ -96,6 +96,8 @@ def test_binding_errors():
         _xcorr.measure("ab", r, T1, I1, T2, I2)
     with pytest.raises(ValueError, match="sampling_rate has 1 values"):
         _xcorr.measure([A, B], r[:1], T1, I1, T2, I2)
+    with pytest.raises(ValueError, match=r"travel_time_2\[1\] is inf"):
+        _xcorr.measure([A, B], r, T1, I1, T2, I2, travel_time_2=np.array([1.0, np.inf]))
     with pytest.raises(ValueError, match="travel_time_1 has 1 values"):
         _xcorr.measure([A, B], r, T1, I1, T2, I2, travel_time_1=TT[:1])
     assert {k: v for k, v in wf.DEFAULTS.items() if k != "channels"} == _xcorr.DEFAULTS
@@ -204,7 +206,7 @@ def test_fuzz_reaches_measurements():
 SCRIPT = """
 import pickle, sys
 import numpy as np
-from xcorr_helpers import shifted_pair
+from waveform_helpers import shifted_pair
 from aseis._aseis import xcorr as x
 traces = []
 for k in range(16):
