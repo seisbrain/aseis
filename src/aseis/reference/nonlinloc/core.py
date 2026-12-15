@@ -25,8 +25,8 @@ from aseis.core.events import (
 )
 from aseis.core.programs import ProgramError, run_program
 from aseis.core.stations import StationLookup, StationsLike
-from aseis.core.velocity import check_layered_model
 from aseis.core.workdir import working_directory
+from aseis.reference import km_model
 
 PROGRAM = "nonlinloc"
 KM_PER_DEG = 111.19492664455873
@@ -61,7 +61,7 @@ def station_label(network: str, station: str, location: str) -> str:
 
 
 def _layer_lines(model: xr.Dataset, z_top: float) -> list[str]:
-    model = check_layered_model(model)
+    model = km_model(model)
     lines = []
     columns = (model[n].values for n in ("depth", "vp", "vs"))
     for i, (d, vp, vs) in enumerate(zip(*columns, strict=True)):
@@ -299,7 +299,7 @@ def locate(
         Inventory or DataFrame with the coordinates of the picked channels.
         Station elevations and burial depths are honoured.
     velocity_model
-        1D model (`aseis.core.velocity.layered_model()`) with depths
+        1D model (`aseis.core.velocity.layered_model()`, m and m/s) with depths
         below sea level; its top layer is extended up to the highest
         station.
     grid_spacing
