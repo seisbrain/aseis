@@ -108,12 +108,15 @@ def _phase(src: Source, parser) -> tuple[pd.DataFrame, pd.DataFrame]:
         }
     )
     n = len(c["event"])
+    card_ids = np.asarray(ids, dtype=object)[c["event"]] if n else []
     fpfit = "network" not in c
     blank = np.full(n, "", dtype=object)
     picks = pd.DataFrame(
         {
-            "event_id": _text(np.asarray(ids, dtype=object)[c["event"]] if n else []),
-            "resource_id": _text([f"smi:local/hash/pick/{k}" for k in range(n)]),
+            "event_id": _text(card_ids),
+            "resource_id": _text(
+                [f"smi:local/hash/pick/{e}/{k}" for k, e in enumerate(card_ids)]
+            ),
             "network": _text(blank if fpfit else c["network"]),
             "station": _text(c["station"]),
             "location": _text(blank),
@@ -124,15 +127,15 @@ def _phase(src: Source, parser) -> tuple[pd.DataFrame, pd.DataFrame]:
         }
     )
     if fpfit:
-        for col in (
-            "weight",
-            "distance",
-            "takeoff",
-            "azimuth",
-            "takeoff_uncertainty",
-            "azimuth_uncertainty",
+        for col, key in (
+            ("weight", "weight"),
+            ("distance_km", "distance"),
+            ("takeoff", "takeoff"),
+            ("azimuth", "azimuth"),
+            ("takeoff_uncertainty", "takeoff_uncertainty"),
+            ("azimuth_uncertainty", "azimuth_uncertainty"),
         ):
-            picks[col] = c[col]
+            picks[col] = c[key]
     return events, picks
 
 
@@ -164,13 +167,14 @@ def read_fpfit_phase(source=None, *, text=None) -> tuple[pd.DataFrame, pd.DataFr
     picks : pandas.DataFrame
         One row per card, in file order, in the columns of the aseis picks
         table (:mod:`aseis.core.schema`): ``event_id``, ``resource_id``
-        (``smi:local/hash/pick/<row>``), ``network``, ``station``,
+        (``smi:local/hash/pick/<event_id>/<row>``), ``network``, ``station``,
         ``location`` and ``channel`` (empty but the station: the cards do
         not say), ``phase_hint`` (``P``), ``polarity`` (``positive`` for
         ``U``, ``u``, ``+``, ``negative`` for ``D``, ``d``, ``-``, else
         empty, which HASH skips) and ``onset`` (``impulsive`` or
         ``emergent`` by the weight, else empty); then ``weight`` (the
-        quality digit), ``distance`` (km), ``takeoff`` (degrees from the
+        quality digit), ``distance_km`` (epicentral, km; an arrival's
+        ``distance`` is in degrees), ``takeoff`` (degrees from the
         downward vertical, as FPFIT writes it; HASH uses ``180 -
         takeoff``), ``azimuth`` (degrees), and ``takeoff_uncertainty`` and
         ``azimuth_uncertainty`` (degrees; NaN if blank, where HASH uses 0,
@@ -218,7 +222,9 @@ def read_amplitudes(source=None, *, text=None) -> pd.DataFrame:
     Returns
     -------
     pandas.DataFrame
-        One row per amplitude line: ``event_id``, ``station``, ``channel``,
+        One row per amplitude line: ``event_id`` (the header's text;
+        hash_driver3 compares it with the phase file's id as an integer,
+        so ``0001234`` there is ``1234`` here), ``station``, ``channel``,
         ``network``, ``p_noise``, ``s_noise``, ``p_amplitude`` (signed) and
         ``s_amplitude`` (the units of the file).
 
@@ -362,8 +368,8 @@ def apply_reversals(
     ----------
     picks, events : pandas.DataFrame
         A phase file's tables (:func:`read_fpfit_phase`,
-        :func:`read_scedc_phase`); events are found by ``event_id``, the
-        first of an id that is repeated.
+        :func:`read_scedc_phase`); picks find their event by ``event_id``
+        (``ValueError`` if events of different dates share one).
     reversals : pandas.DataFrame
         :func:`read_reversals`.
 
@@ -372,8 +378,17 @@ def apply_reversals(
     pandas.DataFrame
         A copy of ``picks`` with the reversed polarities.
     """
-    time = events.drop_duplicates("event_id").set_index("event_id")["time"]
-    day = picks["event_id"].map(time).dt.floor("D").to_numpy()
+    days = events.assign(day=events["time"].dt.floor("D"))
+    conflict = days.groupby("event_id")["day"].nunique() > 1
+    if conflict.any():
+        raise ValueError(
+            "events of different dates share an id, so their picks cannot be "
+            f"told apart: {list(conflict.index[conflict])[:5]}"
+        )
+    day = picks["event_id"].map(
+        days.drop_duplicates("event_id").set_index("event_id")["day"]
+    )
+    day = day.to_numpy()
     rows = pd.DataFrame(
         {"row": np.arange(len(picks)), "station": picks["station"].to_numpy()}
     )
@@ -408,7 +423,7 @@ def _fpfit_tables(src: Source) -> T.EventTables:
             "pick_id": picks["resource_id"],
             "phase": "P",
             "azimuth": picks["azimuth"],
-            "distance": kilometers2degrees(picks["distance"].to_numpy()),
+            "distance": kilometers2degrees(picks["distance_km"].to_numpy()),
             "takeoff_angle": picks["takeoff"],
             "takeoff_angle_uncertainty": picks["takeoff_uncertainty"],
         }
@@ -448,6 +463,8 @@ def _layers(depth: np.ndarray, vp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         raise ValueError("no velocity points")
     if np.any(np.diff(depth) < 0):
         raise ValueError("the depths of a velocity profile must not decrease")
+    if np.any(vp <= 0):
+        raise ValueError("the velocities of a profile must be positive")
     thick = np.diff(depth) > 0
     tops = np.append(depth[:-1][thick], depth[-1])
     vps = np.append(((vp[:-1] + vp[1:]) / 2.0)[thick], vp[-1])
@@ -475,17 +492,17 @@ def _head(src: Source) -> str | None:
     if b"\x00" in head:
         return None
     if len(head) >= PREFIX:
-        head = head[: head.rfind(b"\n") + 1]
+        head = head[: max(head.rfind(b"\n"), head.rfind(b"\r")) + 1]
     return _common.decode_text(head)
 
 
-def _sniffer(parser, check):
-    """A sniffer: the start of the content parses, and ``check`` is true of
-    the result."""
+def _sniffer(parser, check, layout=None):
+    """A sniffer: the start of the content parses, ``check`` is true of the
+    result and ``layout`` (if given) of the text."""
 
     def sniff(src: Source, kind: str | None) -> bool:
         text = _head(src)
-        if not text:
+        if not text or (layout is not None and not layout(text)):
             return False
         try:
             d = parser(text)
@@ -500,6 +517,30 @@ def _phase_like(d: dict) -> bool:
     """Events with ids (the last columns of an event line), and cards."""
     ids = d["events"]["event_id"].to_pylist()
     return len(ids) > 0 and all(ids) and len(d["cards"]["station"]) > 0
+
+
+def _separated(columns: tuple[int, ...], cards_only: bool):
+    """A check of the text: the given columns (1-based; FORMAT ``x`` skips)
+    are blank on every line, or on every card of a phase file, where an
+    event line is followed by cards up to a line of blank columns 1-4."""
+
+    def check(text: str) -> bool:
+        in_event = False
+        for line in text.splitlines():
+            if not line.strip():
+                in_event = False if cards_only else in_event
+                continue
+            if cards_only and not in_event:
+                in_event = True  # an event line
+                continue
+            if cards_only and not line[:4].strip():
+                in_event = False  # the trailer
+                continue
+            if any(line[c - 1 : c].strip() for c in columns):
+                return False
+        return True
+
+    return check
 
 
 def _located(d: dict) -> bool:
@@ -546,7 +587,9 @@ FORMATS = (
         reads=("events", "picks"),
         writes=(),
         read=_events_reader(_scedc_tables),
-        sniff=_sniffer(_hash.parse_scedc_phase, _phase_like),
+        sniff=_sniffer(
+            _hash.parse_scedc_phase, _phase_like, _separated((5, 8, 9, 13, 15), True)
+        ),
     ),
     Format(
         name="hash.stations",
@@ -555,7 +598,7 @@ FORMATS = (
         reads=("stations",),
         writes=(),
         read=_read_stations(_hash.parse_stations),
-        sniff=_sniffer(_hash.parse_stations, _located),
+        sniff=_sniffer(_hash.parse_stations, _located, _separated((5,), False)),
     ),
     Format(
         name="hash.stations_5char",
@@ -565,7 +608,9 @@ FORMATS = (
         reads=("stations",),
         writes=(),
         read=_read_stations(_hash.parse_stations_5char),
-        sniff=_sniffer(_hash.parse_stations_5char, _located),
+        sniff=_sniffer(
+            _hash.parse_stations_5char, _located, _separated((3, 4, 10), False)
+        ),
     ),
     Format(
         name="hash.velocity",

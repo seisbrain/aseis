@@ -183,7 +183,7 @@ use = fixed.assign(polarity=polarity)[polarity.notna() & (fixed["weight"] <= 1)]
 counts = use.groupby("event_id", sort=False).size().reindex(events["event_id"], fill_value=0)
 out = ahash.focal_mechanisms_arrays(
     use["azimuth"].to_numpy() % 360,
-    use["distance"].to_numpy(),
+    use["distance_km"].to_numpy(),
     use["polarity"].to_numpy(np.int64),
     (use["onset"] == "impulsive").to_numpy(),
     np.concatenate([[0], np.cumsum(counts)]),
@@ -211,7 +211,7 @@ The other files: `read_scedc_phase` (`north2.phase`, drivers 2 and 3), `read_amp
 
 | HASH control | ex. 1 | ex. 2 | ex. 3 | Keyword |
 |---|---|---|---|---|
-| `npolmin` | 8 | 8 | 8 | `min_observations` |
+| `npolmin` | 8 | 8 | 8 (unused) | `min_observations` (ex. 3: 0) |
 | `max_agap`, `max_pgap` | 90, 60 | 90, 60 | none | `max_azimuthal_gap`, `max_takeoff_gap` (ex. 3: 360, 180) |
 | `dang` | 5 | 5 | 5 | `grid_spacing` |
 | `nmc` | 30 | 30 | 30 | `n_trials` |
@@ -225,7 +225,7 @@ The other files: `read_scedc_phase` (`north2.phase`, drivers 2 and 3), `read_amp
 | `ratmin` | | | 3 | none: applied when [preparing S/P ratios](#sp-ratios) |
 | S/P ratios | | | yes | `use_sp_ratios=True` (arrays), `sp_ratios` (catalogs) |
 
-`maxout` is not `max_mechanisms`: HASH's drivers search with `nmax0` (500) mechanisms and write only `maxout` of them to the `.out2` file, which is `max_output`. Driver 3 reads `delmax` but never applies it, and it has no gap test; to reproduce `example3.out`, use a `max_distance` beyond every station and gap limits of 360 and 180.
+`maxout` is not `max_mechanisms`: HASH's drivers search with `nmax0` (500) mechanisms and write only `maxout` of them to the `.out2` file, which is `max_output`. Driver 3 reads `npolmin` and `delmax` but never applies them, and it has no gap test; to reproduce `example3.out`, use `min_observations=0`, a `max_distance` beyond every station and gap limits of 360 and 180.
 
 ## Differences from the original
 

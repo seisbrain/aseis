@@ -227,7 +227,7 @@ def test_example1_from_the_files():
     counts = counts.reindex(events["event_id"], fill_value=0)
     out = focal_mechanisms_arrays(
         picks["azimuth"].to_numpy() % 360.0,
-        picks["distance"].to_numpy(),
+        picks["distance_km"].to_numpy(),
         picks["polarity"].to_numpy(np.int64),
         (picks["onset"] == "impulsive").to_numpy(),
         np.concatenate([[0], np.cumsum(counts.to_numpy())]),

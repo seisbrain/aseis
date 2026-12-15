@@ -80,11 +80,14 @@ def test_fpfit_phase_is_read_as_hash_driver1_reads_it():
         "negative",
     )
     assert (first["network"], first["channel"], first["location"]) == ("", "", "")
-    assert first["resource_id"] == "smi:local/hash/pick/0"
+    assert first["resource_id"] == "smi:local/hash/pick/3143312/0"
+    assert picks["resource_id"].is_unique
     assert set(picks["onset"]) == {"impulsive", "emergent"}
     assert (picks["onset"] == "impulsive").sum() == (picks["weight"] == 0).sum()
     kept = picks[
-        (picks["weight"] <= 1) & (picks["polarity"] != "") & (picks["distance"] <= 120)
+        (picks["weight"] <= 1)
+        & (picks["polarity"] != "")
+        & (picks["distance_km"] <= 120)
     ]
     counts = kept.groupby("event_id", sort=False).size()
     expected = example_out("example1.out").set_index("event_id")["n_polarities"]
@@ -186,7 +189,7 @@ def test_reversals_apply_as_check_pol():
         {
             "event_id": ["a", "b", "a"],
             "time": pd.to_datetime(
-                ["2000-01-01 23:59", "2001-06-01 00:00", "2005-01-01 00:00"]
+                ["2000-01-01 23:59", "2001-06-01 00:00", "2000-01-01 00:00"]
             ).as_unit("ns"),
         }
     )
@@ -204,7 +207,7 @@ def test_reversals_apply_as_check_pol():
     )
     out = hio.apply_reversals(picks, events, rev)
     # S1 on its last day (two rows match, one flip); S2 open-ended; the
-    # first "a" counts; S4 open at the start; other values stay
+    # a repeated id of one date; S4 open at the start; other values stay
     assert out["polarity"].tolist() == [
         "negative",
         "negative",
@@ -221,6 +224,10 @@ def test_reversals_apply_as_check_pol():
     changed = flipped["polarity"] != north_picks["polarity"]
     assert changed.sum() == 80
     assert set(north_picks.loc[changed, "station"]) <= set(reversals["station"])
+    # one id for events of two dates: their picks cannot be told apart
+    twice = pd.concat([events, events.assign(time=events["time"] + pd.Timedelta("2D"))])
+    with pytest.raises(ValueError, match=r"events of different dates share an id"):
+        hio.apply_reversals(picks, twice, rev)
 
 
 def test_sources_and_errors(tmp_path):
@@ -263,7 +270,7 @@ def test_registered_kinds():
     arr = tables.arrivals.iloc[0]
     _, picks = hio.read_fpfit_phase(HASH / "north1.phase")
     assert arr["takeoff_angle"] == picks["takeoff"].iloc[0]
-    assert arr["distance"] == pytest.approx(kilometers2degrees(picks["distance"][0]))
+    assert arr["distance"] == pytest.approx(kilometers2degrees(picks["distance_km"][0]))
     assert (tables.picks["polarity"] == "undecidable").sum() == (
         picks["weight"] > 1
     ).sum()
@@ -295,6 +302,7 @@ def test_velocity_profiles_become_layers():
     assert model["vp"].values.tolist() == [5.0, 6.5, 6.5]
     for text, match in (
         ("3 4\n1 5\n", "must not decrease"),
+        ("0 -2\n10 6\n", "must be positive"),
         ("\n", "no velocity points"),
         ("0 4\n", "vp_vs"),
     ):
@@ -333,6 +341,12 @@ def test_sniffers_reject_other_content():
     data = (HASH / "scsn.stations").read_bytes()
     assert len(data) > 64 << 10
     assert aio.detect_format(data) == "hash.stations"
+    assert aio.detect_format(data.replace(b"\n", b"\r")) == "hash.stations"
+    # hash_driver4's Hypoinverse archive is none of them; nor are the
+    # station lists with their separator columns filled
+    north4 = (HASH / "north4.phase").read_text()
+    assert claims(north4) == set()
+    assert claims(line[:4] + "x" + line[5:] + "\n") == set()
 
 
 # ------------------------------------------------------------------ bindings

@@ -73,7 +73,7 @@ The controls of `example1.inp` to `example3.inp`, as keywords of `focal_mechanis
 
 | HASH control | ex. 1 | ex. 2 | ex. 3 | aseis keyword |
 |---|---|---|---|---|
-| `npolmin` | 8 | 8 | 8 | `min_observations` |
+| `npolmin` | 8 | 8 | 8, not applied | `min_observations` (example 3: 0) |
 | `max_agap`, `max_pgap` | 90, 60 | 90, 60 | none | `max_azimuthal_gap`, `max_takeoff_gap` (example 3: 360 and 180) |
 | `dang` | 5 | 5 | 5 | `grid_spacing` |
 | `nmc` | 30 | 30 | 30 | `n_trials` |
@@ -86,7 +86,7 @@ The controls of `example1.inp` to `example3.inp`, as keywords of `focal_mechanis
 | `prob_max` | 0.25 | 0.25 | 0.25 | `min_multiple_probability` |
 | `ratmin` | | | 3.0 | none: S/P ratios below it are left out when they are prepared |
 
-`maxout` is only the number of acceptable mechanisms the drivers write to `.out2`; FOCALMC and FOCALAMP_MC are called with `nmax0`, which bounds the mechanisms used for the solution (`max_mechanisms`). hash_driver3 reads `delmax` but never compares a distance with it, and it does not call GET_GAP, so it has no gap test either; to reproduce `example3.out`, give a `max_distance` larger than every station distance and gap limits of 360 and 180. Its S/P ratios are `log10(S / |P|) - correction`, kept when `|P| / P noise` and `S / S noise` are at least `ratmin`, the P amplitude is not 0 and the station has a correction: the `log_sp_ratio` of `focal_mechanisms_arrays`; the `sp_ratios` table of `focal_mechanisms` takes the linear ratio, `10 ** log_sp_ratio`. `tests/oracle_tests/test_hash.py::test_example1_from_the_files` reproduces example 1 from the files.
+`maxout` is only the number of acceptable mechanisms the drivers write to `.out2`; FOCALMC and FOCALAMP_MC are called with `nmax0`, which bounds the mechanisms used for the solution (`max_mechanisms`). hash_driver3 reads `npolmin` and `delmax` but never applies them (it searches an event with any number of observations and compares no distance with `delmax`), and it does not call GET_GAP, so it has no gap test either; to reproduce `example3.out`, give `min_observations=0`, a `max_distance` larger than every station distance and gap limits of 360 and 180. Its S/P ratios are `log10(S / |P|) - correction`, kept when `|P| / P noise` and `S / S noise` are at least `ratmin`, the P amplitude is not 0 and the station has a correction: the `log_sp_ratio` of `focal_mechanisms_arrays`; the `sp_ratios` table of `focal_mechanisms` takes the linear ratio, `10 ** log_sp_ratio`. `tests/oracle_tests/test_hash.py::test_example1_from_the_files` reproduces example 1 from the files.
 
 The log10 input is named `log_sp_ratio` in `Observations`, the binding and `focal_mechanisms_arrays` (it was `sp_ratio` before 2026-12-15, the name of the linear column of the catalog layer's table); `aseis.hash.focal_mechanism_inputs` returns these keywords for a catalog, with the events' ids.
 
