@@ -799,9 +799,9 @@ class Trace(obspy.Trace):
     Chebyshev or FIR filters, ``chebwin`` and ``dpss`` tapers) run ObsPy's
     code, on a copy unless ``inplace=True``.
 
-    The constructor is ObsPy's, ``Trace(data=None, header=None)``: ``data``
-    is a numpy array or masked array of samples (an empty float64 array by
-    default) and ``header`` a dict or ``Stats`` of the header fields. The
+    The constructor is ObsPy's, ``Trace(data, header=None)``: ``data`` is a
+    numpy array or masked array of samples (omitted, an empty float64 array)
+    and ``header`` a dict or ``Stats`` of the header fields. The
     Rust kernels read float64, float32, int64, int32 and int16 data in
     native byte order; other dtypes run ObsPy's code.
 
@@ -842,8 +842,9 @@ class Trace(obspy.Trace):
             (see the user guide).
         **options
             The method's options, as in ObsPy: ``bp`` (integer breakpoints,
-            sample indices) for ``"linear"``, ``"constant"`` and
-            ``"demean"``; an integer ``order`` for ``"polynomial"``
+            sample indices) for ``"linear"`` (``"constant"`` and ``"demean"``
+            accept it but subtract one mean over the whole trace); an integer
+            ``order`` for ``"polynomial"``
             (``plot=True`` runs ObsPy's code).
 
         Returns
@@ -1251,13 +1252,17 @@ class Trace(obspy.Trace):
             the response attached as ``stats.response``. It is not modified.
         output : str, default "VEL"
             The output, as in ObsPy: ``"DISP"`` (m), ``"VEL"`` (m/s),
-            ``"ACC"`` (m/s²) or ``"DEF"`` (the response's own units).
+            ``"ACC"`` (m/s²) or ``"DEF"`` (the response's own units). These
+            units hold for motion sensors; for other inputs (e.g. pressure)
+            ``"VEL"`` gives the response's own units as ``"DEF"`` does, and
+            ``"DISP"`` and ``"ACC"`` raise ``ValueError``.
         water_level : float or None, default 60
             Water level of the inverse spectrum (dB); ``None`` for none.
         pre_filt : sequence of float, optional
-            Corner frequencies ``(f1, f2, f3, f4)`` (Hz) of a cosine taper
-            applied in the frequency domain before deconvolution: one between
-            ``f2`` and ``f3``, zero below ``f1`` and above ``f4``.
+            Corner frequencies ``(f1, f2, f3, f4)`` (Hz, ``f1 < f2 <= f3 <
+            f4``) of a cosine taper applied in the frequency domain before
+            deconvolution: one between ``f2`` and ``f3``, zero below ``f1``
+            and above ``f4``. None or an empty sequence applies none.
         zero_mean : bool, default True
             Subtract the mean before deconvolution.
         taper : bool, default True
@@ -1291,9 +1296,9 @@ class Trace(obspy.Trace):
         ValueError
             If no response is found for the trace, or for an ``output`` other
             than the four above, a non-finite ``water_level``, a ``pre_filt``
-            that is not four finite increasing frequencies or a
-            ``taper_fraction`` outside 0 to 1; checked before any data
-            changes.
+            that is not four finite frequencies in the order above, or, with
+            ``taper=True``, a ``taper_fraction`` outside 0 to 1. The Rust
+            path checks these before any data changes.
         TypeError
             For any other keyword in ``**kwargs``, or a ``stats.response``
             that is not an ObsPy ``Response``.
@@ -1452,8 +1457,9 @@ class Stream(obspy.Stream):
             (see the user guide).
         **options
             The method's options, as in ObsPy: ``bp`` (integer breakpoints,
-            sample indices) for ``"linear"``, ``"constant"`` and
-            ``"demean"``; an integer ``order`` for ``"polynomial"``
+            sample indices) for ``"linear"`` (``"constant"`` and ``"demean"``
+            accept it but subtract one mean over the whole trace); an integer
+            ``order`` for ``"polynomial"``
             (``plot=True`` runs ObsPy's code).
 
         Returns
@@ -2003,13 +2009,17 @@ class Stream(obspy.Stream):
             not modified.
         output : str, default "VEL"
             The output, as in ObsPy: ``"DISP"`` (m), ``"VEL"`` (m/s),
-            ``"ACC"`` (m/s²) or ``"DEF"`` (the response's own units).
+            ``"ACC"`` (m/s²) or ``"DEF"`` (the response's own units). These
+            units hold for motion sensors; for other inputs (e.g. pressure)
+            ``"VEL"`` gives the response's own units as ``"DEF"`` does, and
+            ``"DISP"`` and ``"ACC"`` raise ``ValueError``.
         water_level : float or None, default 60
             Water level of the inverse spectrum (dB); ``None`` for none.
         pre_filt : sequence of float, optional
-            Corner frequencies ``(f1, f2, f3, f4)`` (Hz) of a cosine taper
-            applied in the frequency domain before deconvolution: one between
-            ``f2`` and ``f3``, zero below ``f1`` and above ``f4``.
+            Corner frequencies ``(f1, f2, f3, f4)`` (Hz, ``f1 < f2 <= f3 <
+            f4``) of a cosine taper applied in the frequency domain before
+            deconvolution: one between ``f2`` and ``f3``, zero below ``f1``
+            and above ``f4``. None or an empty sequence applies none.
         zero_mean : bool, default True
             Subtract each trace's mean before deconvolution.
         taper : bool, default True
@@ -2043,9 +2053,11 @@ class Stream(obspy.Stream):
         ValueError
             If no response is found for a trace, or for an ``output`` other
             than the four above, a non-finite ``water_level``, a ``pre_filt``
-            that is not four finite increasing frequencies or a
-            ``taper_fraction`` outside 0 to 1; checked before any data
-            changes.
+            that is not four finite frequencies in the order above, or, with
+            ``taper=True``, a ``taper_fraction`` outside 0 to 1. The Rust
+            path checks these before any data changes; ObsPy's code (the
+            fallback, or ``legacy_obspy=True``) with ``inplace=True`` may
+            leave the traces before the failing one changed.
         TypeError
             For any other keyword in ``**kwargs``, or a ``stats.response``
             that is not an ObsPy ``Response``.

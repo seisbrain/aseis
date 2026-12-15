@@ -421,8 +421,9 @@ def velocity_at(model: xr.Dataset, depth, wave: str = "P") -> np.ndarray:
 
     Returns
     -------
-    numpy.ndarray
-        The velocities in km/s, of the shape of ``depth``.
+    numpy.ndarray or numpy.float64
+        The velocities in km/s, of the shape of ``depth``; a scalar for a
+        scalar ``depth``.
 
     Raises
     ------

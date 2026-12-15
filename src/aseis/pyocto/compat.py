@@ -166,8 +166,9 @@ def as_crs(crs) -> LocalCRS | None:
     TypeError
         If ``crs`` is of none of these kinds.
     ValueError
-        If the projection is not transverse Mercator, its units are not m
-        or km, or a UTM zone is not 1 to 60.
+        If a PROJ string or dict (or a pyproj ``CRS``) is not a transverse
+        Mercator or UTM projection, its units are not m or km, or a UTM zone
+        is not 1 to 60.
     """
     if crs is None or isinstance(crs, LocalCRS):
         return crs
@@ -331,8 +332,11 @@ class OctoAssociator:
     location_split_return : int, default 4
         Of those, the levels only sampled, not descended.
     min_pick_fraction : float, default 0.25
-        Picks of a station are dropped when fewer than this fraction of the
-        stations closer to the node have picks.
+        Distance criterion, as in PyOcto: the stations active in the time
+        slice are ordered by distance from the node, and the picks of the
+        stations beyond the last place where at least this fraction of the
+        stations up to it have picks are dropped (a local shortfall closer in
+        drops nothing if the fraction recovers farther out); 0 turns it off.
     second_pass_overwrites : dict, optional
         Settings that replace those above in further passes over the picks
         not yet associated (as in PyOcto); the key ``"iterations"`` is the
