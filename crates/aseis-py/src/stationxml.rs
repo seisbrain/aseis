@@ -15,7 +15,7 @@ use aseis_stationxml::model::Document as Model;
 use aseis_stationxml::time::Time;
 use aseis_stationxml::{Part, fragment, read};
 use numpy::PyReadonlyArray1;
-use pyo3::exceptions::{PyIndexError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
@@ -61,7 +61,7 @@ fn index_of(i: i64, len: usize, what: &str) -> PyResult<usize> {
     usize::try_from(i)
         .ok()
         .filter(|&i| i < len)
-        .ok_or_else(|| PyIndexError::new_err(format!("{what} index {i} out of range ({len})")))
+        .ok_or_else(|| PyValueError::new_err(format!("{what} index {i} out of range ({len})")))
 }
 
 impl Document {
@@ -82,7 +82,7 @@ impl Document {
     /// response.
     fn compiled(
         &self,
-        channels: &[i64],
+        channels: numpy::ndarray::ArrayView1<'_, i64>,
         start: Option<i64>,
         end: Option<i64>,
     ) -> PyResult<Vec<CompiledResponse>> {
@@ -103,6 +103,12 @@ impl Document {
 
 #[pymethods]
 impl Document {
+    /// The address of the text the reader read (the input bytes' buffer,
+    /// after a byte order mark, unless the input was converted).
+    fn _debug_text_address(&self, py: Python<'_>) -> usize {
+        self.text(py).as_ptr() as usize
+    }
+
     /// The input bytes.
     #[getter]
     fn data(&self, py: Python<'_>) -> Py<PyBytes> {
@@ -359,8 +365,7 @@ impl Document {
         start_stage: Option<i64>,
         end_stage: Option<i64>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let channels = channels.as_array().to_vec();
-        let compiled = self.compiled(&channels, start_stage, end_stage)?;
+        let compiled = self.compiled(channels.as_array(), start_stage, end_stage)?;
         columns(py, &compiled)
     }
 }
@@ -440,12 +445,14 @@ fn columns<'py>(py: Python<'py>, responses: &[CompiledResponse]) -> PyResult<Bou
 }
 
 /// Read the StationXML document ``data`` (``ValueError`` names what the
-/// reader does not read, or does not read as ObsPy would). Large
-/// documents are read in parallel, with the same result.
+/// reader does not read, or does not read as ObsPy would). Documents of
+/// 4 MiB or more are read in parallel (``parallel`` forces either), with
+/// the same result.
 #[pyfunction]
-fn parse(py: Python<'_>, data: Bound<'_, PyBytes>) -> PyResult<Document> {
+#[pyo3(signature = (data, parallel=None))]
+fn parse(py: Python<'_>, data: Bound<'_, PyBytes>, parallel: Option<bool>) -> PyResult<Document> {
     let bytes = data.as_bytes();
-    let parallel = bytes.len() >= PARALLEL_BYTES;
+    let parallel = parallel.unwrap_or(bytes.len() >= PARALLEL_BYTES);
     let (text, model) = detach_if(py, parallel, || {
         read(bytes, parallel).map(|(text, model)| {
             let text = match text {
