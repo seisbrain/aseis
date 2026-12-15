@@ -4,6 +4,7 @@ exercise each rule, and the inputs it leaves to ObsPy."""
 
 from __future__ import annotations
 
+import datetime
 import gzip
 import io
 import os
@@ -12,6 +13,8 @@ import warnings
 
 import obspy
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from inventory_helpers import OBSPY, inventory_of, response, seismometer, stream_of
 from lxml import etree
 from stationxml_helpers import (
@@ -19,6 +22,7 @@ from stationxml_helpers import (
     HEAD,
     RESPONSE,
     channel,
+    compiled_like_obspy,
     corpus_ids,
     document,
     example,
@@ -374,3 +378,132 @@ def test_aseis_exports():
 def test_obspy_data_is_bundled():
     assert os.path.isdir(OBSPY)
     assert HEAD.startswith("<?xml")
+
+
+# --------------------------------------------------------------------------
+# generated documents
+# --------------------------------------------------------------------------
+
+NUMBERS = st.one_of(
+    st.floats(allow_nan=False, allow_infinity=False, width=64).map(repr),
+    st.integers(-400, 400).map(str),
+    st.sampled_from(
+        ["1e3", " 2 ", "+.5", "-0", "1_0", "0x1", "", "nan", "inf", "1.5E-3"]
+    ),
+)
+DATES = st.one_of(
+    st.datetimes(
+        min_value=datetime.datetime(1900, 1, 1),
+        max_value=datetime.datetime(2100, 1, 1),
+    ).map(lambda d: d.isoformat()),
+    st.sampled_from(["2010-01-01", "2010-001", "bad", "2010-01-01T00:00:00Z"]),
+)
+# (Mostly valid, so that most documents are read in Rust.)
+BOUNDED = st.one_of(*[st.floats(-80, 80).map(repr)] * 3, NUMBERS)
+CODES = st.text(alphabet="ABZ09 ._*?", max_size=4)
+PZ_TYPES = ["LAPLACE (RADIANS/SECOND)", "laplace (hz)", "DIGITAL (Z-TRANSFORM)", "FOO"]
+
+
+@st.composite
+def stages(draw) -> str:
+    out = []
+    for n in range(1, draw(st.integers(0, 4)) + 1):
+        units = (
+            "<InputUnits><Name>M/S</Name></InputUnits>"
+            "<OutputUnits><Name>V</Name></OutputUnits>"
+        )
+        kind = draw(st.sampled_from(["pz", "cf", "fir", "list", "poly", "gain"]))
+        if kind == "pz":
+            transfer = draw(st.sampled_from(PZ_TYPES))
+            body = (
+                f"<PolesZeros>{units}<PzTransferFunctionType>{transfer}"
+                f"</PzTransferFunctionType><NormalizationFactor>{draw(NUMBERS)}"
+                f"</NormalizationFactor><NormalizationFrequency>1</NormalizationFrequency>"
+                f"<Zero><Real>{draw(NUMBERS)}</Real><Imaginary>0</Imaginary></Zero>"
+                f"<Pole><Real>-1</Real><Imaginary>{draw(NUMBERS)}</Imaginary></Pole>"
+                "</PolesZeros>"
+            )
+        elif kind == "cf":
+            body = (
+                f"<Coefficients>{units}<CfTransferFunctionType>DIGITAL"
+                f"</CfTransferFunctionType><Numerator>{draw(NUMBERS)}</Numerator>"
+                "</Coefficients>"
+            )
+        elif kind == "fir":
+            sym = draw(st.sampled_from(["NONE", "EVEN", "ODD", "X"]))
+            body = (
+                f"<FIR>{units}<Symmetry>{sym}</Symmetry><NumeratorCoefficient>"
+                f"{draw(NUMBERS)}</NumeratorCoefficient></FIR>"
+            )
+        elif kind == "list":
+            body = (
+                f"<ResponseList>{units}<ResponseListElement><Frequency>1</Frequency>"
+                f"<Amplitude>{draw(NUMBERS)}</Amplitude><Phase>{draw(NUMBERS)}</Phase>"
+                "</ResponseListElement></ResponseList>"
+            )
+        elif kind == "poly":
+            body = (
+                f"<Polynomial>{units}<ApproximationType>MACLAURIN</ApproximationType>"
+                "<FrequencyLowerBound>0</FrequencyLowerBound><FrequencyUpperBound>1"
+                "</FrequencyUpperBound><ApproximationLowerBound>0"
+                "</ApproximationLowerBound><ApproximationUpperBound>1"
+                "</ApproximationUpperBound><MaximumError>0</MaximumError>"
+                f'<Coefficient number="0">{draw(NUMBERS)}</Coefficient></Polynomial>'
+            )
+        else:
+            body = ""
+        decimation = draw(st.sampled_from(["", "<Decimation><InputSampleRate>100"
+            "</InputSampleRate><Factor>1</Factor><Offset>0</Offset><Delay>0</Delay>"
+            "<Correction>0</Correction></Decimation>", "<Decimation><InputSampleRate>"
+            "100</InputSampleRate></Decimation>"]))  # fmt: skip
+        gain = (
+            f"<StageGain><Value>{draw(NUMBERS)}</Value><Frequency>1</Frequency></StageGain>"
+            if draw(st.booleans())
+            else ""
+        )
+        out.append(f'<Stage number="{n}">{body}{decimation}{gain}</Stage>')
+    sens = (
+        f"<InstrumentSensitivity><Value>{draw(NUMBERS)}</Value><Frequency>1"
+        "</Frequency><InputUnits><Name>M/S</Name></InputUnits><OutputUnits>"
+        "<Name>C</Name></OutputUnits></InstrumentSensitivity>"
+        if draw(st.booleans())
+        else ""
+    )
+    return f"<Response>{sens}{''.join(out)}</Response>"
+
+
+@st.composite
+def documents(draw) -> bytes:
+    nets = []
+    for _ in range(draw(st.integers(0, 2))):
+        stas = []
+        for _ in range(draw(st.integers(0, 2))):
+            chas = []
+            for _ in range(draw(st.integers(0, 3))):
+                inner = draw(stages()) if draw(st.booleans()) else ""
+                end = draw(st.one_of(st.none(), DATES))
+                cha = channel(
+                    draw(CODES), draw(CODES), draw(DATES), end, inner,
+                    draw(BOUNDED),
+                )  # fmt: skip
+                azimuth = draw(st.one_of(st.floats(0, 360).map(repr), NUMBERS))
+                cha = cha.replace(
+                    "<Azimuth>0</Azimuth>", f"<Azimuth>{azimuth}</Azimuth>"
+                )
+                chas.append(cha)
+            stas.append(station(draw(CODES), "".join(chas), lat=draw(BOUNDED)))
+        nets.append(network(draw(CODES), "".join(stas)))
+    return document("".join(nets))
+
+
+@given(documents())
+@settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+def test_generated_documents_read_like_obspy(data):
+    a, _ = same_outcome(data)
+    if isinstance(a, Exception):
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        lazy = aseis.read_inventory(data)
+    if "_lazy" in lazy.__dict__:
+        compiled_like_obspy(a, lazy, [(None, None), (2, None), (1, 1)])

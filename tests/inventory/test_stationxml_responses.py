@@ -19,10 +19,12 @@ from obspy.core.inventory import PolesZerosResponseStage, PolynomialResponseStag
 from stationxml_helpers import (
     RESPONSE,
     channel,
+    compiled_like_obspy,
     document,
     message,
     network,
     require_corpus,
+    same_columns,
     station,
     stationxml_files,
 )
@@ -32,18 +34,6 @@ from aseis.inventory._compile import compile_any, compile_responses
 from aseis.inventory._inventory import RustResponse
 
 SELECTIONS = [(None, None), (1, 1), (2, None), (None, 2), (3, 5), (0, None)]
-
-
-def same_columns(a: dict, b: dict) -> bool:
-    if set(a) != set(b):
-        return False
-    for k in a:
-        if k == "input_units":
-            if list(a[k]) != list(b[k]):
-                return False
-        elif a[k].dtype != b[k].dtype or a[k].tobytes() != b[k].tobytes():
-            return False
-    return True
 
 
 def flat(inv) -> list:
@@ -64,26 +54,7 @@ def corpus():
 
 
 def test_document_columns_equal_compiled_objects(corpus):
-    compared = 0
-    for f, a, b in corpus:
-        src = b.__dict__["_lazy"].source
-        for i, (_, _, cha) in enumerate(flat(a)):
-            if not src.compilable[i]:
-                continue
-            for start, end in SELECTIONS:
-                try:
-                    want = compile_responses([cha.response], ["x"], start, end)
-                except ValueError as e:
-                    want = e
-                try:
-                    got = src.doc.response_columns(np.array([i]), start, end)
-                except ValueError as e:
-                    got = e
-                if isinstance(want, Exception):
-                    assert isinstance(got, Exception), (f, i, start, end)
-                else:
-                    assert same_columns(want, got), (f, i, start, end)
-                compared += 1
+    compared = sum(compiled_like_obspy(a, b, SELECTIONS) for _, a, b in corpus)
     assert compared > 500
 
 

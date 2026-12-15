@@ -182,7 +182,63 @@ def same_outcome(source, **kwargs) -> tuple:
     header = {k: v for k, v in a.__dict__.items() if k != "_networks"}
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        assert a == b
+        equal = a == b
         assert b.__dict__ == {**header, "_networks": b.networks}
     assert not w, [str(x.message) for x in w]
+    if not equal:
+        # Only with NaN values, where ObsPy's inventory is not equal to
+        # another reading of the same file: compare what each writes.
+        assert a != read_both(source, **kwargs)[0]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            assert outcome(lambda: written(a)) == outcome(lambda: written(b))
     return a, b
+
+
+def written(inv) -> bytes:
+    buf = io.BytesIO()
+    inv.write(buf, format="STATIONXML")
+    return buf.getvalue()
+
+
+def same_columns(a: dict, b: dict) -> bool:
+    """Whether two sets of response columns are equal, bit for bit."""
+    if set(a) != set(b):
+        return False
+    for k in a:
+        if k == "input_units":
+            if list(a[k]) != list(b[k]):
+                return False
+        elif a[k].dtype != b[k].dtype or a[k].tobytes() != b[k].tobytes():
+            return False
+    return True
+
+
+def compiled_like_obspy(obspy_inv, lazy_inv, selections=((None, None),)) -> int:
+    """Assert that every response the reader compiles from the document
+    equals the one compiled from ObsPy's objects (or both raise); return
+    how many were compared."""
+    import numpy as np
+
+    from aseis.inventory._compile import compile_responses
+
+    src = lazy_inv.__dict__["_lazy"].source
+    channels = [c for n in obspy_inv for s in n for c in s]
+    assert len(channels) == len(src.compilable)
+    compared = 0
+    for i, cha in enumerate(channels):
+        if not src.compilable[i]:
+            continue
+        for start, end in selections:
+            try:
+                want = compile_responses([cha.response], ["x"], start, end)
+            except ValueError:
+                want = None
+            try:
+                got = src.doc.response_columns(np.array([i]), start, end)
+            except ValueError:
+                got = None
+            assert (want is None) == (got is None), (i, start, end)
+            assert want is None or same_columns(want, got), (i, start, end)
+            compared += 1
+    return compared
