@@ -8,9 +8,9 @@ import warnings
 
 import numpy as np
 import pytest
-from conftest import requires_reference
 from hash_helpers import add_arrivals, preferred, rotation, shifted, true_origins
 from obspy.core.event import OriginUncertainty
+from shared import requires_reference
 
 from aseis.core.params import Defaults
 from aseis.hash import DEFAULTS, focal_mechanisms

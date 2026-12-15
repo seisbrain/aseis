@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import pickle
 import subprocess
 import sys
 import warnings
@@ -15,9 +14,9 @@ import numpy as np
 import pytest
 from aseis._aseis import common
 from aseis._aseis import hash as _hash
-from conftest import env_flag
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from shared import SAMPLE_SEED, Draws, run_with_threads, slow
 
 from aseis.hash import DEFAULTS, TakeoffTable, focal_mechanisms_from_arrays
 from aseis.testing import (
@@ -227,14 +226,7 @@ def test_validation(table):
     )
 
 
-def slow_tests() -> bool:
-    """``ASEIS_SLOW_TESTS`` is on (``conftest.env_flag``)."""
-    return env_flag("ASEIS_SLOW_TESTS")
-
-
-@pytest.mark.skipif(
-    not slow_tests(), reason="needs about 1.3 GB; set ASEIS_SLOW_TESTS=1 to run"
-)
+@slow  # needs about 1.3 GB
 def test_takeoff_takes_any_number_of_lookups_in_memory(table):
     """
     Arrays in memory are not limited: a 6000 x 6000 mesh, flattened, also
@@ -272,37 +264,6 @@ def test_invalid_observation_fails_only_its_event():
 FUZZ_TABLE = TakeoffTable(*LAYERS, **SMALL_GRID)
 PER_EVENT = ("depth", "depth_sigma", "stream")
 SPECIAL = [np.nan, np.inf, -np.inf, -1.0, 1e300]
-
-
-class Draws:
-    """
-    The choices of a fuzz case builder: from hypothesis (``draw``) for the
-    robustness properties, or from a seeded numpy ``rng`` for the
-    statistics tests, whose samples must not depend on hypothesis's example
-    sequence (which mixes in constants from local modules, so it differs
-    between an editable install and a wheel, and with the modules imported).
-    """
-
-    def __init__(self, draw=None, rng=None):
-        self.draw, self.rng = draw, rng
-
-    def integer(self, lo: int, hi: int) -> int:
-        if self.draw is not None:
-            return self.draw(st.integers(lo, hi))
-        return int(self.rng.integers(lo, hi, endpoint=True))
-
-    def boolean(self) -> bool:
-        return self.choice([False, True])
-
-    def choice(self, items):
-        if self.draw is not None:
-            return self.draw(st.sampled_from(items))
-        return items[int(self.rng.integers(len(items)))]
-
-    def real(self, lo: float, hi: float) -> float:
-        if self.draw is not None:
-            return self.draw(st.floats(lo, hi))
-        return float(self.rng.uniform(lo, hi))
 
 
 @st.composite
@@ -500,10 +461,6 @@ def test_fuzz_takeoff_table(case, seed):
     check_takeoff_table(case, seed, Counter())
 
 
-#: Seed of the samples of the statistics tests below.
-SAMPLE_SEED = 20261214
-
-
 def test_fuzz_inputs_reach_the_success_path():
     """
     Over a fixed sample of fuzz inputs (from a seeded numpy generator, so
@@ -551,8 +508,6 @@ SCRIPT = """
 import pickle, sys
 import numpy as np
 from aseis._aseis import hash as h
-# tests/hash, and tests for its conftest (env_flag)
-sys.path[:0] = [{here!r}, {here!r} + "/.."]
 from test_hash_bindings import LAYERS, SMALL_GRID, events
 ev = events(n_events=12, n_obs=20, seed=3)
 out = h.focal_mechanisms(**ev, n_trials=12, seed=9, max_mechanisms=40)
@@ -561,7 +516,7 @@ ev.pop("takeoff"); ev.pop("azimuth_sigma"); ev.pop("takeoff_sigma")
 ev["distance"] = ev["distance"] * 0.5
 tab = h.focal_mechanisms(**ev, tables=[t], depth=np.full(12, 9.0),
                          depth_sigma=np.full(12, 3.0), n_trials=8, seed=2)
-sys.stdout.buffer.write(pickle.dumps((out, tab, {{"angles": t.angles}})))
+sys.stdout.buffer.write(pickle.dumps((out, tab, {"angles": t.angles})))
 """
 
 
@@ -593,31 +548,19 @@ def test_runs_on_the_aseis_pool(entry):
 
 
 def test_thread_count_does_not_change_results():
+    # tests/hash, and tests for shared.py
     here = os.path.dirname(os.path.abspath(__file__))
-    results = []
-    for threads in ("1", "4"):
-        env = dict(os.environ, RAYON_NUM_THREADS=threads)
-        proc = subprocess.run(
-            [sys.executable, "-c", SCRIPT.format(here=here)],
-            env=env,
-            capture_output=True,
-            check=True,
-        )
-        results.append(pickle.loads(proc.stdout))
-    for one, four in zip(*results, strict=True):
-        assert one.keys() == four.keys()
-        for key in one:
-            np.testing.assert_array_equal(one[key], four[key], err_msg=key)
+    one, _ = run_with_threads(SCRIPT, path=[here, os.path.dirname(here)])
     # Enough happened to make the comparison meaningful.
-    assert len(results[0][0]["strike"]) >= 12
-    assert len(results[0][1]["acceptable_strike"]) > 0
+    assert len(one[0]["strike"]) >= 12
+    assert len(one[1]["acceptable_strike"]) > 0
 
 
 KERNEL_SCRIPT = """
 import hashlib, json, sys
 import numpy as np
 from aseis._aseis import hash as h
-# tests/hash, and tests for its conftest (env_flag)
+# tests/hash, and tests for shared.py
 sys.path[:0] = [{here!r}, {here!r} + "/.."]
 from test_hash_bindings import events
 try:

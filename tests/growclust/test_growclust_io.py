@@ -9,9 +9,9 @@ import numpy as np
 import pandas as pd
 import pytest
 from aseis._aseis import growclust as _growclust
-from conftest import requires_reference
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from shared import requires_reference
 
 from aseis.core.velocity import VelocityModel
 from aseis.growclust import catalog_differential_times, io, relocate_tables

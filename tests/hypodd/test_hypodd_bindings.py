@@ -3,20 +3,19 @@ and thread-count determinism."""
 
 from __future__ import annotations
 
-import os
-import pickle
-import subprocess
 import sys
 from collections import Counter
 
 import numpy as np
 import pyarrow as pa
 import pytest
+import shared
 from aseis._aseis import hypodd as _hypodd
 from aseis._aseis.common import _data_address
-from hypodd_helpers import slow, synthetic_arrays
+from hypodd_helpers import synthetic_arrays
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from shared import SAMPLE_SEED, run_with_threads, slow
 
 import aseis.hypodd as hypodd
 from aseis.core.velocity import VelocityModel
@@ -205,42 +204,14 @@ def finite_or_nan(x):
     return st.one_of(x, st.just(np.nan), st.just(np.inf))
 
 
-class Draws:
-    """
-    The choices of a fuzz case builder: from hypothesis (``draw``) for the
-    robustness properties, or from a seeded numpy ``rng`` for the
-    statistics tests, whose samples must not depend on hypothesis's example
-    sequence (which mixes in constants from local modules, so it differs
-    between an editable install and a wheel, and with the modules imported).
-    """
-
-    def __init__(self, draw=None, rng=None):
-        self.draw, self.rng = draw, rng
-
-    def integer(self, lo: int, hi: int) -> int:
-        if self.draw is not None:
-            return self.draw(st.integers(lo, hi))
-        return int(self.rng.integers(lo, hi, endpoint=True))
-
-    def choice(self, items):
-        if self.draw is not None:
-            return self.draw(st.sampled_from(items))
-        return items[int(self.rng.integers(len(items)))]
-
-    def real(self, lo: float, hi: float) -> float:
-        if self.draw is not None:
-            return self.draw(st.floats(lo, hi))
-        return float(self.rng.uniform(lo, hi))
+class Draws(shared.Draws):
+    """:class:`shared.Draws` with non-finite reals."""
 
     def real_or_nonfinite(self, lo: float, hi: float) -> float:
         """A real in [lo, hi], NaN or inf."""
         if self.draw is not None:
             return self.draw(finite_or_nan(st.floats(lo, hi)))
         return self.choice([self.real(lo, hi), np.nan, np.inf])
-
-
-#: Seed of the fixed samples of the statistics tests.
-SAMPLE_SEED = 20261214
 
 
 @st.composite
@@ -731,7 +702,6 @@ def test_fuzz_travel_times(coords, phase, tops):
 
 SCRIPT = """
 import pickle, sys
-sys.path.insert(0, {here!r})
 import numpy as np
 from aseis.hypodd._catalog import catalog_picks, collect
 from aseis.testing import make_synthetic_dataset
@@ -741,7 +711,7 @@ inputs = collect(d.catalog, d.inventory, d.model)
 picks, _ = catalog_picks(inputs)
 p = hypodd.ph2dt(inputs.events, inputs.stations, picks, min_links=2,
                  min_observations=4, max_distance=200.0)
-ct = {{k: v for k, v in p["dt"].items() if k not in ("pick_1", "pick_2")}}
+ct = {k: v for k, v in p["dt"].items() if k not in ("pick_1", "pick_2")}
 out = []
 for solver in ("svd", "lsqr"):
     r = hypodd.relocate_arrays(inputs.events, inputs.stations, d.model, catalog_dt=ct,
@@ -750,11 +720,11 @@ for solver in ("svd", "lsqr"):
 out.append(p["dt"])
 # Eight copies of the table: several of format_dt_ct's parallel groups of
 # 4096 rows, written in order (as the copies one by one).
-big = {{k: np.tile(v, 8) for k, v in ct.items()}}
+big = {k: np.tile(v, 8) for k, v in ct.items()}
 one = hypodd.io._hypodd.format_dt_ct(ct, inputs.events["id"], inputs.codes)
 text = hypodd.io._hypodd.format_dt_ct(big, inputs.events["id"], inputs.codes)
 assert len(big["weight"]) > 3 * 4096 and text == one * 8
-out.append({{"dt.ct": np.array([text])}})
+out.append({"dt.ct": np.array([text])})
 sys.stdout.buffer.write(pickle.dumps(out))
 """
 
@@ -806,21 +776,7 @@ def test_runs_on_the_aseis_pool(entry):
 
 
 def test_thread_count_does_not_change_results():
-    here = os.path.dirname(os.path.abspath(__file__))
-    results = []
-    for threads in ("1", "4"):
-        env = dict(os.environ, RAYON_NUM_THREADS=threads)
-        proc = subprocess.run(
-            [sys.executable, "-c", SCRIPT.format(here=here)],
-            env=env,
-            capture_output=True,
-            check=True,
-        )
-        results.append(pickle.loads(proc.stdout))
-    for one, four in zip(*results, strict=True):
-        assert one.keys() == four.keys()
-        for key in one:
-            np.testing.assert_array_equal(one[key], four[key], err_msg=key)
-    assert results[0][3]["dt.ct"][0] == results[1][3]["dt.ct"][0]
-    assert (results[0][0]["status"] == 0).sum() == 16
-    assert len(results[0][2]["weight"]) > 1000
+    one, four = run_with_threads(SCRIPT)
+    assert one[3]["dt.ct"][0] == four[3]["dt.ct"][0]
+    assert (one[0]["status"] == 0).sum() == 16
+    assert len(one[2]["weight"]) > 1000

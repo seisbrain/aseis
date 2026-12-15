@@ -9,7 +9,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from conftest import require_reference
 from hypodd_helpers import (
     OTC,
     file_arrays,
@@ -18,6 +17,7 @@ from hypodd_helpers import (
     write_hypodd_files,
 )
 from obspy import UTCDateTime
+from shared import require_reference
 
 import aseis.hypodd as hypodd
 from aseis.hypodd import io

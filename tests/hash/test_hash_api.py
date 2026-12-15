@@ -21,6 +21,7 @@ from obsplus.events import schema as sc
 from obspy import Catalog
 from obspy.core.event import Event, Origin
 from obspy.geodetics import gps2dist_azimuth
+from shared import Unreadable
 
 from aseis.core import tables as T
 from aseis.core import warnings as aw
@@ -758,28 +759,6 @@ def test_invalid_arguments(dataset):
     ]:
         with pytest.raises(ValueError, match=match):
             focal_mechanisms(*model, **kw)
-
-
-class Unreadable(Catalog):
-    """A catalog that fails when its events are read, in any way."""
-
-    @property
-    def events(self):
-        raise AssertionError("the catalog was read")
-
-    @events.setter
-    def events(self, value):
-        pass
-
-    def __iter__(self):
-        raise AssertionError("the catalog was read")
-
-
-def test_unreadable_fails_when_read():
-    with pytest.raises(AssertionError, match="was read"):
-        to_tables(Unreadable())
-    with pytest.raises(AssertionError, match="was read"):
-        list(Unreadable())
 
 
 @pytest.mark.parametrize("inplace", [False, True])

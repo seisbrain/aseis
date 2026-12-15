@@ -25,17 +25,16 @@ import numpy as np
 import pandas as pd
 import pytest
 from aseis._aseis import hypodd as _hypodd
-from conftest import requires_reference
 from hypodd_helpers import (
     SMALL,
     noisy_dataset,
     relocate_in_file_frame,
-    slow,
     with_arrivals,
     write_hypodd_files,
 )
 from obspy import UTCDateTime
 from obspy.geodetics import gps2dist_azimuth
+from shared import requires_reference, slow
 
 import aseis.hypodd as hypodd
 from aseis.core.relative import DT_COLUMNS

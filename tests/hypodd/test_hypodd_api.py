@@ -10,8 +10,9 @@ import numpy as np
 import pandas as pd
 import pytest
 from hypodd_helpers import SMALL, exact_dataset, relative
-from obspy import Catalog, UTCDateTime
+from obspy import UTCDateTime
 from obspy.core.event import Event, Origin
+from shared import Unreadable
 
 import aseis.hypodd as hypodd
 from aseis.core.relative import DT_COLUMNS
@@ -677,30 +678,6 @@ def test_table_and_type_errors(dataset):
         hypodd.relocate(
             tables, stations, m, catalog_dt=pd.DataFrame({"event_id_1": []})
         )
-
-
-class Unreadable(Catalog):
-    """A catalog that fails when its events are read, in any way."""
-
-    @property
-    def events(self):
-        raise AssertionError("the catalog was read")
-
-    @events.setter
-    def events(self, value):
-        pass
-
-    def __iter__(self):
-        raise AssertionError("the catalog was read")
-
-
-def test_unreadable_fails_when_read():
-    from aseis.core.tables import to_tables
-
-    with pytest.raises(AssertionError, match="was read"):
-        to_tables(Unreadable())
-    with pytest.raises(AssertionError, match="was read"):
-        list(Unreadable())
 
 
 @pytest.mark.parametrize("inplace", [False, True])

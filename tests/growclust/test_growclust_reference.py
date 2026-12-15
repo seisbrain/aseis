@@ -26,9 +26,9 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
-from conftest import requires_reference
 from growclust_helpers import COMMENT
 from obspy import UTCDateTime
+from shared import requires_reference
 
 from aseis.growclust import catalog_differential_times, relocate
 from aseis.reference.growclust import relocate as reference

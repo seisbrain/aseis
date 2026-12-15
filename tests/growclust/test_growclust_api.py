@@ -10,6 +10,7 @@ import pytest
 from growclust_helpers import COMMENT, cluster_arrays, small_tables
 from obspy import Catalog, UTCDateTime
 from obspy.core.event import Comment, Event, FocalMechanism, Origin
+from shared import Unreadable
 
 from aseis.core import warnings as aw
 from aseis.core.stations import channel_table
@@ -615,22 +616,6 @@ def test_outputs_and_inplace(dataset, dts):
     assert cat[0].preferred_origin().method_id.id.endswith("growclust")
 
 
-class _Exploding(Catalog):
-    """A catalog that fails when its events are touched at all, to show
-    that parameters are checked before the catalog is read."""
-
-    @property
-    def events(self):
-        raise AssertionError("the catalog was read")
-
-    @events.setter
-    def events(self, value):
-        pass
-
-    def __iter__(self):
-        raise AssertionError("the catalog was read")
-
-
 class _Uniterable(Catalog):
     """A catalog whose events can be counted but not read, to show that the
     size limits are checked on the count before any conversion."""
@@ -640,7 +625,7 @@ class _Uniterable(Catalog):
 
 
 def test_parameters_fail_fast(dataset, dts):
-    bad = _Exploding()
+    bad = Unreadable()
     with pytest.raises(AssertionError, match="the catalog was read"):
         relocate(bad, dataset.inventory, dts, dataset.model)
     args = (dataset.inventory, dts, dataset.model)

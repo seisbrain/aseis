@@ -18,8 +18,8 @@ import warnings
 
 import pandas as pd
 import pytest
-from conftest import requires_reference
 from obspy.geodetics import gps2dist_azimuth
+from shared import requires_reference
 
 from aseis.hypoinverse import locate
 from aseis.reference.hypoinverse import locate as reference
