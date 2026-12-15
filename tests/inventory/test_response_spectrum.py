@@ -33,6 +33,7 @@ from obspy.core.inventory.response import (
     CoefficientsTypeResponseStage,
     PolesZerosResponseStage,
     Response,
+    ResponseListResponseStage,
 )
 
 from aseis.inventory import ResponseWarning, fft_frequencies, response_spectrum
@@ -52,6 +53,13 @@ LENIENT = {
 }
 
 TOL = 1e-10
+# Outside a response list's frequencies the spline extrapolates, and that is
+# ill-conditioned: on issue3275.seed SHZ (listed 0.12-3.4 Hz, evaluated to
+# 20 Hz) changing the listed values by one ulp moves the extrapolated
+# spectrum by up to 3e-7 of the peak, against 4e-19 inside the band. evalresp
+# built with fused multiply-adds (macOS arm64) differs there by 1.7e-8, so the
+# extrapolated part is held to this bound and the listed band to TOL.
+EXTRAPOLATED_TOL = 1e-6
 
 
 def _analog_with_denominator(r: Response, start=None, end=None) -> bool:
@@ -73,6 +81,19 @@ _MOTION = {
         *("M", "M/S", "M/SEC", "M/S**2", "M/(S**2)", "M/SEC**2", "M/(SEC**2)"),
     )
 } | {"M/M", "M**3/M**3", "M/S/S"}
+
+
+def _listed_band(stages: list, freqs: np.ndarray) -> np.ndarray | None:
+    """Where ``freqs`` lie inside every selected response list's frequencies
+    (``None`` without a response list stage)."""
+    lists = [s for s in stages if isinstance(s, ResponseListResponseStage)]
+    if not lists:
+        return None
+    inside = np.ones(len(freqs), dtype=bool)
+    for s in lists:
+        f = [float(e.frequency) for e in s.response_list_elements]
+        inside &= (freqs >= min(f)) & (freqs <= max(f))
+    return inside
 
 
 def _selected(r: Response, start=None, end=None) -> list:
@@ -146,6 +167,11 @@ def _compare(r, freqs, outcomes, key, **kw):
     if _analog_with_denominator(r, kw.get("start_stage"), kw.get("end_stage")):
         outcomes["analog_fix"] += 1
         return None
+    band = _listed_band(_selected(r, kw.get("start_stage"), kw.get("end_stage")), freqs)
+    if band is not None and not band.all():
+        assert err < EXTRAPOLATED_TOL, (key, kw, err)
+        err = spectrum_error(ours[band], ref[band])
+        outcomes["extrapolated"] += 1
     assert err < TOL, (key, kw, err)
     outcomes["match"] += 1
     return err
@@ -154,7 +180,8 @@ def _compare(r, freqs, outcomes, key, **kw):
 def test_bundled_responses_match_evalresp():
     """Every bundled response, all outputs, four frequency grids and each
     stage alone match evalresp to 1e-10 of the peak, except the documented
-    differences (D2 units, analog coefficients, invalid rates, lenience)."""
+    differences (D2 units, analog coefficients, invalid rates, lenience) and
+    response-list extrapolation (``EXTRAPOLATED_TOL``)."""
     outcomes: collections.Counter = collections.Counter()
     worst: dict[str, float] = collections.defaultdict(float)
     channels = corpus()
@@ -195,7 +222,7 @@ def test_bundled_responses_match_evalresp():
         "Gain",
     ):
         assert kind in worst, kind
-    for kind in ("d2_rejected", "analog_fix", "lenient", "bad_rate"):
+    for kind in ("d2_rejected", "analog_fix", "lenient", "bad_rate", "extrapolated"):
         assert outcomes[kind] > 0, kind
     lenient = {k for k in outcomes if isinstance(k, tuple)}
     assert lenient == LENIENT
