@@ -28,6 +28,18 @@ def case():
     return stations, picks, truth
 
 
+#: A finer location search for the shallow events of `_above_sea_level`.
+ABOVE = {"min_node_size_location": 0.5}
+
+
+def _above_sea_level():
+    """Stations 2 km above sea level 5 km apart and events 1.8 to 0.8 km
+    above sea level, with 0.01 s pick noise."""
+    stations = grid_stations(6, 5.0, elevation=2000.0)
+    picks, truth = synthetic_picks(stations, 6, depth=(-1.8, -0.8), noise=0.01, seed=4)
+    return stations, picks, truth
+
+
 # ------------------------------------------------------------------ models
 
 
@@ -190,6 +202,52 @@ class TestResolveModel:
         assert po.resolve_model(frame, **kw).kind == "table"
         assert po.resolve_model(po.VelocityModel0D(6, 3.5, 1)).kind == "homogeneous"
 
+    def test_table_starts_at_the_model_top(self):
+        """A model whose top is above sea level (Bingham Canyon, story 8)
+        has travel times from sources above sea level down to its top."""
+        model = velocity.layered_model_from_vp_vs(
+            depth=np.array([0, 1.4, 15.5, 25.4, 42]) - 1.5,
+            vp=[3.4, 5.9, 6.4, 7.5, 7.9],
+            vp_vs=1.74,
+        )
+        z = np.array([-1.5, -1.0, -0.5, 0.0, 0.5, -1.6])
+        x, y = np.full_like(z, 5.0), np.zeros_like(z)
+        frame = model.to_dataframe().reset_index()[["depth", "vp", "vs"]]
+        for form in (model, frame):
+            table = po.resolve_model(form, ["UU.CFS.01"], xdist=100, zdist=60)
+            assert table.datum == -1.5
+            tt = table.travel_time(x, y, z, "P", 0.0, 0.0, -1.654)
+            assert np.all(np.isfinite(tt[:-1])) and np.isnan(tt[-1])
+        # stations go to the model's top at its top velocity (3.4 km/s)
+        table = po.resolve_model(model, xdist=100, zdist=60)
+        top = table.travel_time(x[:1], y[:1], z[:1], "P", 0.0, 0.0, -1.5)
+        high = table.travel_time(x[:1], y[:1], z[:1], "P", 0.0, 0.0, -1.654)
+        np.testing.assert_allclose(high - top, 0.154 / 3.4, rtol=1e-12)
+
+    @pytest.mark.parametrize("top", [0.0, 2.0])
+    def test_tables_of_models_below_sea_level_are_unchanged(self, top):
+        """A model starting at or below sea level gives the table of
+        `travel_time_table()` with the stations moved to sea level, as
+        before tables started at the model's top."""
+        model = layered_model(depth=[top, 10.0], vp=[5.0, 6.5], vs=[2.9, 3.7])
+        table = po.resolve_model(model, xdist=60.0, zdist=30.0)
+        assert table.datum == 0.0
+        expected = po.TravelTimeModel.table(
+            po.travel_time_table(model, xdist=60.0, zdist=30.0),
+            2.0,
+            surface_p_velocity=5.0,
+            surface_s_velocity=2.9,
+        )
+        rng = np.random.default_rng(0)
+        x = rng.uniform(-1, 59, 200)
+        y = rng.uniform(-5, 5, 200)
+        z = rng.uniform(-1, 29, 200)
+        for phase in "PS":
+            np.testing.assert_array_equal(
+                table.travel_time(x, y, z, phase, 0.0, 0.0, -1.2),
+                expected.travel_time(x, y, z, phase, 0.0, 0.0, -1.2),
+            )
+
     def test_station_table_directory(self, tmp_path):
         stations = pd.DataFrame({"id": ["A"], "elevation": [0.0]})
         df = pd.DataFrame({"depth": [0.0], "vp": [6.0], "vs": [3.5]})
@@ -278,6 +336,25 @@ class TestArraysAndFrames:
         )
         assert len(events)
 
+    def test_sources_above_sea_level(self):
+        """Stations 2 km up, events between 1.8 and 0.8 km above sea level,
+        a model from the stations' height: every event is found there."""
+        stations, picks, truth = _above_sea_level()
+        model = layered_model(depth=[-2.0], vp=[VP], vs=[VS])
+        config = limits(stations, zlim=(-2.0, 10.0)) | SMALL | ABOVE
+        events, _ = po.associate_tables(picks, stations, model, **config)
+        rows = match(events, truth)
+        assert np.all(rows >= 0) and len(events) == len(truth)
+        found = events.iloc[rows]
+        assert np.all(found["z"] < 0)
+        np.testing.assert_allclose(found["z"], truth["z"], atol=0.75)
+        # a model from sea level has no times up there
+        low = layered_model(depth=[0.0], vp=[VP], vs=[VS])
+        with pytest.raises(ValueError, match=r"zlim\[0\] = -2.0 km is above the top"):
+            po.associate_tables(picks, stations, low, **config)
+        with pytest.raises(ValueError, match="location model's travel-time table"):
+            po.associate_tables(picks, stations, model, location_model=low, **config)
+
     def test_errors(self, case):
         stations, picks, _ = case
         with pytest.raises(TypeError, match="unexpected keyword argument"):
@@ -351,6 +428,51 @@ STRICT = {"n_p_picks": 4, "n_s_picks": 4, "n_p_and_s_picks": 4}
 
 
 class TestCatalog:
+    def test_recovers_sources_above_sea_level(self):
+        """A network 2 km up with events between 1.8 and 0.8 km above sea
+        level, from a pick table and a channel table: the events are found
+        above sea level (negative depths), and searching above the model's
+        top is refused."""
+        stations, pk, truth = _above_sea_level()
+        proj = Projection.from_proj("tmerc", "WGS84", 40.5, -112.1)
+        lat, lon = proj.to_latlon(stations["x"], stations["y"])
+        codes = stations["id"].str.split(".").str[1]
+        channels = pd.DataFrame(
+            {
+                "network": "XX",
+                "station": codes,
+                "location": "",
+                "channel": "HHZ",
+                "latitude": lat,
+                "longitude": lon,
+                "elevation": 2000.0,
+                "depth": 0.0,
+            }
+        )
+        t0 = np.datetime64("2013-04-11T05:00:00", "ns")
+        picks = pd.DataFrame(
+            {
+                "network": "XX",
+                "station": pk["station"].str.split(".").str[1],
+                "location": "",
+                "channel": "HHZ",
+                "phase_hint": pk["phase"],
+                "time": t0 + (pk["time"].to_numpy() * 1e9).astype("timedelta64[ns]"),
+            }
+        )
+        model = layered_model(depth=[-2.0], vp=[VP], vs=[VS])
+        kw = dict(projection=proj, zlim=(-2.0, 10.0)) | SMALL | ABOVE
+        tables = po.associate(picks, channels, model, **kw)
+        origins = tables.origins
+        seconds = (origins["time"].to_numpy() - t0) / np.timedelta64(1, "s")
+        rows = match(pd.DataFrame({"time": seconds}), truth)
+        assert np.all(rows >= 0) and len(origins) == len(truth)
+        depth = origins["depth"].to_numpy()[rows]
+        assert np.all(depth < 0)
+        np.testing.assert_allclose(depth, truth["z"] * 1000.0, atol=750.0)
+        with pytest.raises(ValueError, match=r"zlim\[0\] = -3.0 km is above the top"):
+            po.associate(picks, channels, model, **(kw | {"zlim": (-3.0, 10.0)}))
+
     def test_recovers_events(self, dataset):
         picks = _unassociated(dataset)
         tables = po.associate(
@@ -729,6 +851,61 @@ class TestOctoAssociator:
         assert set(df.columns) >= {"id", "x", "y", "z"}
         assert df["id"].iloc[0] == "XX.S000."
         assert len(df) == 16
+        # as PyOcto 0.2.2, which projects through transform_stations
+        with pytest.raises(ValueError, match="CRS is not set"):
+            _assoc().inventory_to_df(dataset.inventory)
+
+    @pytest.mark.parametrize("form", ["dataset", "frame", "file"])
+    def test_velocity_models_build_tables(self, case, form, tmp_path):
+        """A 1D Dataset, a velocity DataFrame or a model file gives a table
+        covering the search volumes of all passes."""
+        stations, picks, truth = case
+        model = layered_model(depth=[0.0, 30.0], vp=[VP, VP], vs=[VS, VS])
+        if form == "frame":
+            model = model.to_dataframe().reset_index()[["depth", "vp", "vs"]]
+        elif form == "file":
+            path = tmp_path / "model.csv"
+            model.to_dataframe().reset_index()[["depth", "vp", "vs"]].to_csv(
+                path, index=False
+            )
+            model = path
+        config = limits(stations) | SMALL
+        events, _ = po.OctoAssociator(velocity_model=model, **config).associate(
+            picks, stations
+        )
+        assert np.all(match(events, truth) >= 0) and len(events) == len(truth)
+        deeper = po.OctoAssociator(
+            velocity_model=model,
+            velocity_model_location=(VP, VS),
+            second_pass_overwrites={"zlim": (0.0, 150.0)},
+            **config,
+        )
+        passes = [deeper._settings(), deeper._settings(second_pass=True)]
+        assoc, loc = deeper._models(stations, passes)
+        assert (assoc.kind, loc.kind) == ("table", "homogeneous")
+        z = np.array([150.0])
+        assert np.isfinite(assoc.travel_time(z * 0, z * 0, z, "S", 0.0, 0.0, 0.0))
+
+    def test_search_above_the_table(self, case):
+        """A table built from a velocity model refuses a search above its
+        top; PyOcto's own models search there as PyOcto does (no travel
+        times above a VelocityModel1D)."""
+        stations, picks, _ = case
+        model = layered_model(depth=[0.0], vp=[VP], vs=[VS])
+        config = limits(stations, zlim=(-2.0, 40.0)) | SMALL
+        with pytest.raises(ValueError, match="above the top of the velocity model"):
+            po.OctoAssociator(velocity_model=model, **config).associate(picks, stations)
+        later = config | {"second_pass_overwrites": {"zlim": (-2.0, 40.0)}}
+        later["zlim"] = (0.0, 40.0)
+        with pytest.raises(ValueError, match="above the top of the location model"):
+            po.OctoAssociator(
+                velocity_model=(VP, VS), velocity_model_location=model, **later
+            ).associate(picks, stations)
+        table = po.travel_time_table(model, xdist=200.0, zdist=60.0)
+        events, _ = po.OctoAssociator(
+            velocity_model=po.VelocityModel1D(table, 1.0), **config
+        ).associate(picks, stations)
+        assert len(events) > 0 and np.all(events["z"] >= 0)
 
     def test_associate_gamma(self, case):
         stations, picks, truth = case
