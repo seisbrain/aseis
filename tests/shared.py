@@ -83,15 +83,15 @@ def requires_reference(*names: str):
 
 def hypodd_examples() -> Path | None:
     """The HypoDD example data: ``ASEIS_HYPODD_EXAMPLES``, else the
-    examples of the HypoDD build next to ``ASEIS_BIN_DIR``."""
+    examples of the HypoDD build next to a directory of ``ASEIS_BIN_DIR``
+    (``build/reference/aseis/bin``)."""
     candidates = []
     if os.environ.get("ASEIS_HYPODD_EXAMPLES"):
         candidates.append(Path(os.environ["ASEIS_HYPODD_EXAMPLES"]))
-    if os.environ.get("ASEIS_BIN_DIR"):
-        candidates.append(
-            Path(os.environ["ASEIS_BIN_DIR"]).resolve().parents[1]
-            / "cmake/_deps/hypodd_upstream-src/examples"
-        )
+    for directory in os.environ.get("ASEIS_BIN_DIR", "").split(os.pathsep):
+        if directory:
+            root = Path(directory).resolve().parent.parent
+            candidates.append(root / "cmake/_deps/hypodd_upstream-src/examples")
     return next((c for c in candidates if (c / "example1").is_dir()), None)
 
 

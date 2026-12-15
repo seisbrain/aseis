@@ -124,8 +124,12 @@ def test_missing_oracles(tmp_path, monkeypatch):
     # Installed at another version, a package is missing too.
     monkeypatch.setattr(shared, "_package_version", lambda name: "9.9")
     assert "found 9.9" in shared.missing_oracles(["filterpicker"])[0]
-    examples = tmp_path / "examples"
+    # Next to any directory of ASEIS_BIN_DIR, which may be shallow.
+    examples = tmp_path / "cmake/_deps/hypodd_upstream-src/examples"
     (examples / "example1").mkdir(parents=True)
+    bin_dirs = [os.path.abspath(os.sep), str(tmp_path / "aseis/bin")]
+    monkeypatch.setenv("ASEIS_BIN_DIR", os.pathsep.join(bin_dirs))
+    assert shared.hypodd_examples() == examples.resolve()
     monkeypatch.setenv("ASEIS_HYPODD_EXAMPLES", str(examples))
     assert shared.hypodd_examples() == examples
     assert shared.missing_oracles(["hypodd_examples"]) == []
