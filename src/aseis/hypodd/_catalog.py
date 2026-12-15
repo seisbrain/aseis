@@ -96,7 +96,8 @@ def _warn_weight_change(picks: pd.DataFrame, weight: np.ndarray) -> None:
 
 #: What to do instead of giving HypoDD a 3D velocity model.
 THREE_D_ALTERNATIVE = (
-    "relocate in a 3D model with aseis.growclust.relocate, which takes one"
+    "relocate with aseis.growclust.relocate and travel-time grids of the 3D "
+    "model (grids=)"
 )
 
 

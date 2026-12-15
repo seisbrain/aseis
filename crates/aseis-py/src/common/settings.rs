@@ -263,9 +263,10 @@ pub(crate) fn unexpected_keyword(function: &str, name: &str) -> PyErr {
     ))
 }
 
-/// Call `set` with each keyword of `params` whose value is not ``None``,
-/// in the given order; `set` returns false for a name it does not know,
-/// and `unknown` makes the error for it.
+/// Call `set` with each keyword of `params`, in the given order; `set`
+/// returns false for a name it does not know, and `unknown` makes the
+/// error for it. `set` gets ``None`` values too: [`skip_none`] wraps a
+/// setter that ignores them.
 pub(crate) fn apply_with(
     params: Option<&Bound<'_, PyDict>>,
     mut set: impl FnMut(&str, &Bound<'_, PyAny>) -> PyResult<bool>,
@@ -279,11 +280,20 @@ pub(crate) fn apply_with(
             .cast::<PyString>()
             .map_err(|_| PyTypeError::new_err("keywords must be strings"))?;
         let name = key.to_str()?;
-        if !value.is_none() && !set(name, &value)? {
+        if !set(name, &value)? {
             return Err(unknown(name));
         }
     }
     Ok(())
+}
+
+/// A setter for [`apply_with`] that skips ``None`` values of the names
+/// `known` accepts and passes the other values to `set`.
+pub(crate) fn skip_none<'a>(
+    known: impl Fn(&str) -> bool + 'a,
+    mut set: impl FnMut(&str, &Bound<'_, PyAny>) -> PyResult<bool> + 'a,
+) -> impl FnMut(&str, &Bound<'_, PyAny>) -> PyResult<bool> + 'a {
+    move |n, v| if v.is_none() { Ok(known(n)) } else { set(n, v) }
 }
 
 /// [`apply_with`] for one configuration: unknown names raise
@@ -295,7 +305,14 @@ pub(crate) fn apply<S: Settings>(
 ) -> PyResult<()> {
     apply_with(
         params,
-        |n, v| cfg.set(n, v),
+        // A None value is skipped, but only for a name the settings have.
+        |n, v| {
+            if v.is_none() {
+                Ok(S::NAMES.contains(&n))
+            } else {
+                cfg.set(n, v)
+            }
+        },
         |n| unexpected_keyword(function, n),
     )
 }

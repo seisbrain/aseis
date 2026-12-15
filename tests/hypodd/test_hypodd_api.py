@@ -1164,6 +1164,7 @@ def test_relocate_docstrings_share_their_sections():
 #: defaults or meaning depend on the function.
 DIFFERING = {
     "events",
+    "return_arrays",
     "stations",
     "velocity_model",
     "catalog_dt",
@@ -1296,3 +1297,11 @@ def test_a_3d_velocity_model_is_refused(dataset, name):
     match = "HypoDD supports 1D velocity models only; .*aseis.growclust.relocate"
     with pytest.raises(ValueError, match=match):
         getattr(hypodd, name)(dataset.catalog, dataset.inventory, grid)
+
+
+def test_catalog_differential_times_returns_the_arrays_when_asked(dataset):
+    args = (dataset.catalog, dataset.inventory)
+    frame = hypodd.catalog_differential_times(*args, **PH)
+    same, arrays = hypodd.catalog_differential_times(*args, **PH, return_arrays=True)
+    pd.testing.assert_frame_equal(same, frame)
+    assert len(arrays["dt"]["event_1"]) == len(frame)

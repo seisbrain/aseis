@@ -26,10 +26,16 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+import numpy as np
+
 
 def _frozen(value: Any) -> Any:
     """``value`` read-only: lists and tuples as tuples, mappings as
-    :class:`Defaults`, at every depth."""
+    :class:`Defaults`, numpy arrays as read-only views, at every depth."""
+    if isinstance(value, np.ndarray):
+        view = value.view()
+        view.flags.writeable = False
+        return view
     if isinstance(value, list | tuple):
         return tuple(_frozen(v) for v in value)
     if isinstance(value, Mapping):
@@ -46,9 +52,10 @@ def _read_only(self, *args, **kwargs):
 
 class Defaults(dict):
     """
-    A read-only dict of parameter names to their (Rust) defaults. Lists
-    within are frozen to tuples (and dicts to ``Defaults``); every change
-    raises ``TypeError``. ``copy()`` and ``|`` return plain dicts.
+    A read-only dict of parameter names to their (Rust) defaults. Arrays
+    within are read-only views, lists are frozen to tuples and dicts to
+    ``Defaults``; every change raises ``TypeError``. ``copy()`` and ``|``
+    return plain dicts.
     """
 
     def __init__(self, values: Mapping[str, Any]):

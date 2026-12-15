@@ -625,3 +625,11 @@ def test_kernel_override():
         '"sse2" is not one of auto, baseline, avx2'
     )
     assert name == result == expected
+
+
+def test_unknown_keywords_are_errors_even_when_none():
+    """A misspelt keyword is a TypeError also with the value None, which
+    the known names take as their default."""
+    _hash.check_params(n_trials=None)
+    with pytest.raises(TypeError, match="unexpected keyword argument 'n_trails'"):
+        _hash.check_params(n_trails=None)

@@ -134,7 +134,7 @@ def test_unreadable_reference_origin_leaves_the_event(dataset, dts):
 
 @pytest.mark.filterwarnings("ignore::aseis.growclust.UnknownEventWarning")
 @pytest.mark.parametrize("dropped", [0, 5])
-def test_catalog_index_names_catalog_positions(dataset, dts, dropped):
+def test_event_index_names_catalog_positions(dataset, dts, dropped):
     """``event_index`` gives each result row's position in the catalog,
     also when the tables leave an event out (at the start or in the
     middle); before it gave the row of the events table."""
@@ -163,7 +163,7 @@ def test_catalog_index_names_catalog_positions(dataset, dts, dropped):
 
 @pytest.mark.filterwarnings("ignore::aseis.growclust.UnknownEventWarning")
 @pytest.mark.parametrize("dropped", [0, 5])
-def test_catalog_index_of_a_mapping_of_tables(dataset, dts, dropped):
+def test_event_index_of_a_mapping_of_tables(dataset, dts, dropped):
     """For a mapping of tables, ``event_index`` is the row of its
     ``events`` table, also when the tables leave an event out (here one
     whose time datetime64[ns] cannot hold, in a datetime64[us] column);

@@ -280,11 +280,13 @@ def run_df(
     model: TravelTimeModel,
     location_model: TravelTimeModel | None,
     settings: Mapping,
+    arrays: dict | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     PyOcto's events and bare assignments (event_idx, pick_idx: the row of
     ``picks``, residual) of PyOcto tables, with resolved models;
-    ``settings`` are those of :func:`associate_arrays` with the limits.
+    ``settings`` are those of :func:`associate_arrays` with the limits;
+    ``arrays``, a dict, receives the arrays :func:`associate_arrays` returned.
     """
     require_columns(stations, ("id", "x", "y", "z"), "stations")
     require_columns(picks, ("station", "phase", "time"), "picks")
@@ -308,6 +310,8 @@ def run_df(
         **residuals,
         **settings,
     )
+    if arrays is not None:
+        arrays.update(out)
     return _frames(out)
 
 
@@ -331,8 +335,9 @@ def associate_tables(
     zlim: tuple[float, float],
     time_before: float,
     location_model=None,
+    return_arrays: bool = False,
     **params,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
+):
     """
     Associate a PyOcto pick table with a PyOcto station table, returning
     PyOcto's ``(events, assignments)``.
@@ -351,10 +356,13 @@ def associate_tables(
 
     Returns ``events`` (idx, time, x, y, z, picks: the number of picks) and
     ``assignments`` (event_idx, pick_idx: the row of ``picks``, residual,
-    and the columns of ``picks``).
+    and the columns of ``picks``); with ``return_arrays``,
+    ``((events, assignments), arrays)``, ``arrays`` being what
+    :func:`associate_arrays` returned.
     """
     model_kw = {k: params.pop(k) for k in _MODEL_SETTINGS if k in params}
-    _settings(params, "associate_tables")
+    # Bad values fail before the picks are read.
+    _po.check_params(**_settings(params, "associate_tables"))
     require_columns(stations, ("id", "x", "y", "z"), "stations")
     ids = stations["id"].astype(str).tolist()
     xdist, zdist = table_extent(
@@ -373,8 +381,10 @@ def associate_tables(
     )
 
     limits = {"xlim": xlim, "ylim": ylim, "zlim": zlim, "time_before": time_before}
-    events, assignments = run_df(picks, stations, assoc, loc, limits | params)
-    return events, merge_picks(assignments, picks)
+    arrays: dict = {}
+    events, assignments = run_df(picks, stations, assoc, loc, limits | params, arrays)
+    tables = events, merge_picks(assignments, picks)
+    return (tables, arrays) if return_arrays else tables
 
 
 def merge_picks(assignments: pd.DataFrame, picks: pd.DataFrame) -> pd.DataFrame:
@@ -504,7 +514,8 @@ def associate(
     ``return_arrays``, the tuple ``(catalog, arrays)``.
     """
     output = T.check_output(output)
-    _settings(params, "associate")
+    # Bad values fail before the picks are read.
+    _po.check_params(**_settings(params, "associate"))
     require_columns(
         picks,
         ("network", "station", "location", "channel", "phase_hint", "time"),

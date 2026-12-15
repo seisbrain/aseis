@@ -34,7 +34,7 @@ model = VelocityModel.from_vp_vs_ratio(
 )
 ```
 
-Hypoinverse also takes its own `CrustModel`; NonLinLoc and GrowClust take travel-time grids. A 3D model is an `xarray.Dataset` (`aseis.core.velocity.velocity_grid`); HASH, Hypoinverse and HypoDD support 1D models only and raise `ValueError` for one, naming the program that takes it.
+Hypoinverse also takes its own `CrustModel`; NonLinLoc and GrowClust take travel-time grids. A 3D model is an `xarray.Dataset` (`aseis.core.velocity.velocity_grid`); HASH, Hypoinverse and HypoDD support 1D models only and raise `ValueError` for one, naming the program that takes travel-time grids of it (`grids=` of NonLinLoc and GrowClust).
 
 ## Configuration
 

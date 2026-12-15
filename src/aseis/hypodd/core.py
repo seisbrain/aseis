@@ -517,7 +517,8 @@ def catalog_differential_times(
     min_links: int | None = None,
     min_observations: int | None = None,
     max_observations: int | None = None,
-) -> pd.DataFrame:
+    return_arrays: bool = False,
+) -> pd.DataFrame | tuple[pd.DataFrame, dict]:
     """
     Catalog differential times of a catalog's picks, selected by ph2dt.
 
@@ -546,6 +547,8 @@ def catalog_differential_times(
     max_observations : int, default 50
         Observations kept per pair, nearest stations first, flagged picks in addition
         (MAXOBS).
+    return_arrays : bool, default False
+        Also return the dict of arrays of :func:`catalog_differential_times_arrays`.
 
     Returns
     -------
@@ -557,7 +560,8 @@ def catalog_differential_times(
         (ph2dt's (|w1| + |w2|) / 2 of the two picks, as in
         :func:`aseis.core.relative.catalog_differential_times`; never negative), ``cc``
         (NaN: no correlation) and ``kind`` ("ct")) with the columns ``pick_id_1``,
-        ``pick_id_2``, ``travel_time_1`` and ``travel_time_2`` (s) added.
+        ``pick_id_2``, ``travel_time_1`` and ``travel_time_2`` (s) added. With
+        ``return_arrays``, the tuple ``(table, arrays)``.
 
     Warns
     -----
@@ -599,9 +603,9 @@ def catalog_differential_times(
         "min_observations": min_observations,
         "max_observations": max_observations,
     }
-    model = velocity_model or VelocityModel(
-        np.array([0.0]), np.array([6.0]), np.array([3.5])
-    )
+    model = velocity_model
+    if model is None:
+        model = VelocityModel(np.array([0.0]), np.array([6.0]), np.array([3.5]))
     model_columns(model)
     _hypodd.check_ph2dt_params(**options)
     inputs = collect(catalog, stations, model)
@@ -609,7 +613,8 @@ def catalog_differential_times(
     out = catalog_differential_times_arrays(
         inputs.events, inputs.stations, cols, **options
     )
-    return dt_frame(out["dt"], picks, cols["time"])
+    frame = dt_frame(out["dt"], picks, cols["time"])
+    return (frame, out) if return_arrays else frame
 
 
 #: Columns of :func:`relocate_tables` (the names of the origins table of
@@ -1013,7 +1018,8 @@ def relocate_tables(
         Invalid parameters or tables (checked before the catalog is read), such as a
         negative ``max_distance`` when ph2dt runs, or ``solver="svd"`` with more than
         ``LIMITS["max_svd_events"]`` events; a 3D ``velocity_model`` (HypoDD supports
-        1D models only; :func:`aseis.growclust.relocate` takes 3D ones).
+        1D models only; :func:`aseis.growclust.relocate` takes travel-time grids
+        of 3D ones).
 
     Warns
     -----
@@ -1216,7 +1222,8 @@ def relocate(
         Invalid parameters or tables (checked before the catalog is read), such as a
         negative ``max_distance`` when ph2dt runs, or ``solver="svd"`` with more than
         ``LIMITS["max_svd_events"]`` events; a 3D ``velocity_model`` (HypoDD supports
-        1D models only; :func:`aseis.growclust.relocate` takes 3D ones).
+        1D models only; :func:`aseis.growclust.relocate` takes travel-time grids
+        of 3D ones).
 
     Warns
     -----

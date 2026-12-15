@@ -205,7 +205,7 @@ class TestResolveModel:
 
 
 class TestArraysAndFrames:
-    def test_associate_df_with_a_layered_model(self, case):
+    def test_associate_tables_with_a_layered_model(self, case):
         stations, picks, truth = case
         layered = VelocityModel(depth=[0.0], vp=[VP], vs=[VS])
         events, _ = po.associate_tables(
@@ -227,7 +227,7 @@ class TestArraysAndFrames:
         assert xdist == pytest.approx(np.hypot(110.0, 110.0) + 5.0)
         assert zdist == 35.0
 
-    def test_associate_df(self, case):
+    def test_associate_tables(self, case):
         stations, picks, truth = case
         events, assignments = po.associate_tables(
             picks, stations, (VP, VS), tolerance=1.0, **limits(stations), **SMALL
@@ -240,6 +240,18 @@ class TestArraysAndFrames:
         np.testing.assert_array_equal(
             assignments["time"], picks["time"].to_numpy()[assignments["pick_idx"]]
         )
+        (ev, asg), arrays = po.associate_tables(
+            picks,
+            stations,
+            (VP, VS),
+            tolerance=1.0,
+            return_arrays=True,
+            **limits(stations),
+            **SMALL,
+        )
+        pd.testing.assert_frame_equal(ev, events)
+        pd.testing.assert_frame_equal(asg, assignments)
+        np.testing.assert_array_equal(arrays["assignment_pick"], asg["pick_idx"])
 
     def test_unknown_stations_and_phases_warn(self, case):
         stations, picks, _ = case
@@ -567,7 +579,7 @@ class TestOctoAssociator:
         with pytest.raises(ValueError, match="ambiguous"):
             assoc.associate(picks, stations)
 
-    def test_shared_pick_in_associate_df(self):
+    def test_shared_pick_in_associate_tables(self):
         """associate_tables gives a pick of two events twice, also from picks
         that forbid duplicate index labels."""
         assoc, picks, stations = self._shared_pick()
@@ -781,3 +793,10 @@ class TestOctoAssociator:
         )
         po.OctoAssociator.to_nonlinloc(dated, tmp_path / "obs2")
         assert (tmp_path / "obs2").read_text() == path.read_text()
+
+
+def test_negative_counts_are_value_errors():
+    """Unsigned settings refuse negative values with a ValueError (not an
+    OverflowError), before the picks are read."""
+    with pytest.raises(ValueError, match="n_picks must not be negative"):
+        po.associate(pd.DataFrame(), None, (VP, VS), n_picks=-1)

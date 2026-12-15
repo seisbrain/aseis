@@ -39,7 +39,7 @@ use pyo3::types::PyDict;
 use rayon::prelude::*;
 
 use crate::common::settings::{
-    Setting, Settings, apply, apply_with, choice, choice_name, dump, unexpected_keyword,
+    Setting, Settings, apply, apply_with, choice, choice_name, dump, skip_none, unexpected_keyword,
 };
 use crate::common::{
     Addresses, Columns, MAX_ROWS, Strings, Table, columns, detach, functions, rows_checked,
@@ -362,7 +362,10 @@ fn hypodd_config(
     c.data = data;
     apply_with(
         params,
-        |n, v| if takes(n) { c.set(n, v) } else { Ok(false) },
+        skip_none(
+            |n| takes(n) && HypoddConfig::NAMES.contains(&n),
+            |n, v| if takes(n) { c.set(n, v) } else { Ok(false) },
+        ),
         |n| unexpected_keyword(function, n),
     )?;
     c.iterations = match iterations {

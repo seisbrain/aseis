@@ -39,9 +39,9 @@ PROGRAM = "hash"
 
 #: What to do instead of giving HASH a 3D velocity model.
 THREE_D_ALTERNATIVE = (
-    "compute take-off angles with aseis.nonlinloc.locate and pass the located "
-    "catalog without velocity_models (HASH then uses the take-off angles of its "
-    "arrivals)"
+    "compute take-off angles with aseis.nonlinloc.locate and travel-time grids "
+    "of the 3D model (grids=), then pass the located catalog without "
+    "velocity_models (HASH then uses the take-off angles of its arrivals)"
 )
 
 

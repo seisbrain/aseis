@@ -231,7 +231,14 @@ def test_result_is_of_the_input_kind(prog, kind):
     data = prog.data()
     result = prog.run(fresh(data.input, kind))
     assert T.object_kind(result) == kind
-    assert len(prog.summary(result)[0]) == len(prog.summary(prog.run(data.input))[0])
+    # The same events and results, within the precision of the input kind
+    # (times of pydantic catalogs are whole microseconds).
+    (values, times), (want, want_times) = (
+        prog.summary(result),
+        prog.summary(prog.run(data.input)),
+    )
+    np.testing.assert_allclose(values, want, rtol=1e-6)
+    assert (np.abs(times - want_times) < 10_000).all()
 
 
 def test_input_is_unchanged(prog):
@@ -254,6 +261,16 @@ def test_inplace_returns_the_input(prog, kind):
     same = prog.run(given, inplace=True)
     assert same is given
     assert_same_summary(prog.summary(given), want)
+
+
+def test_return_arrays_adds_the_raw_result(prog):
+    """``return_arrays=True`` returns the same result and, with it, the
+    dict of arrays of the program's ``<verb>_arrays``."""
+    data = prog.data()
+    want = prog.summary(prog.run(fresh(data.input)))
+    result, arrays = prog.run(fresh(data.input), return_arrays=True)
+    assert_same_summary(prog.summary(result), want)
+    assert isinstance(arrays, dict) and arrays
 
 
 @pytest.mark.parametrize("inplace", [False, True])
@@ -307,6 +324,8 @@ def test_defaults_are_read_only(prog):
             return isinstance(value, Defaults) and all(map(frozen, value.values()))
         if isinstance(value, tuple):
             return all(map(frozen, value))
+        if isinstance(value, np.ndarray):
+            return not value.flags.writeable
         return not isinstance(value, list | set)
 
     assert all(map(frozen, defaults.values()))

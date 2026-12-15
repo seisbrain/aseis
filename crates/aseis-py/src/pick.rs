@@ -22,7 +22,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rayon::prelude::*;
 
-use crate::common::settings::{Setting, Settings, apply, apply_with, dump, unexpected_keyword};
+use crate::common::settings::{
+    Setting, Settings, apply, apply_with, dump, skip_none, unexpected_keyword,
+};
 use crate::common::{
     Addresses, Columns, MAX_ROWS, array_arg, columns, detach, functions, limit, settings,
     value_error,
@@ -208,6 +210,11 @@ const METHOD_PARAMS: &[&[&str]] = &[
     FilterPickerParams::NAMES,
 ];
 
+/// The setting names of `S` (for a value whose type is inferred).
+fn names_of<S: Settings>(_: &S) -> &'static [&'static str] {
+    S::NAMES
+}
+
 /// The characteristic method `name` with its parameters from `params`
 /// (keyword arguments of `function`); `extra` takes the other parameters
 /// the function has (returning false for a name it does not take). The
@@ -217,6 +224,7 @@ fn method(
     name: &str,
     params: Option<&Bound<'_, PyDict>>,
     function: &str,
+    extra_names: impl Fn(&str) -> bool,
     mut extra: impl FnMut(&str, &Bound<'_, PyAny>) -> PyResult<bool>,
 ) -> PyResult<Characteristic> {
     let unknown = |p: &str| {
@@ -229,7 +237,10 @@ fn method(
     macro_rules! with {
         ($cfg:expr) => {{
             let mut c = $cfg;
-            apply_with(params, |n, v| Ok(c.set(n, v)? || extra(n, v)?), unknown)?;
+            let names = names_of(&c);
+            let known = |n: &str| names.contains(&n) || extra_names(n);
+            let set = |n: &str, v: &Bound<'_, PyAny>| Ok(c.set(n, v)? || extra(n, v)?);
+            apply_with(params, skip_none(known, set), unknown)?;
             c
         }};
     }
@@ -346,7 +357,8 @@ fn check_params(section: &str, params: Option<&Bound<'_, PyDict>>) -> PyResult<(
         "refine" => apply(&mut refine_defaults(), params, function),
         _ if METHODS.contains(&section) => {
             let mut t = thresholds(section);
-            method(section, params, function, |n, v| t.set(n, v)).map(drop)
+            let names = |n: &str| Thresholds::NAMES.contains(&n);
+            method(section, params, function, names, |n, v| t.set(n, v)).map(drop)
         }
         _ => Err(value_error(format!(
             "unknown section {section:?}; use one of {METHODS:?}, \"trigger\", \"baer\", \
@@ -375,7 +387,13 @@ fn characteristic<'py>(
     _debug_input_addresses: bool,
     params: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let m = self::method(method, params, "characteristic", |_, _| Ok(false))?;
+    let m = self::method(
+        method,
+        params,
+        "characteristic",
+        |_| false,
+        |_, _| Ok(false),
+    )?;
     let t = Traces::new(traces, sampling_rate, "traces")?;
     let mut a = Addresses::new(_debug_input_addresses);
     let data = t.data(&mut a, "traces")?;
@@ -459,7 +477,8 @@ fn trigger<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut t = thresholds(method);
     let mut l = trigger_length();
-    let m = self::method(method, params, "trigger", |n, v| {
+    let names = |n: &str| Thresholds::NAMES.contains(&n) || TriggerLength::NAMES.contains(&n);
+    let m = self::method(method, params, "trigger", names, |n, v| {
         Ok(t.set(n, v)? || l.set(n, v)?)
     })?;
     let Thresholds { on, off } = t;

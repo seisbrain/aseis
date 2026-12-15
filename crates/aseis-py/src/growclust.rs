@@ -32,7 +32,7 @@ use numpy::{
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
-use crate::common::settings::{Setting, Settings, apply_with, choice_name, dump};
+use crate::common::settings::{Setting, Settings, apply_with, choice_name, dump, skip_none};
 use crate::common::{
     Addresses, Columns, MAX_ROWS, columns, detach, functions, rows_checked, settings, value_error,
     view,
@@ -123,7 +123,10 @@ fn config(
     let (mut c, mut o) = (Config::default(), GrowClust3DOptions::default());
     apply_with(
         params,
-        |n, v| Ok(c.set(n, v)? || (three_d && o.set(n, v)?)),
+        skip_none(
+            |n| Config::NAMES.contains(&n) || (three_d && GrowClust3DOptions::NAMES.contains(&n)),
+            |n, v| Ok(c.set(n, v)? || (three_d && o.set(n, v)?)),
+        ),
         |n| bad(n, "unknown parameter"),
     )?;
     c.validate().map_err(value_error)?;

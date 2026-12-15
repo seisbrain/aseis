@@ -180,7 +180,9 @@ fn params(params: Option<&Bound<'_, PyDict>>, function: &str) -> PyResult<HashPa
 fn check_params(params: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
     self::params(params, "check_params")?
         .validate()
-        .map_err(value_error)
+        .map_err(value_error)?;
+    // The search kernel (ASEIS_HASH_KERNEL) is chosen with the grid.
+    aseis_hash::fit_kernel().map(drop).map_err(value_error)
 }
 
 /// Focal mechanisms of many events (HASH's drivers 1 to 3).
@@ -288,7 +290,7 @@ fn kernel() -> PyResult<&'static str> {
 }
 
 /// The Rust defaults of the parameters, by their Python names, with the
-/// catalog API's and the takeoff tables' defaults and the size limits.
+/// catalog API's and the takeoff tables' defaults.
 fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let g = TableGrid::default();
     let d = dump(py, &HashParams::default())?;
