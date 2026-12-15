@@ -1,0 +1,454 @@
+//! A pull reader over quick-xml with namespace resolution, element text as
+//! lxml's ``element.text`` gives it, and byte offsets of every element.
+
+use std::borrow::Cow;
+
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::{Reader, XmlVersion};
+
+use crate::error::{Error, ErrorKind, Result};
+
+/// The namespace of FDSN StationXML elements ObsPy reads.
+pub const FDSN: &str = "http://www.fdsn.org/xml/station/1";
+
+/// A namespace binding in scope: prefix (empty for the default namespace)
+/// and URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    /// The prefix (`""`: the default namespace).
+    pub prefix: String,
+    /// The namespace URI (`""` undeclares the default namespace).
+    pub uri: String,
+}
+
+/// An element whose start tag has just been read.
+#[derive(Debug, Clone)]
+pub struct Elem<'a> {
+    /// Byte offset of its ``<`` in the document.
+    pub start: usize,
+    /// Byte offset just after its start tag's ``>``.
+    pub tag_end: usize,
+    /// Whether it is an empty-element tag (``<a/>``).
+    pub empty: bool,
+    /// Whether it is in the FDSN StationXML namespace.
+    pub fdsn: bool,
+    /// Its local name.
+    pub local: &'a str,
+    /// Its qualified name as written.
+    pub qname: &'a str,
+    tag: BytesStart<'a>,
+}
+
+impl<'a> Elem<'a> {
+    /// Whether this is the FDSN element `local`.
+    pub fn is(&self, local: &str) -> bool {
+        self.fdsn && self.local == local
+    }
+
+    /// The value of the attribute `name` without a prefix, normalized as an
+    /// XML parser does (``element.get(name)`` in lxml).
+    pub fn attr(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.attr_ref(name)?.map(Cow::into_owned))
+    }
+
+    /// [`Elem::attr`], borrowed where no normalization was needed.
+    pub fn attr_ref(&self, name: &str) -> Result<Option<Cow<'_, str>>> {
+        for a in self.tag.attributes() {
+            let a = a.map_err(|e| malformed(self.start, e))?;
+            if a.key.0 == name {
+                // (Every attribute was checked when the tag was read.)
+                let v = a
+                    .normalized_value(XmlVersion::Implicit1_0)
+                    .expect("a checked attribute");
+                return Ok(Some(v));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The number of attributes, namespace declarations excluded (``len(
+    /// element.attrib)`` in lxml).
+    pub fn attr_count(&self) -> Result<usize> {
+        let mut n = 0;
+        for a in self.tag.attributes() {
+            let a = a.map_err(|e| malformed(self.start, e))?;
+            if a.key.as_namespace_binding().is_none() {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+}
+
+fn malformed(position: usize, e: impl std::fmt::Display) -> Error {
+    Error::new(ErrorKind::Malformed, position, e.to_string())
+}
+
+/// What [`Xml::token`] read.
+#[derive(Debug)]
+pub enum Tok<'a> {
+    /// A start or empty-element tag.
+    Start(Elem<'a>),
+    /// An end tag; the offset just after it.
+    End(usize),
+    /// Character data (text, CDATA or a resolved reference).
+    Text(Cow<'a, str>),
+    /// A comment or processing instruction (a child node for lxml).
+    Node,
+    /// The XML declaration; its ``encoding`` and ``version``.
+    Decl(Option<String>, Option<String>),
+    /// A document type declaration.
+    DocType,
+    /// The end of the input.
+    Eof,
+}
+
+/// A pull reader over (a part of) a document.
+pub struct Xml<'a> {
+    src: &'a str,
+    reader: Reader<&'a [u8]>,
+    base: usize,
+    bindings: Vec<Binding>,
+    marks: Vec<usize>,
+    /// Whether the element just returned by `token` is empty (its scope is
+    /// popped by the next call).
+    pending_pop: bool,
+}
+
+/// The offset of the first character of `b` (UTF-8) that may not appear
+/// in an XML 1.0 document: control characters other than tab, line feed
+/// and carriage return, and U+FFFE and U+FFFF (EF BF BE/BF).
+fn bad_char(b: &[u8]) -> Option<usize> {
+    let suspect = |c: u8| {
+        u8::from(c < 0x20) & u8::from(c != b'\t') & u8::from(c != b'\n') & u8::from(c != b'\r')
+            | u8::from(c == 0xef)
+    };
+    let mut at = 0;
+    for chunk in b.chunks(4096) {
+        // (Without branches, so that it vectorizes.)
+        if chunk.iter().fold(0, |acc, &c| acc | suspect(c)) != 0 {
+            for (i, &c) in chunk.iter().enumerate() {
+                let next = |k: usize| b.get(at + i + k).copied();
+                if (c < 0x20 && !matches!(c, b'\t' | b'\n' | b'\r'))
+                    || (c == 0xef && next(1) == Some(0xbf) && next(2).is_some_and(|d| d >= 0xbe))
+                {
+                    return Some(at + i);
+                }
+            }
+        }
+        at += chunk.len();
+    }
+    None
+}
+
+/// Check that every character of the document `text` may appear in XML
+/// 1.0 (references are checked where they are resolved).
+pub fn check_document(text: &str) -> Result<()> {
+    match bad_char(text.as_bytes()) {
+        Some(at) => Err(malformed(at, "a character not allowed in XML")),
+        None => Ok(()),
+    }
+}
+
+/// `text` if each of its characters may appear in an XML 1.0 document.
+fn check_chars<T: AsRef<str>>(text: T, at: usize) -> Result<T> {
+    if bad_char(text.as_ref().as_bytes()).is_some() {
+        Err(malformed(at, "a character not allowed in XML"))
+    } else {
+        Ok(text)
+    }
+}
+
+/// Whether `c` may appear in an XML 1.0 document.
+fn xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
+}
+
+impl<'a> Xml<'a> {
+    /// A reader of `src`, which starts at byte `base` of the document, with
+    /// the namespace bindings `bindings` in scope.
+    pub fn new(src: &'a str, base: usize, bindings: Vec<Binding>) -> Self {
+        let mut reader = Reader::from_str(src);
+        let config = reader.config_mut();
+        config.check_end_names = true;
+        config.check_comments = true;
+        Self {
+            src,
+            reader,
+            base,
+            bindings,
+            marks: Vec::new(),
+            pending_pop: false,
+        }
+    }
+
+    /// The byte offset of the reader in the document.
+    pub fn position(&self) -> usize {
+        self.base + self.reader.buffer_position() as usize
+    }
+
+    /// The namespace bindings in scope.
+    pub fn bindings(&self) -> &[Binding] {
+        &self.bindings
+    }
+
+    /// The namespace URI of `elem`, the element just returned by
+    /// [`Xml::token`].
+    pub fn namespace(&self, elem: &Elem<'_>) -> Result<String> {
+        let prefix = elem.qname.split_once(':').map_or("", |(p, _)| p);
+        self.resolve(prefix, elem.start).map(str::to_owned)
+    }
+
+    fn resolve(&self, prefix: &str, at: usize) -> Result<&str> {
+        if prefix == "xml" {
+            return Ok("http://www.w3.org/XML/1998/namespace");
+        }
+        match self.bindings.iter().rev().find(|b| b.prefix == prefix) {
+            Some(b) => Ok(&b.uri),
+            None if prefix.is_empty() => Ok(""),
+            None => Err(malformed(
+                at,
+                format!("undeclared namespace prefix {prefix:?}"),
+            )),
+        }
+    }
+
+    /// Push the namespace declarations of `tag`.
+    fn declare(&mut self, tag: &BytesStart<'a>, start: usize) -> Result<()> {
+        for a in tag.attributes() {
+            let a = a.map_err(|e| malformed(start, e))?;
+            let key = a.key.0;
+            let prefix = if key == "xmlns" {
+                ""
+            } else if let Some(p) = key.strip_prefix("xmlns:") {
+                p
+            } else {
+                continue;
+            };
+            let uri = a
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|e| malformed(start, e))?
+                .into_owned();
+            self.bindings.push(Binding {
+                prefix: prefix.to_owned(),
+                uri,
+            });
+        }
+        Ok(())
+    }
+
+    /// Check the attributes of `tag` as an XML parser does: no
+    /// duplicates, declared prefixes, defined references, allowed
+    /// characters.
+    fn check_attributes(&self, tag: &BytesStart<'a>, start: usize) -> Result<()> {
+        for a in tag.attributes() {
+            let a = a.map_err(|e| malformed(start, e))?;
+            if let Some((prefix, _)) = a.key.0.split_once(':')
+                && prefix != "xmlns"
+            {
+                self.resolve(prefix, start)?;
+            }
+            let v = a
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|e| malformed(start, e))?;
+            check_chars(&v, start)?;
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, tag: BytesStart<'a>, start: usize, empty: bool) -> Result<Elem<'a>> {
+        self.marks.push(self.bindings.len());
+        if !tag.attributes_raw().trim_ascii().is_empty() {
+            self.declare(&tag, start)?;
+            self.check_attributes(&tag, start)?;
+        }
+        // The name as written, borrowed from the input (after the `<`).
+        let rel = start - self.base + 1;
+        let qname: &'a str = &self.src[rel..rel + tag.name().0.len()];
+        let (prefix, local) = match qname.split_once(':') {
+            Some((p, l)) => (p, l),
+            None => ("", qname),
+        };
+        let fdsn = self.resolve(prefix, start)? == FDSN;
+        if empty {
+            self.pending_pop = true;
+        }
+        Ok(Elem {
+            start,
+            tag_end: self.position(),
+            empty,
+            fdsn,
+            local,
+            qname,
+            tag,
+        })
+    }
+
+    fn close(&mut self) {
+        let mark = self.marks.pop().expect("an open element");
+        self.bindings.truncate(mark);
+    }
+
+    /// The next token.
+    pub fn token(&mut self) -> Result<Tok<'a>> {
+        if std::mem::take(&mut self.pending_pop) {
+            self.close();
+        }
+        let start = self.position();
+        let event = self
+            .reader
+            .read_event()
+            .map_err(|e| malformed(self.base + self.reader.error_position() as usize, e))?;
+        Ok(match event {
+            Event::Start(t) => Tok::Start(self.open(t, start, false)?),
+            Event::Empty(t) => Tok::Start(self.open(t, start, true)?),
+            Event::End(_) => {
+                self.close();
+                Tok::End(self.position())
+            }
+            // (The characters of the document are checked by
+            // [`check_document`].)
+            Event::Text(t) => Tok::Text(t.xml10_content()),
+            Event::CData(t) => Tok::Text(t.xml10_content()),
+            Event::GeneralRef(r) => {
+                let c = match r.resolve_char_ref().map_err(|e| malformed(start, e))? {
+                    Some(c) => c,
+                    None => match &*r {
+                        "lt" => '<',
+                        "gt" => '>',
+                        "amp" => '&',
+                        "apos" => '\'',
+                        "quot" => '"',
+                        name => {
+                            return Err(malformed(start, format!("undefined entity &{name};")));
+                        }
+                    },
+                };
+                if !xml_char(c) {
+                    return Err(malformed(start, format!("character {c:?} not allowed")));
+                }
+                Tok::Text(Cow::Owned(c.to_string()))
+            }
+            Event::Comment(_) | Event::PI(_) => Tok::Node,
+            Event::Decl(d) => {
+                let get = |r: Option<std::result::Result<Cow<'_, str>, _>>| match r {
+                    Some(Ok(v)) => Ok(Some(v.into_owned())),
+                    Some(Err(e)) => Err(malformed(start, e)),
+                    None => Ok(None),
+                };
+                let encoding = get(d.encoding())?;
+                let version = Some(d.version().map_err(|e| malformed(start, e))?.into_owned());
+                Tok::Decl(encoding, version)
+            }
+            Event::DocType(_) => Tok::DocType,
+            Event::Eof => Tok::Eof,
+        })
+    }
+
+    /// Consume the rest of `elem` (after its start tag), checking only that
+    /// its tags match (its content is read again later).
+    pub fn skip_raw(&mut self, elem: &Elem<'_>) -> Result<()> {
+        if std::mem::take(&mut self.pending_pop) {
+            self.close();
+        }
+        if elem.empty {
+            return Ok(());
+        }
+        self.reader
+            .read_to_end(quick_xml::name::QName(elem.qname))
+            .map_err(|e| malformed(self.base + self.reader.error_position() as usize, e))?;
+        self.close();
+        Ok(())
+    }
+
+    /// Consume the rest of `elem` (after its start tag).
+    pub fn skip(&mut self, elem: &Elem<'_>) -> Result<()> {
+        if std::mem::take(&mut self.pending_pop) {
+            self.close();
+        }
+        if elem.empty {
+            return Ok(());
+        }
+        let mut depth = 0usize;
+        loop {
+            match self.token()? {
+                Tok::Start(e) if !e.empty => depth += 1,
+                Tok::End(_) if depth == 0 => return Ok(()),
+                Tok::End(_) => depth -= 1,
+                Tok::Eof => return Err(eof(elem)),
+                Tok::Decl(..) | Tok::DocType => {
+                    return Err(malformed(elem.start, "misplaced declaration"));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The text of `elem` as lxml's ``element.text`` (the character data
+    /// before its first child node; `None` if there is none), consuming the
+    /// element.
+    pub fn text(&mut self, elem: &Elem<'_>) -> Result<Option<Cow<'a, str>>> {
+        if elem.empty {
+            return Ok(None);
+        }
+        let mut text: Option<Cow<'a, str>> = None;
+        loop {
+            match self.token()? {
+                Tok::Text(t) => match &mut text {
+                    None => text = Some(t),
+                    Some(s) => s.to_mut().push_str(&t),
+                },
+                Tok::End(_) => return Ok(text),
+                Tok::Start(child) => {
+                    self.skip(&child)?;
+                    return self.finish(elem).map(|()| text);
+                }
+                Tok::Node => return self.finish(elem).map(|()| text),
+                Tok::Eof => return Err(eof(elem)),
+                // (Not inside an element.)
+                Tok::Decl(..) | Tok::DocType => {
+                    return Err(malformed(elem.start, "misplaced declaration"));
+                }
+            }
+        }
+    }
+
+    /// Consume the remaining children of `elem`.
+    fn finish(&mut self, elem: &Elem<'_>) -> Result<()> {
+        self.children(elem, |x, child| x.skip(&child)).map(|_| ())
+    }
+
+    /// Call `f` on each child element of `elem` (which must consume it),
+    /// consuming `elem`. Returns the end offset of `elem` and the number
+    /// of its child nodes (elements, comments and processing
+    /// instructions; ``len(element)`` in lxml).
+    pub fn children(
+        &mut self,
+        elem: &Elem<'_>,
+        mut f: impl FnMut(&mut Self, Elem<'a>) -> Result<()>,
+    ) -> Result<(usize, usize)> {
+        if elem.empty {
+            return Ok((elem.tag_end, 0));
+        }
+        let mut nodes = 0;
+        loop {
+            match self.token()? {
+                Tok::Start(child) => {
+                    nodes += 1;
+                    f(self, child)?;
+                }
+                Tok::Node => nodes += 1,
+                Tok::Text(_) => {}
+                Tok::End(end) => return Ok((end, nodes)),
+                Tok::Eof => return Err(eof(elem)),
+                Tok::Decl(..) | Tok::DocType => {
+                    return Err(malformed(elem.start, "misplaced declaration"));
+                }
+            }
+        }
+    }
+}
+
+fn eof(elem: &Elem<'_>) -> Error {
+    malformed(elem.start, format!("unclosed element <{}>", elem.qname))
+}
