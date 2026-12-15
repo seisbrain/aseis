@@ -15,7 +15,7 @@ title: "Phase picking"
 
 There is also an AIC onset refinement [@maeda1985] for any pick.
 
-Every picker returns a pick table. It has the columns of the shared pick schema without `event_id`, plus `strength`, `end_time` and `period`. The table is ready for association into events. Traces are processed in parallel. See the [API reference](../reference/index.qmd) for the `*_arrays` forms, which take numpy arrays.
+Every picker returns a pick table. It has the columns of the shared pick schema without `event_id`, plus `strength`, `end_time` and `period`. The table is ready for association into events. Traces are processed in parallel. See the [API reference](../reference/index.qmd) for the `*_arrays` forms, which take numpy arrays and return a dict of arrays (sample indices, no times).
 
 ## Example
 

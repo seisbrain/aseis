@@ -97,7 +97,7 @@ def test_trigger_onset_matches_obspy(seed, on, off, max_length, delete_long):
         max_length=max_length,
         delete_long=delete_long,
     )
-    got = ours[["index", "end_index"]].to_numpy()
+    got = np.column_stack((ours["index"], ours["end_index"]))
     np.testing.assert_array_equal(got, np.asarray(theirs).reshape(-1, 2))
     assert len(got) or delete_long
     # Not exact: on aarch64 the compiler fuses ObsPy's C multiply-adds, so
@@ -173,13 +173,14 @@ def test_baer_short_strong_pulse_is_not_a_pick():
     x[1550:] = 0
     x = x.astype(np.float32).astype(np.float64)
     assert ref.baer(x, RATE)[0] == 1  # ObsPy: no pick
-    assert ap.baer_arrays(x, RATE).empty
+    assert len(ap.baer_arrays(x, RATE)["index"]) == 0
 
 
 def test_baer_obspy_returns_one_for_no_pick():
     noise = np.random.default_rng(0).normal(size=3000).astype(np.float32)
     assert ref.baer(noise, RATE, trigger_threshold=1e6)[0] == 1
-    assert ap.baer_arrays(noise.astype(float), RATE, trigger_threshold=1e6).empty
+    none = ap.baer_arrays(noise.astype(float), RATE, trigger_threshold=1e6)
+    assert len(none["index"]) == 0
 
 
 def _ar_cases(n_cases: int):

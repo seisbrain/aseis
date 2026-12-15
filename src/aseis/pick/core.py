@@ -252,7 +252,7 @@ def trigger_arrays(
     max_length: float | None = None,
     delete_long: bool | None = None,
     **params,
-) -> pd.DataFrame:
+) -> dict[str, np.ndarray]:
     """
     Triggers of a characteristic function of arrays (see `trigger()`).
 
@@ -283,11 +283,12 @@ def trigger_arrays(
 
     Returns
     -------
-    pandas.DataFrame
-        One row per trigger: ``trace`` (the row or sequence position),
+    dict of numpy.ndarray
+        One entry per trigger: ``trace`` (the row or sequence position),
         ``index`` (first sample at or above ``on``), ``end_index`` (last
-        sample before the function falls below ``off``) and ``strength`` (the
-        function's maximum between them).
+        sample before the function falls below ``off``), all int64, and
+        ``strength`` (the function's maximum between them).
+        `pandas.DataFrame()` of it gives a table.
     """
     kw = _method_params(method, params, "trigger_arrays")
     kw.update(
@@ -301,14 +302,17 @@ def trigger_arrays(
     r = _pick.trigger(
         arrays, _rates(sampling_rate, len(arrays)), method, on=on, off=off, **kw
     )
-    return pd.DataFrame(
-        {
-            "trace": r["trace"],
-            "index": r["on"],
-            "end_index": r["off"],
-            "strength": r["strength"],
-        }
-    )
+    return _trigger_dict(r)
+
+
+def _trigger_dict(r) -> dict[str, np.ndarray]:
+    """The binding's trigger columns under the names of `trigger_arrays()`."""
+    return {
+        "trace": r["trace"],
+        "index": r["on"],
+        "end_index": r["off"],
+        "strength": r["strength"],
+    }
 
 
 def trigger(
@@ -471,18 +475,13 @@ def trigger_onset_arrays(
     r = _pick.trigger_onset(
         arrays, _rates(sampling_rate, len(arrays)), on=on, off=off, **kw
     )
-    return {
-        "trace": r["trace"],
-        "index": r["on"],
-        "end_index": r["off"],
-        "strength": r["strength"],
-    }
+    return _trigger_dict(r)
 
 
 # ------------------------------------------------------------ filterpicker
 
 
-def filterpicker_arrays(data, sampling_rate, **params) -> pd.DataFrame:
+def filterpicker_arrays(data, sampling_rate, **params) -> dict[str, np.ndarray]:
     """
     FilterPicker on arrays (see `filterpicker()`).
 
@@ -501,8 +500,8 @@ def filterpicker_arrays(data, sampling_rate, **params) -> pd.DataFrame:
 
     Returns
     -------
-    pandas.DataFrame
-        One row per pick: ``trace``, ``index`` (pick sample), ``trigger``
+    dict of numpy.ndarray
+        One entry per pick: ``trace``, ``index`` (pick sample), ``trigger``
         (trigger sample), ``uncertainty`` (s), ``polarity`` (1 up, -1 down,
         0 undecidable), ``strength``, ``band`` and ``period`` (s).
     """
@@ -512,7 +511,7 @@ def filterpicker_arrays(data, sampling_rate, **params) -> pd.DataFrame:
         _rates(sampling_rate, len(arrays)),
         **_given("filterpicker", params, "filterpicker_arrays"),
     )
-    return pd.DataFrame({k: r[k] for k in r})
+    return dict(r)
 
 
 def filterpicker(
@@ -584,7 +583,7 @@ def filterpicker(
 # -------------------------------------------------------------------- baer
 
 
-def baer_arrays(data, sampling_rate, **params) -> pd.DataFrame:
+def baer_arrays(data, sampling_rate, **params) -> dict[str, np.ndarray]:
     """
     Baer-Kradolfer picks of arrays (see `baer()`).
 
@@ -602,8 +601,8 @@ def baer_arrays(data, sampling_rate, **params) -> pd.DataFrame:
 
     Returns
     -------
-    pandas.DataFrame
-        At most one row per trace with ``trace``, ``index``, ``polarity`` (1,
+    dict of numpy.ndarray
+        At most one entry per trace: ``trace``, ``index``, ``polarity`` (1,
         -1, 0), ``quality`` (0 best to 4) and ``amplitude_ratio``.
     """
     arrays = _array_traces(data)
@@ -612,7 +611,7 @@ def baer_arrays(data, sampling_rate, **params) -> pd.DataFrame:
         _rates(sampling_rate, len(arrays)),
         **_given("baer", params, "baer_arrays"),
     )
-    return pd.DataFrame({k: r[k] for k in r})
+    return dict(r)
 
 
 def baer(
@@ -664,7 +663,7 @@ def baer(
 # ------------------------------------------------------------------ ar_aic
 
 
-def ar_aic_arrays(z, n, e, sampling_rate, **params) -> pd.DataFrame:
+def ar_aic_arrays(z, n, e, sampling_rate, **params) -> dict[str, np.ndarray]:
     """
     AR-AIC picks of three-component arrays (see `ar_aic()`).
 
@@ -689,8 +688,8 @@ def ar_aic_arrays(z, n, e, sampling_rate, **params) -> pd.DataFrame:
 
     Returns
     -------
-    pandas.DataFrame
-        One row per station: ``p`` and ``s`` (samples, -1 for none) and
+    dict of numpy.ndarray
+        One entry per station: ``p`` and ``s`` (samples, -1 for none) and
         ``s_component`` (1 for ``n``, 2 for ``e``).
     """
     zs, ns, es = _array_traces(z), _array_traces(n), _array_traces(e)
@@ -701,7 +700,7 @@ def ar_aic_arrays(z, n, e, sampling_rate, **params) -> pd.DataFrame:
         _rates(sampling_rate, len(zs)),
         **_given("ar_aic", params, "ar_aic_arrays"),
     )
-    return pd.DataFrame({k: r[k] for k in r})
+    return dict(r)
 
 
 _HORIZONTALS = (("N", "E"), ("1", "2"))

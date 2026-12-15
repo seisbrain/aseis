@@ -288,7 +288,7 @@ def test_array_forms():
     trig = ap.trigger_arrays([x, x], RATE, "carl", on=1.0, off=0.0)
     assert set(trig["trace"]) == {0, 1}
     fp = ap.filterpicker_arrays(x, RATE)
-    assert list(fp.columns) == [
+    assert list(fp) == [
         "trace",
         "index",
         "trigger",
@@ -303,7 +303,14 @@ def test_array_forms():
     assert ap.baer_arrays(x, RATE)["index"].tolist() == [3001]
     z, n, e = station_stream(8)
     ar = ap.ar_aic_arrays(z.data, n.data, e.data, RATE, legacy_obspy=True)
-    assert list(ar.columns) == ["p", "s", "s_component"]
+    assert list(ar) == ["p", "s", "s_component"]
+    baer = ap.baer_arrays(x, RATE)
+    assert list(baer) == ["trace", "index", "polarity", "quality", "amplitude_ratio"]
+    assert list(trig) == ["trace", "index", "end_index", "strength"]
+    # Dicts of the binding's own arrays, moved into numpy without a copy.
+    for out in (trig, fp, baer, ar):
+        assert type(out) is dict
+        assert all(not a.flags.owndata and a.base is not None for a in out.values())
 
 
 def test_defaults_are_read_only_and_complete():
