@@ -589,3 +589,91 @@ def test_both_locate_an_event_with_an_unreadable_origin(tmp_path):
     )
     assert reference == rewrite
     assert {e for e, _, _ in rewrite} == {0, 1}
+
+
+def test_nlloc_on_3d_grids(tmp_path):
+    """The original NLLoc on the 3D grids of ``travel_time_grids`` (a 3D
+    velocity model, written as Grid2Time writes its grids) against
+    ``locate_arrays`` on its control and observation files, and against
+    ``locate`` with the 3D model and the same search: the grid search is
+    deterministic, so the maximum-likelihood nodes coincide."""
+    from aseis.core.events import pick_table
+    from aseis.core.programs import run_program
+    from aseis.core.stations import StationLookup
+    from aseis.examples import load
+    from aseis.reference.nonlinloc.core import write_observations
+
+    ex = load("synthetic3d")
+    frame = G.projection_of(ex.model["vp"])
+    wd = tmp_path
+    for sub in ("time", "loc"):
+        (wd / sub).mkdir()
+    grids = nll.travel_time_grids(ex.inventory, ex.model, directory=wd / "time")
+    assert len(grids) == 32
+    picks = pick_table(ex.catalog, need_origin=False)
+    write_observations(
+        wd / "aseis.obs", ex.catalog, picks, StationLookup(ex.inventory), 0.05
+    )
+    search = ([41, 41, 21], [-20.0, -20.0, 0.0], [1.0] * 3)
+    lines = [
+        "CONTROL 1 54321",
+        f"TRANS {frame.trans}",
+        "LOCSIG aseis",
+        "LOCFILES ./aseis.obs NLLOC_OBS ./time/aseis ./loc/aseis",
+        "LOCHYPOUT SAVE_NLLOC_ALL NLL_FORMAT_VER_2 FILENAME_PUBLIC_ID",
+        "LOCSEARCH GRID 500",
+        "LOCGRID 41 41 21 -20.0 -20.0 0.0 1.0 1.0 1.0 PROB_DENSITY SAVE",
+        "LOCMETH GAU_ANALYTIC 9999.0 4 -1 -1 -1 -1 -1.0 1",
+        "LOCGAU 0.2 0.0",
+        "LOCGAU2 0.02 0.05 2.0",
+        "LOCPHASEID P P p",
+        "LOCPHASEID S S s",
+        "LOCQUAL2ERR 0.1 0.5 1.0 2.0 99999.9",
+        "LOCANGLES ANGLES_YES 5",
+    ]
+    (wd / "nll.in").write_text("\n".join(lines) + "\n")
+    run_program("NLLoc", ["nll.in"], cwd=wd)
+    hyps = {}
+    for path in (wd / "loc").glob("aseis.*.grid0.loc.hyp"):
+        if ".sum." not in path.name:
+            (h,) = nll.parse_hyp(path)
+            hyps[int(h["text"]["PUBLIC_ID"])] = h
+    assert sorted(hyps) == list(range(1, 13))
+    assert all(h["status"] == "LOCATED" for h in hyps.values())
+    inputs = nll.control_inputs(wd / "nll.in")
+    obs = nll.parse_obs(
+        wd / "aseis.obs", qual2err=inputs["qual2err"], phase_ids=inputs["phase_ids"]
+    )
+    files = [G.read_grid(p) for p in sorted((wd / "time").glob("*.time.hdr"))]
+    res = nll.locate_arrays(
+        obs["station"],
+        obs["phase"],
+        obs["time"],
+        obs["error"],
+        obs["offsets"],
+        files,
+        weight=obs["weight"],
+        **inputs["locate"],
+    )
+    assert list(res["status"]) == [0] * 12
+    out = nll.locate(
+        ex.catalog,
+        ex.inventory,
+        velocity_model=ex.model,
+        search="grid",
+        method="GAU_ANALYTIC",
+        search_grid=search,
+    )
+    for row in range(12):
+        v = hyps[row + 1]["values"]
+        ml = [v["HYPOCENTER.x"], v["HYPOCENTER.y"], v["HYPOCENTER.z"]]
+        np.testing.assert_allclose(res["hypocenter"][row], ml, atol=1e-3)
+        assert res["origin_time"][row] == pytest.approx(
+            hyps[row + 1]["origin_time"], abs=1e-3
+        )
+        assert res["rms"][row] == pytest.approx(v["QUALITY.RMS"], rel=1e-3, abs=1e-4)
+        o = out[row].preferred_origin()
+        assert o.latitude == pytest.approx(v["GEOGRAPHIC.Lat"], abs=1e-5)
+        assert o.longitude == pytest.approx(v["GEOGRAPHIC.Long"], abs=1e-5)
+        assert o.depth / 1000.0 == pytest.approx(v["GEOGRAPHIC.Depth"], abs=1e-3)
+        assert o.time.timestamp == pytest.approx(hyps[row + 1]["origin_time"], abs=2e-3)

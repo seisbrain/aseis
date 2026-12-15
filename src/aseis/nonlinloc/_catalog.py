@@ -27,6 +27,7 @@ from aseis.core.stations import StationsLike
 from aseis.core.times import epoch_seconds, to_datetime64
 from aseis.core.velocity import VelocityModel, check_velocity_grid
 from aseis.nonlinloc.core import (
+    _MODEL_VARIABLE,
     DEFAULTS,
     DROP_REASONS,
     PROGRAM,
@@ -469,7 +470,8 @@ def locate(
     ``projection`` other than the model's, a ``max_depth`` or a
     ``search_grid`` outside the model raise ``ValueError``, and picks of
     stations outside the model are dropped (with a
-    :class:`GridFailedWarning` and a :class:`PickSkippedWarning`).
+    :class:`GridFailedWarning` and a :class:`PickSkippedWarning`), as are
+    S picks when the model has no ``vs``.
 
     The random stream of each event is :func:`aseis.core.tables.stream_ids`
     of its row of the event tables: of its resource id (a repeat shares
@@ -584,9 +586,13 @@ def locate(
         search_grid = _search_grid((ax, ay), z_top, bottom, margin, spacing)
     shape, origin, sp = search_grid
     if model is not None:
-        grids = list(
-            travel_time_grids(stations, model, labels=lab, solver=solver).values()
+        # the phases the model has velocities of; picks of the others have
+        # no grid
+        phases = [p for p in ("P", "S") if _MODEL_VARIABLE[p] in model.data_vars]
+        computed = travel_time_grids(
+            stations, model, phases=phases, labels=lab, solver=solver
         )
+        grids = list(computed.values())
     elif grids is None:
         # reach from each station to the far corners of the search grid,
         # and the top above every station: the grids of the picked stations
