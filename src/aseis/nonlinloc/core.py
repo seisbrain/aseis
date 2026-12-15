@@ -78,7 +78,8 @@ Largest inputs of a call (more are a ``ValueError``), read-only:
 ``max_grid_nodes`` nodes of a travel-time or 3D model grid,
 ``max_search_nodes`` nodes of a grid search, ``max_octree_nodes`` oct-tree
 cells, ``max_scatter`` scatter samples (``num_scatter``), ``max_phases``
-phases of an event (``max_phases``) and ``max_events`` events of a call.
+the largest ``max_phases`` (an event's arrivals beyond ``max_phases`` are
+not used, not refused) and ``max_events`` events of a call.
 """
 
 STATUS = dict(_nll.STATUS)
@@ -1367,7 +1368,7 @@ def locate(
         projection=projection,
         **params,
     )
-    result["event_index"] = T.source_positions(catalog, ev["event_id"])[order]
+    result["event_index"] = _positions(catalog, ev["event_id"])[order]
     dropped = [
         (int(k), DROP_REASONS[int(r)])
         for k, r in zip(result["dropped_pick"], result["dropped_reason"], strict=True)
@@ -1389,6 +1390,18 @@ def locate(
     results = result_rows(tables, picks, order, result, projection, located)
     out = T.output_results(catalog, tables, results, output=output, inplace=inplace)
     return (out, result) if return_arrays else out
+
+
+def _positions(catalog, event_ids) -> np.ndarray:
+    """
+    The position of each event of the tables of ``catalog`` (``event_ids``):
+    its row of the normalized events table for tables input (a mapping of
+    tables too), else its position in the catalog
+    (:func:`aseis.core.tables.source_positions`).
+    """
+    if T.object_kind(catalog) == "tables":
+        return np.arange(len(event_ids), dtype=np.int64)
+    return T.source_positions(catalog, event_ids)
 
 
 def _warn_failed(ids: np.ndarray, result: dict) -> np.ndarray:

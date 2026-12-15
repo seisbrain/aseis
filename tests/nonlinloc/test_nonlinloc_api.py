@@ -23,6 +23,7 @@ from nll_helpers import (
 from obspy import Catalog, UTCDateTime
 from obspy.core.event import Event, Pick, QuantityError, WaveformStreamID
 from obspy.geodetics import gps2dist_azimuth
+from shared import Unreadable
 
 from aseis import nonlinloc as nll
 from aseis.core import grid as G
@@ -1014,13 +1015,9 @@ def test_copy_or_inplace(synthetic):
     assert [len(e.origins) for e in cat] == [n + 1 for n, _ in before]
 
 
-def test_parameters_are_checked_before_the_catalog(synthetic, monkeypatch):
-    """Parameter errors come before any work on the catalog."""
-
-    def boom(*args):
-        raise AssertionError("catalog touched")
-
-    monkeypatch.setattr(nll.core, "collect", boom)
+def test_parameters_are_checked_before_the_catalog(synthetic):
+    """Parameter errors come before any work on the catalog (which fails
+    when read)."""
     ds = synthetic
     bad = [
         {"sigma_time": -1.0},
@@ -1036,7 +1033,7 @@ def test_parameters_are_checked_before_the_catalog(synthetic, monkeypatch):
     ]
     for kwargs in bad:
         with pytest.raises(ValueError):
-            nll.locate(ds.catalog, ds.inventory, ds.model, **kwargs)
+            nll.locate(Unreadable(), ds.inventory, ds.model, **kwargs)
     with pytest.raises(TypeError, match="ObsPy or obsplus pydantic Catalog"):
         nll.locate(list(ds.catalog), ds.inventory, ds.model)
 

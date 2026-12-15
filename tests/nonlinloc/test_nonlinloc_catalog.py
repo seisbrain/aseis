@@ -413,6 +413,18 @@ def test_event_index_is_the_catalog_position(synthetic):
     new_origin_times(out, res)
 
 
+def test_event_index_of_tables(synthetic, two):
+    """For tables input, a mapping of tables too, ``event_index`` is the row
+    of the events table of the normalized tables (a mapping without an
+    ``events`` table included)."""
+    ds = synthetic
+    tables = T.to_tables(two)
+    given = {name: getattr(tables, name) for name in ("picks", "origins", "arrivals")}
+    for source in (tables, dict(given, events=tables.events), given):
+        _, res = quiet_locate(source, ds, return_arrays=True)
+        assert res["event_index"].tolist() == [0, 1]
+
+
 def test_preferred_origin_of_another_event(synthetic, two):
     """
     Picks without phase hints take the phases of the arrivals of their

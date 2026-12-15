@@ -160,6 +160,9 @@ def test_control():
         nll.parse_control(text="LOCGAU x 0.0\n")
     with pytest.raises(ValueError):
         nll.format_control([("LOCGAU", {"nonsense": 1})])
+    # a negative seed reads back as given
+    neg = nll.control_inputs(text=CONTROL.replace("CONTROL 1 54321", "CONTROL 1 -1"))
+    assert neg["locate"]["seed"] == -1
     # without a search: no locate arguments
     assert nll.control_inputs(text="LAYER 0 5 0 3 0 2.7 0\n")["locate"] is None
     with pytest.raises(ValueError):

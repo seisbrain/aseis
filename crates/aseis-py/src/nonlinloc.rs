@@ -1359,6 +1359,8 @@ fn config_kwargs<'py>(py: Python<'py>, c: &LocateConfig) -> PyResult<Bound<'py, 
     d.set_item("search_spacing", g.spacing.to_vec())?;
     let p = Params::of(c);
     p.dump(&d)?;
+    // a control file's negative seed reads back as before (``CONTROL``)
+    d.set_item("seed", c.seed as i64)?;
     if p.search == SearchKind::Grid {
         // only an oct-tree search takes it
         d.del_item("octree")?;
