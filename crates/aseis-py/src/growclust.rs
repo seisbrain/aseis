@@ -111,12 +111,17 @@ impl Setting for ShallowMode {
 
 /// The configuration and, with `three_d`, the GrowClust3D options from the
 /// keyword parameters (None values skipped; another name is
-/// ``ValueError("<name>: unknown parameter")``), validated.
+/// ``ValueError("<name>: unknown parameter")``), validated. With `tables`,
+/// the grid parameters not given are the tables'.
 fn config(
     params: Option<&Bound<'_, PyDict>>,
     three_d: bool,
+    tables: Option<&Bound<'_, PyTables>>,
 ) -> PyResult<(Config, GrowClust3DOptions)> {
     let (mut c, mut o) = (Config::default(), GrowClust3DOptions::default());
+    if let Some(t) = tables {
+        t.get().1.set(&mut c);
+    }
     apply_with(
         params,
         skip_none(
@@ -137,7 +142,7 @@ fn config(
 #[pyfunction]
 #[pyo3(signature = (*, three_d=false, **params))]
 fn check_params(three_d: bool, params: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
-    config(params, three_d).map(drop)
+    config(params, three_d, None).map(drop)
 }
 
 /// Travel-time tables of a layered model (GrowClust VZFILLIN and DEPTABLE).
@@ -227,7 +232,7 @@ impl PyTables {
         vs: PyReadonlyArray1<'_, f64>,
         params: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let (cfg, _) = config(params, false)?;
+        let (cfg, _) = config(params, false, None)?;
         let model = VelocityModel {
             depth: view(&depth, "depth")?,
             vp: view(&vp, "vp")?,
@@ -637,7 +642,7 @@ fn relocate<'py>(
     _debug_input_addresses: bool,
     params: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (mut cfg, _) = config(params, false)?;
+    let (mut cfg, _) = config(params, false, tables.as_ref())?;
     let arrays = Arrays {
         time,
         latitude,
@@ -840,7 +845,7 @@ fn relocate_3d<'py>(
     _debug_input_addresses: bool,
     params: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (mut cfg, opts) = config(params, true)?;
+    let (mut cfg, opts) = config(params, true, tables.as_ref())?;
     let arrays = Arrays {
         time,
         latitude,

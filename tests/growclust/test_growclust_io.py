@@ -278,12 +278,27 @@ def test_output_reader_errors(tmp_path):
         io.read_catalog(write(tmp_path, "out.growclust_cat", "2015  3 29\n"))
     lines = CLUSTERS.splitlines(keepends=True)
     # a header whose size is not its number of event lines
-    with pytest.raises(ValueError, match="list 2 events, the file has 3"):
-        io.read_clusters(text="".join(lines[:1] + lines[1:3] + lines[4:]))
+    with pytest.raises(ValueError, match="cluster 6 has 2 events but 1 event lines"):
+        io.read_clusters(text="".join(lines[:1] + lines[1:2] + lines[3:]))
     # an event line under another cluster's header
     swapped = lines[4].replace("       7      891", "       6      891")
-    with pytest.raises(ValueError, match=r"line 3 is in cluster 6, under .* cluster 7"):
+    with pytest.raises(ValueError, match=r"line of cluster 6 under .* cluster 7"):
         io.read_clusters(text="".join([*lines[:4], swapped]))
+    # every header ahead of the event lines
+    with pytest.raises(ValueError, match="has 2 events but 0 event lines"):
+        io.read_clusters(text="".join([lines[0], lines[3], *lines[1:3], lines[4]]))
+    # a line cut off inside its last field (6.720 would read as 6.7)
+    cut = "".join([lines[0], lines[1].rstrip()[:-2] + "\n", *lines[2:]])
+    with pytest.raises(ValueError, match="before column 171"):
+        io.read_clusters(text=cut)
+
+
+def test_read_catalog_nan_magnitude():
+    # gfortran writes a missing (NaN) magnitude as NaN
+    first = CATALOG.splitlines()[0]
+    assert first[62:68] == "  0.21"
+    cat = io.read_catalog(text=first[:62] + "   NaN" + first[68:])
+    assert np.isnan(cat["magnitude"].iloc[0])
 
 
 def test_output_parsers_return_numpy_without_a_copy():

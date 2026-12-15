@@ -845,6 +845,11 @@ def test_relocate_arrays_reports_the_tables_grid():
         relocate_arrays(**data, tables=tables, tt_ddep=1.0)
     with pytest.raises(TypeError, match="'iponly': use p_only"):
         relocate_arrays(**data, tables=tables, iponly=1)
+    # a grid parameter given alone is checked with the tables' others, not
+    # the defaults (whose 0 to 26 km cannot have a 27 km spacing)
+    coarse = small_tables(tt_dep1=54.0, tt_ddep=27.0)
+    out = relocate_arrays(**data, tables=coarse, tt_ddep=27.0)
+    assert {k: out["settings"][k] for k in GRID} == coarse.grid
 
 
 def _recording(core, built):

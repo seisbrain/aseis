@@ -290,32 +290,18 @@ def read_clusters(
     TypeError
         For both or neither of ``path`` and ``text``.
     ValueError
-        For a line that cannot be read, or event lines that do not follow
-        the headers (their number or cluster).
+        For a line that cannot be read, or a header not followed by as
+        many event lines of its cluster as its size.
     """
     source, name = _source(path, text, "<clusters>")
     d = _growclust.parse_clusters(source, name)
     heads, members = d["clusters"], d["members"]
-    cluster = members["cluster"]
-    # Each header is followed by its events: the members of the k-th header
-    # are the k-th run of event lines, and carry its number.
+    # (the parser checks that each header is followed by its events)
     sizes = heads["size"]
-    if sizes.sum() != len(cluster) or (sizes < 0).any():
-        raise ValueError(
-            f"{name}: the cluster headers list {int(sizes.sum())} events, "
-            f"the file has {len(cluster)} event lines"
-        )
     head = np.repeat(np.arange(len(sizes)), sizes)
-    wrong = np.flatnonzero(heads["cluster"][head] != cluster)
-    if len(wrong):
-        raise ValueError(
-            f"{name}: event line {int(wrong[0]) + 1} is in cluster "
-            f"{int(cluster[wrong[0]])}, under the header of cluster "
-            f"{int(heads['cluster'][head[wrong[0]]])}"
-        )
     return pd.DataFrame(
         {
-            "cluster": cluster,
+            "cluster": members["cluster"],
             "cluster_size": sizes[head],
             "event_id": pd.array(members["id"].astype(str), dtype="str"),
             "event_number": members["qid"],

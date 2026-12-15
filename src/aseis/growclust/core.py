@@ -468,8 +468,8 @@ def relocate_arrays(
         resampled locations of shape ``(nboot, n_events)``), ``datum``,
         ``warnings`` and ``settings`` (every parameter as the relocation
         resolved it, named as the binding's keywords; ``tt_dep0`` ...
-        ``tt_ddel`` are the grid of the tables used). Missing values are
-        NaN.
+        ``tt_ddel`` are the grid of the tables used, None with
+        ``grids``). Missing values are NaN.
 
     Raises
     ------
@@ -479,7 +479,8 @@ def relocate_arrays(
         ``p_only``; ``irelonorm``: ``norm``; ``iseed``: ``seed``).
     ValueError
         For grids without a projection, grids that are not travel-time
-        grids, and for arrays or parameters the binding refuses.
+        grids, ``rayparam_min`` or a grid parameter with grids, and for
+        arrays or parameters the binding refuses.
 
     Notes
     -----
@@ -548,6 +549,13 @@ def relocate_arrays(
             raise ValueError("travel-time grids need a projection")
         return _growclust.relocate(*args, tables=tables, **params)
     if grids is not None:
+        table_only = [
+            k for k in ("rayparam_min", *_GRID_KEYWORDS) if params.get(k) is not None
+        ]
+        if table_only:
+            raise ValueError(
+                f"{table_only} apply only to travel-time tables, not to grids"
+            )
         grids = [_time_grid(g) for g in grids]
         for g in grids:
             frame = G.projection_of(g)
@@ -559,7 +567,7 @@ def relocate_arrays(
         grids = [_grid_spec(g) for g in grids]
         p_grid = None if p_grid is None else i64(p_grid)
         s_grid = None if s_grid is None else i64(s_grid)
-    return _growclust.relocate_3d(
+    results = _growclust.relocate_3d(
         *args,
         projection=projection,
         tables=tables,
@@ -568,6 +576,9 @@ def relocate_arrays(
         s_grid=s_grid,
         **params,
     )
+    if grids is not None:  # (the grids, not the table grid, give the times)
+        results["settings"].update(dict.fromkeys(_GRID_KEYWORDS))
+    return results
 
 
 def _config(options: Mapping, three_d: bool, grids: bool = False) -> dict:

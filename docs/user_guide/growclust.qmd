@@ -155,7 +155,7 @@ print(table.attrs["travel_time_grid"])
 os.chdir(home)
 ```
 
-- **Travel-time grid:** without the `tt_*` keywords aseis chooses a grid from the events and stations (`aseis.growclust.table_grid`; 0–36 km by 0.5 km and 0–110 km by 1 km for GrowClust's EXAMPLE). The depth spacing is also the step at which GrowClust samples the velocity model, so another grid gives slightly different travel times and can change merges. `table.attrs["travel_time_grid"]` gives the grid used, as keywords; with `relocate_arrays` it is `tables.grid` and the result's `settings`.
+- **Travel-time grid:** without the `tt_*` keywords aseis chooses a grid from the events and stations (`aseis.growclust.table_grid`; 0–36 km by 0.5 km and 0–110 km by 1 km for GrowClust's EXAMPLE). The depth spacing is also the step at which GrowClust samples the velocity model, so another grid gives slightly different travel times and can change merges. `table.attrs["travel_time_grid"]` gives the grid used, as keywords; with `relocate_arrays` it is `tables.grid` and the result's `settings`. An event deeper than the last table depth, or a station farther than the last distance, is an error before relocating; when the spacing does not divide the range the last node falls short of `tt_dep1` or `tt_del1` (0 to 10.5 km by 2 km ends at 10 km).
 - **Model datum:** the file's depths are below GrowClust's datum (the mean station elevation with station format 2, else sea level); `read_velocity_model` takes it and returns depths below sea level. The `tt_dep*` depths are below the datum, as in the control file.
 - **Gradients:** GrowClust interpolates between model points; aseis uses thin constant layers (`gradient_step`).
 - **Ids:** event ids are the file's numbers, as text.
