@@ -379,11 +379,12 @@ def apply_reversals(
         A copy of ``picks`` with the reversed polarities.
     """
     days = events.assign(day=events["time"].dt.floor("D"))
-    conflict = days.groupby("event_id")["day"].nunique() > 1
-    if conflict.any():
+    dates = days.groupby("event_id")["day"].nunique()
+    shared = dates[dates > 1].index.tolist()
+    if shared:
         raise ValueError(
             "events of different dates share an id, so their picks cannot be "
-            f"told apart: {list(conflict.index[conflict])[:5]}"
+            f"told apart: {shared[:5]}"
         )
     day = picks["event_id"].map(
         days.drop_duplicates("event_id").set_index("event_id")["day"]
