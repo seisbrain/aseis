@@ -1,11 +1,11 @@
 """
 HASH (Hardebeck & Shearer) focal mechanisms from P-wave polarities and,
 optionally, S/P amplitude ratios, computed by the Rust rewrite. See
-:func:`focal_mechanisms` for catalogs (ObsPy, obsplus pydantic or event
-tables) and :func:`focal_mechanisms_arrays` for plain arrays;
-:func:`focal_mechanism_inputs` gives the arrays of a catalog. The environment
+`focal_mechanisms()` for catalogs (ObsPy, obsplus pydantic or event
+tables) and `focal_mechanisms_arrays()` for plain arrays;
+`focal_mechanism_inputs()` gives the arrays of a catalog. The environment
 variable ``ASEIS_HASH_KERNEL`` selects the grid-search build and is read
-once per process; see :func:`kernel`.
+once per process; see `kernel()`.
 """
 
 from aseis.hash._warnings import (
