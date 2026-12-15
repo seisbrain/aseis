@@ -404,3 +404,398 @@ pub fn plan(response: &Response, opts: &Options) -> Result<Plan> {
         polynomial_offset,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{C, Sensitivity};
+    use crate::units::Unit;
+
+    fn pz(transfer: PzTransfer, a0: f64, nf: f64) -> Filter {
+        Filter::PolesZeros {
+            transfer,
+            normalization_factor: a0,
+            normalization_frequency: nf,
+            zeros: vec![C::new(0.0, 0.0)],
+            poles: vec![C::new(-1.0, 1.0), C::new(-1.0, -1.0)],
+        }
+    }
+
+    fn response(stages: Vec<Stage>, sens: Option<(f64, f64)>) -> Response {
+        Response {
+            stages,
+            sensitivity: sens.map(|(value, frequency)| Sensitivity { value, frequency }),
+        }
+    }
+
+    fn def() -> Options {
+        Options {
+            output: Output::Default,
+            ..Options::default()
+        }
+    }
+
+    fn one(stage: Stage, sens: Option<(f64, f64)>) -> Result<Plan> {
+        plan(&response(vec![stage], sens), &def())
+    }
+
+    fn shape_norm(p: &Plan, f: f64) -> f64 {
+        p.shapes.iter().map(|s| s.at(f).norm()).product()
+    }
+
+    #[test]
+    fn outputs() {
+        assert_eq!(Output::parse("disp").unwrap(), Output::Displacement);
+        assert_eq!(Output::parse("VEL").unwrap(), Output::Velocity);
+        assert_eq!(Output::parse("Acc").unwrap(), Output::Acceleration);
+        assert_eq!(Output::parse("def").unwrap(), Output::Default);
+        assert!(Output::parse("speed").is_err());
+        assert_eq!(Options::default().output, Output::Velocity);
+    }
+
+    #[test]
+    fn poles_zeros_gain_rules() {
+        let st =
+            |gf: f64| Stage::new(1, pz(PzTransfer::LaplaceRadians, 2.5, 1.0)).with_gain(3.0, gf);
+        // Gain frequency = normalization frequency = sensitivity frequency:
+        // A0 g as given.
+        assert_eq!(one(st(1.0), Some((7.5, 1.0))).unwrap().scalar, 7.5);
+        // Without a sensitivity, its own gain frequency counts.
+        assert_eq!(one(st(1.0), None).unwrap().scalar, 7.5);
+        // Otherwise normalized to g at the gain frequency.
+        for (gf, sens) in [(2.0, None), (1.0, Some((7.5, 5.0)))] {
+            let p = one(st(gf), sens).unwrap();
+            assert!((p.scalar * shape_norm(&p, gf) - 3.0).abs() < 1e-12);
+        }
+        // No gain: A0.
+        let p = one(Stage::new(1, pz(PzTransfer::LaplaceHertz, 2.5, 1.0)), None).unwrap();
+        assert_eq!(p.scalar, 2.5);
+        // A response of 0 at the gain (or sensitivity) frequency.
+        let zero_at_dc = |gf| one(st(gf), None);
+        assert!(zero_at_dc(0.0).is_err());
+        assert!(one(st(2.0), Some((7.5, 0.0))).is_err());
+        // A non-finite A0 where it is used.
+        let bad = Stage::new(1, pz(PzTransfer::LaplaceRadians, f64::NAN, 1.0)).with_gain(3.0, 1.0);
+        assert!(one(bad, None).is_err());
+        let mut nan_pole = pz(PzTransfer::LaplaceRadians, 1.0, 1.0);
+        if let Filter::PolesZeros { poles, .. } = &mut nan_pole {
+            poles.push(C::new(f64::NAN, 0.0));
+        }
+        assert!(one(Stage::new(1, nan_pole), None).is_err());
+        // Digital poles and zeros need a sample rate.
+        let dig = Stage::new(1, pz(PzTransfer::Digital, 1.0, 1.0)).with_gain(2.0, 1.0);
+        assert!(one(dig.clone(), None).is_err());
+        assert!(one(dig.clone().with_decimation(0.0, 0.0), None).is_err());
+        let p = one(dig.with_decimation(100.0, 0.5), None).unwrap();
+        assert!(matches!(p.shapes[0], Shape::ZPlane { rate: 100.0, .. }));
+    }
+
+    fn fir_stage(taps: &[f64], symmetry: Symmetry) -> Stage {
+        Stage::new(
+            2,
+            Filter::Fir {
+                symmetry,
+                coefficients: taps.to_vec(),
+            },
+        )
+        .with_decimation(100.0, 0.02)
+    }
+
+    fn fir_of(p: &Plan) -> (&[f64], bool, f64) {
+        match &p.shapes[0] {
+            Shape::Fir {
+                taps,
+                zero_phase,
+                correction,
+                ..
+            } => (taps, *zero_phase, *correction),
+            s => panic!("{s:?}"),
+        }
+    }
+
+    #[test]
+    fn fir_rules() {
+        // Raw taps summing to 4: divided by the sum.
+        let p = one(
+            fir_stage(&[1.0, 2.0, 1.0, 0.0], Symmetry::None).with_gain(1.0, 0.0),
+            None,
+        )
+        .unwrap();
+        assert_eq!(p.scalar, 0.25);
+        let (taps, zero_phase, correction) = fir_of(&p);
+        assert_eq!((taps.len(), zero_phase, correction), (4, false, 0.02));
+        // Within 2% of 1: kept; a sum of 0: kept.
+        for taps in [[0.5, 0.51, 0.0], [1.0, -1.0, 0.0]] {
+            let p = one(fir_stage(&taps, Symmetry::None).with_gain(2.0, 0.0), None).unwrap();
+            assert_eq!(p.scalar, 2.0);
+        }
+        // An exact palindrome is zero-phase (no correction).
+        let p = one(
+            fir_stage(&[0.25, 0.5, 0.25], Symmetry::None).with_gain(1.0, 0.0),
+            None,
+        )
+        .unwrap();
+        assert!(fir_of(&p).1);
+        assert_eq!(fir_of(&p).2, 0.0);
+        // Declared symmetric halves: expanded, never sum-normalized.
+        let p = one(
+            fir_stage(&[1.0, 2.0], Symmetry::Odd).with_gain(1.0, 0.0),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fir_of(&p).0, &[1.0, 2.0, 1.0]);
+        assert_eq!(p.scalar, 1.0);
+        let p = one(
+            fir_stage(&[1.0, 2.0], Symmetry::Even).with_gain(1.0, 0.0),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fir_of(&p).0, &[1.0, 2.0, 2.0, 1.0]);
+        // A gain frequency other than the sensitivity's: |H(gf)| = g.
+        let st = fir_stage(&[0.6, 0.3, 0.1], Symmetry::None).with_gain(4.0, 20.0);
+        let p = one(st.clone(), Some((4.0, 1.0))).unwrap();
+        assert!((p.scalar * shape_norm(&p, 20.0) - 4.0).abs() < 1e-12);
+        // ... and with a sum to normalize.
+        let st2 = fir_stage(&[3.0, 1.5, 0.5], Symmetry::None).with_gain(4.0, 20.0);
+        let p2 = one(st2, Some((4.0, 1.0))).unwrap();
+        assert!((p2.scalar * shape_norm(&p2, 20.0) - 4.0).abs() < 1e-12);
+        // A zero response at the gain frequency.
+        let st = fir_stage(&[0.0, 0.0], Symmetry::None).with_gain(1.0, 50.0);
+        assert!(one(st, Some((1.0, 1.0))).is_err());
+        // No taps: the gain alone; no gain: 1.
+        let p = one(fir_stage(&[], Symmetry::None).with_gain(3.0, 0.0), None).unwrap();
+        assert_eq!((p.scalar, p.shapes.len()), (3.0, 0));
+        let p = plan(
+            &response(
+                vec![
+                    fir_stage(&[0.6, 0.4], Symmetry::None),
+                    Stage::new(3, Filter::Gain).with_gain(2.0, 0.0),
+                ],
+                None,
+            ),
+            &def(),
+        )
+        .unwrap();
+        assert_eq!(p.scalar, 2.0);
+        // Non-finite taps or correction; no sample rate.
+        assert!(one(fir_stage(&[f64::NAN], Symmetry::None), None).is_err());
+        let mut st = fir_stage(&[0.6, 0.4], Symmetry::None);
+        st.decimation = Some(crate::model::Decimation {
+            input_rate: 100.0,
+            correction: f64::INFINITY,
+        });
+        assert!(one(st, None).is_err());
+        let mut st = fir_stage(&[0.6, 0.4], Symmetry::None);
+        st.decimation = None;
+        assert!(one(st, None).is_err());
+    }
+
+    fn cf(transfer: CfTransfer, num: &[f64], den: &[f64]) -> Stage {
+        Stage::new(
+            1,
+            Filter::Coefficients {
+                transfer,
+                numerator: num.to_vec(),
+                denominator: den.to_vec(),
+            },
+        )
+        .with_decimation(100.0, 0.0)
+    }
+
+    #[test]
+    fn coefficient_rules() {
+        // Digital numerators only: a FIR filter (sum-normalized).
+        let p = one(
+            cf(CfTransfer::Digital, &[2.0, 2.0], &[]).with_gain(1.0, 0.0),
+            None,
+        )
+        .unwrap();
+        assert_eq!(p.scalar, 0.25);
+        assert!(matches!(p.shapes[0], Shape::Fir { .. }));
+        // IIR: g at the sensitivity frequency, else normalized.
+        let st = cf(CfTransfer::Digital, &[1.0, 0.5], &[1.0, -0.5]);
+        let p = one(st.clone().with_gain(2.0, 1.0), Some((2.0, 1.0))).unwrap();
+        assert_eq!(p.scalar, 2.0);
+        assert!(matches!(p.shapes[0], Shape::Rational { .. }));
+        let p = one(st.clone().with_gain(2.0, 5.0), Some((2.0, 1.0))).unwrap();
+        assert!((p.scalar * shape_norm(&p, 5.0) - 2.0).abs() < 1e-12);
+        assert_eq!(one(st, None).unwrap().scalar, 1.0);
+        // Analog (aseis evaluates N(s) / D(s)), also without denominators.
+        for transfer in [CfTransfer::AnalogRadians, CfTransfer::AnalogHertz] {
+            let p = one(
+                cf(transfer, &[1.0, 2.0], &[3.0, 1.0]).with_gain(1.0, 0.0),
+                None,
+            )
+            .unwrap();
+            assert!(matches!(p.shapes[0], Shape::AnalogRational { .. }));
+            let p = one(cf(transfer, &[1.0, 2.0], &[]), None).unwrap();
+            assert!(matches!(p.shapes[0], Shape::AnalogRational { .. }));
+        }
+        // Denominators without numerators; non-finite values.
+        assert!(one(cf(CfTransfer::Digital, &[], &[1.0]), None).is_err());
+        assert!(one(cf(CfTransfer::Digital, &[f64::NAN], &[]), None).is_err());
+        assert!(one(cf(CfTransfer::Digital, &[1.0], &[f64::NAN]), None).is_err());
+    }
+
+    #[test]
+    fn list_gain_and_polynomial_rules() {
+        let list = |phase: Vec<f64>| Filter::List {
+            frequency: vec![1.0, 2.0, 3.0, 4.0],
+            amplitude: vec![1.0, 1.0, 1.0, 1.0],
+            phase,
+        };
+        let p = one(Stage::new(1, list(vec![0.0; 4])).with_gain(5.0, 1.0), None).unwrap();
+        assert_eq!(p.scalar, 5.0);
+        // The phase is unwrapped first: 170 -> -170 continues to 190.
+        let p = one(
+            Stage::new(1, list(vec![150.0, 170.0, -170.0, -150.0])),
+            None,
+        )
+        .unwrap();
+        assert!(p.shapes[0].at(2.5).arg().cos() < -0.999);
+        assert!(one(Stage::new(1, list(vec![0.0; 3])), None).is_err());
+        // Gain stages.
+        assert_eq!(
+            one(Stage::new(1, Filter::Gain).with_gain(4.0, 0.0), None)
+                .unwrap()
+                .scalar,
+            4.0
+        );
+        assert!(one(Stage::new(1, Filter::Gain), None).is_err());
+        assert!(one(Stage::new(1, Filter::Gain).with_gain(f64::NAN, 0.0), None).is_err());
+        assert!(one(Stage::new(1, Filter::Gain).with_gain(1.0, f64::NAN), None).is_err());
+        // Polynomials: 1 coefficient, 2 (1 / c1, offset noted), others fail.
+        let poly = |c: &[f64]| {
+            Stage::new(
+                1,
+                Filter::Polynomial {
+                    coefficients: c.to_vec(),
+                },
+            )
+        };
+        let p = one(poly(&[3.0]).with_gain(2.0, 0.0), None).unwrap();
+        assert_eq!((p.scalar, p.polynomial_offset), (2.0, false));
+        let p = one(poly(&[1.0, 4.0]), None).unwrap();
+        assert_eq!((p.scalar, p.polynomial_offset), (0.25, true));
+        assert!(!one(poly(&[0.0, 4.0]), None).unwrap().polynomial_offset);
+        assert!(one(poly(&[1.0, 0.0]), None).is_err());
+        assert!(one(poly(&[1.0, 2.0, 3.0]), None).is_err());
+        assert!(one(poly(&[]), None).is_err());
+        assert!(one(poly(&[f64::NAN]), None).is_err());
+    }
+
+    #[test]
+    fn stage_selection_and_sensitivity() {
+        let g = |seq, v| Stage::new(seq, Filter::Gain).with_gain(v, 0.0);
+        let r = response(vec![g(3, 5.0), g(1, 2.0), g(2, 3.0)], None);
+        assert_eq!(plan(&r, &def()).unwrap().scalar, 30.0);
+        let sel = |a, b| {
+            plan(
+                &r,
+                &Options {
+                    start_stage: a,
+                    end_stage: b,
+                    ..def()
+                },
+            )
+        };
+        assert_eq!(sel(Some(2), None).unwrap().scalar, 15.0);
+        assert_eq!(sel(None, Some(2)).unwrap().scalar, 6.0);
+        assert!(sel(Some(4), None).is_err());
+        assert!(plan(&response(vec![g(1, 1.0), g(1, 2.0)], None), &def()).is_err());
+        assert!(plan(&response(vec![], None), &def()).is_err());
+        // A gain-only stage 0 is the sensitivity to evalresp: left out.
+        let r0 = response(vec![g(0, 100.0), g(1, 2.0)], None);
+        assert_eq!(plan(&r0, &def()).unwrap().scalar, 2.0);
+        let poly0 = Stage::new(
+            0,
+            Filter::Polynomial {
+                coefficients: vec![0.0, 9.0],
+            },
+        );
+        assert_eq!(
+            plan(&response(vec![poly0, g(1, 2.0)], None), &def())
+                .unwrap()
+                .scalar,
+            2.0
+        );
+        // A poles-and-zeros stage 0 stays.
+        let pz0 = Stage::new(0, pz(PzTransfer::LaplaceRadians, 2.0, 1.0));
+        assert_eq!(
+            plan(&response(vec![pz0, g(1, 2.0)], None), &def())
+                .unwrap()
+                .scalar,
+            4.0
+        );
+        // A lone stage without a gain takes the sensitivity's.
+        let st = Stage::new(1, pz(PzTransfer::LaplaceRadians, 2.0, 1.0));
+        let p = one(st.clone(), Some((6.0, 1.0))).unwrap();
+        assert_eq!(p.scalar, 12.0);
+        let p = one(st, Some((6.0, 5.0))).unwrap();
+        assert!((p.scalar * shape_norm(&p, 5.0) - 6.0).abs() < 1e-12);
+        // Mismatch: |H(f_sens)| more than 5% from the sensitivity.
+        assert!(
+            !one(g(1, 2.0), Some((2.09, 1.0)))
+                .unwrap()
+                .sensitivity_mismatch
+        );
+        assert!(
+            one(g(1, 2.0), Some((2.2, 1.0)))
+                .unwrap()
+                .sensitivity_mismatch
+        );
+        assert!(one(g(1, 2.0), Some((f64::NAN, 1.0))).is_err());
+        assert!(one(g(1, 2.0), Some((2.0, f64::INFINITY))).is_err());
+        // Errors name the stage.
+        let e = one(Stage::new(7, Filter::Gain), None).unwrap_err();
+        assert!(e.message().starts_with("stage 7: "), "{e}");
+    }
+
+    #[test]
+    fn units_and_conversion() {
+        let st = |u: &str| {
+            Stage::new(1, Filter::Gain)
+                .with_gain(2.0, 0.0)
+                .with_input_units(Unit::parse(Some(u)))
+        };
+        let pl = |u: &str, out| {
+            plan(
+                &response(vec![st(u)], None),
+                &Options {
+                    output: out,
+                    ..def()
+                },
+            )
+        };
+        // Motion inputs: the power of 2 pi i f between input and output.
+        assert_eq!(pl("M/S", Output::Displacement).unwrap().power, 1);
+        assert_eq!(pl("M/S", Output::Velocity).unwrap().power, 0);
+        assert_eq!(pl("M/S", Output::Acceleration).unwrap().power, -1);
+        assert_eq!(pl("M", Output::Acceleration).unwrap().power, -2);
+        assert_eq!(pl("M/S**2", Output::Displacement).unwrap().power, 2);
+        assert_eq!(pl("M/S", Output::Default).unwrap().power, 0);
+        // The unit scale of the first stage.
+        assert_eq!(pl("NM/S", Output::Velocity).unwrap().scalar, 2e9);
+        // Other and unknown inputs: VEL as DEF, DISP and ACC refused.
+        for u in ["PA", "COUNTS", "furlongs"] {
+            assert_eq!(pl(u, Output::Velocity).unwrap().power, 0);
+            assert_eq!(pl(u, Output::Default).unwrap().power, 0);
+            let e = pl(u, Output::Displacement).unwrap_err();
+            assert!(e.message().contains("displacement"), "{e}");
+            let e = pl(u, Output::Acceleration).unwrap_err();
+            assert!(e.message().contains("acceleration"), "{e}");
+        }
+        assert!(
+            pl("PA", Output::Displacement)
+                .unwrap_err()
+                .message()
+                .contains("not a motion")
+        );
+        assert!(
+            pl("furlongs", Output::Displacement)
+                .unwrap_err()
+                .message()
+                .contains("unknown")
+        );
+    }
+}

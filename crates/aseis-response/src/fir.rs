@@ -19,19 +19,34 @@ pub fn at(taps: &[f64], w: f64) -> C {
         .fold(C::new(0.0, 0.0), |acc, &t| acc * zinv + t)
 }
 
-/// The fractional part of `x / d` in [0, 1), for `x >= 0` and `d > 0`
-/// (`x` an integer below 2^53), with the rounding error of the quotient
-/// recovered exactly (an FMA gives the exact remainder).
+/// Quotients `x / d` of [`frac_div`] stay below this, so that the
+/// quotient's fractional part is still resolved to a fraction of its
+/// rounding error.
+pub const MAX_TURNS: f64 = (1u64 << 50) as f64;
+
+/// The fractional part of `x / d` in [0, 1), for `x >= 0`, `d > 0` and a
+/// quotient below [`MAX_TURNS`] (`x` an integer below 2^53), with the
+/// rounding error of the quotient recovered exactly (an FMA gives the
+/// exact remainder).
 fn frac_div(x: f64, d: f64) -> f64 {
     let q = x / d;
+    debug_assert!(q < MAX_TURNS, "{x} / {d} too large");
     let r = (-q).mul_add(d, x);
-    let mut f = (q - q.floor()) + r / d;
-    if f >= 1.0 {
-        f -= 1.0;
-    } else if f < 0.0 {
-        f += 1.0;
-    }
-    f
+    // |r / d| is at most half a unit in the last place of q, so the sum
+    // stays below 1; it is negative when q was rounded up to an integer.
+    let f = (q - q.floor()) + r / d;
+    if f < 0.0 { f + 1.0 } else { f }
+}
+
+/// Whether [`chirp`] evaluates `taps` taps at `m` frequencies of `period`
+/// samples per turn exactly (its chirp phases stay below [`MAX_TURNS`]).
+#[must_use]
+pub fn chirp_exact(taps: usize, m: usize, period: f64) -> bool {
+    let n = taps.max(m) as f64;
+    period.is_finite()
+        && period > 0.0
+        && n * n / (2.0 * period) < MAX_TURNS
+        && (taps.max(m) as u64) < 1 << 26
 }
 
 /// `exp(-2 pi i t)`.
@@ -73,7 +88,7 @@ pub fn chirp(taps: &[f64], m: usize, period: f64) -> Vec<C> {
     if l == 0 || m == 0 {
         return vec![C::new(0.0, 0.0); m];
     }
-    assert!(l.max(m) < 1 << 26, "chirp too long for exact phases");
+    assert!(chirp_exact(l, m, period), "chirp phases beyond exact range");
     let d = 2.0 * period;
     // c[i] = exp(-pi i i^2 / period).
     let chirp_at = |i: usize| {
@@ -163,9 +178,16 @@ mod tests {
     fn exact_phase_reduction() {
         assert_eq!(frac_div(7.0, 2.0), 0.5);
         assert_eq!(frac_div(0.0, 3.0), 0.0);
-        // A huge quotient keeps the fraction exact: (2^52 + 1) / 4.
-        let x = 2f64.powi(52) + 1.0;
+        // A large quotient keeps the fraction exact: (2^50 + 1) / 4.
+        let x = 2f64.powi(50) + 1.0;
         assert_eq!(frac_div(x, 4.0), 0.25);
+        // 3 / 0.1 rounds up to 30: the remainder is negative.
+        let f = frac_div(3.0, 0.1);
+        assert!(f > 0.999_999_999_999_99 && f < 1.0, "{f}");
+        assert!(chirp_exact(100, 1000, 10.0));
+        assert!(!chirp_exact(100, 1 << 26, 1e9));
+        assert!(!chirp_exact(100, 1 << 20, 1e-4));
+        assert!(!chirp_exact(100, 1000, f64::NAN));
         let f = frac_div(1e15 + 3.0, 1e15 / 7.0);
         assert!((0.0..1.0).contains(&f));
         assert!(frac_div(3.0, 3.0) < 1.0);

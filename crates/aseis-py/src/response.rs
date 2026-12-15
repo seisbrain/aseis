@@ -16,7 +16,7 @@ use aseis_response::model::{
     C, CfTransfer, Filter, PzTransfer, Response, Sensitivity, Stage, Symmetry,
 };
 use aseis_response::plan::{Options, Output};
-use aseis_response::spectrum::{Diagnostics, MAX_VALUES, spectra};
+use aseis_response::spectrum::{Diagnostics, check_size, spectra};
 use aseis_response::units::Unit;
 use aseis_waveform::par::pieces_mut;
 use numpy::ndarray::{Array2, Ix1};
@@ -271,11 +271,7 @@ fn response_spectra<'py>(
         None => Cow::Owned(fv.to_vec()),
     };
     let (n, m) = (parsed.len(), f.len());
-    if n.checked_mul(m).is_none_or(|v| v > MAX_VALUES) {
-        return Err(PyValueError::new_err(format!(
-            "{n} responses at {m} frequencies exceed {MAX_VALUES} values"
-        )));
-    }
+    check_size(n, m).map_err(value_error)?;
     let grid = Grid::from_frequencies(f);
     let par = parallel(py, n * m)?;
     let (values, diagnostics) = detach_if(py, par, || spectra(&parsed, &grid, &opts, par))?

@@ -199,6 +199,7 @@ impl Shape {
             && let Some(step) = grid.step()
             && taps.len() >= CHIRP_MIN_TAPS
             && f.len() >= CHIRP_MIN_FREQUENCIES
+            && fir::chirp_exact(taps.len(), f.len(), rate / step)
         {
             let period = rate / step;
             let mut h = fir::chirp(taps, f.len(), period);
@@ -295,6 +296,263 @@ impl Shape {
         match self {
             Self::List { amplitude, .. } => Some(amplitude.range()),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: C, b: C, tol: f64) -> bool {
+        (a - b).norm() <= tol * b.norm().max(1.0)
+    }
+
+    #[test]
+    fn complex_division_like_numpy() {
+        let q = cdiv(C::new(1.0, 0.0), C::new(0.0, 0.0));
+        assert!(q.re.is_infinite() && q.im.is_nan());
+        assert_eq!(cdiv(C::new(4.0, 2.0), C::new(2.0, 0.0)), C::new(2.0, 1.0));
+    }
+
+    #[test]
+    fn analog_poles_and_zeros() {
+        // s / (s + 1) with s = 2 pi i f, and with s = i f.
+        let z = vec![C::new(0.0, 0.0)];
+        let p = vec![C::new(-1.0, 0.0)];
+        for hertz in [false, true] {
+            let sh = Shape::Laplace {
+                hertz,
+                zeros: z.clone(),
+                poles: p.clone(),
+            };
+            let f = 0.7;
+            let s = C::new(0.0, if hertz { f } else { 2.0 * PI * f });
+            assert!(close(sh.at(f), s / (s + 1.0), 1e-15));
+        }
+        // A pole at 0 evaluated at 0 Hz: 0 (as evalresp), not infinity.
+        let sh = Shape::Laplace {
+            hertz: false,
+            zeros: vec![],
+            poles: vec![C::new(0.0, 0.0)],
+        };
+        assert_eq!(sh.at(0.0), C::new(0.0, 0.0));
+        assert_eq!(sh.list_range(), None);
+    }
+
+    #[test]
+    fn digital_poles_zeros_and_rational() {
+        let rate = 50.0;
+        let f = 3.0;
+        let w = 2.0 * PI * f / rate;
+        let z = C::new(w.cos(), w.sin());
+        let sh = Shape::ZPlane {
+            rate,
+            zeros: vec![C::new(1.0, 0.0)],
+            poles: vec![C::new(0.5, 0.0)],
+        };
+        assert!(close(sh.at(f), (z - 1.0) / (z - 0.5), 1e-14));
+        // (1 - z^-1) / (1 - 0.5 z^-1) is the same filter.
+        let sh = Shape::Rational {
+            rate,
+            numerator: vec![1.0, -1.0],
+            denominator: vec![1.0, -0.5],
+        };
+        assert!(close(sh.at(f), (z - 1.0) / (z - 0.5), 1e-14));
+        // A zero denominator gives 0.
+        let sh = Shape::Rational {
+            rate,
+            numerator: vec![1.0],
+            denominator: vec![0.0],
+        };
+        assert_eq!(sh.at(f), C::new(0.0, 0.0));
+    }
+
+    #[test]
+    fn analog_rational() {
+        // (1 + 2 s) / (3 + s) with s = 2 pi i f or i f; no denominator: 1.
+        let f = 0.4;
+        for hertz in [false, true] {
+            let s = C::new(0.0, if hertz { f } else { 2.0 * PI * f });
+            let sh = Shape::AnalogRational {
+                hertz,
+                numerator: vec![1.0, 2.0],
+                denominator: vec![3.0, 1.0],
+            };
+            assert!(close(sh.at(f), (s * 2.0 + 1.0) / (s + 3.0), 1e-15));
+            let sh = Shape::AnalogRational {
+                hertz,
+                numerator: vec![1.0, 2.0],
+                denominator: vec![],
+            };
+            assert!(close(sh.at(f), s * 2.0 + 1.0, 1e-15));
+        }
+    }
+
+    #[test]
+    fn fir_phase_handling() {
+        let rate = 10.0;
+        let f = 1.3;
+        let w = 2.0 * PI * f / rate;
+        // Symmetric [0.25, 0.5, 0.25]: zero-phase 0.5 + 0.5 cos w.
+        let sym = Shape::Fir {
+            rate,
+            taps: vec![0.25, 0.5, 0.25],
+            zero_phase: true,
+            correction: 0.0,
+        };
+        let h = sym.at(f);
+        assert!((h.re - (0.5 + 0.5 * w.cos())).abs() < 1e-15 && h.im == 0.0);
+        // Asymmetric with a delay correction.
+        let taps = vec![0.6, 0.3, 0.1];
+        let plain = Shape::Fir {
+            rate,
+            taps: taps.clone(),
+            zero_phase: false,
+            correction: 0.0,
+        };
+        let shifted = Shape::Fir {
+            rate,
+            taps,
+            zero_phase: false,
+            correction: 0.05,
+        };
+        let rot = C::new(0.0, 2.0 * PI * f * 0.05).exp();
+        assert!(close(shifted.at(f), plain.at(f) * rot, 1e-15));
+    }
+
+    fn long_taps(n: usize) -> Vec<f64> {
+        (0..n)
+            .map(|i| ((i * 37 % 101) as f64 - 50.0) / 400.0)
+            .collect()
+    }
+
+    #[test]
+    fn chirp_path_matches_direct_evaluation() {
+        let grid = Grid::linspace(50.0, 2001);
+        assert!(grid.step().is_some());
+        let taps = long_taps(97);
+        let mut sym = taps.clone();
+        sym.extend(taps.iter().rev());
+        for (taps, zero_phase, correction) in [
+            (taps.clone(), false, 0.0),
+            (taps.clone(), false, 0.0123),
+            (sym, true, 0.0),
+        ] {
+            let sh = Shape::Fir {
+                rate: 100.0,
+                taps,
+                zero_phase,
+                correction,
+            };
+            let fast = sh.on(&grid);
+            let scale: f64 = match &sh {
+                Shape::Fir { taps, .. } => taps.iter().map(|t| t.abs()).sum(),
+                _ => unreachable!(),
+            };
+            for (k, &f) in grid.frequencies().iter().enumerate() {
+                assert!((fast[k] - sh.at(f)).norm() < 1e-12 * scale, "{k}");
+            }
+        }
+        // Short filters, short or irregular grids: direct evaluation.
+        let short = Shape::Fir {
+            rate: 100.0,
+            taps: long_taps(5),
+            zero_phase: false,
+            correction: 0.0,
+        };
+        let irregular = Grid::from_frequencies(std::borrow::Cow::Owned(vec![0.5, 1.0, 7.0]));
+        for (sh, grid) in [(&short, &grid), (&short, &irregular)] {
+            let v = sh.on(grid);
+            for (k, &f) in grid.frequencies().iter().enumerate() {
+                assert_eq!(v[k], sh.at(f));
+            }
+        }
+    }
+
+    #[test]
+    fn response_list_wraps_the_phase_back() {
+        let f = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let amp = [1.0, 2.0, 3.0, 4.0, 5.0];
+        // Linear phase: 100 degrees per Hz (unwrapped by the caller).
+        let ph = [100.0, 200.0, 300.0, 400.0, 500.0];
+        let sh = Shape::List {
+            amplitude: Spline::new(&f, &amp).unwrap(),
+            phase: Spline::new(&f, &ph).unwrap(),
+        };
+        let h = sh.at(2.5);
+        assert!((h.norm() - 2.5).abs() < 1e-12);
+        // 250 degrees is -110 after wrapping: the same point.
+        let want = C::new(0.0, 250f64.to_radians()).exp() * 2.5;
+        assert!(close(h, want, 1e-12));
+        assert_eq!(sh.list_range(), Some((1.0, 5.0)));
+    }
+
+    #[test]
+    fn keys_tell_shapes_apart() {
+        let s = |sp: &[f64]| Spline::new(&[1.0, 2.0, 3.0, 4.0], sp).unwrap();
+        let shapes = vec![
+            Shape::Laplace {
+                hertz: false,
+                zeros: vec![C::new(0.0, 0.0)],
+                poles: vec![],
+            },
+            Shape::Laplace {
+                hertz: true,
+                zeros: vec![C::new(0.0, 0.0)],
+                poles: vec![],
+            },
+            Shape::Laplace {
+                hertz: false,
+                zeros: vec![],
+                poles: vec![C::new(0.0, 0.0)],
+            },
+            Shape::ZPlane {
+                rate: 1.0,
+                zeros: vec![],
+                poles: vec![],
+            },
+            Shape::Fir {
+                rate: 1.0,
+                taps: vec![1.0],
+                zero_phase: false,
+                correction: 0.0,
+            },
+            Shape::Fir {
+                rate: 1.0,
+                taps: vec![1.0],
+                zero_phase: true,
+                correction: 0.0,
+            },
+            Shape::Rational {
+                rate: 1.0,
+                numerator: vec![1.0],
+                denominator: vec![],
+            },
+            Shape::Rational {
+                rate: 1.0,
+                numerator: vec![],
+                denominator: vec![1.0],
+            },
+            Shape::AnalogRational {
+                hertz: false,
+                numerator: vec![1.0],
+                denominator: vec![],
+            },
+            Shape::List {
+                amplitude: s(&[1.0, 2.0, 3.0, 4.0]),
+                phase: s(&[0.0; 4]),
+            },
+            Shape::List {
+                amplitude: s(&[1.0, 2.0, 3.0, 5.0]),
+                phase: s(&[0.0; 4]),
+            },
+        ];
+        for (i, a) in shapes.iter().enumerate() {
+            assert_eq!(a.key(), a.clone().key());
+            for b in &shapes[i + 1..] {
+                assert_ne!(a.key(), b.key(), "{a:?} {b:?}");
+            }
         }
     }
 }

@@ -392,6 +392,11 @@ impl Removal {
     /// spectra (in order, while they fit). With `parallel`, in the current
     /// rayon pool.
     pub fn precompute(&mut self, parallel: bool) {
+        self.precompute_within(parallel, SHAPE_CACHE_BYTES);
+    }
+
+    /// [`Removal::precompute`] within `budget` bytes.
+    fn precompute_within(&mut self, parallel: bool, budget: usize) {
         let mut uses: HashMap<(usize, usize), usize> = HashMap::new();
         let mut pairs = Vec::new();
         for key in &self.keys {
@@ -405,8 +410,8 @@ impl Removal {
         }
         let bytes = |&(_, g): &(usize, usize)| self.grids[g].0.len() * size_of::<C>();
         let total: usize = pairs.iter().map(bytes).sum();
-        if total > SHAPE_CACHE_BYTES {
-            let mut budget = SHAPE_CACHE_BYTES;
+        if total > budget {
+            let mut budget = budget;
             pairs.retain(|p| {
                 let b = bytes(p);
                 let keep = uses[p] > 1 && b <= budget;
@@ -549,4 +554,432 @@ pub fn remove_response(
         queue.iter_mut().for_each(run);
     }
     Ok(removal.diagnostics().to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Filter, PzTransfer, Sensitivity, Stage, Symmetry};
+    use crate::spectrum::spectra;
+    use crate::units::Unit;
+    use aseis_waveform::window::cosine_taper;
+    use rustfft::FftPlanner;
+
+    fn sensor(gain: f64, corner: f64) -> Stage {
+        let p = 2.0 * std::f64::consts::PI * corner;
+        Stage::new(
+            1,
+            Filter::PolesZeros {
+                transfer: PzTransfer::LaplaceRadians,
+                normalization_factor: 1.0,
+                normalization_frequency: 1.0,
+                zeros: vec![C::new(0.0, 0.0); 2],
+                poles: vec![C::new(-p, p), C::new(-p, -p)],
+            },
+        )
+        .with_gain(gain, 1.0)
+        .with_input_units(Unit::parse(Some("M/S")))
+    }
+
+    fn fir(seq: i64, n: usize) -> Stage {
+        let taps: Vec<f64> = (0..n).map(|i| 1.0 + 0.3 * ((i * 5 % 11) as f64)).collect();
+        Stage::new(
+            seq,
+            Filter::Fir {
+                symmetry: Symmetry::None,
+                coefficients: taps,
+            },
+        )
+        .with_gain(1.0, 1.0)
+        .with_decimation(400.0, 0.002)
+    }
+
+    fn response(gain: f64, corner: f64) -> Response {
+        Response {
+            stages: vec![sensor(gain, corner), fir(2, 64)],
+            sensitivity: Some(Sensitivity {
+                value: gain,
+                frequency: 1.0,
+            }),
+        }
+    }
+
+    fn data(n: usize, seed: u64) -> Vec<f64> {
+        let mut x = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (0..n)
+            .map(|i| {
+                x = x
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                ((x >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 1000.0 + i as f64 * 0.01
+            })
+            .collect()
+    }
+
+    /// ObsPy's pipeline step by step with a full complex FFT and the whole
+    /// response inverted.
+    fn reference(r: &Response, x: &[f64], delta: f64, o: &RemoveOptions) -> Vec<f64> {
+        let n = x.len();
+        let mut y = x.to_vec();
+        if o.zero_mean {
+            let m = mean(&y);
+            y.iter_mut().for_each(|v| *v -= m);
+        }
+        if o.taper {
+            let w = cosine_taper(n, o.taper_fraction, false, true);
+            y.iter_mut().zip(&w).for_each(|(v, w)| *v *= w);
+        }
+        let nfft = npts_to_nfft(n).unwrap();
+        let grid = Grid::fft(delta, nfft).unwrap();
+        let mut planner = FftPlanner::<f64>::new();
+        let mut buf: Vec<C> = (0..nfft)
+            .map(|i| C::new(if i < n { y[i] } else { 0.0 }, 0.0))
+            .collect();
+        planner.plan_fft_forward(nfft).process(&mut buf);
+        let m = nfft / 2 + 1;
+        let mut spec = buf[..m].to_vec();
+        if let Some(l) = o.pre_filt {
+            for (z, &f) in spec.iter_mut().zip(grid.frequencies()) {
+                *z *= sac_taper(f, l);
+            }
+        }
+        let (mut h, _) = spectra(std::slice::from_ref(r), &grid, &o.eval, false).unwrap();
+        invert(&mut h, o.water_level);
+        for (z, v) in spec.iter_mut().zip(&h) {
+            *z *= v;
+        }
+        spec[m - 1] = C::new(spec[m - 1].norm(), 0.0);
+        let mut full = vec![C::new(0.0, 0.0); nfft];
+        full[..m].copy_from_slice(&spec);
+        full[0].im = 0.0;
+        for k in 1..nfft - m + 1 {
+            full[nfft - k] = spec[k].conj();
+        }
+        planner.plan_fft_inverse(nfft).process(&mut full);
+        full[..n].iter().map(|z| z.re / nfft as f64).collect()
+    }
+
+    fn assert_close(a: &[f64], b: &[f64], tol: f64) {
+        let peak = b.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        for (i, (x, y)) in a.iter().zip(b).enumerate() {
+            assert!((x - y).abs() <= tol * peak, "{i}: {x} {y} (peak {peak})");
+        }
+    }
+
+    fn options(
+        wl: Option<f64>,
+        pre_filt: Option<[f64; 4]>,
+        zero_mean: bool,
+        taper: bool,
+    ) -> RemoveOptions {
+        RemoveOptions {
+            water_level: wl,
+            pre_filt,
+            zero_mean,
+            taper,
+            taper_fraction: 0.1,
+            ..RemoveOptions::default()
+        }
+    }
+
+    #[test]
+    fn matches_the_step_by_step_pipeline() {
+        let responses = vec![
+            response(1500.0, 1.0),
+            response(1600.0, 1.0),
+            response(800.0, 0.2),
+        ];
+        let specs = [
+            (0, 1000, 0.01),
+            (1, 1001, 0.01),
+            (2, 777, 0.005),
+            (0, 3, 0.01),
+            (1, 1, 0.01),
+        ];
+        let traces: Vec<TraceSpec> = specs
+            .iter()
+            .map(|&(response, npts, delta)| TraceSpec {
+                response,
+                npts,
+                delta,
+            })
+            .collect();
+        for o in [
+            options(Some(60.0), None, true, true),
+            options(None, None, true, true),
+            options(Some(0.0), Some([0.05, 0.1, 20.0, 40.0]), false, true),
+            options(Some(200.0), Some([0.05, 0.1, 0.1, 40.0]), true, false),
+            RemoveOptions {
+                eval: Options {
+                    output: crate::plan::Output::Displacement,
+                    ..Options::default()
+                },
+                ..options(Some(30.0), None, true, true)
+            },
+        ] {
+            let mut d: Vec<Vec<f64>> = traces
+                .iter()
+                .enumerate()
+                .map(|(i, s)| data(s.npts, i as u64))
+                .collect();
+            let input = d.clone();
+            let diag = remove_response(&responses, &traces, &mut d, &o, false).unwrap();
+            assert_eq!(diag.len(), traces.len());
+            for (i, s) in traces.iter().enumerate() {
+                let want = reference(&responses[s.response], &input[i], s.delta, &o);
+                assert!(want.iter().all(|v| v.is_finite()));
+                assert_close(&d[i], &want, 1e-11);
+            }
+        }
+    }
+
+    #[test]
+    fn results_do_not_depend_on_threads_or_order() {
+        let responses = vec![
+            response(1500.0, 1.0),
+            response(1501.0, 1.0),
+            response(800.0, 0.2),
+        ];
+        let traces: Vec<TraceSpec> = (0..24)
+            .map(|i| TraceSpec {
+                response: (i * 7) % 3,
+                npts: 500 + 37 * (i % 5),
+                delta: if i % 4 == 0 { 0.005 } else { 0.01 },
+            })
+            .collect();
+        let o = RemoveOptions::default();
+        let base: Vec<Vec<f64>> = traces
+            .iter()
+            .enumerate()
+            .map(|(i, s)| data(s.npts, i as u64))
+            .collect();
+        let mut serial = base.clone();
+        remove_response(&responses, &traces, &mut serial, &o, false).unwrap();
+        for threads in [1, 2, 5] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let mut par = base.clone();
+            pool.install(|| remove_response(&responses, &traces, &mut par, &o, true).unwrap());
+            assert_eq!(par, serial, "{threads} threads");
+        }
+    }
+
+    #[test]
+    fn inverse_spectra_are_shared_and_released() {
+        // Two calibrations of one instrument share the inverse spectrum.
+        let responses = vec![
+            response(1500.0, 1.0),
+            response(1600.0, 1.0),
+            response(800.0, 0.2),
+        ];
+        let traces: Vec<TraceSpec> = [2, 0, 1, 2]
+            .iter()
+            .map(|&response| TraceSpec {
+                response,
+                npts: 100,
+                delta: 0.01,
+            })
+            .collect();
+        let mut r = Removal::new(&responses, &traces, &RemoveOptions::default()).unwrap();
+        assert_eq!(r.keys.len(), 2);
+        assert_eq!(r.trace_key, vec![0, 1, 1, 0]);
+        assert_eq!(r.order(), vec![0, 3, 1, 2]);
+        r.precompute(false);
+        // Three distinct stage spectra on one grid: sensor, sensor, FIR.
+        assert_eq!(r.cached.len(), 3);
+        for t in r.order() {
+            let mut d = data(100, t as u64);
+            r.process(t, &mut d);
+        }
+        assert!(r.slots.iter().all(|s| lock(s).inverse.is_none()));
+        // Processing again recomputes the released spectrum.
+        let mut d = data(100, 9);
+        r.process(0, &mut d);
+        // Within a small budget only the shared FIR spectrum is kept.
+        let m = r.grids[0].0.len() * size_of::<C>();
+        r.precompute_within(false, m);
+        assert_eq!(r.cached.len(), 1);
+        r.precompute_within(true, 0);
+        assert!(r.cached.is_empty());
+        // Uncached shapes are evaluated when needed, to the same result.
+        let mut a = data(100, 4);
+        let mut b = a.clone();
+        r.process(1, &mut a);
+        r.precompute(false);
+        r.process(1, &mut b);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn zero_and_infinite_gains() {
+        let traces = [TraceSpec {
+            response: 0,
+            npts: 64,
+            delta: 0.01,
+        }];
+        let zero = vec![Response {
+            stages: vec![sensor(0.0, 1.0)],
+            sensitivity: None,
+        }];
+        let mut d = vec![data(64, 1)];
+        remove_response(&zero, &traces, &mut d, &RemoveOptions::default(), false).unwrap();
+        assert!(d[0].iter().all(|&v| v == 0.0));
+        let mut d = vec![data(64, 1)];
+        remove_response(
+            &zero,
+            &traces,
+            &mut d,
+            &options(None, None, true, true),
+            false,
+        )
+        .unwrap();
+        assert!(d[0].iter().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn water_level_inversion() {
+        // Peak 10, 20 dB: swamp 1.
+        let mut h = vec![
+            C::new(10.0, 0.0),
+            C::new(0.0, 0.5),
+            C::new(0.0, 0.0),
+            C::new(f64::NAN, 0.0),
+        ];
+        invert(&mut h, Some(20.0));
+        // A NaN peak disables the water level (numpy: NaN comparisons).
+        assert_eq!(h[0], C::new(0.1, 0.0));
+        assert_eq!(h[1], C::new(0.0, -2.0));
+        assert_eq!(h[2], C::new(0.0, 0.0));
+        assert!(h[3].is_nan());
+        let mut h = vec![
+            C::new(10.0, 0.0),
+            C::new(0.0, 0.5),
+            C::new(0.0, 0.0),
+            C::new(2.0, 0.0),
+        ];
+        invert(&mut h, Some(20.0));
+        assert_eq!(h[0], C::new(0.1, 0.0));
+        assert!((h[1] - C::new(0.0, -1.0)).norm() < 1e-15);
+        assert_eq!(h[2], C::new(0.0, 0.0));
+        assert_eq!(h[3], C::new(0.5, 0.0));
+        // No water level: 0 at 0 Hz, plain inversion elsewhere.
+        let mut h = vec![C::new(4.0, 0.0), C::new(0.0, 2.0), C::new(0.0, 0.0)];
+        invert(&mut h, None);
+        assert_eq!(h[0], C::new(0.0, 0.0));
+        assert_eq!(h[1], C::new(0.0, -0.5));
+        assert!(h[2].re.is_infinite());
+        let mut empty: Vec<C> = vec![];
+        invert(&mut empty, None);
+    }
+
+    #[test]
+    fn frequency_domain_taper() {
+        let l = [1.0, 2.0, 4.0, 6.0];
+        assert_eq!(sac_taper(0.5, l), 0.0);
+        assert_eq!(sac_taper(1.0, l), 0.0);
+        assert!((sac_taper(1.5, l) - 0.5).abs() < 1e-15);
+        assert_eq!(sac_taper(3.0, l), 1.0);
+        assert!((sac_taper(5.0, l) - 0.5).abs() < 1e-15);
+        assert!(sac_taper(6.0, l).abs() < 1e-16);
+        assert_eq!(sac_taper(7.0, l), 0.0);
+        // f2 == f3: the falling half wins at the shared corner.
+        assert_eq!(sac_taper(2.0, [1.0, 2.0, 2.0, 3.0]), 1.0);
+    }
+
+    #[test]
+    fn parameters_and_traces_are_checked() {
+        let bad = [
+            RemoveOptions {
+                water_level: Some(f64::NAN),
+                ..RemoveOptions::default()
+            },
+            RemoveOptions {
+                pre_filt: Some([1.0, 1.0, 2.0, 3.0]),
+                ..RemoveOptions::default()
+            },
+            RemoveOptions {
+                pre_filt: Some([1.0, 2.0, 3.0, f64::INFINITY]),
+                ..RemoveOptions::default()
+            },
+            RemoveOptions {
+                taper_fraction: 1.5,
+                ..RemoveOptions::default()
+            },
+        ];
+        for o in bad {
+            assert!(o.validate().is_err(), "{o:?}");
+        }
+        let no_taper = RemoveOptions {
+            taper: false,
+            taper_fraction: 7.0,
+            ..RemoveOptions::default()
+        };
+        assert!(no_taper.validate().is_ok());
+        let responses = vec![response(1.0, 1.0), Response::default()];
+        let o = RemoveOptions::default();
+        let t = |response, npts, delta| {
+            [TraceSpec {
+                response,
+                npts,
+                delta,
+            }]
+        };
+        for (spec, want) in [
+            (t(2, 10, 0.01), "out of range"),
+            (t(0, 0, 0.01), "no samples"),
+            (t(0, 10, 0.0), "sample interval"),
+            (t(1, 10, 0.01), "no stages"),
+            (t(0, usize::MAX, 0.01), "too long"),
+        ] {
+            let e = Removal::new(&responses, &spec, &o).err().unwrap();
+            assert!(matches!(e, ResponseError::Trace { index: 0, .. }), "{e}");
+            assert!(e.to_string().contains(want), "{e}");
+        }
+        let mut d = vec![vec![0.0; 5]];
+        assert!(remove_response(&responses, &t(0, 6, 0.01), &mut d, &o, false).is_err());
+        assert!(remove_response(&responses, &[], &mut d, &o, false).is_err());
+    }
+
+    #[test]
+    fn concurrency_follows_the_fft_size() {
+        let responses = vec![response(1.0, 1.0)];
+        let o = RemoveOptions::default();
+        let r = Removal::new(
+            &responses,
+            &[TraceSpec {
+                response: 0,
+                npts: 100,
+                delta: 0.01,
+            }],
+            &o,
+        )
+        .unwrap();
+        assert_eq!(
+            *lock(&r.permits.free),
+            CONCURRENT_FFT_BYTES / fft_bytes(200)
+        );
+        let long = [TraceSpec {
+            response: 0,
+            npts: 2_000_000,
+            delta: 0.01,
+        }];
+        let r = Removal::new(&responses, &long, &o).unwrap();
+        assert_eq!(*lock(&r.permits.free), 2);
+        let none = Removal::new(&responses, &[], &o).unwrap();
+        assert_eq!(*lock(&none.permits.free), CONCURRENT_FFT_BYTES);
+        // Permits block until released.
+        let p = Arc::new(Permits::new(1));
+        p.acquire();
+        let q = Arc::clone(&p);
+        let waiter = std::thread::spawn(move || {
+            q.acquire();
+            q.release();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        p.release();
+        waiter.join().unwrap();
+        assert_eq!(*lock(&p.free), 1);
+    }
 }

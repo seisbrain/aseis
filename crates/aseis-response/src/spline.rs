@@ -38,13 +38,12 @@ fn fpbspl(t: &[f64], x: f64, l: usize) -> [f64; K1] {
         for i in 1..=j {
             let li = l + i;
             let lj = li - j;
-            if t[li - 1] == t[lj - 1] {
-                h[i] = 0.0;
-            } else {
-                let f = hh[i - 1] / (t[li - 1] - t[lj - 1]);
-                h[i - 1] += f * (t[li - 1] - x);
-                h[i] = f * (x - t[lj - 1]);
-            }
+            // FITPACK guards against equal knots here; with strictly
+            // increasing points the knots of one interval never coincide.
+            debug_assert!(t[li - 1] != t[lj - 1], "coinciding knots");
+            let f = hh[i - 1] / (t[li - 1] - t[lj - 1]);
+            h[i - 1] += f * (t[li - 1] - x);
+            h[i] = f * (x - t[lj - 1]);
         }
     }
     h
@@ -261,6 +260,12 @@ mod tests {
         assert!(Spline::new(&[0.0, 1.0, 2.0, 3.0], &[0.0, 1.0, 2.0]).is_err());
         assert!(Spline::new(&[0.0, 1.0, 1.0, 3.0], &[0.0; 4]).is_err());
         assert!(Spline::new(&[0.0, 1.0, 2.0, 3.0], &[0.0, f64::NAN, 0.0, 0.0]).is_err());
+        // Finite points whose coefficients overflow.
+        let e = Spline::new(
+            &[0.0, 1e-300, 2e-300, 3e-300],
+            &[1e308, -1e308, 1e308, -1e308],
+        );
+        assert!(e.is_err());
     }
 
     #[test]
