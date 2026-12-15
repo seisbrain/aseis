@@ -28,8 +28,8 @@ The columns of each kind:
   ``kind`` (`aseis.core.relative.check_differential_times()`), and
   kept as given where present, ``travel_time_1``, ``travel_time_2`` and
   ``origin_time_correction`` (s).
-- 1D velocity models: ``depth`` (km, top of each layer), ``vp``, ``vs``
-  (km/s), one row per layer (``model.to_dataframe().reset_index()`` of a
+- 1D velocity models: ``depth`` (m, top of each layer), ``vp``, ``vs``
+  (m/s), one row per layer (``model.to_dataframe().reset_index()`` of a
   `aseis.core.velocity.layered_model()`); the model's ``name`` is not
   stored.
 """
@@ -48,7 +48,7 @@ from aseis.core.relative import DT_COLUMNS, check_differential_times
 from aseis.core.stations import channel_table
 from aseis.core.velocity import (
     check_layered_model,
-    layered_model_from_table,
+    layered_model,
     require_1d,
 )
 from aseis.io._format import Format
@@ -238,7 +238,7 @@ def to_kind(df: pd.DataFrame, kind: str, name: str):
             return channel_table(df)
         if kind == "differential_times":
             return _differential_times(df)
-        return layered_model_from_table(df)
+        return layered_model(df["depth"], df["vp"], df["vs"])
     except (TypeError, ValueError) as e:
         raise ValueError(f"{name}: {e}") from e
 

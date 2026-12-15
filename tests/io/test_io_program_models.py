@@ -21,11 +21,11 @@ import aseis.hypoinverse as hypo
 import aseis.io as aio
 import aseis.nonlinloc as nll
 import aseis.pyocto as octo
-from aseis.core import grid as G
 from aseis.core import to_tables, velocity
 from aseis.core.relative import catalog_differential_times
 from aseis.growclust import io as gio
 from aseis.hypoinverse import formats as hpf
+from aseis.io import grid as agrid
 from aseis.testing import make_synthetic_dataset
 
 #: A Hypoinverse CRH file of P layers (tops from 0, two decimals).
@@ -52,9 +52,10 @@ def files(tmp_path_factory) -> dict[str, Path]:
 
 
 def _model_3d(model: xr.Dataset) -> xr.Dataset:
-    x = np.arange(-80.0, 81.0, 4.0)
+    x = np.arange(-80000.0, 81000.0, 4000.0)
+    depth = np.arange(-2000.0, 41000.0, 4000.0)
     return velocity.layered_to_grid(
-        model, x, x, np.arange(-2.0, 41.0, 4.0), "AZIMUTHAL_EQUIDIST WGS-84 40 -120 0"
+        model, x, x, depth, "AZIMUTHAL_EQUIDIST WGS-84 40 -120 0"
     )
 
 
@@ -164,13 +165,12 @@ def test_hypoinverse_crh_path_is_the_crust_model(tmp_path):
 def test_nonlinloc(files, tmp_path):
     ds = dataset()
     tables = to_tables(ds.catalog)
-    kw = dict(search_spacing=2.0, grid_spacing=2.0, max_depth=30.0)
-    # the model as a control file's LAYER statements
+    kw = dict(search_spacing=2000.0, grid_spacing=2000.0, max_depth=30000.0)
+    # the model as a control file's LAYER statements (km, km/s)
+    km = (ds.model[n].values / 1000 for n in ("depth", "vp", "vs"))
     layers = "\n".join(
         f"LAYER {float(d)!r} {float(p)!r} 0.0 {float(s)!r} 0.0 2.7 0.0"
-        for d, p, s in zip(
-            *(ds.model[n].values for n in ("depth", "vp", "vs")), strict=True
-        )
+        for d, p, s in zip(*km, strict=True)
     )
     (tmp_path / "nlloc.in").write_text(f"CONTROL 1 54321\n{layers}\nLOCSIG x\n")
     with warnings.catch_warnings():
@@ -178,8 +178,8 @@ def test_nonlinloc(files, tmp_path):
         want = nll.locate(tables, ds.inventory, ds.model, **kw)
         for path in (files["csv"], tmp_path / "nlloc.in"):
             same_tables(nll.locate(tables, ds.inventory, path, **kw), want)
-        grids = nll.travel_time_grids(ds.inventory, files["csv"], grid_spacing=2.0)
-        again = nll.travel_time_grids(ds.inventory, ds.model, grid_spacing=2.0)
+        grids = nll.travel_time_grids(ds.inventory, files["csv"], grid_spacing=2000.0)
+        again = nll.travel_time_grids(ds.inventory, ds.model, grid_spacing=2000.0)
         for key, grid in grids.items():
             xr.testing.assert_identical(grid, again[key])
 
@@ -188,8 +188,8 @@ def test_nonlinloc_model_grids(files, tmp_path):
     """A 3D model from NetCDF or from NonLinLoc model grids."""
     ds = dataset()
     model = aio.read_velocity_model(files["3d"]).load()
-    G.write_grid(tmp_path / "m.P.mod", model["vp"])
-    G.write_grid(tmp_path / "m.S.mod", model["vs"])
+    agrid.write_grid(model["vp"], tmp_path / "m.P.mod")
+    agrid.write_grid(model["vs"], tmp_path / "m.S.mod")
     stations = ds.inventory.select(station="S00*")
     for path in (files["3d"], tmp_path / "m"):
         got = nll.travel_time_grids(stations, path)
