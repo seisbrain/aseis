@@ -25,6 +25,15 @@ from aseis.io import FormatError, _obspy, _registry, table
 from aseis.io import grid as agrid
 from aseis.io import xarray as axr
 
+HASH_DIR = Path(__file__).parents[2] / "vendor" / "hash"
+HASH_SAMPLES = (
+    ("hash.fpfit_phase", "north1.phase", "events"),
+    ("hash.scedc_phase", "north2.phase", "events"),
+    ("hash.stations", "scsn.stations", "stations"),
+    ("hash.stations_5char", "scsn.stations_5char", "stations"),
+    ("hash.velocity", "vz.socal", "velocity_model"),
+)
+
 
 def _samples(tmp_path, synthetic) -> dict:
     """A file of each format, and the kind it holds."""
@@ -43,6 +52,8 @@ def _samples(tmp_path, synthetic) -> dict:
     out["stationxml"] = (tmp_path / "s.xml", "stations")
     aio.write_events(synthetic.catalog, tmp_path / "c.xml")
     out["quakeml"] = (tmp_path / "c.xml", "events")
+    for name, file, kind in HASH_SAMPLES:
+        out[name] = (HASH_DIR / file, kind)
     return out
 
 
@@ -175,7 +186,11 @@ def test_formats_table():
         "description",
     ]
     assert df["name"].tolist() == [f.name for f in _registry.FORMATS]
-    assert set(aio.formats("events")["name"]) == {"quakeml"}
+    assert set(aio.formats("events")["name"]) == {
+        "quakeml",
+        "hash.fpfit_phase",
+        "hash.scedc_phase",
+    }
     assert set(aio.formats("grid")["name"]) == {"netcdf", "zarr", "nonlinloc.grid"}
     assert df["detect"].all()
     assert set(aio.KINDS) == {k for kinds in df["reads"] for k in kinds}

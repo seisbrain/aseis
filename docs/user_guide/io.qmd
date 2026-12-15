@@ -5,9 +5,9 @@ title: "Files and formats"
 `aseis.io` reads and writes the data every program uses. It has two layers:
 
 - **Kind-level functions** return one type per kind of data, whatever the file format, so any program takes what any of them reads.
-- **Format modules** read and write each format losslessly: `aseis.io.table` (CSV, Parquet), `aseis.io.xarray` (NetCDF, zarr), `aseis.io.stationxml` and `aseis.io.grid` (NonLinLoc grid files).
+- **Format modules** read and write each format losslessly: `aseis.io.table` (CSV, Parquet), `aseis.io.xarray` (NetCDF, zarr), `aseis.io.stationxml`, `aseis.io.grid` (NonLinLoc grid files) and `aseis.io.hash` (HASH's input files, read only).
 
-The program formats (HypoDD, Hypoinverse, GrowClust, NonLinLoc, HASH, PyOcto files) move here next, one program at a time; until then each program's own file functions stay where they are.
+The other program formats (HypoDD, Hypoinverse, GrowClust, NonLinLoc, PyOcto files) move here next, one program at a time; until then each program's own file functions stay where they are.
 
 ## Kinds
 
@@ -40,6 +40,9 @@ aio.formats()[["name", "reads", "writes", "extensions"]]
 | `nonlinloc.grid` | grids | `<root>.hdr` and `<root>.buf`, every NonLinLoc grid type, memory-mapped |
 | `stationxml` | stations | FDSN StationXML, read in Rust |
 | `quakeml` | events, picks | through ObsPy |
+| `hash.fpfit_phase`, `hash.scedc_phase` | events, picks | HASH phase files (`north1.phase` with rays as arrivals, `north2.phase`), read only; see [HASH](hash.qmd#hashs-example-files) |
+| `hash.stations`, `hash.stations_5char` | stations | HASH station lists (`scsn.stations`, `scsn.stations_5char`), read only |
+| `hash.velocity` | 1D velocity models | HASH velocity profiles (`vz.socal`), read only, with `vp_vs=`: the points become layers at the mean of each interval; `aseis.io.hash.read_velocity` gives the points |
 
 ObsPy's event and inventory formats are read and written by their names (`format="NORDIC"`, `format="STATIONTXT"`, ...), and event or station content that no aseis format recognizes is tried with ObsPy's own detection. Names are case-insensitive and some have aliases (`nc` for `netcdf`, `nlloc_grid` for `nonlinloc.grid`).
 
