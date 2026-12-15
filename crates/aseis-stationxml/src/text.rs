@@ -164,7 +164,9 @@ fn py_float_general(s: &str) -> Num<f64> {
     }
     // (Valid numbers that are not words reach this point only with
     // underscores; the grammar above is Rust's once they are removed.)
-    t.replace('_', "").parse::<f64>().map_or(Num::Unsure, Num::Ok)
+    t.replace('_', "")
+        .parse::<f64>()
+        .map_or(Num::Unsure, Num::Ok)
 }
 
 /// Python's ``int(s)`` for a ``str`` (base 10).

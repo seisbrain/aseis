@@ -45,19 +45,29 @@ fn code() -> impl Strategy<Value = String> {
 }
 
 fn finite() -> impl Strategy<Value = f64> + Clone {
-    prop_oneof![-1e6..1e6f64, any::<f64>().prop_filter("finite", |v| v.is_finite())]
+    prop_oneof![
+        -1e6..1e6f64,
+        any::<f64>().prop_filter("finite", |v| v.is_finite())
+    ]
 }
 
 fn filter() -> impl Strategy<Value = GenFilter> {
     let pair = (finite(), finite());
     prop_oneof![
         Just(GenFilter::Gain),
-        (prop::collection::vec(pair.clone(), 0..3), prop::collection::vec(pair, 0..3))
+        (
+            prop::collection::vec(pair.clone(), 0..3),
+            prop::collection::vec(pair, 0..3)
+        )
             .prop_map(|(z, p)| GenFilter::Pz(z, p)),
         prop::collection::vec(finite(), 0..5).prop_map(GenFilter::Fir),
-        (prop::collection::vec(finite(), 0..3), prop::collection::vec(finite(), 0..3))
+        (
+            prop::collection::vec(finite(), 0..3),
+            prop::collection::vec(finite(), 0..3)
+        )
             .prop_map(|(n, d)| GenFilter::Cf(n, d)),
-        prop::collection::vec((finite(), finite(), -360.0..360.0f64), 0..3).prop_map(GenFilter::List),
+        prop::collection::vec((finite(), finite(), -360.0..360.0f64), 0..3)
+            .prop_map(GenFilter::List),
     ]
 }
 
@@ -71,20 +81,30 @@ fn channel() -> impl Strategy<Value = GenChannel> {
         prop::option::of(finite()),
         prop::option::of(prop::collection::vec((finite(), filter()), 0..4)),
     )
-        .prop_map(|(code, location, start, c, azimuth, rate, stages)| GenChannel {
-            code,
-            location,
-            start,
-            coords: [c.0, c.1, c.2, c.3],
-            azimuth,
-            rate,
-            stages,
-        })
+        .prop_map(
+            |(code, location, start, c, azimuth, rate, stages)| GenChannel {
+                code,
+                location,
+                start,
+                coords: [c.0, c.1, c.2, c.3],
+                azimuth,
+                rate,
+                stages,
+            },
+        )
 }
 
 fn document() -> impl Strategy<Value = GenDoc> {
-    let station = (code(), -90.0..=90.0f64, prop::collection::vec(channel(), 0..3))
-        .prop_map(|(code, lat, channels)| GenStation { code, lat, channels });
+    let station = (
+        code(),
+        -90.0..=90.0f64,
+        prop::collection::vec(channel(), 0..3),
+    )
+        .prop_map(|(code, lat, channels)| GenStation {
+            code,
+            lat,
+            channels,
+        });
     (
         any::<bool>(),
         prop::collection::vec((code(), prop::collection::vec(station, 0..3)), 0..3),
@@ -128,9 +148,17 @@ fn xml(d: &GenDoc) -> String {
             out += &(el("Latitude", s.lat) + &el("Longitude", 0.0) + &el("Elevation", 0.0));
             out += &format!("<{p}Site><{p}Name>x</{p}Name></{p}Site>");
             for c in &s.channels {
-                let start = c.start.map_or(String::new(), |t| format!(r#" startDate="{}""#, iso(t)));
-                out += &format!(r#"<{p}Channel code="{}" locationCode="{}"{start}>"#, c.code, c.location);
-                for (name, v) in ["Latitude", "Longitude", "Elevation", "Depth"].iter().zip(c.coords) {
+                let start = c
+                    .start
+                    .map_or(String::new(), |t| format!(r#" startDate="{}""#, iso(t)));
+                out += &format!(
+                    r#"<{p}Channel code="{}" locationCode="{}"{start}>"#,
+                    c.code, c.location
+                );
+                for (name, v) in ["Latitude", "Longitude", "Elevation", "Depth"]
+                    .iter()
+                    .zip(c.coords)
+                {
                     out += &el(name, v);
                 }
                 if let Some(a) = c.azimuth {
@@ -153,7 +181,13 @@ fn xml(d: &GenDoc) -> String {
                             GenFilter::Pz(z, pl) => {
                                 let pairs = |name: &str, v: &[(f64, f64)]| {
                                     v.iter()
-                                        .map(|(re, im)| format!("<{p}{name}>{}{}</{p}{name}>", el("Real", *re), el("Imaginary", *im)))
+                                        .map(|(re, im)| {
+                                            format!(
+                                                "<{p}{name}>{}{}</{p}{name}>",
+                                                el("Real", *re),
+                                                el("Imaginary", *im)
+                                            )
+                                        })
                                         .collect::<String>()
                                 };
                                 format!(
@@ -166,7 +200,9 @@ fn xml(d: &GenDoc) -> String {
                             }
                             GenFilter::Fir(c) => format!(
                                 "<{p}FIR><{p}Symmetry>NONE</{p}Symmetry>{}</{p}FIR>",
-                                c.iter().map(|v| el("NumeratorCoefficient", *v)).collect::<String>()
+                                c.iter()
+                                    .map(|v| el("NumeratorCoefficient", *v))
+                                    .collect::<String>()
                             ),
                             GenFilter::Cf(n, dd) => format!(
                                 "<{p}Coefficients><{p}CfTransferFunctionType>DIGITAL</{p}CfTransferFunctionType>{}{}</{p}Coefficients>",
@@ -205,19 +241,47 @@ fn check_filter(got: &Filter, want: &GenFilter) {
     };
     match (got, want) {
         (Filter::Gain, GenFilter::Gain) => {}
-        (Filter::PolesZeros { zeros, poles, transfer, .. }, GenFilter::Pz(z, p)) => {
+        (
+            Filter::PolesZeros {
+                zeros,
+                poles,
+                transfer,
+                ..
+            },
+            GenFilter::Pz(z, p),
+        ) => {
             assert_eq!(transfer, "LAPLACE (HERTZ)");
             let z2: Vec<_> = zeros.iter().map(|c| (c.re, c.im)).collect();
             let p2: Vec<_> = poles.iter().map(|c| (c.re, c.im)).collect();
             assert_eq!((z2, p2), (pairs(z), pairs(p)));
         }
-        (Filter::Fir { coefficients, symmetry }, GenFilter::Fir(c)) => {
+        (
+            Filter::Fir {
+                coefficients,
+                symmetry,
+            },
+            GenFilter::Fir(c),
+        ) => {
             assert_eq!((coefficients, symmetry.as_deref()), (c, Some("NONE")));
         }
-        (Filter::Coefficients { numerator, denominator, .. }, GenFilter::Cf(n, d)) => {
+        (
+            Filter::Coefficients {
+                numerator,
+                denominator,
+                ..
+            },
+            GenFilter::Cf(n, d),
+        ) => {
             assert_eq!((numerator, denominator), (n, d));
         }
-        (Filter::List { frequency, amplitude, phase }, GenFilter::List(l)) => {
+        (
+            Filter::List {
+                frequency,
+                amplitude,
+                phase,
+            },
+            GenFilter::List(l),
+        ) => {
             let want: Vec<_> = l.iter().map(|x| x.0).collect();
             assert_eq!(frequency, &want);
             assert_eq!(amplitude, &l.iter().map(|x| x.1).collect::<Vec<_>>());

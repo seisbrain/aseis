@@ -171,7 +171,24 @@ fn allowed_characters() {
     // U+FFFD (EF BF BD) is allowed, U+FFFE and U+FFFF are not.
     let d = ok(&sta("").replace("<Name>site</Name>", "<Name>\u{fffd}</Name>"));
     assert_eq!(d.stations[0].site_name.as_deref(), Some("\u{fffd}"));
-    assert_eq!(kind(&sta("").replace("<Name>site</Name>", "<Name>\u{ffff}</Name>")), ErrorKind::Malformed);
+    assert_eq!(
+        kind(&sta("").replace("<Name>site</Name>", "<Name>\u{ffff}</Name>")),
+        ErrorKind::Malformed
+    );
+    // What lxml reads: names with ``._-`` and non-ASCII letters, ``>`` and
+    // ``]]>`` in attribute values, ``]]`` in text, the ``xml`` prefix,
+    // processing instructions with other names.
+    for xml in [
+        doc("").replace(r#""UTF-8""#, r#"'utf-8'  standalone='yes' "#),
+        doc("").replace(r#""1.0" encoding="#, "\"1.0\"\n\tencoding = "),
+        doc(r#"<Network code="N"><a.b-c_d/><é/><p:é xmlns:p="u"/></Network>"#),
+        doc(r#"<Network code="a>]]>b" xml:lang="en"/>"#),
+        doc(r#"<Network code="N" xmlns:xml="http://www.w3.org/XML/1998/namespace"/>"#),
+        doc(r#"<Network code="N"><Description>a]]b]</Description><?xmlx y?></Network>"#),
+        doc(r#"<Network code="N" xmlns:p="u" xmlns:q="v" p:a="1" q:a="2"/>"#),
+    ] {
+        ok(&xml);
+    }
 }
 
 #[test]
@@ -428,6 +445,34 @@ fn malformed_and_not_stationxml() {
         doc("<Network code=\"N\" a=\"&#1;\"/>"),
         sta("<Description><?xml version=\"1.0\"?></Description>"),
         sta("").replace("<Site>", "<Site><?xml version=\"1.0\"?>"),
+        // Names, namespaces, processing instructions, character data.
+        doc(r#"<Network code="<N"/>"#),
+        doc(r#"<Network code="N"startDate="2000-01-01"/>"#),
+        doc(r#"<Network code="N"><Description>a]]>b</Description></Network>"#),
+        doc(r#"<Network code="N"><?XmL x?></Network>"#),
+        doc(r#"<Network code="N"><? x?></Network>"#),
+        doc(r#"<Network code="N"><a:b:c xmlns:a="u"/></Network>"#),
+        doc(r#"<Network code="N"><a: xmlns:a="u"/></Network>"#),
+        doc(r#"<Network code="N"><1a/></Network>"#),
+        doc(r#"<Network code="N"><a$/></Network>"#),
+        doc(r#"<Network code="N" 1a="x"/>"#),
+        doc(r#"<Network code="N" xmlns:xml="urn:x"/>"#),
+        doc(r#"<Network code="N" xmlns:p="http://www.w3.org/XML/1998/namespace"/>"#),
+        doc(r#"<Network code="N" xmlns:xmlns="urn:x"/>"#),
+        doc(r#"<Network code="N" xmlns:p="http://www.w3.org/2000/xmlns/"/>"#),
+        doc(r#"<Network code="N" xmlns:p=""/>"#),
+        doc(r#"<Network code="N" xmlns:p="u" xmlns:q="u" p:a="1" q:a="2"/>"#),
+        // XML declarations.
+        doc("").replace(r#"" encoding"#, r#""<encoding"#),
+        doc("").replace(r#"" encoding"#, r#""encoding"#),
+        doc("").replace(r#"version="1.0" encoding="UTF-8""#, r#"encoding="UTF-8" version="1.0""#),
+        doc("").replace(r#""UTF-8""#, r#""UTF-8" standalone="maybe""#),
+        doc("").replace(r#"encoding="UTF-8""#, r#"standalone="no" encoding="UTF-8""#),
+        doc("").replace(r#""UTF-8""#, r#""UTF-8" foo="1""#),
+        doc("").replace(r#""1.0""#, r#""1.0'"#),
+        doc("").replace(r#""1.0""#, r#""2.0""#),
+        doc("").replace(r#""1.0""#, r#""1.x""#),
+        doc("").replace(r#"version="1.0" encoding="UTF-8""#, ""),
     ];
     for xml in malformed {
         assert_eq!(kind(&xml), ErrorKind::Malformed, "{xml}");
@@ -670,9 +715,16 @@ fn units_fixed_as_obspy() {
     assert_eq!(d.responses[0].stages[0].input_units, None);
     // The backward pass: a gain-only stage after a stage without units.
     let none = r#"<Stage number="1"><FIR><Symmetry>NONE</Symmetry></FIR></Stage>"#;
-    let d = ok(&resp(&format!("{none}{}{}", gain(2), fir(3, "V", "COUNTS"))));
+    let d = ok(&resp(&format!(
+        "{none}{}{}",
+        gain(2),
+        fir(3, "V", "COUNTS")
+    )));
     let s = &d.responses[0].stages[1];
-    assert_eq!((s.input_units.as_deref(), s.output_units.as_deref()), (Some("V"), Some("V")));
+    assert_eq!(
+        (s.input_units.as_deref(), s.output_units.as_deref()),
+        (Some("V"), Some("V"))
+    );
     let d = ok(&resp(&format!(
         "<InstrumentSensitivity><Value>1</Value><InputUnits><Name>M</Name></InputUnits></InstrumentSensitivity>{}",
         gain(1)

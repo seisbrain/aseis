@@ -113,6 +113,8 @@ pub struct Xml<'a> {
     /// Whether the element just returned by `token` is empty (its scope is
     /// popped by the next call).
     pending_pop: bool,
+    /// The element name checked last (names repeat).
+    checked_name: &'a str,
 }
 
 /// The offset of the first character of `b` (UTF-8) that may not appear
@@ -159,6 +161,96 @@ fn check_chars<T: AsRef<str>>(text: T, at: usize) -> Result<T> {
     }
 }
 
+/// Whether each byte may appear in a name: ASCII letters, digits and
+/// ``._-:``, and every byte of non-ASCII characters (which are not checked;
+/// lxml refuses a few, such as ``×``).
+const NAME_BYTES: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut c = 0;
+    while c < 256 {
+        let b = c as u8;
+        t[c] = b >= 128 || b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':');
+        c += 1;
+    }
+    t
+};
+
+/// Check the name `name` (of an element, attribute or processing
+/// instruction): characters a name may hold ([`NAME_BYTES`]), not
+/// starting with a digit, ``.``, ``-`` or ``:``, and at most one ``:``,
+/// not at the end (XML namespaces' QName).
+fn check_name(name: &str, at: usize) -> Result<()> {
+    let b = name.as_bytes();
+    let (mut ok, mut colons) = (true, 0usize);
+    for &c in b {
+        ok &= NAME_BYTES[usize::from(c)];
+        colons += usize::from(c == b':');
+    }
+    let ok = ok
+        && b.first()
+            .is_some_and(|c| !c.is_ascii_digit() && !matches!(c, b'.' | b'-' | b':'))
+        && (colons == 0 || (colons == 1 && b.last() != Some(&b':')));
+    if ok {
+        Ok(())
+    } else {
+        Err(malformed(at, format!("invalid name {name:?}")))
+    }
+}
+
+/// The version and encoding of an XML declaration (`decl`: from ``xml``
+/// to before ``?>``), if it follows XML 1.0's ``XMLDecl`` production.
+fn xml_decl(decl: &str) -> Option<(&str, Option<&str>)> {
+    let space = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
+    let mut rest = decl.strip_prefix("xml")?;
+    let mut pseudo = Vec::new();
+    loop {
+        let after = rest.trim_start_matches(space);
+        if after.is_empty() {
+            break;
+        }
+        if after.len() == rest.len() {
+            // (No white space before a pseudo-attribute.)
+            return None;
+        }
+        let name_end = after.find(|c: char| c == '=' || space(c))?;
+        let value = after[name_end..]
+            .trim_start_matches(space)
+            .strip_prefix('=')?;
+        let value = value.trim_start_matches(space);
+        let quote = value.chars().next().filter(|&c| c == '"' || c == '\'')?;
+        let end = value[1..].find(quote)? + 1;
+        pseudo.push((&after[..name_end], &value[1..end]));
+        rest = &value[end + 1..];
+    }
+    let mut it = pseudo.into_iter().peekable();
+    let (name, version) = it.next()?;
+    let digits = version.strip_prefix("1.")?;
+    if name != "version" || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let encoding = it.next_if(|(n, _)| *n == "encoding").map(|(_, v)| v);
+    if let Some(e) = encoding {
+        let mut b = e.bytes();
+        if !b.next().is_some_and(|c| c.is_ascii_alphabetic())
+            || !b.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        {
+            return None;
+        }
+    }
+    if let Some((_, v)) = it.next_if(|(n, _)| *n == "standalone")
+        && v != "yes"
+        && v != "no"
+    {
+        return None;
+    }
+    it.next().is_none().then_some((version, encoding))
+}
+
+/// The namespace of the ``xml`` prefix.
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+/// The namespace of the ``xmlns`` prefix.
+const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+
 /// Whether `c` may appear in an XML 1.0 document.
 fn xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
@@ -179,6 +271,7 @@ impl<'a> Xml<'a> {
             bindings,
             marks: Vec::new(),
             pending_pop: false,
+            checked_name: "",
         }
     }
 
@@ -201,7 +294,7 @@ impl<'a> Xml<'a> {
 
     fn resolve(&self, prefix: &str, at: usize) -> Result<&str> {
         if prefix == "xml" {
-            return Ok("http://www.w3.org/XML/1998/namespace");
+            return Ok(XML_NS);
         }
         match self.bindings.iter().rev().find(|b| b.prefix == prefix) {
             Some(b) => Ok(&b.uri),
@@ -229,6 +322,17 @@ impl<'a> Xml<'a> {
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|e| malformed(start, e))?
                 .into_owned();
+            // (The constraints of XML namespaces.)
+            let reserved = prefix == "xmlns"
+                || (prefix == "xml") != (uri == XML_NS)
+                || uri == XMLNS_NS
+                || (!prefix.is_empty() && uri.is_empty());
+            if reserved {
+                return Err(malformed(
+                    start,
+                    format!("namespace declaration {key}={uri:?} not allowed"),
+                ));
+            }
             self.bindings.push(Binding {
                 prefix: prefix.to_owned(),
                 uri,
@@ -241,12 +345,39 @@ impl<'a> Xml<'a> {
     /// duplicates, declared prefixes, defined references, allowed
     /// characters.
     fn check_attributes(&self, tag: &BytesStart<'a>, start: usize) -> Result<()> {
+        // Attributes are separated by white space.
+        let raw = tag.attributes_raw().as_bytes();
+        let mut quote = None;
+        for (i, &c) in raw.iter().enumerate() {
+            match quote {
+                None if c == b'"' || c == b'\'' => quote = Some(c),
+                Some(q) if c == q => {
+                    quote = None;
+                    if raw.get(i + 1).is_some_and(|n| !n.is_ascii_whitespace()) {
+                        return Err(malformed(start, "attributes not separated by white space"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut qualified: Vec<(&str, &str)> = Vec::new();
         for a in tag.attributes() {
             let a = a.map_err(|e| malformed(start, e))?;
-            if let Some((prefix, _)) = a.key.0.split_once(':')
+            check_name(a.key.0, start)?;
+            if a.value.contains('<') {
+                return Err(malformed(start, "'<' in an attribute value"));
+            }
+            if let Some((prefix, local)) = a.key.0.split_once(':')
                 && prefix != "xmlns"
             {
-                self.resolve(prefix, start)?;
+                let uri = self.resolve(prefix, start)?;
+                if qualified.contains(&(uri, local)) {
+                    return Err(malformed(
+                        start,
+                        format!("attribute {local:?} in {uri:?} repeated"),
+                    ));
+                }
+                qualified.push((uri, local));
             }
             let v = a
                 .normalized_value(XmlVersion::Implicit1_0)
@@ -265,6 +396,10 @@ impl<'a> Xml<'a> {
         // The name as written, borrowed from the input (after the `<`).
         let rel = start - self.base + 1;
         let qname: &'a str = &self.src[rel..rel + tag.name().0.len()];
+        if qname != self.checked_name {
+            check_name(qname, start)?;
+            self.checked_name = qname;
+        }
         let (prefix, local) = match qname.split_once(':') {
             Some((p, l)) => (p, l),
             None => ("", qname),
@@ -308,7 +443,13 @@ impl<'a> Xml<'a> {
             }
             // (The characters of the document are checked by
             // [`check_document`].)
-            Event::Text(t) => Tok::Text(t.xml10_content()),
+            Event::Text(t) => {
+                let text = t.xml10_content();
+                if text.as_bytes().contains(&b']') && text.contains("]]>") {
+                    return Err(malformed(start, "']]>' in character data"));
+                }
+                Tok::Text(text)
+            }
             Event::CData(t) => Tok::Text(t.xml10_content()),
             Event::GeneralRef(r) => {
                 let c = match r.resolve_char_ref().map_err(|e| malformed(start, e))? {
@@ -329,16 +470,19 @@ impl<'a> Xml<'a> {
                 }
                 Tok::Text(Cow::Owned(c.to_string()))
             }
-            Event::Comment(_) | Event::PI(_) => Tok::Node,
+            Event::Comment(_) => Tok::Node,
+            Event::PI(p) => {
+                let target = p.target();
+                check_name(target, start)?;
+                if target.eq_ignore_ascii_case("xml") {
+                    return Err(malformed(start, "a processing instruction named xml"));
+                }
+                Tok::Node
+            }
             Event::Decl(d) => {
-                let get = |r: Option<std::result::Result<Cow<'_, str>, _>>| match r {
-                    Some(Ok(v)) => Ok(Some(v.into_owned())),
-                    Some(Err(e)) => Err(malformed(start, e)),
-                    None => Ok(None),
-                };
-                let encoding = get(d.encoding())?;
-                let version = Some(d.version().map_err(|e| malformed(start, e))?.into_owned());
-                Tok::Decl(encoding, version)
+                let (version, encoding) =
+                    xml_decl(&d).ok_or_else(|| malformed(start, "malformed XML declaration"))?;
+                Tok::Decl(encoding.map(str::to_owned), Some(version.to_owned()))
             }
             Event::DocType(_) => Tok::DocType,
             Event::Eof => Tok::Eof,
