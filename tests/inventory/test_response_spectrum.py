@@ -65,8 +65,28 @@ def _analog_with_denominator(r: Response, start=None, end=None) -> bool:
     )
 
 
-def _has_bad_rate(r: Response) -> bool:
-    rates = [s.decimation_input_sample_rate for s in r.response_stages]
+# Input units of motion (crates/aseis-response/src/units.rs).
+_MOTION = {
+    f"{scale}{unit}"
+    for scale in ("", "N", "C", "M")
+    for unit in (
+        *("M", "M/S", "M/SEC", "M/S**2", "M/(S**2)", "M/SEC**2", "M/(SEC**2)"),
+    )
+} | {"M/M", "M**3/M**3", "M/S/S"}
+
+
+def _selected(r: Response, start=None, end=None) -> list:
+    """The stages ObsPy evaluates for ``start_stage``/``end_stage``."""
+    return [
+        s
+        for s in r.response_stages
+        if (start is None or s.stage_sequence_number >= start)
+        and (end is None or s.stage_sequence_number <= end)
+    ]
+
+
+def _has_bad_rate(stages) -> bool:
+    rates = [s.decimation_input_sample_rate for s in stages]
     return any(v is not None and not v > 0 for v in rates)
 
 
@@ -107,12 +127,15 @@ def _compare(r, freqs, outcomes, key, **kw):
             outcomes["both_error"] += 1
             return None
         text = str(ours)
+        selected = _selected(r, kw.get("start_stage"), kw.get("end_stage"))
         if "cannot be converted" in text:
             assert kw["output"] in ("DISP", "ACC"), (key, kw, text)
+            units = (selected[0].input_units or "").upper()
+            assert units not in _MOTION, (key, kw, text)
             outcomes["d2_rejected"] += 1
         else:
             assert "decimation input sample rate" in text, (key, kw, text)
-            assert _has_bad_rate(r), (key, kw, text)
+            assert _has_bad_rate(selected), (key, kw, text)
             outcomes["bad_rate"] += 1
         return None
     if ref_failed:
@@ -249,6 +272,10 @@ def _cases():
     taps = {
         "sum 4": (1.0, 2.0, 0.5, 0.5),
         "sum 1.01": (0.4, 0.31, 0.2, 0.1),
+        # (evalresp keeps sums in [0.98, 1.02], both ends included.)
+        "sum 1.02": (0.51, 0.51),
+        "sum 0.98": (0.49, 0.49),
+        "sum 1.0201": (0.5, 0.5201),
         "palindrome": (0.1, 0.3, 0.3, 0.1),
         "palindrome sum 3": (1.0, 1.0, 1.0),
         "asymmetric": (0.6, 0.3, 0.1),
@@ -286,6 +313,21 @@ def _cases():
         ("polynomial c0=0", response([polynomial(1, (0.0, 2.0)), gain(2)], None))
     )
     out.append(("polynomial 1 coefficient", response([polynomial(1, (3.0,))], None)))
+    out.append(
+        (
+            "lone polynomial without a gain",
+            response([polynomial(1, (0.0, 2.0), None)], 7.0),
+        )
+    )
+    empty = digital_pz(1, 3.0, 1.0)
+    empty.poles, empty.zeros, empty.input_units = [], [], "M/S"
+    out.append(("digital pz without poles or zeros", response([empty], 3.0)))
+    out.append(
+        (
+            "pz with part of a decimation",
+            response([pz(1, decimation_correction=0.0), digitizer(2), fir(3)], 7.0),
+        )
+    )
     # Sequence numbers, units and decimations.
     out.append(("pz stage 0", response([pz(0), digitizer(1), fir(2)], 7.0)))
     # A digital stage without a decimation: ObsPy gives it 1 sample/s.
@@ -415,6 +457,12 @@ def test_lenient_where_evalresp_rejects(name):
 
 
 ERROR_CASES = {
+    "a stage gain of 0": (response([pz(1, 0.0)], 7.0), "stage gain is 0"),
+    "a digitizer gain of 0": (
+        response([pz(1), digitizer(2, 0.0), fir(3)], 7.0),
+        "stage gain is 0",
+    ),
+    "a sensitivity of 0": (response([pz(1)], 0.0), "sensitivity is 0"),
     "sensitivity where the response is 0": (
         response([pz(1), gain(2)], 7.0, 0.0),
         "cannot normalize the stage",
@@ -586,6 +634,103 @@ def test_bad_arguments():
     broken.response_stages[0]._cf_transfer_function_type = "NONSENSE"
     with pytest.raises(ValueError, match="response 0: unknown transfer function"):
         response_spectrum(broken, F)
+
+
+MISMATCH_CASES = {
+    # (response, stage selection, whether evalresp warns)
+    "gain 2, A0 10, sensitivity 2": (
+        response([pz(1, 2.0, 1.0, 1.0, 10.0)], 2.0),
+        {},
+        False,
+    ),
+    "gain 2, A0 10, sensitivity 20": (
+        response([pz(1, 2.0, 1.0, 1.0, 10.0)], 20.0),
+        {},
+        True,
+    ),
+    "gains 2 x 100, sensitivity 208": (
+        response([pz(1, 2.0), digitizer(2, 100.0)], 208.0),
+        {},
+        False,
+    ),
+    "gains 2 x 100, sensitivity 212": (
+        response([pz(1, 2.0), digitizer(2, 100.0)], 212.0),
+        {},
+        True,
+    ),
+    "stage 2 of 2 x 100, sensitivity 200": (
+        response([pz(1, 2.0), digitizer(2, 100.0)], 200.0),
+        {"start_stage": 2},
+        True,
+    ),
+    "lone polynomial g / c1 = 0.5, sensitivity 7": (
+        response([polynomial(1, (0.0, 2.0), None)], 7.0),
+        {},
+        True,
+    ),
+    "polynomial g / c1 = 3.5, sensitivity 3.5": (
+        response([polynomial(1, (0.0, 2.0), 7.0)], 3.5),
+        {},
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MISMATCH_CASES))
+def test_sensitivity_mismatch_warning_like_evalresp(name, capfd):
+    """evalresp compares the product of the stage gains with the
+    sensitivity (printing its warning to stderr)."""
+    r, kw, expected = MISMATCH_CASES[name]
+    capfd.readouterr()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r.get_evalresp_response_for_frequencies(
+            F, output="DEF", hide_sensitivity_mismatch_warning=False, **kw
+        )
+    assert ("sensitivities differ" in capfd.readouterr().err) == expected
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        response_spectrum(r, F, output="DEF", **kw)
+    ours = any("sensitivities differ" in str(x.message) for x in w)
+    assert ours == expected
+
+
+def test_singular_digital_filters():
+    """A pole on the unit circle at 0 Hz: evalresp returns NaN there,
+    aseis 0 (as for any division by 0). A digital IIR stage whose response
+    is 0 at the sensitivity frequency: evalresp returns NaN everywhere,
+    aseis raises (as evalresp does for poles and zeros)."""
+    f = np.array([0.0, 1.0, 5.0])
+    stages = [
+        coefficients(3, 1.0, 1.0, (1.0,), (1.0, -1.0)),
+        digital_pz(3, 1.0, 1.0),
+    ]
+    stages[1].poles = [1.0 + 0j]
+    for st in stages:
+        r = response([pz(1), digitizer(2), st], 7.0)
+        kw = {"output": "DEF", "start_stage": 3, "end_stage": 3}
+        ref = evalresp(r, f, **kw)
+        ours = response_spectrum(r, f, **kw)
+        assert np.isnan(ref[0]) and ours[0] == 0
+        assert np.abs(ours[1:] - ref[1:]).max() < TOL * np.abs(ref[1:]).max()
+    st = coefficients(1, 1.0, 1.0, (1.0, -1.0), (1.0, 0.5))
+    st.input_units = "M/S"
+    r = response([st], 7.0, 0.0)
+    assert np.isnan(evalresp(r, f, output="DEF")).all()
+    with pytest.raises(ValueError, match="cannot normalize"):
+        response_spectrum(r, f, output="DEF")
+
+
+def test_response_list_at_0_hz_only():
+    """ObsPy fails without a positive frequency (it looks for the lowest
+    one to check extrapolation); aseis evaluates the spline at 0 Hz, as
+    it does on any grid that includes 0 Hz."""
+    r = response([response_list(1)], 3.0)
+    f = np.array([0.0])
+    assert isinstance(evalresp(r, f, output="DEF"), Exception)
+    out = response_spectrum(r, f, output="DEF")
+    with_more = response_spectrum(r, np.array([0.0, 1.0]), output="DEF")
+    assert out[0] == with_more[0] and np.isfinite(out).all()
 
 
 def test_warnings_are_aggregated():

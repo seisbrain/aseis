@@ -60,6 +60,7 @@ Each distinct response is evaluated once per FFT length, and stage spectra that 
 - **Response-list phase** is unwrapped before interpolation and wrapped back. ObsPy interpolates the wrapped phase and gets spikes where it jumps by 360°.
 - **Non-motion input units** (counts, volts, pascals, unknown): `output="VEL"` returns the response as it is (like `"DEF"`, and the same numbers as ObsPy), while `"DISP"` and `"ACC"` raise `ValueError`. evalresp treats such input as velocity and integrates or differentiates it.
 - **FIR taps summing to zero** are used as given; evalresp divides by their sum.
+- **Singular digital filters**: a pole on the unit circle gives 0 at that frequency where evalresp gives NaN (which ObsPy's water level spreads over the whole trace).
 - **Lenient**: responses whose stage units do not chain, whose stage numbers have gaps, or with a FIR stage without a gain are evaluated; evalresp refuses them. A digital stage with a zero or negative sample rate raises `ValueError`.
 - **Warnings** come as one `aseis.inventory.ResponseWarning` per kind and call, listing the traces.
 - **Parameters** are checked before any trace is touched: `pre_filt` must be four increasing finite frequencies, `taper_fraction` between 0 and 1, `water_level` finite or `None`.

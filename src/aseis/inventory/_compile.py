@@ -116,10 +116,12 @@ def _stage_columns(response: Response, stage: Any, cols: dict) -> None:
     if None not in values:
         rate = float(stage.decimation_input_sample_rate)
         correction = float(stage.decimation_correction)
-    elif kind == _PZ_DIGITAL and stage.stage_gain:
-        # ObsPy fills a missing decimation of a poles-and-zeros stage with a
-        # gain (only a digital one needs its rate).
-        rate, correction = _sampling_rate(response, stage), 0.0
+    elif kind in _PZ.values() and stage.stage_gain:
+        # ObsPy fills a missing or partial decimation of a poles-and-zeros
+        # stage with a gain (only a digital one needs its rate).
+        correction = 0.0
+        if kind == _PZ_DIGITAL:
+            rate = _sampling_rate(response, stage)
     elif any(v is not None for v in values):
         raise ValueError("If a decimation is given, all values must be specified.")
     has_gain = stage.stage_gain is not None and stage.stage_gain_frequency is not None
@@ -160,11 +162,15 @@ def _stage_columns(response: Response, stage: Any, cols: dict) -> None:
 
 
 def compile_responses(
-    responses: Sequence[Response], names: Sequence[str] | None = None
+    responses: Sequence[Response],
+    names: Sequence[str] | None = None,
+    start_stage: int | None = None,
+    end_stage: int | None = None,
 ) -> dict:
     """The columns :mod:`aseis._aseis.response` reads for ``responses``
-    (ObsPy ``Response`` objects, not modified). ``names`` name the
-    responses in error messages."""
+    (ObsPy ``Response`` objects, not modified), with the stages from
+    ``start_stage`` to ``end_stage`` (as ObsPy, which ignores the others).
+    ``names`` name the responses in error messages."""
     cols: dict[str, list] = {
         k: []
         for k in (
@@ -206,7 +212,11 @@ def compile_responses(
                 float(sens.frequency) if sens is not None and sens.frequency else 0.0
             )
             for stage in r.response_stages:
-                _stage_columns(r, stage, cols)
+                seq = stage.stage_sequence_number
+                if (start_stage is None or seq >= start_stage) and (
+                    end_stage is None or seq <= end_stage
+                ):
+                    _stage_columns(r, stage, cols)
         except (TypeError, ValueError) as e:
             name = names[i] if names is not None else f"response {i}"
             raise ValueError(f"{name}: {e}") from None

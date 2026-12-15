@@ -81,7 +81,7 @@ def response_spectrum(
         raise ValueError(f"output must be a str, not {type(output).__name__}")
     names = [f"response {i}" for i in range(len(responses))]
     res = _rs.response_spectra(
-        compile_responses(responses, names),
+        compile_responses(responses, names, start_stage, end_stage),
         freqs,
         output=output,
         start_stage=start_stage,

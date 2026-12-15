@@ -14,8 +14,10 @@ import obspy
 import pytest
 from inventory_helpers import (
     T0,
+    _require_data,
     corpus_files,
     digitizer,
+    fir,
     gain,
     inventory_of,
     obspy_data,
@@ -159,8 +161,10 @@ def test_trace_and_stream_agree():
 
 
 def both(st, inv, method="remove_response", **kw):
-    """aseis's and ObsPy's results (or their exceptions)."""
-    ref = obspy_result(st, inv, method=method, **kw)
+    """aseis's and ObsPy's results (or their exceptions); ``inplace`` is
+    aseis's only."""
+    obspy_kw = {k: v for k, v in kw.items() if k != "inplace"}
+    ref = obspy_result(st, inv, method=method, **obspy_kw)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", ResponseWarning)
@@ -179,24 +183,26 @@ def assert_same_outcome(ours, ref):
         assert_like_obspy(ours, ref, rtol=0.0)
 
 
+@pytest.mark.parametrize("inplace", [False, True])
 @pytest.mark.parametrize("value", [None, 1500.0, np.float32(1500.0)])
 @pytest.mark.parametrize(
-    "dtype", ["float64", "float32", "int32", "int64", "int16", "uint8"]
+    "dtype", ["float64", "float32", "int32", "int64", "int16", "uint8", "uint16"]
 )
-def test_dtypes_like_obspy(dtype, value):
+def test_dtypes_like_obspy(dtype, value, inplace):
     """Data types as ObsPy's: float64 from remove_response, numpy's
     promotion of data / sensitivity from remove_sensitivity (which
-    depends on the sensitivity's type too)."""
+    depends on the sensitivity's type too); in place too, where the
+    result is a converted copy of the data."""
     rs = [seismometer(1500.0), seismometer(1600.0)]
     if value is not None:
         rs[0].instrument_sensitivity.value = value
     st = stream_of(rs, dtype=dtype)
-    if dtype in ("int16", "uint8"):
+    if dtype in ("int16", "uint8", "uint16"):
         for tr in st:
             tr.data = (tr.data % 100).astype(dtype)
     inv = inventory_of(st, rs)
     for method in ("remove_response", "remove_sensitivity"):
-        ours, ref = both(st, inv, method)
+        ours, ref = both(st, inv, method, inplace=inplace)
         assert_like_obspy(
             ours, ref, rtol=1e-12 if method == "remove_sensitivity" else 1e-9
         )
@@ -278,7 +284,7 @@ def test_several_matches_use_the_first():
     inv = inventory_of(st, rs, extra=[("S0", second, T0 + 100, None)])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        aw.from_obspy(st).remove_response(inv)
+        aw.from_obspy(st).remove_response(inv, hide_sensitivity_mismatch_warning=True)
 
 
 def test_inventories_are_not_modified():
@@ -300,6 +306,72 @@ def test_inventories_are_not_modified():
         obspy_result(traces, inv)
         if inv is not inventories[0]:
             assert pickle.dumps(inv) != before  # (ObsPy does modify it)
+
+
+def test_inplace_traces_sharing_data():
+    """A polynomial trace reads its data before another trace sharing it
+    is changed in place (ObsPy processes one trace after the other, each
+    into a new array)."""
+    rs = [seismometer(1500.0), response([polynomial(1, (0.0, 4.0), 1.0)], None)]
+    st = stream_of(rs)
+    st[1].data = st[0].data
+    inv = inventory_of(st, rs)
+    ref = obspy.Stream([obspy_result(obspy.Stream([tr]), inv)[0] for tr in st])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ResponseWarning)
+        ours = aw.from_obspy(st).remove_response(inv, inplace=True)
+    assert_like_obspy(ours, ref)
+
+
+def test_fallbacks_do_not_modify_the_inventory():
+    """ObsPy stores a recalculated sensitivity in a polynomial response;
+    aseis restores it after running ObsPy's code (masked data,
+    legacy_obspy=True)."""
+    _require_data()
+    inv = read_inventory(obspy_data("core/tests/data/polynomial_response.xml"))
+    before = pickle.dumps(inv)
+    st = aw.from_obspy(polynomial_stream())
+    masked = st.copy()
+    masked[0].data = np.ma.masked_array(masked[0].data)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for kw, s in (({}, masked), ({"legacy_obspy": True}, st)):
+            for method in ("remove_response", "remove_sensitivity"):
+                getattr(s, method)(inv, **kw)
+                getattr(s[0], method)(inv, **kw)
+                assert pickle.dumps(inv) == before, (kw, method)
+    obspy_result(polynomial_stream(), inv)
+    assert pickle.dumps(inv) != before  # (ObsPy does modify it)
+
+
+def test_errors_name_the_trace_and_skip_unselected_stages():
+    """A stage ObsPy cannot use fails only when it is selected, and the
+    error names the trace."""
+    broken = fir(3)
+    broken.decimation_factor = None
+    rs = [response([pz(1, decimation_correction=0.0), digitizer(2), broken], 7.0)]
+    st = stream_of(rs)
+    inv = inventory_of(st, rs)
+    ours, ref = both(st, inv)
+    assert isinstance(ref, ValueError), ref
+    assert isinstance(ours, ValueError) and "XX.S0..HHZ: " in str(ours), ours
+    ours, ref = both(st, inv, end_stage=2)
+    assert_like_obspy(ours, ref)
+
+
+def test_one_sample_traces():
+    """ObsPy's taper fails on one sample (numpy broadcasting); aseis
+    tapers it to 0."""
+    rs = [seismometer(1500.0)]
+    st = stream_of(rs, n=1)
+    inv = inventory_of(st, rs)
+    assert isinstance(obspy_result(st, inv), ValueError)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ResponseWarning)
+        out = aw.from_obspy(st).remove_response(inv)
+    assert out[0].data.tolist() == [0.0]
+    ref = obspy_result(st, inv, taper=False)
+    assert_like_obspy(aw.from_obspy(st).remove_response(inv, taper=False), ref)
 
 
 def polynomial_stream():

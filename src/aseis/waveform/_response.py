@@ -153,6 +153,40 @@ def _attach(tr, data, inplace: bool, info: str):
     return target
 
 
+def _store(tr, out, given, inplace: bool, info: str):
+    """The trace with the bindings' output ``out`` for the array ``given``
+    to them (``None``: ``given`` was processed in place, which may be a
+    converted copy of the trace's data)."""
+    data = given if out is None else out
+    if data is tr.data:
+        tr._internal_add_processing_info(info)
+        return tr
+    return _attach(tr, data, inplace, info)
+
+
+def guarded(obj, inventory, run):
+    """``run()`` (ObsPy's code on the trace or stream ``obj``), restoring
+    the overall sensitivities of the responses it uses: ObsPy stores a
+    recalculated one in a polynomial response."""
+    traces = list(obj) if isinstance(obj, obspy.Stream) else [obj]
+    try:
+        responses = resolve(traces, inventory)[0]
+    except (Unrecognised, ValueError, TypeError):
+        responses = []
+    saved = [
+        (r, s, None if s is None else (s.value, s.frequency))
+        for r in responses
+        for s in [r.instrument_sensitivity]
+    ]
+    try:
+        return run()
+    finally:
+        for r, s, numbers in saved:
+            r.instrument_sensitivity = s
+            if s is not None and numbers is not None:
+                s.value, s.frequency = numbers
+
+
 def remove_response(
     traces: Sequence[obspy.Trace],
     inplace: bool,
@@ -201,10 +235,17 @@ def remove_response(
             special[i] = f
     rest = [i for i in range(len(traces)) if i not in special]
     outs: list = list(traces)
+    # (Before the in-place removal, which may write into arrays these
+    # traces share.)
+    polynomial_out = {i: f(traces[i].data) for i, f in special.items()}
     if rest:
         used = sorted({which[i] for i in rest})
         position = {k: j for j, k in enumerate(used)}
         names = [traces[i].id for i in rest]
+        # Each response is named after the first trace that uses it.
+        first: dict[int, str] = {}
+        for i in rest:
+            first.setdefault(which[i], traces[i].id)
         arrays = []
         for i in rest:
             data = traces[i].data
@@ -213,7 +254,9 @@ def remove_response(
             arrays.append(data)
         res = _rs.remove_response_arrays(
             arrays,
-            compile_responses([responses[k] for k in used]),
+            compile_responses(
+                [responses[k] for k in used], [first[k] for k in used], start, end
+            ),
             np.array([position[which[i]] for i in rest], dtype=np.int64),
             np.array([float(traces[i].stats.delta) for i in rest], dtype=np.float64),
             output=output_,
@@ -231,17 +274,11 @@ def remove_response(
         if _core._debug_addresses is not None:
             _core._debug_addresses.extend(res["_input_addresses"])
         for k, i in enumerate(rest):
-            tr = traces[i]
-            arr = res["arrays"][k]
-            if arr is None:
-                # Processed in place.
-                tr._internal_add_processing_info(info)
-            else:
-                outs[i] = _attach(tr, arr, inplace, info)
+            outs[i] = _store(traces[i], res["arrays"][k], arrays[k], inplace, info)
         # (Attributed to the caller of the Trace or Stream method.)
         warn_diagnostics(res, names, hide, stacklevel=3)
-    for i, f in special.items():
-        outs[i] = _attach(traces[i], f(traces[i].data), inplace, info)
+    for i, data in polynomial_out.items():
+        outs[i] = _attach(traces[i], data, inplace, info)
     warn("several", several, 3)
     warn("gain", no_gain, 3)
     return outs
@@ -282,12 +319,9 @@ def remove_sensitivity(
     )
     if _core._debug_addresses is not None:
         _core._debug_addresses.extend(res["_input_addresses"])
-    outs = []
-    for tr, arr in zip(traces, res["arrays"], strict=True):
-        if arr is None:
-            tr._internal_add_processing_info(info)
-            outs.append(tr)
-        else:
-            outs.append(_attach(tr, arr, inplace, info))
+    outs = [
+        _store(tr, arr, given, inplace, info)
+        for tr, arr, given in zip(traces, res["arrays"], arrays, strict=True)
+    ]
     warn("several", several, 3)
     return outs
