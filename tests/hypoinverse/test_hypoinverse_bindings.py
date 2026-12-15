@@ -524,6 +524,11 @@ def test_archive_round_trip():
     del missing["p_time"]
     with pytest.raises(ValueError, match="missing archive column"):
         _hyp.write_archive(missing)
+    # An error-axis column broadcast to far more rows than events (2**40,
+    # terabytes if copied) is refused by its row count, before any copy.
+    huge = np.broadcast_to(np.zeros(3), (2**40, 3))
+    with pytest.raises(ValueError, match="header_error_azimuth"):
+        _hyp.write_archive(dict(arc, header_error_azimuth=huge))
 
 
 def test_dataset_locates_testone():

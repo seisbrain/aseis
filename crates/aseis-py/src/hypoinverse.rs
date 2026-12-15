@@ -22,7 +22,7 @@ use aseis_hypoinverse::{
     LinearGradient, Locations, MAX_EVENTS, MAX_PICKS, MAX_STATIONS, MAX_TRIAL_DEPTHS, Picks,
     ResidualWeighting, SModel, Stations, TableGrid, TravelTimeTable, Trials, VelocityModel,
 };
-use numpy::ndarray::{Array2, ArrayView1};
+use numpy::ndarray::{Array2, ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -941,8 +941,9 @@ fn archive_table<'py>(columns: &Bound<'py, PyDict>) -> Table<'py> {
     Table::new("archive", columns).missing_message(|c| format!("missing archive column {c:?}"))
 }
 
-/// The `(n, 3)` column `column` of error axes, as rows.
-fn axes(t: &Table<'_>, column: &str) -> PyResult<Vec<[f64; 3]>> {
+/// The `(n, 3)` column `column` of error axes, a view (its rows are
+/// counted with the other columns before anything is copied).
+fn axes<'a>(t: &'a Table<'_>, column: &str) -> PyResult<ArrayView2<'a, f64>> {
     let a = t.f64_2d(column)?;
     if a.ncols() != 3 {
         return Err(value_error(format!(
@@ -951,7 +952,7 @@ fn axes(t: &Table<'_>, column: &str) -> PyResult<Vec<[f64; 3]>> {
             a.dim()
         )));
     }
-    Ok(a.rows().into_iter().map(|r| [r[0], r[1], r[2]]).collect())
+    Ok(a)
 }
 
 /// The values of a text column without nulls, borrowed.
@@ -1035,42 +1036,44 @@ fn write_archive(py: Python<'_>, columns: &Bound<'_, PyDict>) -> PyResult<String
     );
     let ne = h.same_len(MAX_EVENTS)?;
     let model = texts(&model);
-    let mut events: Vec<ArchiveEvent> = (0..ne)
-        .map(|i| ArchiveEvent {
-            header: ArchiveHeader {
-                minute: minute[i],
-                seconds: sec[i],
-                latitude: lat[i],
-                longitude: lon[i],
-                depth: depth[i],
-                n_weighted: nw[i],
-                gap: gap[i],
-                min_distance: dmin[i],
-                rms: rms[i],
-                error_axes: [0, 1, 2].map(|k| (az[i][k], dip[i][k], size[i][k])),
-                remark: remark[i],
-                n_s_weighted: nws[i],
-                erh: erh[i],
-                erz: erz[i],
-                n_valid: nvr[i],
-                crust_model: model[i].to_string(),
-                event_id: id[i],
-                datum: datum[i],
-                geoid_depth: geoid[i],
-            },
-            phases: Vec::new(),
-            terminator: has_term[i].then(|| ArchiveTerminator {
-                hour: th[i],
-                minute: tm[i],
-                seconds: ts[i],
-                latitude: tlat[i],
-                longitude: tlon[i],
-                depth: tdep[i],
-                fix: tfix[i],
-                event_id: tid[i],
-            }),
-        })
-        .collect();
+    let build_events = move || -> Vec<ArchiveEvent> {
+        (0..ne)
+            .map(|i| ArchiveEvent {
+                header: ArchiveHeader {
+                    minute: minute[i],
+                    seconds: sec[i],
+                    latitude: lat[i],
+                    longitude: lon[i],
+                    depth: depth[i],
+                    n_weighted: nw[i],
+                    gap: gap[i],
+                    min_distance: dmin[i],
+                    rms: rms[i],
+                    error_axes: [0, 1, 2].map(|k| (az[[i, k]], dip[[i, k]], size[[i, k]])),
+                    remark: remark[i],
+                    n_s_weighted: nws[i],
+                    erh: erh[i],
+                    erz: erz[i],
+                    n_valid: nvr[i],
+                    crust_model: model[i].to_string(),
+                    event_id: id[i],
+                    datum: datum[i],
+                    geoid_depth: geoid[i],
+                },
+                phases: Vec::new(),
+                terminator: has_term[i].then(|| ArchiveTerminator {
+                    hour: th[i],
+                    minute: tm[i],
+                    seconds: ts[i],
+                    latitude: tlat[i],
+                    longitude: tlon[i],
+                    depth: tdep[i],
+                    fix: tfix[i],
+                    event_id: tid[i],
+                }),
+            })
+            .collect()
+    };
 
     // The station-line columns.
     let p = archive_table(columns);
@@ -1105,26 +1108,9 @@ fn write_archive(py: Python<'_>, columns: &Bound<'_, PyDict>) -> PyResult<String
         ));
     }
     let np = p.same_len(MAX_PICKS)?;
-    let readings: Vec<Vec<Option<ArchiveReading>>> = readings
+    let readings: Vec<_> = readings
         .iter()
-        .map(
-            |(has, remark, code, [time, residual, weight, delay, importance])| {
-                let remark = texts(remark);
-                (0..np)
-                    .map(|i| {
-                        has[i].then(|| ArchiveReading {
-                            remark: remark[i].to_string(),
-                            weight_code: code[i],
-                            time: time[i],
-                            residual: residual[i],
-                            weight: weight[i],
-                            delay: delay[i],
-                            importance: importance[i],
-                        })
-                    })
-                    .collect()
-            },
-        )
+        .map(|(has, remark, code, values)| (*has, texts(remark), *code, *values))
         .collect();
     let (sta, net, comp, cha, loc) = (
         texts(&sta),
@@ -1133,32 +1119,57 @@ fn write_archive(py: Python<'_>, columns: &Bound<'_, PyDict>) -> PyResult<String
         texts(&cha),
         texts(&loc),
     );
-    let mut last = 0;
-    for i in 0..np {
-        let e = event[i];
-        if e < last || e >= ne as i64 {
-            return Err(value_error(
-                "phase_event must be non-decreasing event indices below the number of events",
-            ));
+    // The rows are built and written without the GIL.
+    py.detach(|| {
+        let mut events = build_events();
+        let readings: Vec<Vec<Option<ArchiveReading>>> = readings
+            .iter()
+            .map(
+                |(has, remark, code, [time, residual, weight, delay, importance])| {
+                    (0..np)
+                        .map(|i| {
+                            has[i].then(|| ArchiveReading {
+                                remark: remark[i].to_string(),
+                                weight_code: code[i],
+                                time: time[i],
+                                residual: residual[i],
+                                weight: weight[i],
+                                delay: delay[i],
+                                importance: importance[i],
+                            })
+                        })
+                        .collect()
+                },
+            )
+            .collect();
+        let mut last = 0;
+        for i in 0..np {
+            let e = event[i];
+            if e < last || e >= ne as i64 {
+                return Err(
+                    "phase_event must be non-decreasing event indices below the number of events"
+                        .to_string(),
+                );
+            }
+            last = e;
+            events[e as usize].phases.push(ArchivePhase {
+                line: line[i],
+                station: sta[i].to_string(),
+                network: net[i].to_string(),
+                component1: comp[i].to_string(),
+                channel: cha[i].to_string(),
+                location: loc[i].to_string(),
+                minute: minute[i],
+                p: readings[0][i].clone(),
+                s: readings[1][i].clone(),
+                distance: dist[i],
+                takeoff: takeoff[i],
+                azimuth: azimuth[i],
+            });
         }
-        last = e;
-        events[e as usize].phases.push(ArchivePhase {
-            line: line[i],
-            station: sta[i].to_string(),
-            network: net[i].to_string(),
-            component1: comp[i].to_string(),
-            channel: cha[i].to_string(),
-            location: loc[i].to_string(),
-            minute: minute[i],
-            p: readings[0][i].clone(),
-            s: readings[1][i].clone(),
-            distance: dist[i],
-            takeoff: takeoff[i],
-            azimuth: azimuth[i],
-        });
-    }
-    py.detach(|| formats::write_archive(&events))
-        .map_err(value_error)
+        formats::write_archive(&events).map_err(|e| e.to_string())
+    })
+    .map_err(value_error)
 }
 
 /// Station, pick and trial arrays for :func:`locate` from the texts of a

@@ -12,7 +12,7 @@ from obspy import Stream, Trace
 from aseis._aseis import pick as _pick
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.params import Defaults
+from aseis.core.params import Defaults, reject_unknown
 from aseis.pick._warnings import (
     PickSkippedWarning,
     StationSkippedWarning,
@@ -42,22 +42,29 @@ _POLARITY = {1: "positive", -1: "negative", 0: "undecidable"}
 # ------------------------------------------------------------------ inputs
 
 
-def _method_params(method: str, params: Mapping[str, Any]) -> dict[str, Any]:
-    """The given parameters of ``method`` (``TypeError`` for others)."""
+def _method_params(
+    method: str, params: Mapping[str, Any], function: str
+) -> dict[str, Any]:
+    """The given parameters of ``method`` (``TypeError`` for others, naming
+    those the method takes)."""
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}; use one of {list(METHODS)}")
     known = set(DEFAULTS[method]) - {"on", "off"}
-    unknown = sorted(set(params) - known)
-    if unknown:
-        raise TypeError(
-            f"method {method!r} takes no parameter(s) {unknown}; known: {sorted(known)}"
-        )
+    hint = f"method {method!r} takes {sorted(known)}"
+    reject_unknown(
+        function,
+        {k: v for k, v in params.items() if k not in known},
+        dict.fromkeys(params, hint),
+    )
     return {k: v for k, v in params.items() if v is not None}
 
 
-def _given(section: str, params: Mapping[str, Any]) -> dict[str, Any]:
+def _given(section: str, params: Mapping[str, Any], function: str) -> dict[str, Any]:
     """The parameters of ``DEFAULTS[section]`` that are not None
     (``TypeError`` for others)."""
+    reject_unknown(
+        function, {k: v for k, v in params.items() if k not in DEFAULTS[section]}
+    )
     return DEFAULTS[section].collect(params, params)
 
 
@@ -209,7 +216,7 @@ def characteristic(
     for an array, an array of the same shape (1-D or 2-D, the rows of a
     2-D array computed in parallel); for a sequence, a list of arrays.
     """
-    kw = _method_params(method, params)
+    kw = _method_params(method, params, "characteristic")
     if isinstance(data, Stream | Trace):
         traces = _stream(data)
         arrays = [_data(tr) for tr in traces]
@@ -251,8 +258,14 @@ def trigger_arrays(
     ``end_index`` (last sample before the function falls below ``off``)
     and ``strength`` (the function's maximum between them).
     """
-    kw = _method_params(method, params)
-    kw.update(_given("trigger", {"max_length": max_length, "delete_long": delete_long}))
+    kw = _method_params(method, params, "trigger_arrays")
+    kw.update(
+        _given(
+            "trigger",
+            {"max_length": max_length, "delete_long": delete_long},
+            "trigger_arrays",
+        )
+    )
     arrays = _array_traces(data)
     r = _pick.trigger(
         arrays, _rates(sampling_rate, len(arrays)), method, on=on, off=off, **kw
@@ -316,8 +329,12 @@ def trigger(
     A pick table (:data:`EXTRA_COLUMNS`): ``strength`` is the function's
     maximum during the trigger, ``end_time`` its last sample.
     """
-    kw = _method_params(method, params)
-    kw.update(_given("trigger", {"max_length": max_length, "delete_long": delete_long}))
+    kw = _method_params(method, params, "trigger")
+    kw.update(
+        _given(
+            "trigger", {"max_length": max_length, "delete_long": delete_long}, "trigger"
+        )
+    )
     picked = _phased(_stream(stream), phases)
     traces = [tr for tr, _ in picked]
     r = _pick.trigger(
@@ -352,7 +369,9 @@ def filterpicker_arrays(data, sampling_rate, **params) -> pd.DataFrame:
     """
     arrays = _array_traces(data)
     r = _pick.filterpicker(
-        arrays, _rates(sampling_rate, len(arrays)), **_given("filterpicker", params)
+        arrays,
+        _rates(sampling_rate, len(arrays)),
+        **_given("filterpicker", params, "filterpicker_arrays"),
     )
     return pd.DataFrame({k: r[k] for k in r})
 
@@ -392,7 +411,7 @@ def filterpicker(
     trigger) and ``polarity``; ``strength`` is the characteristic function
     at the trigger and ``period`` the trigger band's corner period.
     """
-    params = _given("filterpicker", params)
+    params = _given("filterpicker", params, "filterpicker")
     params.pop("on", None)
     params.pop("off", None)
     picked = _phased(_stream(stream), phases)
@@ -425,7 +444,11 @@ def baer_arrays(data, sampling_rate, **params) -> pd.DataFrame:
     (0 best to 4) and ``amplitude_ratio``.
     """
     arrays = _array_traces(data)
-    r = _pick.baer(arrays, _rates(sampling_rate, len(arrays)), **_given("baer", params))
+    r = _pick.baer(
+        arrays,
+        _rates(sampling_rate, len(arrays)),
+        **_given("baer", params, "baer_arrays"),
+    )
     return pd.DataFrame({k: r[k] for k in r})
 
 
@@ -457,7 +480,7 @@ def baer(stream, *, phases: Mapping[str, str] | None = None, **params) -> pd.Dat
     r = _pick.baer(
         [_data(tr) for tr in traces],
         np.array([tr.stats.sampling_rate for tr in traces], dtype=np.float64),
-        **_given("baer", params),
+        **_given("baer", params, "baer"),
     )
     return _table(
         "baer",
@@ -483,7 +506,11 @@ def ar_aic_arrays(z, n, e, sampling_rate, **params) -> pd.DataFrame:
     """
     zs, ns, es = _array_traces(z), _array_traces(n), _array_traces(e)
     r = _pick.ar_aic(
-        zs, ns, es, _rates(sampling_rate, len(zs)), **_given("ar_aic", params)
+        zs,
+        ns,
+        es,
+        _rates(sampling_rate, len(zs)),
+        **_given("ar_aic", params, "ar_aic_arrays"),
     )
     return pd.DataFrame({k: r[k] for k in r})
 
@@ -594,7 +621,7 @@ def ar_aic(stream, **params) -> pd.DataFrame:
         [_data(g[1]) for g in groups],
         [_data(g[2]) for g in groups],
         rates,
-        **_given("ar_aic", params),
+        **_given("ar_aic", params, "ar_aic"),
     )
     traces, trace, index, hint = [], [], [], []
     for i, g in enumerate(groups):
