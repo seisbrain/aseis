@@ -20,10 +20,11 @@ fuzz_target!(|data: &[u8]| {
     }
     let offsets = Array1::from(offsets);
     let k = b.bool().then(|| b.f64(-1.0, 5.0));
-    if let Ok((sums, flags)) =
+    if let Ok((sums, flags, weights)) =
         summarize_groups(v.view(), lo.view(), hi.view(), offsets.view(), b.bool(), k)
     {
         assert_eq!(sums.len() + 1, offsets.len());
         assert_eq!(flags.len(), n);
+        assert_eq!(weights.len(), n);
     }
 });

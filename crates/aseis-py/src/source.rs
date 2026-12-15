@@ -332,7 +332,8 @@ fn fit_spectra<'py>(
 /// with their ``lower`` and ``upper`` uncertainties (NaN for none), with
 /// outlier rejection (``n_iqr``, None for none); ``logarithmic`` averages
 /// log10 values. Returns per group ``value``, ``lower``, ``upper`` and
-/// ``n``, and per value ``outlier``.
+/// ``n``, and per value ``outlier`` and ``weight`` (its share of the
+/// average).
 #[pyfunction]
 #[pyo3(signature = (values, lower, upper, offsets, *, logarithmic=false, n_iqr=None))]
 fn summarize<'py>(
@@ -356,7 +357,7 @@ fn summarize<'py>(
         view(&u, "upper")?,
         view(&o, "offsets")?,
     );
-    let (sums, flags) = py
+    let (sums, flags, shares) = py
         .detach(|| stats::summarize_groups(v, l, u, o, logarithmic, n_iqr))
         .map_err(value_error)?;
     let out = Columns::new(py);
@@ -364,7 +365,8 @@ fn summarize<'py>(
         .put("lower", sums.iter().map(|s| s.lower).collect::<Vec<f64>>())?
         .put("upper", sums.iter().map(|s| s.upper).collect::<Vec<f64>>())?
         .put("n", sums.iter().map(|s| s.n).collect::<Vec<i64>>())?
-        .put("outlier", flags)?;
+        .put("outlier", flags)?
+        .put("weight", shares)?;
     Ok(out.into_dict())
 }
 
