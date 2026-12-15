@@ -33,7 +33,13 @@ from aseis.core.programs import (
     run_program,
 )
 from aseis.core.stations import channel_table, station_table
-from aseis.core.tables import EventTables, to_obspy, to_pydantic, to_tables
+from aseis.core.tables import (
+    EventTables,
+    output_results,
+    to_obspy,
+    to_pydantic,
+    to_tables,
+)
 
 __all__ = [
     "EventTables",
@@ -41,6 +47,7 @@ __all__ = [
     "ProgramNotFoundError",
     "available_programs",
     "channel_table",
+    "output_results",
     "pick_table",
     "program_path",
     "run_program",

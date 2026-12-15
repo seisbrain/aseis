@@ -1158,7 +1158,9 @@ def locate(
     """
     Locate the events of a catalog, as NLLoc does.
 
-    Travel times come from ``grids`` (e.g. :func:`travel_time_grids` or
+    Travel times come from ``grids`` (e.g. :func:`travel_time_angle_grids`,
+    whose take-off angles are those of grids computed here, or
+    :func:`travel_time_grids` without angles, or
     :func:`aseis.core.grid.read_grid` of Grid2Time files, labelled
     ``NET_STA_LOC``) or are computed from ``velocity_model`` for the picked
     stations (2D grids of a 1D model, 3D grids of a 3D model; see

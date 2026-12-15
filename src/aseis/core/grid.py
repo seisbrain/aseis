@@ -33,9 +33,9 @@ location PDFs) is a DataArray that follows one convention, checked by
 
 A travel-time grid with take-off angles is an :class:`xarray.Dataset` with a
 ``time`` and an ``angles`` variable. The angles stay packed (memory-mapped
-from ``.angle.buf`` files); :func:`travel_time` reads them in Rust, and
-:func:`unpack_angles` unpacks them explicitly. Plain ``xarray`` operations
-(``sel``, ``interp``, ``plot``, ``to_netcdf``) work on every grid, but
+from ``.angle.buf`` files); :func:`travel_time_and_angles` reads them in
+Rust, and :func:`unpack_angles` unpacks them explicitly. Plain ``xarray``
+operations (``sel``, ``interp``, ``plot``, ``to_netcdf``) work on every grid, but
 ``interp`` on packed angles is meaningless and on unpacked ones ignores
 NonLinLoc's rules (unwrapping at the 0/360 degree seam, the low-quality
 fallback): use :func:`travel_time_and_angles`.

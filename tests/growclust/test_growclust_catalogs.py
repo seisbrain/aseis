@@ -215,7 +215,8 @@ def test_a_mapping_of_tables_keeps_its_picks(dataset, dts):
     got = relocate(tables.as_dict(), *args, **SHIFTS)
     for name in ("picks", "arrivals", "amplitudes"):
         assert len(getattr(tables, name)), name
-        pd.testing.assert_frame_equal(getattr(got, name), getattr(want, name))
+        pd.testing.assert_frame_equal(getattr(got, name), getattr(tables, name))
+        pd.testing.assert_frame_equal(getattr(want, name), getattr(tables, name))
     ids = ["resource_id", "creation_time", "comments"]  # (new ids per call)
     pd.testing.assert_frame_equal(
         got.origins.drop(columns=ids), want.origins.drop(columns=ids)
