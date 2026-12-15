@@ -4,7 +4,7 @@
 //! `PORTING.md`, "Stage normalization").
 
 use crate::error::{ResponseError, Result};
-use crate::model::{CfTransfer, Filter, PzTransfer, Response, Stage, Symmetry};
+use crate::model::{CfTransfer, Filter, PzTransfer, Response, Sensitivity, Stage, Symmetry};
 use crate::shape::Shape;
 use crate::spline::{Spline, unwrap_degrees};
 use crate::units::{Motion, UnitKind};
@@ -134,13 +134,12 @@ fn normalized(g: f64, gf: f64, sf: Option<f64>, h: &dyn Fn(f64) -> f64) -> Resul
 }
 
 /// The scalar and shape of one stage. `sf` is the frequency the gain
-/// frequency is compared with: the sensitivity frequency, or the stage's
-/// own gain frequency without a sensitivity. `has_sens` says whether a
+/// frequency is compared with (see [`plan`]); `has_sens` says whether a
 /// sensitivity is given.
 fn stage_factor(
     stage: &Stage,
     gain: Option<(f64, f64)>,
-    sf: Option<f64>,
+    sf: f64,
     has_sens: bool,
 ) -> Result<(f64, Option<Shape>, bool)> {
     let gain = gain
@@ -152,8 +151,8 @@ fn stage_factor(
         })
         .transpose()?;
     // The gain frequency equals the one it is compared with.
-    let at_sf = |gf: f64| sf.is_none_or(|sf| sf == gf);
-    let check_sf = if has_sens { sf } else { None };
+    let at_sf = |gf: f64| sf == gf;
+    let check_sf = has_sens.then_some(sf);
     match &stage.filter {
         Filter::Gain => match gain {
             Some((g, _)) => Ok((g, None, false)),
@@ -337,29 +336,54 @@ pub fn plan(response: &Response, opts: &Options) -> Result<Plan> {
         )));
     }
     let unit = stages[0].input_units;
-    // A gain-only stage numbered 0 is the sensitivity to evalresp.
+    // evalresp takes the gain of a stage numbered 0 for the sensitivity
+    // (when there is none): a gain-only stage 0 is dropped, and a filter
+    // numbered 0 stays without its gain.
+    let sens = response.sensitivity.or_else(|| {
+        stages
+            .iter()
+            .find(|s| s.sequence == 0)
+            .and_then(|s| s.gain)
+            .map(|g| Sensitivity {
+                value: g.value,
+                frequency: g.frequency,
+            })
+    });
     stages.retain(|s| {
         !(s.sequence == 0 && matches!(s.filter, Filter::Gain | Filter::Polynomial { .. }))
     });
-    let sens = response.sensitivity;
     if let Some(s) = sens {
         finite("the sensitivity", s.value)?;
         finite("the sensitivity frequency", s.frequency)?;
     }
+    // The frequency evalresp compares gain frequencies with: the
+    // sensitivity's or, without one, the gain frequency of the last stage
+    // with a non-zero one (0 Hz if none).
+    let sf = sens.map_or_else(
+        || {
+            stages
+                .iter()
+                .rev()
+                .filter(|s| s.sequence != 0)
+                .filter_map(|s| s.gain.map(|g| g.frequency))
+                .find(|&f| f != 0.0)
+                .unwrap_or(0.0)
+        },
+        |s| s.frequency,
+    );
     let lone = stages.len() == 1;
     let mut scalar = 1.0;
     let mut shapes = Vec::with_capacity(stages.len());
     let mut polynomial_offset = false;
     for stage in &stages {
-        let mut gain = stage.gain.map(|g| (g.value, g.frequency));
+        let mut gain = stage
+            .gain
+            .filter(|_| stage.sequence != 0)
+            .map(|g| (g.value, g.frequency));
         // A lone stage without a gain takes the sensitivity's.
-        if gain.is_none() && lone {
+        if gain.is_none() && lone && stage.sequence != 0 {
             gain = sens.map(|s| (s.value, s.frequency));
         }
-        let sf = match sens {
-            Some(s) => Some(s.frequency),
-            None => gain.map(|(_, gf)| gf),
-        };
         let (s, shape, offset) = stage_factor(stage, gain, sf, sens.is_some()).map_err(|e| {
             ResponseError::invalid(format!("stage {}: {}", stage.sequence, e.message()))
         })?;
@@ -408,7 +432,7 @@ pub fn plan(response: &Response, opts: &Options) -> Result<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{C, Sensitivity};
+    use crate::model::C;
     use crate::units::Unit;
 
     fn pz(transfer: PzTransfer, a0: f64, nf: f64) -> Filter {
@@ -719,14 +743,22 @@ mod tests {
                 .scalar,
             2.0
         );
-        // A poles-and-zeros stage 0 stays.
-        let pz0 = Stage::new(0, pz(PzTransfer::LaplaceRadians, 2.0, 1.0));
-        assert_eq!(
-            plan(&response(vec![pz0, g(1, 2.0)], None), &def())
-                .unwrap()
-                .scalar,
-            4.0
-        );
+        // A poles-and-zeros stage 0 stays, without its gain.
+        let pz0 = Stage::new(0, pz(PzTransfer::LaplaceRadians, 2.0, 1.0)).with_gain(9.0, 1.0);
+        let r = response(vec![pz0.clone(), g(1, 2.0)], None);
+        assert_eq!(plan(&r, &def()).unwrap().scalar, 4.0);
+        let r = response(vec![pz0], Some((5.0, 1.0)));
+        assert_eq!(plan(&r, &def()).unwrap().scalar, 2.0);
+        // Without a sensitivity, a stage 0's gain is one: here at 5 Hz.
+        let st = || Stage::new(1, pz(PzTransfer::LaplaceRadians, 2.0, 1.0)).with_gain(3.0, 1.0);
+        let g0 = |f| Stage::new(0, Filter::Gain).with_gain(100.0, f);
+        let r = response(vec![g0(1.0), st()], None);
+        assert_eq!(plan(&r, &def()).unwrap().scalar, 6.0);
+        // (At 0 Hz, where the stage's response is 0, as evalresp.)
+        assert!(plan(&response(vec![g0(0.0), st()], None), &def()).is_err());
+        let p = plan(&response(vec![g0(5.0), st()], None), &def()).unwrap();
+        assert!((p.scalar * shape_norm(&p, 1.0) - 3.0).abs() < 1e-12);
+        assert!(p.sensitivity_mismatch);
         // A lone stage without a gain takes the sensitivity's.
         let st = Stage::new(1, pz(PzTransfer::LaplaceRadians, 2.0, 1.0));
         let p = one(st.clone(), Some((6.0, 1.0))).unwrap();
