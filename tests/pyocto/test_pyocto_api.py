@@ -400,6 +400,9 @@ class TestArraysAndFrames:
             po.associate_tables(picks, valley, model, **config)
         lower = config | {"zlim": (-1.0, 10.0)}
         assert len(po.associate_tables(picks, valley, model, **lower)[0]) > 0
+        # ... unless that station has no picks
+        unpicked = picks[picks["station"] != stations["id"][0]]
+        assert len(po.associate_tables(unpicked, valley, model, **config)[0]) > 0
         borehole = stations.assign(z=np.where(stations.index == 0, 0.2, 0.0))
         sea = limits(stations, zlim=(0.0, 10.0)) | SMALL
         assert len(po.associate_tables(picks, borehole, low, **sea)[0]) > 0
@@ -438,6 +441,17 @@ class TestArraysAndFrames:
         # a model without a table per station: the associator's error
         with pytest.raises(ValueError, match="one table per station"):
             po.associate_tables(picks, stations, model.to_model(["XX.S000."]), **high)
+        # a station without picks needs no travel times: the same events
+        extra = pd.DataFrame({"id": ["XX.SEA."], "x": [0.0], "y": [0.0], "z": [0.0]})
+        sea = pd.DataFrame({"id": ["XX.SEA."], "elevation": [0.0]})
+        po.StationSpecificVelocityModel1D.create_model(
+            frame, 0.5, 60.0, 15.0, 1.0, sea, tmp_path
+        )
+        events, _ = po.associate_tables(picks, stations, model, **config)
+        more, _ = po.associate_tables(
+            picks, pd.concat([stations, extra], ignore_index=True), model, **config
+        )
+        pd.testing.assert_frame_equal(events, more)
 
     def test_errors(self, case):
         stations, picks, _ = case

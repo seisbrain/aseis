@@ -337,7 +337,7 @@ def _model_top(model: xr.Dataset | pd.DataFrame) -> float:
 
 
 def _check_search_depths(
-    model: TravelTimeModel, zlim, station_z, name: str = "model"
+    model: TravelTimeModel, zlim, station_z, name: str = "model", used=None
 ) -> None:
     """
     Refuse a search the travel times of a table model cannot serve.
@@ -363,6 +363,9 @@ def _check_search_depths(
         The stations' depths (km below sea level).
     name : str, default "model"
         The model's name in the message.
+    used : array_like of bool, optional
+        The stations with picks (default all): a station without picks
+        needs no travel times.
 
     Raises
     ------
@@ -371,8 +374,10 @@ def _check_search_depths(
         top, for a station-specific model), or above sea level and above a
         station that is below the table's top.
     """
+    sz = np.asarray(station_z, dtype=float)
+    used = np.ones(len(sz), bool) if used is None else np.asarray(used, bool)
     if model.kind == "station_tables":
-        _check_station_tables(model, float(zlim[0]), station_z, name)
+        _check_station_tables(model, float(zlim[0]), sz, used, name)
         return
     if model.kind != "table":
         return
@@ -385,8 +390,7 @@ def _check_search_depths(
             "above it (a table built from a 1D model starts at the model's top, or "
             "at sea level)"
         )
-    sz = np.asarray(station_z, dtype=float)
-    below = sz[(sz > top) & (z0 < np.minimum(sz, 0.0))]
+    below = sz[used & (sz > top) & (z0 < np.minimum(sz, 0.0))]
     if len(below):
         deepest = float(below.max())
         raise ValueError(
@@ -399,15 +403,16 @@ def _check_search_depths(
         )
 
 
-def _check_station_tables(model: TravelTimeModel, z0: float, station_z, name: str):
+def _check_station_tables(
+    model: TravelTimeModel, z0: float, sz: np.ndarray, used: np.ndarray, name: str
+) -> None:
     """`_check_search_depths()` of a station-specific model: refuse a
-    search top ``z0`` above any station's table (a model without a table
-    per station is left to the associator's own error)."""
-    sz = np.asarray(station_z, dtype=float)
+    search top ``z0`` above the table of any ``used`` station (a model
+    without a table per station is left to the associator's own error)."""
     pad = model.z_padding_thickness
     if len(pad) != len(sz):
         return
-    top = sz - pad
+    top = np.where(used, sz - pad, -np.inf)
     short = top > z0
     if not short.any():
         return
@@ -418,7 +423,7 @@ def _check_station_tables(model: TravelTimeModel, z0: float, station_z, name: st
         f"above them; the deepest top is {float(top[worst])} km below sea level (a "
         f"station at {float(sz[worst])} km with {float(pad[worst])} km of padding): "
         f"raise zlim[0] to at least {float(top[worst])} km, or rebuild the tables "
-        f"with z_padding_thickness of at least {float((sz - z0).max())} km "
+        f"with z_padding_thickness of at least {float((sz - z0)[used].max())} km "
         "(StationSpecificVelocityModel1D.create_model)"
     )
 
@@ -634,8 +639,8 @@ def associate_tables(
         The association model: anything `resolve_model()` takes.
     xlim, ylim, zlim : tuple of float
         The search volume (km), as for `associate_arrays()`; zlim must not
-        reach above the top of a table model or of any station's table of a
-        station-specific model.
+        reach above the top of a table model or of the table of a station
+        with picks of a station-specific model.
     time_before : float
         The overlap of the time slices (s), as for `associate_arrays()`.
     location_model : object, optional
@@ -659,7 +664,8 @@ def associate_tables(
         If ``params`` holds an unknown setting.
     ValueError
         If a setting has a bad value, or ``zlim`` reaches above the top of a
-        table model or of a station's table of a station-specific model.
+        table model or of the table of a station with picks of a
+        station-specific model.
 
     See Also
     --------
@@ -671,6 +677,8 @@ def associate_tables(
     velocity_model, location_model = map(model_file, (velocity_model, location_model))
     require_columns(stations, ("id", "x", "y", "z"), "stations")
     ids = stations["id"].astype(str).tolist()
+    require_columns(picks, ("station", "phase", "time"), "picks")
+    used = stations["id"].astype(str).isin(picks["station"].astype(str)).to_numpy()
     xdist, zdist = table_extent(
         stations["x"],
         stations["y"],
@@ -680,11 +688,11 @@ def associate_tables(
         2 * float(DEFAULTS.value("padding", None)),
     )
     assoc = resolve_model(velocity_model, ids, xdist=xdist, zdist=zdist, **model_kw)
-    _check_search_depths(assoc, zlim, stations["z"], "velocity model")
+    _check_search_depths(assoc, zlim, stations["z"], "velocity model", used)
     loc = None
     if location_model is not None:
         loc = resolve_model(location_model, ids, xdist=xdist, zdist=zdist, **model_kw)
-        _check_search_depths(loc, zlim, stations["z"], "location model")
+        _check_search_depths(loc, zlim, stations["z"], "location model", used)
 
     limits = {"xlim": xlim, "ylim": ylim, "zlim": zlim, "time_before": time_before}
     events, assignments = run_df(picks, stations, assoc, loc, limits | params)

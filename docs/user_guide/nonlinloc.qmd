@@ -265,7 +265,7 @@ The control file is read as NLLoc reads it:
 
 - **Comments:** a line or a trailing word starting with `#` (`LOCSIG` and `LOCCOM` keep theirs). Other text after a statement's values is an error.
 - **`INCLUDE <file>`** is replaced by the file's statements. A relative path is relative to `root=`, by default the current directory (NLLoc's working directory); text (`control_inputs(text=...)`) with a relative `INCLUDE` needs `root=`. A missing file raises `FileNotFoundError`.
-- **`LOCMETH` Vp/Vs ratio:** a positive ratio becomes `control["locate"]["vp_vs_ratio"]`: S travel times are then the P grids' times times the ratio, so P grids suffice (as with `GTFILES ... P`). Compute only the phase `GTFILES` names, `travel_time_grids(..., phases=[gtfiles["wave"]])`, as in [the project below](#a-project-with-run-and-obs-directories). Given S grids as well, an S pick takes the ratio only when its station has a used P pick earlier in the event, as in NLLoc; an S pick without one takes its station's S grid, and the P grid times the ratio only when there is no S grid. So with S grids for every station, an unpaired S pick is located on the S grid, not on the scaled P times.
+- **`LOCMETH` Vp/Vs ratio:** a positive ratio becomes `control["locate"]["vp_vs_ratio"]`: S travel times are then the P grids' times times the ratio, so P grids suffice (as with `GTFILES ... P`). Compute only the phase `GTFILES` names, `travel_time_grids(..., phases=[gtfiles["wave"]])`, as in [the project below](#a-project-with-run-and-obs-directories). Given S grids as well, an S pick takes the ratio only when the first earlier P pick of its station in the event is used, as in NLLoc (a later P pick does not count, even when the first has zero weight); otherwise it takes its station's S grid, and the P grid times the ratio only when there is no S grid. So with S grids for every station, an unpaired S pick is located on the S grid, not on the scaled P times.
 
 `locate_arrays` warns once per call about the picks it dropped, counted by reason and phase (`PickSkippedWarning`, for example `68 pick(s) dropped by the location: no_grid (S 68)`); `dropped_pick` and `dropped_reason` list them.
 
@@ -325,6 +325,8 @@ Path("project/run/nlloc.in").write_text(text)
 ```
 
 ```{python}
+from pathlib import Path
+
 from aseis.core import velocity
 
 project = Path("project")  # NLLoc's working directory: run/, obs/, time/
