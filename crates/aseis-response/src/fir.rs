@@ -39,12 +39,14 @@ fn frac_div(x: f64, d: f64) -> f64 {
 }
 
 /// Whether [`chirp`] evaluates `taps` taps at `m` frequencies of `period`
-/// samples per turn exactly (its chirp phases stay below [`MAX_TURNS`]).
+/// samples per turn exactly: its chirp phases stay below [`MAX_TURNS`],
+/// and the period is below 2^53 samples (beyond, every frequency is 0 to
+/// rounding, and doubling the period could overflow).
 #[must_use]
 pub fn chirp_exact(taps: usize, m: usize, period: f64) -> bool {
     let n = taps.max(m) as f64;
-    period.is_finite()
-        && period > 0.0
+    period > 0.0
+        && period < (1u64 << 53) as f64
         && n * n / (2.0 * period) < MAX_TURNS
         && (taps.max(m) as u64) < 1 << 26
 }
@@ -188,6 +190,8 @@ mod tests {
         assert!(!chirp_exact(100, 1 << 26, 1e9));
         assert!(!chirp_exact(100, 1 << 20, 1e-4));
         assert!(!chirp_exact(100, 1000, f64::NAN));
+        assert!(!chirp_exact(100, 1000, f64::MAX));
+        assert!(!chirp_exact(100, 1000, 0.0));
         let f = frac_div(1e15 + 3.0, 1e15 / 7.0);
         assert!((0.0..1.0).contains(&f));
         assert!(frac_div(3.0, 3.0) < 1.0);
