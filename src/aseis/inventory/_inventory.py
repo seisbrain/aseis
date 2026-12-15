@@ -119,6 +119,7 @@ class _Source:
         self.channels: dict[int, Channel] = {}
         self.lock = threading.RLock()
         self._rust: dict[int, RustResponse] = {}
+        self._stations: dict[tuple, list[int]] | None = None
         self._columns()
 
     def _columns(self) -> None:
@@ -251,6 +252,25 @@ class _Source:
             else (self.cha_location[c], self.cha_code[c])
         )
         return (self.net_code[self.sta_network[s]], self.sta_code[s], loc, code)
+
+    def handed_with(self, key: tuple) -> list[int]:
+        """The handed-out channels with the SEED id ``key`` (by their
+        objects' codes), in document order."""
+        if self._stations is None:
+            stations: dict[tuple, list[int]] = {}
+            for s, code in enumerate(self.sta_code):
+                net = self.net_code[self.sta_network[s]]
+                stations.setdefault((net, code), []).append(s)
+            self._stations = stations
+        net, sta, loc, code = key
+        return [
+            c
+            for s in self._stations.get((net, sta), ())
+            for c in range(*self.sta_channels[s])
+            if (cha := self.channels.get(c)) is not None
+            and cha.code == code
+            and cha.location_code == loc
+        ]
 
     def response(self, c: int) -> Any:
         """What ``remove_response`` evaluates for channel ``c``: the
@@ -397,10 +417,8 @@ class _View:
                 # (Channels handed out since are matched by their objects.)
                 handed = [
                     c
-                    for c, cha in list(src.channels.items())
-                    if (members is None or c in members)
-                    and src.codes(c) == key
-                    and matches(cha, t)
+                    for c in src.handed_with(key)
+                    if (members is None or c in members) and matches(src.channels[c], t)
                 ]
                 found = sorted({c for c in found if c not in src.channels} | {*handed})
             return [src.response(c) for c in found]
@@ -413,7 +431,7 @@ class _View:
         src = self.source
         rust = src.doc.lookup([".".join(key)])["channels"].tolist()
         found = {c for c in rust if c not in src.channels}
-        found |= {c for c in list(src.channels) if src.codes(c) == key}
+        found.update(src.handed_with(key))
         members = self.members()
         return found if members is None else found & members
 
