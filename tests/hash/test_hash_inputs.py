@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from hash_helpers import add_arrivals, sp_ratios, true_origins
 
+import aseis.io as aio
 from aseis.core.tables import to_tables
 from aseis.hash import (
     EventSkippedWarning,
@@ -102,3 +103,16 @@ def test_event_id_labels_are_checked(dataset):
             focal_mechanisms_arrays(**(inputs | {"event_id": bad}), n_trials=1)
     plain = {k: v for k, v in inputs.items() if k != "event_id"}
     assert "event_id" not in focal_mechanisms_arrays(**plain, n_trials=1)
+
+
+def test_models_may_be_files(dataset, tmp_path):
+    """velocity_models takes what focal_mechanisms takes: files too."""
+    path = tmp_path / "model.csv"
+    aio.write_velocity_model(dataset.model, path)
+    from_file = focal_mechanism_inputs(dataset.catalog, dataset.inventory, path)
+    given = focal_mechanism_inputs(dataset.catalog, dataset.inventory, dataset.model)
+    np.testing.assert_array_equal(
+        from_file["tables"][0].angles, given["tables"][0].angles
+    )
+    with pytest.raises(ValueError, match="at least one velocity model"):
+        focal_mechanism_inputs(dataset.catalog, dataset.inventory, [])

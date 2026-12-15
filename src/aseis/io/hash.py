@@ -2,22 +2,22 @@
 HASH v1.2's own input files, the formats of its sample drivers
 (``vendor/hash`` in the aseis repository), parsed in Rust.
 
-- :func:`read_fpfit_phase`: hash_driver1's phase cards with rays
+- `read_fpfit_phase()`: hash_driver1's phase cards with rays
   (``north1.phase``);
-- :func:`read_scedc_phase`: the phase cards of hash_driver2 and
+- `read_scedc_phase()`: the phase cards of hash_driver2 and
   hash_driver3 (``north2.phase``);
-- :func:`read_amplitudes`: hash_driver3's amplitudes (``north3.amp``);
-- :func:`read_corrections`: GET_COR's S/P ratio corrections
+- `read_amplitudes()`: hash_driver3's amplitudes (``north3.amp``);
+- `read_corrections()`: GET_COR's S/P ratio corrections
   (``north3.statcor``);
-- :func:`read_reversals`: CHECK_POL's polarity reversals
-  (``scsn.reverse``), applied with :func:`apply_reversals`;
-- :func:`read_stations`: GETSTAT_TRI's stations (``scsn.stations``);
-- :func:`read_stations_5char`: GETSTAT_SCSN's stations with 5-character
+- `read_reversals()`: CHECK_POL's polarity reversals
+  (``scsn.reverse``), applied with `apply_reversals()`;
+- `read_stations()`: GETSTAT_TRI's stations (``scsn.stations``);
+- `read_stations_5char()`: GETSTAT_SCSN's stations with 5-character
   codes (``scsn.stations_5char``);
-- :func:`read_velocity`: MK_TABLE's velocity profiles (``vz.socal``).
+- `read_velocity()`: MK_TABLE's velocity profiles (``vz.socal``).
 
 Each reader takes a ``source`` (a path, ``bytes`` or a file object,
-compressed or not) or ``text=``, as every :mod:`aseis.io` reader does, and
+compressed or not) or ``text=``, as every `aseis.io` reader does, and
 returns DataFrames whose columns its docstring lists; text that is not the
 format raises ``ValueError`` naming the line.
 
@@ -37,7 +37,7 @@ angles from the downward vertical, azimuths clockwise from north),
 velocities in km/s (a velocity file's depths in km, as in a velocity
 model).
 
-Kinds (:func:`aseis.io.formats`): the phase files read as events and picks
+Kinds (`aseis.io.formats()`): the phase files read as events and picks
 (``hash.fpfit_phase``, ``hash.scedc_phase``), the station files as
 stations (``hash.stations``, ``hash.stations_5char``) and a velocity file
 as a 1D velocity model (``hash.velocity``, with ``vp_vs=``), each
@@ -154,6 +154,14 @@ def read_fpfit_phase(source=None, *, text=None) -> tuple[pd.DataFrame, pd.DataFr
     the others), distance (km) 59-62, takeoff angle 63-65, azimuth 76-78,
     takeoff and azimuth uncertainties 80-82 and 84-86.
 
+    Parameters
+    ----------
+    source : str, os.PathLike, bytes or file object, optional
+        The file: a path, its contents, or a binary or text file object
+        (compressed or not).
+    text : str, optional
+        The contents as text, instead of `source`.
+
     Returns
     -------
     events : pandas.DataFrame
@@ -166,7 +174,7 @@ def read_fpfit_phase(source=None, *, text=None) -> tuple[pd.DataFrame, pd.DataFr
         blank, and 0 means unknown, as in HASH).
     picks : pandas.DataFrame
         One row per card, in file order, in the columns of the aseis picks
-        table (:mod:`aseis.core.schema`): ``event_id``, ``resource_id``
+        table (`aseis.core.schema`): ``event_id``, ``resource_id``
         (``smi:local/hash/pick/<event_id>/<row>``), ``network``, ``station``,
         ``location`` and ``channel`` (empty but the station: the cards do
         not say), ``phase_hint`` (``P``), ``polarity`` (``positive`` for
@@ -179,6 +187,12 @@ def read_fpfit_phase(source=None, *, text=None) -> tuple[pd.DataFrame, pd.DataFr
         takeoff``), ``azimuth`` (degrees), and ``takeoff_uncertainty`` and
         ``azimuth_uncertainty`` (degrees; NaN if blank, where HASH uses 0,
         no perturbation).
+
+    Raises
+    ------
+    ValueError
+        If a line is not in the format (the message names the line and the
+        columns).
     """
     return _phase(open_source(source, text=text), _hash.parse_fpfit_phase)
 
@@ -196,15 +210,29 @@ def read_scedc_phase(source=None, *, text=None) -> tuple[pd.DataFrame, pd.DataFr
     140-143, event id 150-165. Card: station 1-4, network 6-7, channel
     10-12, onset 14 (``I`` or ``E``), polarity 16.
 
+    Parameters
+    ----------
+    source : str, os.PathLike, bytes or file object, optional
+        The file: a path, its contents, or a binary or text file object
+        (compressed or not).
+    text : str, optional
+        The contents as text, instead of `source`.
+
     Returns
     -------
     events : pandas.DataFrame
-        As for :func:`read_fpfit_phase`.
+        As for `read_fpfit_phase()`.
     picks : pandas.DataFrame
-        The first nine columns of :func:`read_fpfit_phase`'s picks, with
+        The first nine columns of `read_fpfit_phase()`'s picks, with
         the cards' ``network`` and ``channel``, and the ``onset`` of the
         card (hash_driver2 weighs a pick that is not ``impulsive`` as
         emergent; hash_driver3 uses impulsive ones only).
+
+    Raises
+    ------
+    ValueError
+        If a line is not in the format (the message names the line and the
+        columns).
     """
     return _phase(open_source(source, text=text), _hash.parse_scedc_phase)
 
@@ -219,6 +247,14 @@ def read_amplitudes(source=None, *, text=None) -> pd.DataFrame:
     columns hash_driver3 reads, which make its signal-to-noise ratios
     ``|P| / P noise`` and ``S / S noise``).
 
+    Parameters
+    ----------
+    source : str, os.PathLike, bytes or file object, optional
+        The file: a path, its contents, or a binary or text file object
+        (compressed or not).
+    text : str, optional
+        The contents as text, instead of `source`.
+
     Returns
     -------
     pandas.DataFrame
@@ -232,11 +268,17 @@ def read_amplitudes(source=None, *, text=None) -> pd.DataFrame:
     -----
     hash_driver3 makes an S/P ratio of a line when ``|p_amplitude|`` and
     ``s_amplitude`` are at least its ``ratmin`` times their noise and the
-    station has a correction (:func:`read_corrections`): ``log10(
+    station has a correction (`read_corrections()`): ``log10(
     s_amplitude / |p_amplitude|) - correction``, which is
-    :func:`aseis.hash.focal_mechanisms_arrays`' ``log_sp_ratio``;
-    :func:`aseis.hash.focal_mechanisms` takes the linear ratio ``10 **
+    `aseis.hash.focal_mechanisms_arrays()`' ``log_sp_ratio``;
+    `aseis.hash.focal_mechanisms()` takes the linear ratio ``10 **
     log_sp_ratio`` in its ``sp_ratios`` table.
+
+    Raises
+    ------
+    ValueError
+        If a line is not in the format (the message names the line and the
+        columns).
     """
     d = _parse(_hash.parse_amplitudes, open_source(source, text=text))
     return pd.DataFrame(
@@ -255,6 +297,14 @@ def read_corrections(source=None, *, text=None) -> pd.DataFrame:
     the sample file (its FORMAT statement reads one column to the left,
     which drops the correction's last digit: PORTING.md of ``aseis-hash``).
 
+    Parameters
+    ----------
+    source : str, os.PathLike, bytes or file object, optional
+        The file: a path, its contents, or a binary or text file object
+        (compressed or not).
+    text : str, optional
+        The contents as text, instead of `source`.
+
     Returns
     -------
     pandas.DataFrame
@@ -262,6 +312,12 @@ def read_corrections(source=None, *, text=None) -> pd.DataFrame:
         hash_driver3 subtracts from log10(S/P). GET_COR matches a ratio's
         station and the first two letters of its channel, ``V`` and ``E``
         alike in the first, whatever the network (``XX`` in the sample).
+
+    Raises
+    ------
+    ValueError
+        If a line is not in the format (the message names the line and the
+        columns).
     """
     d = _parse(_hash.parse_corrections, open_source(source, text=text))
     return pd.DataFrame(
@@ -275,6 +331,14 @@ def read_reversals(source=None, *, text=None) -> pd.DataFrame:
     ``scsn.reverse``): station 1-4, first day 6-13 and last day 15-22
     (``YYYYMMDD``; 0 or blank for an open start or end).
 
+    Parameters
+    ----------
+    source : str, os.PathLike, bytes or file object, optional
+        The file: a path, its contents, or a binary or text file object
+        (compressed or not).
+    text : str, optional
+        The contents as text, instead of `source`.
+
     Returns
     -------
     pandas.DataFrame
@@ -282,6 +346,12 @@ def read_reversals(source=None, *, text=None) -> pd.DataFrame:
         start of the day; NaT for an open one). HASH reverses the polarity
         of a pick at ``station`` (any network) when its event's date is
         from ``start`` to ``end``, both days included.
+
+    Raises
+    ------
+    ValueError
+        If a line is not in the format (the message names the line and the
+        columns).
     """
     d = _parse(_hash.parse_reversals, open_source(source, text=text))
     return pd.DataFrame(
@@ -305,12 +375,26 @@ def read_stations(source=None, *, text=None) -> pd.DataFrame:
     1-4, channel 6-8, latitude 42-50, longitude 52-61, elevation (m) 63-67
     and network 91-92.
 
+    Parameters
+    ----------
+    source : str, os.PathLike, bytes or file object, optional
+        The file: a path, its contents, or a binary or text file object
+        (compressed or not).
+    text : str, optional
+        The contents as text, instead of `source`.
+
     Returns
     -------
     pandas.DataFrame
         ``network``, ``station``, ``channel``, ``latitude``, ``longitude``
         (degrees) and ``elevation`` (m), one row per line in file order.
-        :func:`aseis.io.read_stations` gives the channel table.
+        `aseis.io.read_stations()` gives the channel table.
+
+    Raises
+    ------
+    ValueError
+        If a line is not in the format (the message names the line and the
+        columns).
     """
     return _station_table(_parse(_hash.parse_stations, open_source(source, text=text)))
 
@@ -322,10 +406,24 @@ def read_stations_5char(source=None, *, text=None) -> pd.DataFrame:
     latitude 51-59, longitude 61-70 and elevation (m) 72-76 (the columns of
     its FORMAT statement; its comment's are 10 to the right).
 
+    Parameters
+    ----------
+    source : str, os.PathLike, bytes or file object, optional
+        The file: a path, its contents, or a binary or text file object
+        (compressed or not).
+    text : str, optional
+        The contents as text, instead of `source`.
+
     Returns
     -------
     pandas.DataFrame
-        The columns of :func:`read_stations`.
+        The columns of `read_stations()`.
+
+    Raises
+    ------
+    ValueError
+        If a line is not in the format (the message names the line and the
+        columns).
     """
     return _station_table(
         _parse(_hash.parse_stations_5char, open_source(source, text=text))
@@ -337,6 +435,14 @@ def read_velocity(source=None, *, text=None) -> pd.DataFrame:
     Read MK_TABLE's velocity file (HASH's ``vz.socal`` and the others): a
     depth (km) and a P velocity (km/s) per line, free format.
 
+    Parameters
+    ----------
+    source : str, os.PathLike, bytes or file object, optional
+        The file: a path, its contents, or a binary or text file object
+        (compressed or not).
+    text : str, optional
+        The contents as text, instead of `source`.
+
     Returns
     -------
     pandas.DataFrame
@@ -344,8 +450,14 @@ def read_velocity(source=None, *, text=None) -> pd.DataFrame:
         interpolates (an interface is two points at one depth).
         ``aseis.hash.TakeoffTable(df.depth.values, df.vp.values)``
         tabulates the takeoff angles HASH computes from it;
-        :func:`aseis.io.read_velocity_model` (``vp_vs=``) gives a 1D model
+        `aseis.io.read_velocity_model()` (``vp_vs=``) gives a 1D model
         of constant layers.
+
+    Raises
+    ------
+    ValueError
+        If a line is not in the format (the message names the line and the
+        columns).
     """
     d = _parse(_hash.parse_velocity, open_source(source, text=text))
     return pd.DataFrame({"depth": d["depth"], "vp": d["vp"]})
@@ -367,11 +479,11 @@ def apply_reversals(
     Parameters
     ----------
     picks, events : pandas.DataFrame
-        A phase file's tables (:func:`read_fpfit_phase`,
-        :func:`read_scedc_phase`); picks find their event by ``event_id``
+        A phase file's tables (`read_fpfit_phase()`,
+        `read_scedc_phase()`); picks find their event by ``event_id``
         (``ValueError`` if events of different dates share one).
     reversals : pandas.DataFrame
-        :func:`read_reversals`.
+        `read_reversals()`.
 
     Returns
     -------
@@ -553,7 +665,8 @@ def _located(d: dict) -> bool:
 
 
 def _two_numbers(text: str) -> bool:
-    """Every line holds two numbers, as a HASH velocity file does."""
+    """Every line holds two numbers, as a HASH velocity file does (GrowClust's
+    vzmodel, ``growclust.vzmodel``, has three or more a line)."""
     return all(
         len(line.replace(",", " ").split()) == 2
         for line in text.splitlines()

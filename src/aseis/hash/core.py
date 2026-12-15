@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from types import MappingProxyType
 from typing import Any
@@ -16,20 +17,23 @@ from aseis.core import warnings as aw
 from aseis.core.checks import as_1d
 from aseis.core.params import Defaults
 from aseis.core.stations import StationsLike
-from aseis.core.velocity import check_layered_model, layer_nodes, require_1d
+from aseis.core.velocity import layer_nodes
 from aseis.hash._catalog import (
-    THREE_D_ALTERNATIVE,
     Inputs,
     check_sp_ratios,
     collect,
     mechanism_rows,
     models,
+    velocity_model,
 )
 from aseis.hash._warnings import (
     DepthClampedWarning,
     EventSkippedWarning,
     MechanismFailedWarning,
 )
+
+#: A 1D velocity model or a file of one.
+ModelLike = xr.Dataset | str | os.PathLike
 
 TakeoffTable = _hash.TakeoffTable
 """
@@ -64,7 +68,7 @@ The functions of this module share it, each taking the keys it has: the
 search parameters of :func:`focal_mechanisms_arrays` (all but
 ``max_output`` and ``use_sp_ratios`` also of :func:`focal_mechanisms`);
 ``azimuth_uncertainty``, ``takeoff_uncertainty`` and ``depth_uncertainty``
-of :func:`focal_mechanisms` and :func:`focal_mechanism_inputs`; the
+of `focal_mechanisms()` and `focal_mechanism_inputs()`; the
 ``table_*`` keys of :func:`takeoff_table`.
 """
 
@@ -130,7 +134,7 @@ def kernel() -> str:
 
 
 def takeoff_table(
-    model: xr.Dataset,
+    model: xr.Dataset | str | os.PathLike,
     *,
     max_depth: float | None = None,
     max_distance: float | None = None,
@@ -148,9 +152,10 @@ def takeoff_table(
 
     Parameters
     ----------
-    model : xarray.Dataset
+    model : xarray.Dataset or path
         1D model (:func:`aseis.core.velocity.layered_model`) whose P
-        velocities the rays are traced in.
+        velocities the rays are traced in, or a file of one
+        (:func:`aseis.io.read_velocity_model`).
     max_depth : float, default 100
         Deepest source depth of the table (km below sea level).
     max_distance : float, default 300
@@ -173,8 +178,7 @@ def takeoff_table(
     Parameters left ``None`` take the ``table_*`` values of :data:`DEFAULTS`.
     A 3D model raises ``ValueError``: HASH supports 1D models only.
     """
-    require_1d(model, "HASH", THREE_D_ALTERNATIVE)
-    model = check_layered_model(model)
+    model = velocity_model(model)
     top = model["depth"].values
     deepest = DEFAULTS["table_max_depth"] if max_depth is None else max_depth
     bottom = max(200.0, float(top[-1]) + 100.0, float(deepest) + 100.0)
@@ -268,16 +272,16 @@ def focal_mechanisms_arrays(
         0 or less means 1 km, as in HASH).
     log_sp_ratio : array_like of float, optional
         log10 of the S/P amplitude ratio, corrected for site effects, one
-        per observation; read only where polarity is 0. (The ``sp_ratio``
-        column of :func:`focal_mechanisms`' ``sp_ratios`` table is the
+        per observation; read only where polarity is 0. (The `sp_ratio`
+        column of the `sp_ratios` table of `focal_mechanisms()` is the
         linear ratio.)
     stream : array_like of int, optional
         Random stream of each event (default: its index); the same stream
         gives the same result in any batch.
     event_id : array_like, optional
         A label of each event (any values, one per event), returned as the
-        ``event_id`` column of the per-event results;
-        :func:`focal_mechanism_inputs` gives the events' ids.
+        `event_id` column of the per-event results;
+        `focal_mechanism_inputs()` gives the events' ids.
     min_observations : int, default 8
         Fewer usable observations (polarities, plus S/P ratios with
         ``use_sp_ratios``) give status 1.
@@ -377,7 +381,7 @@ def focal_mechanisms_arrays(
 def focal_mechanism_inputs(
     catalog,
     stations: StationsLike | None = None,
-    velocity_models: xr.Dataset | Sequence[xr.Dataset] | None = None,
+    velocity_models: ModelLike | Sequence[ModelLike] | None = None,
     *,
     sp_ratios: pd.DataFrame | None = None,
     max_distance: float | None = None,
@@ -387,32 +391,31 @@ def focal_mechanism_inputs(
     max_depth: float | None = None,
 ) -> dict[str, Any]:
     """
-    The inputs :func:`focal_mechanisms` gives :func:`focal_mechanisms_arrays`
-    for a catalog, as the keywords of :func:`focal_mechanisms_arrays`.
+    The arrays `focal_mechanisms()` runs `focal_mechanisms_arrays()` on.
 
-    ``focal_mechanisms_arrays(**inputs, ...)``, with the search parameters
-    of the :func:`focal_mechanisms` call (``max_distance`` again among
-    them), gives the result :func:`focal_mechanisms` turns into focal
-    mechanisms, as named arrays: per event its ``event_id``, ``status``,
-    ``quality``, ``azimuthal_gap``, ``takeoff_gap``, ``n_acceptable``;
-    per solution its ``probability``, plane uncertainties,
-    ``misfit_fraction``, ``sp_misfit``, ``station_distribution_ratio`` and
-    ``solution_quality`` (see :func:`focal_mechanisms_arrays`). Events are
-    in catalog order, as :func:`focal_mechanisms` reads and selects them
-    (with the same warnings for skipped events and observations).
+    The arrays are returned as the keywords of `focal_mechanisms_arrays()`.
+    `focal_mechanisms_arrays(**inputs, ...)`, with the search parameters of
+    the `focal_mechanisms()` call (`max_distance` again among them), gives
+    the result `focal_mechanisms()` turns into focal mechanisms, as named
+    arrays: per event its `event_id`, `status`, `quality`, `azimuthal_gap`,
+    `takeoff_gap`, `n_acceptable`; per solution its `probability`, plane
+    uncertainties, `misfit_fraction`, `sp_misfit`,
+    `station_distribution_ratio` and `solution_quality`. Events are in
+    catalog order, as `focal_mechanisms()` reads and selects them (with the
+    same warnings for skipped events and observations).
 
     Parameters
     ----------
     catalog : Catalog or EventTables
-        Located events, as for :func:`focal_mechanisms`.
+        Located events, as for `focal_mechanisms()`.
     stations : Inventory or DataFrame, optional
-        Station coordinates, needed with ``velocity_models``.
-    velocity_models : xarray.Dataset or sequence of them, optional
-        1D models to compute takeoff angles in; without them the arrivals'
-        rays are used.
+        Station coordinates, needed with `velocity_models`.
+    velocity_models : xarray.Dataset, path, or sequence of them, optional
+        1D models, or files of them (`aseis.io.read_velocity_model()`), to
+        compute takeoff angles in; without them the arrivals' rays are used.
     sp_ratios : DataFrame, optional
-        S/P ratio table (``sp_ratio`` linear), as for
-        :func:`focal_mechanisms`.
+        S/P ratio table (column `sp_ratio`, linear), as for
+        `focal_mechanisms()`.
     max_distance : float, default 120
         Largest source-station distance used (km); with velocity models,
         the takeoff tables reach at least this far.
@@ -431,13 +434,19 @@ def focal_mechanism_inputs(
     Returns
     -------
     dict
-        ``azimuth``, ``distance``, ``polarity``, ``impulsive``,
-        ``offsets``, ``log_sp_ratio`` (log10 of the ``sp_ratio`` column of
-        ``sp_ratios``, 0 for polarities), ``stream`` (each event's random
-        stream, from its resource id), ``event_id`` (the events' ids) and
-        ``use_sp_ratios`` (whether ``sp_ratios`` were given), and the rays:
-        ``tables``, ``depth`` and ``depth_sigma`` with velocity models,
-        else ``takeoff``, ``azimuth_sigma`` and ``takeoff_sigma``.
+        `azimuth`, `distance`, `polarity`, `impulsive`, `offsets`,
+        `log_sp_ratio` (log10 of the `sp_ratio` column of `sp_ratios`, 0
+        for polarities), `stream` (each event's random stream, from its
+        resource id), `event_id` (the events' ids) and `use_sp_ratios`
+        (whether `sp_ratios` were given), and the rays: `tables`, `depth`
+        and `depth_sigma` with velocity models, else `takeoff`,
+        `azimuth_sigma` and `takeoff_sigma`.
+
+    Raises
+    ------
+    ValueError
+        If a model, the S/P ratio table or `max_distance` is invalid, or
+        `velocity_models` are given without `stations`.
 
     Examples
     --------
@@ -449,15 +458,11 @@ def focal_mechanism_inputs(
     >>> len(out["event_id"]), len(out["quality"])
     (2, 2)
     """
-    model_list = models(velocity_models)
-    if model_list and stations is None:
-        raise ValueError("stations are needed when velocity_models are given")
-    check_sp_ratios(sp_ratios)
-    _hash.check_params(**DEFAULTS.collect(locals(), ("max_distance",)))
     return _gather(
         catalog,
         stations,
-        model_list,
+        velocity_models,
+        DEFAULTS.collect(locals(), ("max_distance",)),
         sp_ratios=sp_ratios,
         max_distance=max_distance,
         azimuth_uncertainty=azimuth_uncertainty,
@@ -470,7 +475,8 @@ def focal_mechanism_inputs(
 def _gather(
     catalog,
     stations,
-    model_list: list[xr.Dataset],
+    velocity_models,
+    params: dict[str, Any],
     *,
     sp_ratios,
     max_distance,
@@ -480,10 +486,19 @@ def _gather(
     max_depth,
 ) -> tuple[Inputs, dict[str, Any]]:
     """
-    The events and observations of a catalog (:func:`aseis.hash._catalog.collect`,
-    with the :class:`EventSkippedWarning`) and the keywords of
-    :func:`focal_mechanisms_arrays` they make (:func:`focal_mechanism_inputs`).
+    The events and observations of a catalog (`collect()`, with the
+    `EventSkippedWarning`) and the keywords of `focal_mechanisms_arrays()`
+    they make, for `focal_mechanisms()` and `focal_mechanism_inputs()`.
+
+    The models (Datasets or files), the S/P ratio table and the search
+    parameters ``params`` are checked first, before the catalog is read.
     """
+    model_list = models(velocity_models)
+    if model_list and stations is None:
+        raise ValueError("stations are needed when velocity_models are given")
+    check_sp_ratios(sp_ratios)
+    # Parameter errors (and bad tables) fail before the catalog is read.
+    _hash.check_params(**params)
     azimuth_uncertainty = float(
         DEFAULTS.value("azimuth_uncertainty", azimuth_uncertainty)
     )
@@ -555,7 +570,7 @@ def _failure(out: dict, i, params: dict) -> str:
 def focal_mechanisms(
     catalog,
     stations: StationsLike | None = None,
-    velocity_models: xr.Dataset | Sequence[xr.Dataset] | None = None,
+    velocity_models: ModelLike | Sequence[ModelLike] | None = None,
     *,
     sp_ratios: pd.DataFrame | None = None,
     min_observations: int | None = None,
@@ -612,9 +627,10 @@ def focal_mechanisms(
     stations : Inventory or DataFrame, optional
         Station coordinates, needed with ``velocity_models`` (see
         :func:`aseis.core.stations.channel_table`).
-    velocity_models : xarray.Dataset or sequence of them, optional
-        1D models (:func:`aseis.core.velocity.layered_model`) to compute
-        takeoff angles in; without them the arrivals' rays are used. HASH
+    velocity_models : xarray.Dataset, path, or sequence of them, optional
+        1D models (:func:`aseis.core.velocity.layered_model`), or files of
+        them (:func:`aseis.io.read_velocity_model`), to compute takeoff
+        angles in; without them the arrivals' rays are used. HASH
         supports 1D models only: for a 3D model, locate with
         :func:`aseis.nonlinloc.locate` and pass the located catalog without
         velocity models.
@@ -745,24 +761,19 @@ def focal_mechanisms(
     <deg> deg; takeoff gap <deg> deg; acceptable mechanisms <n>; solution
     <k> of <n>"``, followed with S/P ratios by ``"; S/P ratios <n>, misfit
     <m>"`` (the number of ratios used and their mean absolute log10
-    misfit). For these as numbers, run :func:`focal_mechanisms_arrays` on
-    :func:`focal_mechanism_inputs`, which gives every statistic as a named
+    misfit). For these as numbers, run `focal_mechanisms_arrays()` on
+    `focal_mechanism_inputs()`, which gives every statistic as a named
     array with the event ids.
     """
     T.check_input(catalog, inplace=inplace)
-    model_list = models(velocity_models)
-    if model_list and stations is None:
-        raise ValueError("stations are needed when velocity_models are given")
-    check_sp_ratios(sp_ratios)
     params: dict[str, Any] = DEFAULTS.collect(locals(), _CATALOG_KEYWORDS) | {
         "max_output": 0
     }
-    # Parameter errors (and bad tables) fail before the catalog is read.
-    _hash.check_params(**params)
     inputs, arrays = _gather(
         catalog,
         stations,
-        model_list,
+        velocity_models,
+        params,
         sp_ratios=sp_ratios,
         max_distance=max_distance,
         azimuth_uncertainty=azimuth_uncertainty,
