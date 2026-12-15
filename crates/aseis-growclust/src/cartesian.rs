@@ -24,7 +24,7 @@ use crate::run::{
 use crate::stats::{mad, mean};
 use crate::velocity::{Phase, TableLookup, TravelTimeTables};
 use aseis_core::geo::wrap_dlon;
-use aseis_core::proj::Projection;
+use aseis_core::proj::{Projection, ProjectionKind};
 
 /// Fewest bootstrap resamples for which uncertainties are computed
 /// (`compute_bootstats` requires `nboot > 1`; the Fortran program 3).
@@ -657,6 +657,12 @@ pub(crate) fn relocate_3d_cancellable(
         return Err(GrowClustError::param(
             "datum",
             "must be zero with GrowClust3D travel times (depths are used as given)",
+        ));
+    }
+    if projection.kind() == ProjectionKind::Identity {
+        return Err(GrowClustError::param(
+            "projection",
+            "NONE (x longitude, y latitude in degrees) is not a frame in km",
         ));
     }
     check_run_inputs(events, stations, dts, cfg)?;

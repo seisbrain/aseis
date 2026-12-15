@@ -538,6 +538,35 @@ fn transverse_mercator_domain() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("outside the domain"), "{err}");
+    // NonLinLoc's NONE (degrees) is not a frame: a typed error.
+    let none = aseis_growclust::Projection::from_nll_trans("NONE").unwrap();
+    let err = relocate_3d(
+        &Events {
+            time: v(&z),
+            lat: v(&z),
+            lon: v(&z),
+            depth: v(&[5.0]),
+        },
+        &Stations {
+            lat: v(&[]),
+            lon: v(&[]),
+            elev: v(&[]),
+        },
+        &DiffTimes {
+            ev1: v(&[]),
+            ev2: v(&[]),
+            station: v(&[]),
+            phase: v(&[]),
+            dt: v(&[]),
+            rxcor: v(&[]),
+        },
+        TravelTimeModel::Grids(&StationGrids::default()),
+        &none,
+        &config(),
+        &GrowClust3DOptions::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("NONE"), "{err}");
 }
 
 #[test]

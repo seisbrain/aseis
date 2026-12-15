@@ -107,8 +107,12 @@ def test_transverse_mercator_scale_and_false_easting():
     )
     # PROJ 9.5.1: +proj=tmerc +lat_0=36 +lon_0=-117 +k_0=0.9996 +x_0=500000
     x, y = p.to_xy([36.5, 35.4], [-117.5, -116.2])
-    np.testing.assert_allclose(x, [455.2222001952508, 572.6450758234498], atol=1e-9)
-    np.testing.assert_allclose(y, [55.57584742478494, -66.2516442119232], atol=1e-9)
+    np.testing.assert_allclose(
+        x, [455.2222001952508, 572.6450758234498], atol=1e-9, rtol=0
+    )
+    np.testing.assert_allclose(
+        y, [55.57584742478494, -66.2516442119232], atol=1e-9, rtol=0
+    )
     assert (p.scale, p.false_easting) == (0.9996, 500.0)
     # NonLinLoc's TRANS_MERC with its own ellipsoid table
     nll = Projection.from_trans("TRANS_MERC WGS-84 36 -117 0 1 500000 0.9996")

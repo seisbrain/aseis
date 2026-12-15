@@ -622,10 +622,22 @@ mod tests {
         // GrowClust3D's reading: PROJ's WGS84.
         let legacy = p.growclust3d().unwrap();
         assert_eq!(legacy.ellipsoid().unwrap().id, EllipsoidId::Proj("WGS84"));
-        // GrowClust3D's TRANS form of the line.
-        let lam =
-            "2 2 2 0 0 0 1 1 1 TIME FLOAT\nSTA 0 0 0\nTRANS LAMBERT Clarke-1880 30 10 20 40 5\n";
+        // A TRANS line: labelled as GrowClust3D's `read_nll_head` reads
+        // it (as TRANSFORM), or positional as a TRANS statement; the same.
+        let lam = "2 2 2 0 0 0 1 1 1 TIME FLOAT\nSTA 0 0 0\nTRANS LAMBERT RefEllipsoid \
+                   Clarke-1880 LatOrig 30 LongOrig 10 FirstStdParal 20 SecondStdParal 40 RotCW 5\n";
         let p = parse(lam).unwrap().0.unwrap();
+        let positional =
+            "2 2 2 0 0 0 1 1 1 TIME FLOAT\nSTA 0 0 0\nTRANS LAMBERT Clarke-1880 30 10 20 40 5\n";
+        assert_eq!(parse(positional).unwrap().0.unwrap(), p);
+        let transform = lam.replace("TRANS LAMBERT", "TRANSFORM  LAMBERT");
+        assert_eq!(parse(&transform).unwrap().0.unwrap(), p);
+        let simple_trans = "2 2 2 0 0 0 1 1 1 TIME FLOAT\nSTA 0 0 0\n\
+                            TRANS SIMPLE LatOrig 30 LongOrig 10 RotCW 5\n";
+        assert_eq!(
+            parse(simple_trans).unwrap().0.unwrap().kind(),
+            ProjectionKind::Simple
+        );
         assert_eq!(
             p.kind(),
             ProjectionKind::LambertConformalConic {

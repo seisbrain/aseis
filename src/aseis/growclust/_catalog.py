@@ -25,6 +25,7 @@ from aseis.growclust.core import (
     _REPLACED,
     DEFAULTS,
     PROGRAM,
+    _check_model,
     _check_sizes,
     _config,
     relocate_tables,
@@ -345,6 +346,7 @@ def relocate(
     # Parameters and sizes are checked before anything is read or copied.
     with_grids = grids is not None or isinstance(velocity_model, xr.Dataset)
     config = _config(options, with_grids or projection is not None, with_grids)
+    _check_model(velocity_model, projection, legacy_growclust)
     _check_sizes(_n_events(catalog), None, len(differential_times), config)
 
     tic = _time.perf_counter()

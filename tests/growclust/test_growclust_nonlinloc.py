@@ -133,7 +133,8 @@ def north(station, degrees: float) -> None:
 
 
 def cluster_error(cat, res, truth, projection):
-    """RMS (km) of centroid-relative errors of the clustered events."""
+    """RMS (km) of centroid-relative errors of the clustered events, in 3D
+    and horizontally."""
     m = res["events"]["cluster_size"] > 1
     o = [e.preferred_origin() for e in cat]
     x, y = projection.to_xy(
@@ -143,15 +144,22 @@ def cluster_error(cat, res, truth, projection):
     tx, ty = projection.to_xy(truth["latitude"].values, truth["longitude"].values)
     t = np.column_stack([tx, ty, truth["depth_km"].values])[m]
     a, b = xyz - xyz.mean(axis=0), t - t.mean(axis=0)
-    return np.sqrt(((a - b) ** 2).sum(axis=1).mean()), np.hypot(*(a - b)[:, :2].T).max()
+    d = a - b
+    return np.sqrt((d**2).sum(axis=1).mean()), np.sqrt(
+        (d[:, :2] ** 2).sum(axis=1).mean()
+    )
 
 
 def test_a_three_d_velocity_model():
     """``velocity_model=<3D Dataset>`` (the ``synthetic3d`` example, picks
     from NonLinLoc's grids of that model): travel-time grids of the model
-    by NonLinLoc, then GrowClust3D, recovers the truth better than the 1D
-    model it was made from. Measured: clustered events 0.294 km (0.067 km
-    horizontally) against 0.353 km (0.107 km) for the 1D model."""
+    by NonLinLoc, then GrowClust3D, recovers the truth at least as well as
+    the layered model it was made from, through the same solver on the
+    same nodes and GrowClust3D, and better than that model's 1D tables and
+    GrowClust. Measured RMS of the clustered events' centroid-relative
+    errors: 0.294 km (0.067 km horizontally; P residual RMS 33 ms), against
+    0.297 km (0.105 km; 38 ms) for the sampled layered model and 0.353 km
+    (0.107 km; 43 ms) for the 1D path."""
     ex = examples.load("synthetic3d")
     one_d = examples.load("synthetic").model
     projection = Projection.from_string(ex.model.attrs["projection"])
@@ -160,6 +168,11 @@ def test_a_three_d_velocity_model():
         warnings.simplefilter("error")
         cat3, res3 = relocate(*args, ex.model, return_arrays=True)
     cat1, res1 = relocate(*args, one_d, return_arrays=True)
+    m = ex.model
+    sampled = one_d.to_grid(
+        m["x"].values, m["y"].values, m["depth"].values, projection, spacing=1.0
+    )
+    cats, ress = relocate(*args, sampled, return_arrays=True)
     assert res3["settings"]["datum"] == "zero" and "tables" in res3["timings"]
     np.testing.assert_array_equal(
         res3["events"]["cluster_size"], res1["events"]["cluster_size"]
@@ -167,8 +180,10 @@ def test_a_three_d_velocity_model():
     assert (res3["events"]["cluster_size"] > 1).sum() >= 9
     err3, h3 = cluster_error(cat3, res3, ex.truth, projection)
     err1, h1 = cluster_error(cat1, res1, ex.truth, projection)
-    assert err3 < 0.9 * err1, (err3, err1)
-    assert h3 < 0.8 * h1, (h3, h1)
+    errs, hs = cluster_error(cats, ress, ex.truth, projection)
+    assert err3 <= errs and h3 < 0.75 * hs, (err3, errs, h3, hs)
+    assert res3["summary"]["rms_p"] < 0.95 * ress["summary"]["rms_p"]
+    assert err3 < 0.9 * err1 and h3 < 0.75 * h1, (err3, err1, h3, h1)
     assert res3["summary"]["rms_p"] < 0.85 * res1["summary"]["rms_p"]
     # The same as the model's grids given as grids (Datasets of time and
     # angles, whose times are used).
@@ -215,3 +230,35 @@ def test_no_station_inside_a_three_d_model():
     empty = ex.differential_times.iloc[:0]
     _, res = relocate(ex.catalog, ex.inventory, empty, ex.model, return_arrays=True)
     assert (res["events"]["cluster_size"] == 1).all()
+
+
+def test_three_d_model_checks():
+    """The model and its frame are checked before any work, also without
+    differential times; stations the differential times do not use are not
+    computed (one far outside the model does not warn)."""
+    ex = examples.load("synthetic3d")
+    args = (ex.catalog, ex.inventory, ex.differential_times.iloc[:0])
+    other = Projection.from_trans("AZIMUTHAL_EQUIDIST WGS-84 40 -120 10")
+    with pytest.raises(ValueError, match="differs from the relocation projection"):
+        relocate(*args, ex.model, projection=other)
+    for bad, match in (
+        (xr.Dataset(), "vp"),
+        (
+            ex.model.isel(depth=slice(0, None, 2)).assign_attrs(ex.model.attrs),
+            "cubic|spacing",
+        ),
+    ):
+        with pytest.raises(ValueError, match=match):
+            relocate(*args, bad)
+    # GrowClust3D's reading of the model's frame, given as the projection.
+    legacy = Projection.from_string(ex.model.attrs["projection"]).with_proj_ellipsoid()
+    relocate(*args, ex.model, projection=legacy, legacy_growclust=True)
+    far = ex.inventory.copy()
+    extra = far[0][0].copy()
+    extra.code = "FAR"
+    for c in (extra, *extra):
+        c.latitude = -60.0
+    far[0].stations.append(extra)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        relocate(ex.catalog, far, ex.differential_times, ex.model)

@@ -172,6 +172,22 @@ def test_missing_grids_and_projection_checks(data):
         relocate_arrays(*([np.zeros(0)] * 13), grids=[])
     with pytest.raises(ValueError, match="NONE"):
         relocate(*args, grids=bare, projection="NONE")
+    # relocate_arrays compares the grids' frames too, taking a NonLinLoc
+    # frame as read or as GrowClust3D reads it (relocate_tables decides).
+    grid = data["grids"][("XX_S00_--", "P")]
+    nll = regrid(
+        {0: grid}, projection=Projection.from_trans("TRANS_MERC WGS-84 36 -117 20")
+    )[0]
+    arrays = raw_args(n_stations=1)
+    simple = regrid({0: grid}, projection=Projection.from_trans("SIMPLE 36 -117 20"))[0]
+    for g in (grid, nll, simple):
+        with pytest.raises(ValueError, match="differs from the relocation"):
+            relocate_arrays(*arrays, grids=[g], p_grid=[0], projection=other)
+    for frame in (nll.attrs["projection"], _legacy(nll.attrs["projection"])):
+        relocate_arrays(*arrays, grids=[nll], p_grid=[0], projection=frame)
+    # legacy_growclust is a bool.
+    with pytest.raises(ValueError, match="legacy_growclust must be True or False"):
+        relocate(*args, grids=data["grids"], legacy_growclust="False")
     # Grids that are not travel-time grids, or not grids, and bad keys.
     velocity = make_grid(
         np.ones((2, 2, 2)), origin=(0, 0, 0), spacing=(1, 1, 1), grid_type="VELOCITY"
@@ -273,6 +289,11 @@ def test_station_labels_and_locations(data):
     ):
         _, res = relocate(*args, grids=moved, return_arrays=True)
     np.testing.assert_array_equal(res["events"]["depth"], base["events"]["depth"])
+    # A grid without a projection is compared in the relocation frame.
+    bare = regrid(data["grids"], projection=None)
+    away = regrid({("XX_S02_--", "P"): moved[("XX_S02_--", "P")]}, projection=None)
+    with pytest.warns(GridSourceWarning, match=rf": XX.S02 \({off} m\)"):
+        relocate(*args, grids=bare | away, projection=data["projection"])
     # Within 1 m (and with the station's burial depth) it does not warn.
     near = regrid(data["grids"])
     for g in near.values():
@@ -284,14 +305,20 @@ def test_station_labels_and_locations(data):
         relocate(data["catalog"], buried, data["dts"], grids=near)
 
 
-def write_nll(stem, values, grid_type, transform, origin=(-6.0, -6.0, 0.0)):
+def write_nll(
+    stem,
+    values,
+    grid_type,
+    transform,
+    origin=(-6.0, -6.0, 0.0),
+    spacing=(0.25, 0.25, 0.5),
+):
     """A NonLinLoc grid file pair written by hand (GrowClust3D's TRANS form
     or a TRANSFORM line)."""
     shape = " ".join(str(n) for n in values.shape)
     o = " ".join(str(v) for v in origin)
-    head = (
-        f"{shape}  {o}  0.25 0.25 0.5 {grid_type} FLOAT\nS00 1.0 2.0 0.0\n{transform}\n"
-    )
+    d = " ".join(str(v) for v in spacing)
+    head = f"{shape}  {o}  {d} {grid_type} FLOAT\nS00 1.0 2.0 0.0\n{transform}\n"
     with open(f"{stem}.hdr", "w") as f:
         f.write(head)
     values.astype("<f4").tofile(f"{stem}.buf")
@@ -391,7 +418,7 @@ def test_nonlinloc_frames_are_accepted(tmp_path, data, transform, kind, legacy):
     dist, depth = np.arange(161) * 0.5, np.arange(41) * 0.5
     times = (np.hypot(dist[:, None], depth[None, :]) / VP)[np.newaxis]
     stem = tmp_path / "frame.P.S00.time"
-    write_nll(stem, times, "TIME2D", transform, origin=(0.0, 0.0, 0.0))
+    write_nll(stem, times, "TIME2D", transform, (0.0, 0.0, 0.0), (0.5, 0.5, 0.5))
     g = read_grid(stem)
     p = Projection.from_string(g.attrs["projection"])
     assert p.kind == kind
@@ -404,12 +431,13 @@ def test_nonlinloc_frames_are_accepted(tmp_path, data, transform, kind, legacy):
     else:
         _, old = relocate(*args, grids=grids, legacy_growclust=True, return_arrays=True)
         assert old["summary"]["n_relocated"] >= 6
-        # The spherical and geodesic frames differ by 0.33 % of the distance
-        # from the origin: metres for this cluster (within 3 km of it).
-        a = np.column_stack([res["events"]["latitude"], res["events"]["longitude"]])
-        b = np.column_stack([old["events"]["latitude"], old["events"]["longitude"]])
-        assert not np.array_equal(a, b)
-        assert np.abs(a - b).max() < 1e-3
+        # The spherical and geodesic frames differ by up to 0.33 % of the
+        # distance from the origin here (36N): the stations, 15 to 35 km
+        # away, by up to 115 m, which moves the events by up to 11.3 m.
+        x0, y0 = p.to_xy(res["events"]["latitude"], res["events"]["longitude"])
+        x1, y1 = p.to_xy(old["events"]["latitude"], old["events"]["longitude"])
+        shift = np.hypot(x1 - x0, y1 - y0) * 1000
+        assert 3 < shift.max() < 30, shift.max()
 
 
 def test_projection_pins():
@@ -425,12 +453,21 @@ def test_projection_pins():
         "tmerc", "WGS84", 36.0, -117.0, scale=0.9996, false_easting=500.0
     )
     x, y = utm.to_xy(np.array([36.5, 35.4]), np.array([-117.5, -116.2]))
-    np.testing.assert_allclose(x, [455.2222001952508, 572.6450758234498], atol=1e-9)
-    np.testing.assert_allclose(y, [55.57584742478494, -66.2516442119232], atol=1e-9)
+    np.testing.assert_allclose(
+        x, [455.2222001952508, 572.6450758234498], atol=1e-9, rtol=0
+    )
+    np.testing.assert_allclose(
+        y, [55.57584742478494, -66.2516442119232], atol=1e-9, rtol=0
+    )
     # Outside the transverse Mercator's domain, PROJ and the port give
     # infinity (and relocation refuses such events).
     x, _ = Projection.from_proj("tmerc", "WGS84", 0.0, 0.0).to_xy(0.0, [80.0, 85.0])
     assert np.isfinite(x[0]) and np.isinf(x[1])
+
+
+def _legacy(text: str) -> Projection:
+    """GrowClust3D's reading of a projection's text."""
+    return Projection.from_string(text).with_proj_ellipsoid()
 
 
 def raw_args(n_events=3, n_stations=2):
@@ -473,6 +510,7 @@ def test_relocate_3d_binding_checks():
             _gc.relocate_3d(*raw_args(), **kw)
 
     bad("Projection", projection="tmerc", tables=small_tables())
+    bad("NONE", projection=Projection.from_trans("NONE"), grids=ok)
     bad("either tables or grids")
     bad("either tables or grids", grids=ok, tables=small_tables())
     bad("need grids", tables=small_tables(), p_grid=np.zeros(2, np.int64))
