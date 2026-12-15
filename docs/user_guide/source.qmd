@@ -4,27 +4,9 @@ title: "Source parameters and magnitudes"
 
 `aseis.source` measures earthquake sources from response-removed records: displacement spectra of P or S windows, Brune fits with whole-path attenuation and the source parameters that follow from them (Mw, corner frequency, t*, seismic moment, source radius, static stress drop, radiated energy, Me, apparent stress), their event averages, peak ground motion, and local magnitudes from Wood-Anderson amplitudes.
 
-**Method:** SourceSpec 1.8 (Claudio Satriano and co-authors, CeCILL-2.1), rewritten in Rust; its functions are the oracle of the differential tests · **Not included:** teleseismic magnitudes (mb, Ms, mB, Mwp), duration magnitudes, moment-tensor inversion · [Differences](#differences-from-sourcespec)
-
 Every quantity is in SI base units: m, s, Hz, m/s, kg/m³, N·m, J and Pa; angles in degrees. Velocity models stay in km and km/s like everywhere in aseis.
 
-## Which function
-
-| You have | You want | Call |
-|---|---|---|
-| catalog with picks, velocity records | displacement spectra with noise and weights | `asrc.spectra` |
-| spectra, stations, 1D model | per-station Mw, fc, t*, M0, radius, stress drop, Er, Me | `asrc.fit_spectra` |
-| per-station fits | event averages with uncertainties, outliers rejected | `asrc.source_parameters` |
-| event averages | `Mw` and `Me` magnitudes in the catalog | `asrc.spectral_magnitudes` |
-| records in m, m/s or m/s² | PGD, PGV or PGA per trace | `asrc.peak_ground_motion` |
-| two horizontal components | larger, geometric mean, vector sum, RotD50, RotD100 | `asrc.horizontal_peaks` |
-| velocity records | Wood-Anderson records | `asrc.wood_anderson` |
-| Wood-Anderson records, catalog with picks | `ML` magnitudes and `AML` amplitudes in the catalog | `asrc.local_magnitudes` |
-| numbers | conversions | `asrc.moment_magnitude`, `asrc.seismic_moment`, `asrc.energy_magnitude`, `asrc.local_magnitude`, `asrc.brune_spectrum`, `asrc.radiation_pattern` |
-
-Each step is one call; none removes the instrument response, filters or reads files. With real data, remove the response first: `st.remove_response(inventory, output="VEL")`.
-
-## A synthetic example
+## Example
 
 Two events with known sources, Mw 2.5 with fc = 8 Hz and Mw 3.5 with fc = 3 Hz, both with t* = 0.02 s, recorded at eight stations. The records are velocity: a causal Brune pulse scaled by the moment, the distance, the average radiation pattern and the free surface, plus white noise.
 
@@ -88,6 +70,24 @@ for event in cat:
     print([f"{m.magnitude_type} {m.mag:.2f}" for m in event.magnitudes])
 print(cat[0].magnitudes[0].comments[0].text)
 ```
+
+## Which function
+
+| You have | You want | Call |
+|---|---|---|
+| catalog with picks, velocity records | displacement spectra with noise and weights | `asrc.spectra` |
+| spectra, stations, 1D model | per-station Mw, fc, t*, M0, radius, stress drop, Er, Me | `asrc.fit_spectra` |
+| per-station fits | event averages with uncertainties, outliers rejected | `asrc.source_parameters` |
+| event averages | `Mw` and `Me` magnitudes in the catalog | `asrc.spectral_magnitudes` |
+| records in m, m/s or m/s² | PGD, PGV or PGA per trace | `asrc.peak_ground_motion` |
+| two horizontal components | larger, geometric mean, vector sum, RotD50, RotD100 | `asrc.horizontal_peaks` |
+| velocity records | Wood-Anderson records | `asrc.wood_anderson` |
+| Wood-Anderson records, catalog with picks | `ML` magnitudes and `AML` amplitudes in the catalog | `asrc.local_magnitudes` |
+| numbers | conversions | `asrc.moment_magnitude`, `asrc.seismic_moment`, `asrc.energy_magnitude`, `asrc.local_magnitude`, `asrc.brune_spectrum`, `asrc.radiation_pattern` |
+
+Each step is one call; none removes the instrument response, filters or reads files. With real data, remove the response first: `st.remove_response(inventory, output="VEL")`.
+
+**Method:** SourceSpec 1.8 (Claudio Satriano and co-authors, CeCILL-2.1), rewritten in Rust; its functions are the oracle of the differential tests · **Not included:** teleseismic magnitudes (mb, Ms, mB, Mwp), duration magnitudes, moment-tensor inversion · [Differences](#differences-from-sourcespec)
 
 ## Local magnitude
 
