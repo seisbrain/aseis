@@ -25,11 +25,13 @@ fn err<T>(msg: impl std::fmt::Display) -> PyResult<T> {
     Err(value_error(msg))
 }
 
-fn arr3<T: Copy>(name: &str, v: Vec<T>) -> PyResult<[T; 3]> {
+/// `v` as three values; ``ValueError`` naming `name` otherwise.
+pub(crate) fn arr3<T: Copy>(name: &str, v: Vec<T>) -> PyResult<[T; 3]> {
     <[T; 3]>::try_from(v).or_else(|_| err(format!("{name} needs 3 values")))
 }
 
-fn shape3(shape: Vec<i64>) -> PyResult<[usize; 3]> {
+/// A grid shape of three non-negative counts.
+pub(crate) fn shape3(shape: Vec<i64>) -> PyResult<[usize; 3]> {
     let s = arr3("shape", shape)?;
     Ok([
         count("shape", s[0])?,
@@ -38,7 +40,13 @@ fn shape3(shape: Vec<i64>) -> PyResult<[usize; 3]> {
     ])
 }
 
-fn geometry(shape: [usize; 3], origin: Vec<f64>, spacing: Vec<f64>) -> PyResult<GridGeometry> {
+/// The checked geometry of a grid of `shape` with node ``(0, 0, 0)`` at
+/// `origin` and node `spacing` (km).
+pub(crate) fn geometry(
+    shape: [usize; 3],
+    origin: Vec<f64>,
+    spacing: Vec<f64>,
+) -> PyResult<GridGeometry> {
     GridGeometry::new(shape, arr3("origin", origin)?, arr3("spacing", spacing)?)
         .map_err(value_error)
 }
@@ -54,25 +62,34 @@ fn float_type(name: Option<&str>, default: FloatType) -> PyResult<FloatType> {
 }
 
 /// A float32 or float64 three-dimensional array borrowed from numpy.
-enum Grid3<'py> {
+pub(crate) enum Grid3<'py> {
     F32(PyReadonlyArray3<'py, f32>),
     F64(PyReadonlyArray3<'py, f64>),
 }
 
 impl<'py> Grid3<'py> {
-    fn extract(name: &str, obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+    /// `obj` if it is a float64 or float32 three-dimensional array (tried
+    /// in that order), else `None`.
+    pub(crate) fn from_any(obj: &Bound<'py, PyAny>) -> Option<Self> {
         if let Ok(a) = obj.extract::<PyReadonlyArray3<'py, f64>>() {
-            return Ok(Self::F64(a));
+            return Some(Self::F64(a));
         }
-        if let Ok(a) = obj.extract::<PyReadonlyArray3<'py, f32>>() {
-            return Ok(Self::F32(a));
-        }
-        err(format!(
-            "{name} must be a 3-dimensional float32 or float64 array"
-        ))
+        obj.extract::<PyReadonlyArray3<'py, f32>>()
+            .ok()
+            .map(Self::F32)
     }
 
-    fn values(&self, name: &str, addresses: &mut Addresses) -> PyResult<GridValues<'_>> {
+    /// [`Grid3::from_any`], with ``ValueError`` naming `name` otherwise.
+    pub(crate) fn extract(name: &str, obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+        Self::from_any(obj).ok_or_else(|| {
+            value_error(format!(
+                "{name} must be a 3-dimensional float32 or float64 array"
+            ))
+        })
+    }
+
+    /// The checked borrowed values, their address recorded under `name`.
+    pub(crate) fn values(&self, name: &str, addresses: &mut Addresses) -> PyResult<GridValues<'_>> {
         Ok(match self {
             Self::F32(a) => GridValues::F32(addresses.view(a, name)?),
             Self::F64(a) => GridValues::F64(addresses.view(a, name)?),

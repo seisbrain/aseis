@@ -53,7 +53,7 @@
 //! * Tests: ``aseis._aseis.common._testing`` holds the private test windows
 //!   onto these helpers and onto ``aseis_core::time``; no program uses it.
 
-mod grid;
+pub(crate) mod grid;
 pub(crate) mod proj;
 pub(crate) mod settings;
 mod table;
