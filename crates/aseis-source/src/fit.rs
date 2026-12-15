@@ -556,6 +556,9 @@ fn start(f: &[f64], y: &[f64], w: &[f64], p: &FitParams) -> Option<[(f64, f64); 
         1e-6
     };
     let mw = (lo - lo.abs() * v, hi + hi.abs() * v);
+    if !(mw.0.is_finite() && mw.1.is_finite() && fc0.is_finite() && fc0 > 0.0) {
+        return None;
+    }
     let fc = (
         p.fc_min.unwrap_or(fc0 / 10.0).min(fc0),
         p.fc_max.unwrap_or(fc0 * 10.0).max(fc0),
@@ -610,8 +613,12 @@ fn fit_one(x: &FitInputs<'_>, i: usize, p: &FitParams) -> Fit {
             continue;
         }
         let gk = spreading.factor(r, fk);
+        let yk = ((coeff * gk * s).log10() - 9.1) / 1.5;
+        if !yk.is_finite() {
+            continue;
+        }
         f.push(fk);
-        y.push(((coeff * gk * s).log10() - 9.1) / 1.5);
+        y.push(yk);
         w.push(wk);
         g.push(gk);
         u.push(s);
@@ -899,6 +906,15 @@ mod tests {
             station_velocity: c.v.view(),
             radiation: c.rad.view(),
         }
+    }
+
+    #[test]
+    fn overflowing_coefficients_fail_the_fit() {
+        // Found by fuzzing: an infinite moment coefficient gave NaN bounds.
+        let mut c = case(3.0, 4.0, 0.02, 1e4, 1);
+        c.v.fill(f64::MAX);
+        let fits = fit_spectra(&inputs(&c), &FitParams::default()).unwrap();
+        assert_eq!(fits[0].status, 1);
     }
 
     #[test]

@@ -162,12 +162,16 @@ impl SpectraParams {
     }
 }
 
+/// The number of grid frequencies; more than [`MAX_FREQUENCIES`] for a
+/// grid too fine to count (or not finite).
 fn grid_len(p: &SpectraParams) -> usize {
     let span = (p.freq_max.log10() - p.freq_min.log10()) / (p.smooth_width / 5.0);
-    if span.is_finite() && span >= 0.0 {
-        (span + 1e-9).floor() as usize + 1
-    } else {
+    if !(span < MAX_FREQUENCIES as f64) {
+        MAX_FREQUENCIES + 1
+    } else if span < 0.0 {
         0
+    } else {
+        (span + 1e-9).floor() as usize + 1
     }
 }
 
@@ -828,6 +832,18 @@ mod tests {
         assert_eq!(s.status, vec![1, 2, 3, 0, 0, 2, 4, 5]);
         assert!(s.signal.row(0).iter().all(|v| v.is_nan()));
         assert_eq!(s.group, vec![-1, -1, -1, 3, 3, 7, 3, 7]);
+    }
+
+    #[test]
+    fn grids_too_fine_are_refused() {
+        // Found by fuzzing: the count overflowed before the limit check.
+        for smooth_width in [1e-300, f64::MIN_POSITIVE] {
+            let p = SpectraParams {
+                smooth_width,
+                ..SpectraParams::default()
+            };
+            assert!(p.validate().is_err());
+        }
     }
 
     #[test]
