@@ -348,12 +348,15 @@ def _check_search_depths(
     a negative travel time) for sources above the station. PyOcto accepts
     that approximation below sea level (stations in boreholes), which is
     kept; a search above sea level that reaches above such a station is
-    refused.
+    refused. A station-specific model (``kind == "station_tables"``) has
+    no travel times to a station from sources above its own table's top,
+    ``z_padding_thickness`` above the station; PyOcto searches there
+    silently (NaN travel times), which is refused.
 
     Parameters
     ----------
     model : TravelTimeModel
-        A resolved model; other kinds are not checked.
+        A resolved model; homogeneous models are not checked.
     zlim : tuple of float
         The search volume's depths (km below sea level).
     station_z : array_like of float
@@ -364,9 +367,13 @@ def _check_search_depths(
     Raises
     ------
     ValueError
-        If ``zlim[0]`` is above the table's top, or above sea level and
-        above a station that is below the table's top.
+        If ``zlim[0]`` is above the table's top (above a station's table's
+        top, for a station-specific model), or above sea level and above a
+        station that is below the table's top.
     """
+    if model.kind == "station_tables":
+        _check_station_tables(model, float(zlim[0]), station_z, name)
+        return
     if model.kind != "table":
         return
     top, z0 = model.datum, float(zlim[0])
@@ -390,6 +397,30 @@ def _check_search_depths(
             f"set zlim[0] to at least {min(deepest, 0.0)} km, or give one table per "
             "station (StationSpecificVelocityModel1D)"
         )
+
+
+def _check_station_tables(model: TravelTimeModel, z0: float, station_z, name: str):
+    """`_check_search_depths()` of a station-specific model: refuse a
+    search top ``z0`` above any station's table (a model without a table
+    per station is left to the associator's own error)."""
+    sz = np.asarray(station_z, dtype=float)
+    pad = model.z_padding_thickness
+    if len(pad) != len(sz):
+        return
+    top = sz - pad
+    short = top > z0
+    if not short.any():
+        return
+    worst = int(np.argmax(top))
+    raise ValueError(
+        f"zlim[0] = {z0} km is above the top of the {name}'s travel-time tables of "
+        f"{int(short.sum())} station(s), which have no travel times from sources "
+        f"above them; the deepest top is {float(top[worst])} km below sea level (a "
+        f"station at {float(sz[worst])} km with {float(pad[worst])} km of padding): "
+        f"raise zlim[0] to at least {float(top[worst])} km, or rebuild the tables "
+        f"with z_padding_thickness of at least {float((sz - z0).max())} km "
+        "(StationSpecificVelocityModel1D.create_model)"
+    )
 
 
 def table_extent(sx, sy, xlim, ylim, zlim, margin: float) -> tuple[float, float]:
@@ -603,7 +634,8 @@ def associate_tables(
         The association model: anything `resolve_model()` takes.
     xlim, ylim, zlim : tuple of float
         The search volume (km), as for `associate_arrays()`; zlim must not
-        reach above the top of a table model.
+        reach above the top of a table model or of any station's table of a
+        station-specific model.
     time_before : float
         The overlap of the time slices (s), as for `associate_arrays()`.
     location_model : object, optional
@@ -627,7 +659,7 @@ def associate_tables(
         If ``params`` holds an unknown setting.
     ValueError
         If a setting has a bad value, or ``zlim`` reaches above the top of a
-        table model.
+        table model or of a station's table of a station-specific model.
 
     See Also
     --------
@@ -819,9 +851,10 @@ def associate(
     ValueError
         If ``zlim`` reaches above the top of a travel-time table (a table
         model has no travel times from sources above its top; one built
-        from a 1D model starts at the model's top or at sea level), or
-        above sea level and above a station that is below the table's top
-        (the table moves stations to its top).
+        from a 1D model starts at the model's top or at sea level; a
+        station-specific table starts its ``z_padding_thickness`` above its
+        station), or above sea level and above a station that is below the
+        table's top (the table moves stations to its top).
     """
     # Bad values fail before the picks are read.
     _po.check_params(**_settings(params, "associate"))
