@@ -19,13 +19,13 @@ use aseis_response::plan::{Options, Output};
 use aseis_response::spectrum::{Diagnostics, check_size, spectra};
 use aseis_response::units::Unit;
 use aseis_waveform::par::pieces_mut;
-use numpy::ndarray::{Array2, Ix1};
+use numpy::ndarray::{Array2, ArrayView1, Ix1};
 use numpy::{IntoPyArray, PyReadonlyArray1, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-use crate::common::{MAX_ROWS, Strings, array_arg, offsets, value_error, view};
+use crate::common::{MAX_ROWS, Strings, array_arg, value_error, view};
 use crate::waveform::{Opts, Work, detach_if, parallel, result, run, untyped};
 
 /// Stage kinds of the ``kind`` column.
@@ -62,6 +62,12 @@ fn check_len(name: &str, len: usize, want: usize) -> PyResult<()> {
     }
 }
 
+/// The number of groups `offsets` (column `name`) makes of `rows` rows.
+fn offsets(name: &str, offsets: ArrayView1<'_, i64>, rows: usize) -> PyResult<usize> {
+    aseis_core::limits::check_offsets(offsets.iter().copied(), rows, MAX_ROWS)
+        .map_err(|e| PyValueError::new_err(format!("{name}: {e}")))
+}
+
 /// Values of stage `s` from a column split by (checked) offsets.
 fn part<T: Copy>(values: &[T], offs: &[i64], s: usize) -> Vec<T> {
     values[offs[s] as usize..offs[s + 1] as usize].to_vec()
@@ -89,7 +95,7 @@ fn parse_responses(d: &Bound<'_, PyDict>) -> PyResult<Vec<Response>> {
     let kind = view(&kind, "kind")?;
     let n_stages = kind.len();
     let response_offsets = view(&response_offsets, "response_offsets")?;
-    let n = offsets(response_offsets, n_stages, MAX_ROWS)?;
+    let n = offsets("response_offsets", response_offsets, n_stages)?;
     let floats = |name: &str, len: usize| -> PyResult<Vec<f64>> {
         let a = column::<f64>(d, name)?;
         let v = view(&a, name)?;
@@ -118,7 +124,7 @@ fn parse_responses(d: &Bound<'_, PyDict>) -> PyResult<Vec<Response>> {
         let v = column::<f64>(d, values)?;
         let o = column::<i64>(d, offs)?;
         let (v, o) = (view(&v, values)?, view(&o, offs)?);
-        offsets(o, v.len(), MAX_ROWS)?;
+        offsets(offs, o, v.len())?;
         check_len(offs, o.len(), n_stages + 1)?;
         Ok((v.to_vec(), o.to_vec()))
     };
@@ -126,7 +132,7 @@ fn parse_responses(d: &Bound<'_, PyDict>) -> PyResult<Vec<Response>> {
         let v = column::<C>(d, values)?;
         let o = column::<i64>(d, offs)?;
         let (v, o) = (view(&v, values)?, view(&o, offs)?);
-        offsets(o, v.len(), MAX_ROWS)?;
+        offsets(offs, o, v.len())?;
         check_len(offs, o.len(), n_stages + 1)?;
         Ok((v.to_vec(), o.to_vec()))
     };
@@ -266,12 +272,12 @@ fn response_spectra<'py>(
     let freq = array_arg::<f64, Ix1>(frequencies, "frequencies")?;
     let fv = view(&freq, "frequencies")?;
     let address = fv.as_ptr() as usize;
+    let (n, m) = (parsed.len(), fv.len());
+    check_size(n, m).map_err(value_error)?;
     let f = match fv.to_slice() {
         Some(s) => Cow::Borrowed(s),
         None => Cow::Owned(fv.to_vec()),
     };
-    let (n, m) = (parsed.len(), f.len());
-    check_size(n, m).map_err(value_error)?;
     let grid = Grid::from_frequencies(f);
     let par = parallel(py, n * m)?;
     let (values, diagnostics) = detach_if(py, par, || spectra(&parsed, &grid, &opts, par))?

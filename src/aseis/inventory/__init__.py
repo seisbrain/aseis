@@ -18,7 +18,11 @@ import numpy as np
 from obspy.core.inventory import Response
 
 from aseis._aseis import response as _rs
-from aseis.inventory._compile import ResponseWarning, compile_responses, warn
+from aseis.inventory._compile import (
+    ResponseWarning,
+    compile_responses,
+    warn_diagnostics,
+)
 
 __all__ = ["ResponseWarning", "fft_frequencies", "response_spectrum"]
 
@@ -84,18 +88,6 @@ def response_spectrum(
         end_stage=end_stage,
         names=names,
     )
-    _diagnostics(res, names, hide_sensitivity_mismatch_warning)
+    warn_diagnostics(res, names, hide_sensitivity_mismatch_warning, stacklevel=2)
     spectra = res["spectra"]
     return spectra[0] if single else spectra
-
-
-def _diagnostics(res: dict, ids: Sequence[str], hide_mismatch: bool) -> None:
-    """The aggregated warnings of a call's diagnostics."""
-    for kind, key in (("list", "list_extrapolated"), ("polynomial", "polynomial_offset")):
-        warn(kind, [ids[i] for i in np.flatnonzero(res[key])], stacklevel=4)
-    if not hide_mismatch:
-        warn(
-            "mismatch",
-            [ids[i] for i in np.flatnonzero(res["sensitivity_mismatch"])],
-            stacklevel=4,
-        )

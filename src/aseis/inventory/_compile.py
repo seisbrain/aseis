@@ -20,7 +20,13 @@ from obspy.core.inventory import (
     ResponseListResponseStage,
 )
 
-__all__ = ["ResponseWarning", "compile_responses", "resolve"]
+__all__ = [
+    "ResponseWarning",
+    "compile_responses",
+    "resolve",
+    "warn",
+    "warn_diagnostics",
+]
 
 # Stage kinds of the ``kind`` column (crates/aseis-py/src/response.rs).
 _GAIN = 0
@@ -329,9 +335,10 @@ def _listing(ids: Sequence[str]) -> str:
     return ", ".join(ids)
 
 
-def warn(kind: str, ids: Sequence[str], stacklevel: int = 4) -> None:
+def warn(kind: str, ids: Sequence[str], stacklevel: int) -> None:
     """One :class:`ResponseWarning` of ``kind`` for ``ids`` (none for no
-    ids)."""
+    ids), attributed ``stacklevel`` frames above the caller (1: the
+    caller itself)."""
     if not len(ids):
         return
     text = {
@@ -349,4 +356,22 @@ def warn(kind: str, ids: Sequence[str], stacklevel: int = 4) -> None:
         ),
         "gain": "A polynomial stage has no gain; using 1.0",
     }[kind]
-    warnings.warn(f"{text}: {_listing(ids)}.", ResponseWarning, stacklevel=stacklevel)
+    warnings.warn(
+        f"{text}: {_listing(ids)}.", ResponseWarning, stacklevel=stacklevel + 1
+    )
+
+
+def warn_diagnostics(
+    res: dict, ids: Sequence[str], hide_mismatch: bool, stacklevel: int
+) -> None:
+    """The warnings of the diagnostics of the bindings' result ``res``
+    (one entry per id), as :func:`warn`."""
+    keys = {
+        "list": "list_extrapolated",
+        "polynomial": "polynomial_offset",
+        "mismatch": "sensitivity_mismatch",
+    }
+    for kind, key in keys.items():
+        if kind != "mismatch" or not hide_mismatch:
+            flagged = [ids[int(i)] for i in np.flatnonzero(res[key])]
+            warn(kind, flagged, stacklevel + 1)

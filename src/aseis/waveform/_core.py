@@ -1008,7 +1008,6 @@ class Trace(obspy.Trace):
         return _fallback(self, "remove_sensitivity", inplace, inventory)
 
 
-
 class Stream(obspy.Stream):
     """An ObsPy :class:`~obspy.core.stream.Stream` whose processing methods
     run in Rust, over all traces at once in parallel.
@@ -1310,7 +1309,6 @@ class Stream(obspy.Stream):
             if out is not None:
                 return self._done(out, inplace)
         return _fallback(self, "remove_sensitivity", inplace, inventory)
-
 
 
 def from_obspy(obj):

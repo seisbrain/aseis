@@ -12,7 +12,8 @@ import numpy as np
 import obspy
 import pytest
 from conftest import require_reference
-from obspy import read_inventory
+from obspy import UTCDateTime, read_inventory
+from obspy.core.inventory import Channel, Inventory, Network, Station
 from obspy.core.inventory.response import (
     CoefficientsTypeResponseStage,
     FIRResponseStage,
@@ -45,6 +46,7 @@ _PATTERNS = (
 )
 
 OUTPUTS = ("VEL", "DISP", "ACC", "DEF")
+T0 = UTCDateTime(2024, 1, 2, 3, 4, 5)
 
 
 def obspy_data(*parts: str) -> str:
@@ -261,8 +263,10 @@ def response(stages, sensitivity=1.0, frequency=1.0) -> Response:
 
 def seismometer(value: float = 1500.0, fir_taps: int = 64) -> Response:
     """A broadband velocity sensor, a digitizer gain and a long FIR filter,
-    with the overall sensitivity they make."""
-    taps = np.hanning(fir_taps + 2)[1:-1]
+    with the overall sensitivity they make. The FIR filter has no zeros on
+    the unit circle: where a response is 0 to rounding, its phase is
+    rounding noise, in evalresp and in aseis alike."""
+    taps = 0.93 ** np.arange(fir_taps)
     stages = [
         pz(1, value, 1.0, 1.0, 1.0),
         digitizer(2, 4e5, rate=200.0),
@@ -273,3 +277,43 @@ def seismometer(value: float = 1500.0, fir_taps: int = 64) -> Response:
         warnings.simplefilter("ignore")
         r.recalculate_overall_sensitivity(1.0)
     return r
+
+
+def stream_of(responses, n=3000, dtype="float64", sr=200.0):
+    rng = np.random.default_rng(5)
+    traces = []
+    for i, _ in enumerate(responses):
+        data = np.cumsum(rng.standard_normal(n + 17 * i)) * 1000 + 3e4
+        header = {
+            "network": "XX",
+            "station": f"S{i}",
+            "channel": "HHZ",
+            "sampling_rate": sr,
+            "starttime": T0,
+        }
+        traces.append(obspy.Trace(data.astype(dtype), header=header))
+    return obspy.Stream(traces)
+
+
+def inventory_of(st, responses, start=None, end=None, extra=()):
+    """An inventory with one channel per trace (plus ``extra`` channels
+    ``(station, response, start, end)``)."""
+    stations = []
+    rows = [
+        (tr.stats.station, r, start, end) for tr, r in zip(st, responses, strict=True)
+    ]
+    for code, r, a, b in [*rows, *extra]:
+        cha = Channel(
+            "HHZ", "", 0.0, 0.0, 0.0, 0.0, sample_rate=200.0, start_date=a, end_date=b
+        )
+        cha.response = r
+        stations.append(Station(code, 0.0, 0.0, 0.0, channels=[cha]))
+    return Inventory([Network("XX", stations=stations)], source="aseis tests")
+
+
+def stream_like(n: int):
+    """``n`` traces of 1 minute at 200 Hz and an inventory with their
+    responses (two calibrations of one instrument)."""
+    responses = [seismometer(1500.0 + 10 * (i % 2)) for i in range(n)]
+    st = stream_of(responses, n=12_000)
+    return st, inventory_of(st, responses)

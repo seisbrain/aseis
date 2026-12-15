@@ -14,7 +14,13 @@ import obspy
 from obspy.core.inventory import PolynomialResponseStage, Response
 
 from aseis._aseis import response as _rs
-from aseis.inventory._compile import Unrecognised, compile_responses, resolve, warn
+from aseis.inventory._compile import (
+    Unrecognised,
+    compile_responses,
+    resolve,
+    warn,
+    warn_diagnostics,
+)
 from aseis.waveform import _core
 
 _EVALRESP_KWARGS = frozenset(
@@ -92,8 +98,9 @@ def _check(output, water_level, pre_filt, taper, taper_fraction, kwargs):
     )
 
 
-def _sensitivity(r: Response, tr_id: str) -> float:
-    """The overall sensitivity ObsPy divides by; for a polynomial first
+def _sensitivity(r: Response, tr_id: str) -> Any:
+    """The overall sensitivity ObsPy divides by (its own type: numpy's
+    promotion of the division depends on it); for a polynomial first
     stage without one, recalculated on a copy (ObsPy stores it in the
     user's response)."""
     if (
@@ -105,7 +112,7 @@ def _sensitivity(r: Response, tr_id: str) -> float:
         r.recalculate_overall_sensitivity()
     if r.instrument_sensitivity is None or r.instrument_sensitivity.value is None:
         raise ValueError(f"{tr_id}: the response has no instrument sensitivity")
-    return float(r.instrument_sensitivity.value)
+    return r.instrument_sensitivity.value
 
 
 def _polynomial(r: Response, tr: obspy.Trace, no_gain: list[str]):
@@ -231,18 +238,12 @@ def remove_response(
                 tr._internal_add_processing_info(info)
             else:
                 outs[i] = _attach(tr, arr, inplace, info)
-        warn("list", [n for n, x in zip(names, res["list_extrapolated"]) if x], 5)
-        warn("polynomial", [n for n, x in zip(names, res["polynomial_offset"]) if x], 5)
-        if not hide:
-            warn(
-                "mismatch",
-                [n for n, x in zip(names, res["sensitivity_mismatch"]) if x],
-                5,
-            )
+        # (Attributed to the caller of the Trace or Stream method.)
+        warn_diagnostics(res, names, hide, stacklevel=3)
     for i, f in special.items():
         outs[i] = _attach(traces[i], f(traces[i].data), inplace, info)
-    warn("several", several, 5)
-    warn("gain", no_gain, 5)
+    warn("several", several, 3)
+    warn("gain", no_gain, 3)
     return outs
 
 
@@ -252,25 +253,27 @@ def remove_sensitivity(
     """``Trace.remove_sensitivity`` of every trace, or ``None`` for
     ObsPy's code."""
     traces = list(traces)
-    if not all(
-        _real(tr.data)
-        and (tr.data.dtype in _core._KERNEL_DTYPES or tr.data.dtype.kind in "biu")
-        for tr in traces
-    ):
+    if not all(_real(tr.data) for tr in traces):
         return None
     try:
         responses, which, several = resolve(traces, inventory)
     except Unrecognised:
         return None
-    divisors = np.array(
-        [_sensitivity(responses[which[i]], tr.id) for i, tr in enumerate(traces)],
-        dtype=np.float64,
-    )
+    values = [_sensitivity(responses[which[i]], tr.id) for i, tr in enumerate(traces)]
+    arrays = []
+    for tr, value in zip(traces, values, strict=True):
+        # ObsPy divides: the result's dtype is numpy's promotion.
+        dtype = (np.empty(0, tr.data.dtype) / value).dtype
+        if dtype not in (np.float32, np.float64):
+            return None
+        data = tr.data
+        # (The kernel reads its integer types as float64 itself.)
+        kernel_int = data.dtype.kind == "i" and data.dtype in _core._KERNEL_DTYPES
+        if data.dtype != dtype and not (dtype == np.float64 and kernel_int):
+            data = data.astype(dtype)
+        arrays.append(data)
+    divisors = np.array([float(v) for v in values], dtype=np.float64)
     info = _core._processing_info("remove_sensitivity", inventory)
-    arrays = [
-        tr.data if tr.data.dtype in _core._KERNEL_DTYPES else tr.data.astype(np.float64)
-        for tr in traces
-    ]
     res = _rs.divide_arrays(
         arrays,
         divisors,
@@ -286,5 +289,5 @@ def remove_sensitivity(
             outs.append(tr)
         else:
             outs.append(_attach(tr, arr, inplace, info))
-    warn("several", several, 5)
+    warn("several", several, 3)
     return outs

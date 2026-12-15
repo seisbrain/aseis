@@ -288,6 +288,13 @@ def _cases():
     out.append(("polynomial 1 coefficient", response([polynomial(1, (3.0,))], None)))
     # Sequence numbers, units and decimations.
     out.append(("pz stage 0", response([pz(0), digitizer(1), fir(2)], 7.0)))
+    # A digital stage without a decimation: ObsPy gives it 1 sample/s.
+    undecimated = digital_pz(1, 3.0, 1.0)
+    for k in ("decimation_input_sample_rate", "decimation_factor", "decimation_offset"):
+        setattr(undecimated, k, None)
+    undecimated.decimation_delay = undecimated.decimation_correction = None
+    undecimated.input_units = "M/S"
+    out.append(("digital pz without a decimation", response([undecimated], None)))
     stage0 = gain(0, 5.0, units=("M/S", "M/S"))
     out.append(("gain stage 0", response([stage0, pz(1), gain(2)], 7.0)))
     for f in (1.0, 5.0):
@@ -501,6 +508,7 @@ def test_response_list_phase_is_unwrapped():
     np.testing.assert_allclose(np.abs(legacy), np.abs(want), rtol=1e-12)
 
 
+@pytest.mark.filterwarnings("ignore:The unit 'FURLONGS' is not known to ObsPy")
 @pytest.mark.parametrize("units", ["PA", "V", "FURLONGS"])
 def test_non_motion_units(units):
     """VEL output of a response in other units is DEF; DISP and ACC raise
@@ -582,10 +590,10 @@ def test_bad_arguments():
 
 def test_warnings_are_aggregated():
     mismatched = response([pz(1), gain(2)], 1.0)
-    with pytest.warns(
-        ResponseWarning, match=r"sensitivities differ.*response 0, response 1"
-    ):
+    match = r"sensitivities differ.*response 0, response 1"
+    with pytest.warns(ResponseWarning, match=match) as w:
         response_spectrum([mismatched, mismatched], F)
+    assert w[0].filename == __file__
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         response_spectrum(mismatched, F, hide_sensitivity_mismatch_warning=True)
