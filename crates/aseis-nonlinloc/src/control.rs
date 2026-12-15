@@ -198,6 +198,7 @@ pub const SCHEMAS: &[(&str, &[(&str, Kind)])] = &[
             ("phase", Kind::Str),
             ("num_readings", Kind::Int),
             ("delay", Kind::Float),
+            ("std_dev", Kind::Float),
         ],
     ),
     ("LOCEXCLUDE", &[("label", Kind::Str), ("phase", Kind::Str)]),
@@ -532,18 +533,17 @@ impl Control {
             .collect()
     }
 
-    /// `LOCPHASEID` statements (the standard P and S ids if none).
+    /// `LOCPHASEID` statements; none without them, as in NLLoc (a phase is
+    /// then only itself: `Sn` is not an S phase).
     pub fn phase_ids(&self) -> PhaseIds {
         let mut ids = PhaseIds::new();
-        let mut any = false;
         for s in self.all("LOCPHASEID") {
             if let (Ok(p), Some(Value::Words(w))) = (s.word("phase"), s.get("codes")) {
                 let w: Vec<&str> = w.iter().map(String::as_str).collect();
                 ids.add(p, &w);
-                any = true;
             }
         }
-        if any { ids } else { PhaseIds::standard() }
+        ids
     }
 
     /// `LOCQUAL2ERR` errors, if given.
@@ -787,7 +787,8 @@ LOCTOPO_SURFACE topo.grd 1
         assert!(c.time_mode().is_err());
         assert!(c.locate_config().is_err());
         assert_eq!(c.projection().unwrap(), Projection::identity());
-        assert!(c.phase_ids().is("Pn", "P"));
+        // no LOCPHASEID: no ids, as in NLLoc (Pn is not P)
+        assert!(c.phase_ids().entries().is_empty() && !c.phase_ids().is("Pn", "P"));
         assert!(c.qual2err().is_none());
         let base =
             "LOCGRID 11 11 11 0 0 0 1 1 1 PROB_DENSITY SAVE\nLOCMETH GAU_ANALYTIC\nLOCGAU 0.1 0\n";
@@ -883,6 +884,12 @@ LOCTOPO_SURFACE topo.grd 1
                 "sta.txt" => Ok("# stations\nGTSRCE A XYZ 1 2 0 0\nGTSRCE B XYZ 3 4 0 0\n".into()),
                 "bad.txt" => Ok("\nLAYER 1 x\n".into()),
                 "nested.txt" => Ok("INCLUDE sta.txt\n".into()),
+                // NLLoc's station corrections (`*.stat_totcorr`)
+                "delays.txt" => Ok(
+                    "#Total Phase Corrections\n#  ID Phase Nres TotCorr StdDev\n\
+                                    LOCDELAY A P 3 0.25 0.05\nLOCDELAY B S 1 -0.1 -1.000000\n"
+                        .into(),
+                ),
                 _ => Err(NllError::InvalidParameter(format!("no {name}"))),
             }
         };
@@ -894,6 +901,18 @@ LOCTOPO_SURFACE topo.grd 1
         let labels: Vec<String> = c.stations().unwrap().into_iter().map(|s| s.label).collect();
         assert_eq!(labels, ["A", "B", "C"]);
         assert_eq!(c.statements[0].keyword, "CONTROL");
+        let base = "LOCGRID 11 11 11 0 0 0 1 1 1 PROB_DENSITY SAVE\nLOCSEARCH GRID 10\n\
+                    LOCMETH EDT\nLOCGAU 0.1 0\nINCLUDE delays.txt\n";
+        let delays = Control::parse_with_includes(base, files)
+            .unwrap()
+            .locate_config()
+            .unwrap()
+            .delays;
+        let got: Vec<_> = delays
+            .iter()
+            .map(|d| (d.station.as_str(), d.delay))
+            .collect();
+        assert_eq!(got, [("A", 0.25), ("B", -0.1)]);
         // kept as a statement without expansion
         let raw = Control::parse("INCLUDE sta.txt\n").unwrap();
         assert_eq!(

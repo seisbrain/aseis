@@ -884,6 +884,8 @@ struct Work {
     /// Factor of the grid's travel times: the Vp/Vs ratio for an S pick
     /// on a P grid, else 1 (NLLoc's `tfact`).
     tfact: f64,
+    /// An S pick on its companion's P grid (NLLoc's `n_companion >= 0`).
+    companion: bool,
     ignored: IgnoreReason,
     delay: f64,
     pred: f64,
@@ -1068,6 +1070,7 @@ fn locate_event(
                 .or_else(|| sh.index.get(&(station, mapped.as_str())))
                 .copied()
         };
+        let has_companion = companion.is_some() && ratio.is_some();
         let (grid, tfact) = match (companion, ratio) {
             (Some(g), Some(r)) => (Some(g), r),
             (_, Some(r)) => match own() {
@@ -1120,6 +1123,7 @@ fn locate_event(
             abs_time,
             grid,
             tfact,
+            companion: has_companion,
             ignored,
             delay,
             pred: f64::NAN,
@@ -1152,6 +1156,23 @@ fn locate_event(
     }
     // SortArrivalsIgnore (stable): used arrivals first, in time order.
     work.sort_by_key(|w| !w.used());
+    if cfg.vp_vs_ratio.is_some() {
+        // NLLoc resolves the companions again once the arrivals are sorted
+        // (used first, by time with the station delays subtracted): the
+        // first P pick of the station in that order
+        let mut order: Vec<usize> = (0..work.len()).collect();
+        order[..n_loc].sort_by(|&a, &b| work[a].obs_time.total_cmp(&work[b].obs_time));
+        for k in 0..work.len() {
+            if work[k].companion {
+                let station = &p.station[work[k].pick];
+                let first = order
+                    .iter()
+                    .find(|&&j| j != k && work[j].is_p && p.station[work[j].pick] == *station);
+                // the companion found when the pick was read is among them
+                work[k].grid = work[*first.expect("companion arrival")].grid;
+            }
+        }
+    }
     let used = &work[..n_loc];
     let data = ArrivalData {
         obs: used.iter().map(|w| w.obs_time).collect(),

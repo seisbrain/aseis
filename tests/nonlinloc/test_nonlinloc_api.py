@@ -1138,7 +1138,9 @@ def test_dropped_pick_warnings_of_locate_arrays():
     picks = pick_arrays(grids, [(2.0, -1.5, 6.0)], [500.0])
     n = len(picks["station"])
     picks["station"] = [*picks["station"], picks["station"][0], "NONE", "NONE"]
-    picks["phase"] = [*picks["phase"], picks["phase"][0], "P", "$"]
+    # a Series not indexed from 0: phases are read by position
+    phases = [*picks["phase"], picks["phase"][0], "P", "$"]
+    picks["phase"] = pd.Series(phases, index=range(100, 100 + n + 3))
     picks["time"] = np.append(picks["time"], [500.0, 501.0, 502.0])
     picks["error"] = np.append(picks["error"], [0.05] * 3)
     picks["offsets"] = np.array([0, n + 3])
@@ -1163,6 +1165,8 @@ def test_max_distance_is_the_last_distance_node():
         (1.0, 40.0, 40.0),
         (0.5, 10.25, 10.5),
         (0.1, 0.3, 0.3),
+        # at least two nodes
+        (1.0, 1e-10, 1.0),
     ):
         grids = nll.travel_time_grids(
             stations(),

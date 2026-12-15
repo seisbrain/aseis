@@ -793,6 +793,68 @@ fn s_times_from_p_grids() {
         .find(|g| g.station.label == "A" && g.phase == "S")
         .unwrap();
     assert_eq!(s.travel_time, own.view().travel_time(x, y, z).unwrap());
+    // the companion is resolved again in the order of the corrected times:
+    // a later Pg pick whose delay puts it first gives its own P grid
+    let mut pg = arr.clone();
+    let mut a_pg = pg[0].clone();
+    a_pg.phase = "Pg".into();
+    a_pg.second += 0.1;
+    pg.push(a_pg);
+    let mut pg_grids = slow.clone();
+    let mut grid_pg = pg_grids
+        .iter()
+        .find(|g| g.station.label == "A" && g.phase == "P")
+        .unwrap()
+        .clone();
+    grid_pg.phase = "Pg".into();
+    grid_pg.times.mapv_inplace(|t| t * 1.2);
+    pg_grids.push(grid_pg.clone());
+    let s_time = |loc: &EventLocation| {
+        loc.arrivals
+            .iter()
+            .find(|a| pg[a.pick].station == "A" && pg[a.pick].phase == "S")
+            .unwrap()
+            .travel_time
+    };
+    let grid_p = pg_grids
+        .iter()
+        .find(|g| g.station.label == "A" && g.phase == "P")
+        .unwrap();
+    for (delay, grid) in [(0.0, grid_p), (0.2, &grid_pg)] {
+        cfg.delays = vec![StationDelay {
+            station: "A".into(),
+            phase: "Pg".into(),
+            delay,
+        }];
+        let loc = locate_one(&pg, &pg_grids, &cfg);
+        assert_eq!(loc.nphs, 11);
+        let [x, y, z] = loc.hypocenter;
+        assert_eq!(
+            s_time(&loc),
+            grid.view().travel_time(x, y, z).unwrap() * ratio
+        );
+    }
+    cfg.delays.clear();
+    // an ignored *S pick keeps its station's P grid (NLLoc's second pass
+    // can leave it on another station's)
+    let mut star = arr.clone();
+    let k = star
+        .iter()
+        .position(|a| a.station == "A" && a.phase == "S")
+        .unwrap();
+    star[k].phase = "*S".into();
+    let loc = locate_one(&star, &p_only, &cfg);
+    let s = loc.arrivals.iter().find(|a| a.pick == k).unwrap();
+    assert_eq!(s.ignored, IgnoreReason::ZeroWeight);
+    let [x, y, z] = loc.hypocenter;
+    let a_p = p_only
+        .iter()
+        .find(|g| g.station.label == "A" && g.phase == "P")
+        .unwrap();
+    assert_eq!(
+        s.travel_time,
+        a_p.view().travel_time(x, y, z).unwrap() * ratio
+    );
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         cfg.vp_vs_ratio = Some(bad);
         assert!(cfg.validate().is_err(), "{bad}");

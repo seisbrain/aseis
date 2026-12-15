@@ -684,8 +684,8 @@ def _layer_inputs(
                     f"max_distance must be finite and > 0, got {max_distance!r}"
                 )
             # nodes up to the first at or beyond max_distance (rounded so
-            # that a multiple of the spacing is the last node)
-            ny = math.ceil(round(reach / spacing, 9)) + 1
+            # that a multiple of the spacing is the last node), at least two
+            ny = max(math.ceil(round(reach / spacing, 9)), 1) + 1
         shape = [2, ny, nz]
         origin = [0.0, 0.0, z_top]
     else:
@@ -1019,7 +1019,8 @@ def locate_arrays(
     """
     projection = as_projection(projection)
     _check_octree(octree)
-    phase = [str(s) for s in phase]
+    # one pass over the phases, read again by position for the warnings
+    phase = list(phase)
     out = _locate(
         station,
         phase,
@@ -1038,7 +1039,7 @@ def locate_arrays(
     return out
 
 
-def _warn_dropped(out: dict, phase: list[str]) -> None:
+def _warn_dropped(out: dict, phase) -> None:
     """
     The warnings of `locate_arrays` about the picks the location dropped:
     one `DuplicatePickWarning` and one `PickSkippedWarning` (the other
@@ -1055,7 +1056,8 @@ def _warn_dropped(out: dict, phase: list[str]) -> None:
         counts: dict[str, dict[str, int]] = {}
         for k, r in zip(picks[keep], reasons[keep], strict=True):
             by_phase = counts.setdefault(DROP_REASONS[int(r)], {})
-            by_phase[phase[k]] = by_phase.get(phase[k], 0) + 1
+            code = str(phase[k])
+            by_phase[code] = by_phase.get(code, 0) + 1
         items = [
             f"{reason} ({', '.join(f'{p} {n}' for p, n in by_phase.items())})"
             for reason, by_phase in counts.items()

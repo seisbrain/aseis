@@ -135,8 +135,9 @@ def control_inputs(path=None, *, text: str | None = None, root=None) -> dict:
         ``NONE`` or no ``TRANS``), ``qual2err`` (``LOCQUAL2ERR``), ``phase_ids``
         (``LOCPHASEID``) and ``locate``: keyword arguments of
         :func:`locate_arrays` from the ``LOC*`` statements and ``TRANS``,
-        ``search_grid`` (``LOCGRID``) and `vp_vs_ratio` (a positive
-        `LOCMETH` Vp/Vs ratio, else None) included, or None if
+        ``search_grid`` (``LOCGRID``), `vp_vs_ratio` (a positive
+        `LOCMETH` Vp/Vs ratio, else None) and `phase_ids` (empty without
+        `LOCPHASEID`, as in NLLoc) included, or None if
         ``LOCGRID`` or ``LOCSEARCH`` is missing.
 
     Raises
