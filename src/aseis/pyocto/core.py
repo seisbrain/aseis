@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+import os
+import struct
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -10,6 +13,7 @@ import pandas as pd
 import xarray as xr
 from obspy.geodetics import kilometers2degrees
 
+import aseis.io as aio
 from aseis._aseis import pyocto as _po
 from aseis.core import tables as T
 from aseis.core import warnings as aw
@@ -164,6 +168,51 @@ def associate_arrays(
     )
 
 
+def _is_table_file(path: Path) -> bool:
+    """Whether ``path`` is a file that starts like a PyOcto travel-time table
+    (`TravelTimeTable.read()`: two node counts of at least 2 and a
+    positive finite spacing, and long enough for both tables)."""
+    if not path.is_file():
+        return False
+    with open(path, "rb") as f:
+        head = f.read(16)
+    if len(head) < 16:
+        return False
+    nx, nz, delta = struct.unpack("<iid", head)
+    return (
+        nx >= 2
+        and nz >= 2
+        and math.isfinite(delta)
+        and delta > 0
+        and path.stat().st_size >= 16 + 16 * nx * nz
+    )
+
+
+def model_file(model):
+    """
+    A model given as a path: a velocity model file read with
+    `aseis.io.as_velocity_model()` (a 1D model; a 3D one refused), a
+    PyOcto table file or a directory of station tables kept as the path;
+    anything else as given.
+    """
+    if not isinstance(model, str | os.PathLike):
+        return model
+    path = Path(model)
+    if _is_table_file(path):
+        return model
+    if path.is_dir():
+        try:
+            aio.detect_format(path, "velocity_model")
+        except aio.FormatError:
+            return model  # a directory of station tables
+    try:
+        return aio.as_velocity_model(
+            model, program="PyOcto", only_1d=_THREE_D_ALTERNATIVE
+        )
+    except aio.FormatError as e:
+        raise aio.FormatError(f"{e}; nor is it a PyOcto travel-time table") from e
+
+
 def resolve_model(
     model,
     station_ids: Sequence[str] | None = None,
@@ -187,8 +236,9 @@ def resolve_model(
         ``StationSpecificVelocityModel1D``); a pair of P and S velocities
         (km/s, homogeneous); a `TravelTimeTable`; a table file or a
         directory of station tables (path); or a 1D aseis velocity model (a
-        Dataset, `aseis.core.velocity.layered_model()`) or a DataFrame with
-        depth, vp and vs, whose table is built.
+        Dataset, `aseis.core.velocity.layered_model()`, or the path of a
+        model file that `aseis.io.as_velocity_model()` reads) or a DataFrame
+        with depth, vp and vs, whose table is built.
     station_ids : sequence of str, optional
         The stations, in station order, of a station-specific model.
     tolerance : float, optional
@@ -225,6 +275,7 @@ def resolve_model(
         If a table is to be built from a velocity model without ``xdist``
         and ``zdist``, or the velocity model is not 1D.
     """
+    model = model_file(model)
     if isinstance(model, TravelTimeModel):
         return model
     if not isinstance(model, xr.Dataset) and hasattr(model, "to_model"):
@@ -512,6 +563,7 @@ def associate_tables(
     model_kw = {k: params.pop(k) for k in _MODEL_SETTINGS if k in params}
     # Bad values fail before the picks are read.
     _po.check_params(**_settings(params, "associate_tables"))
+    velocity_model, location_model = map(model_file, (velocity_model, location_model))
     require_columns(stations, ("id", "x", "y", "z"), "stations")
     ids = stations["id"].astype(str).tolist()
     xdist, zdist = table_extent(
@@ -642,8 +694,9 @@ def associate(
         built with aseis's eikonal ``solver``, ``table_spacing`` km, covering
         the search volume; stations are moved to sea level at the model's
         surface velocities), a ``(vp, vs)`` pair of velocities (km/s), a
-        PyOcto table file or directory of station tables, or anything
-        `resolve_model()` takes.
+        PyOcto table file or directory of station tables, the path of a 1D
+        model file (`aseis.io.as_velocity_model()`: a CSV table, ...),
+        or anything `resolve_model()` takes.
     location_model
         The model that locates the events (default ``velocity_model``), of
         the same kinds.
@@ -687,6 +740,7 @@ def associate(
     """
     # Bad values fail before the picks are read.
     _po.check_params(**_settings(params, "associate"))
+    velocity_model, location_model = map(model_file, (velocity_model, location_model))
     require_columns(
         picks,
         ("network", "station", "location", "channel", "phase_hint", "time"),

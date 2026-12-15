@@ -18,6 +18,7 @@ import logging
 import re
 from pathlib import Path
 
+import griffe
 import pytest
 
 GREAT_DOCS = Path(__file__).resolve().parents[2] / "docs" / "great-docs.yml"
@@ -139,7 +140,6 @@ def test_griffe_parses_without_warnings(caplog):
     """griffe's numpy parser (the one great-docs uses) reads every documented
     docstring without a warning: no unknown sections, no parameters missing
     from the signature, no missing types, no bad indentation."""
-    griffe = pytest.importorskip("griffe")
     package = griffe.load(
         "aseis",
         docstring_parser=griffe.Parser.numpy,

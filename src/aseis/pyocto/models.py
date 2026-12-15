@@ -9,6 +9,7 @@ instead of pyrocko's and write PyOcto's binary table files.
 
 from __future__ import annotations
 
+import os
 import struct
 from collections.abc import Sequence
 from pathlib import Path
@@ -17,6 +18,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+import aseis.io as aio
 from aseis._aseis import pyocto as _po
 from aseis.core.velocity import require_1d, velocity_at
 
@@ -44,7 +46,7 @@ def _shape(delta: float, xdist: float, zdist: float) -> tuple[int, int]:
 
 
 def travel_time_table(
-    model: xr.Dataset | pd.DataFrame,
+    model: xr.Dataset | pd.DataFrame | str | os.PathLike,
     *,
     delta: float = 1.0,
     xdist: float,
@@ -60,11 +62,12 @@ def travel_time_table(
 
     Parameters
     ----------
-    model : xarray.Dataset or pandas.DataFrame
+    model : xarray.Dataset, pandas.DataFrame, str or os.PathLike
         A 1D aseis model (a Dataset, `aseis.core.velocity.layered_model()`),
-        whose cells take the velocity at their centre, or a DataFrame with
+        whose cells take the velocity at their centre, a DataFrame with
         depth, vp and vs columns (velocities linear between rows, as
-        PyOcto's ``create_model`` reads it).
+        PyOcto's ``create_model`` reads it), or a file of a 1D model
+        (`aseis.io.read_velocity_model()`).
     delta : float, default 1.0
         Node spacing (km).
     xdist : float
@@ -85,11 +88,15 @@ def travel_time_table(
     ------
     ValueError
         If ``delta``, ``xdist`` or ``zdist`` is not positive and finite, the
-        Dataset is not 1D, or the DataFrame lacks a column or has
-        decreasing depths.
+        model (or the file's) is not 1D, or the DataFrame lacks a column or
+        has decreasing depths.
     TypeError
-        If ``model`` is neither a Dataset nor a DataFrame.
+        If ``model`` is neither a Dataset, a DataFrame nor a path.
     """
+    if isinstance(model, str | os.PathLike):
+        model = aio.as_velocity_model(
+            model, program="PyOcto", only_1d=_THREE_D_ALTERNATIVE
+        )
     return table_of(model, delta, xdist, zdist, solver=solver)
 
 
