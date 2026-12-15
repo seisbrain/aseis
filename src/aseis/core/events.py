@@ -1,9 +1,9 @@
 """
 ObsPy-object helpers of the reference wrappers: a pick table, read on the
-event-table path (:mod:`aseis.core.tables`, :mod:`aseis.core.select`) so
+event-table path (`aseis.core.tables`, `aseis.core.select`) so
 there is one rule for each, and result objects made directly (ObsPy
 constructors, with the ids, method and creation info of
-:func:`aseis.core.tables.new_rows`).
+`aseis.core.tables.new_rows()`).
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ def _none(values) -> list:
 
 def pick_table(catalog, phases=("P", "S"), *, need_origin: bool = True) -> pd.DataFrame:
     """
-    One row per pick of the given phases (:func:`aseis.core.select.phase_picks`
+    One row per pick of the given phases (`aseis.core.select.phase_picks()`
     on the catalog's tables), with ``time`` as ``UTCDateTime`` and
     ``event_index`` the event's position in ``catalog.events``.
 
@@ -69,7 +69,7 @@ def pick_table(catalog, phases=("P", "S"), *, need_origin: bool = True) -> pd.Da
 
     Rows come in catalog order: ``event_index`` never decreases, and every
     row has an event (no -1). Within an event, picks keep their order.
-    Events that :func:`aseis.core.tables.to_tables` leaves out (with a
+    Events that `aseis.core.tables.to_tables()` leaves out (with a
     warning) have no rows; ``need_origin`` is passed to it (False keeps an
     event whose reference origin time cannot be held, for programs that do
     not read that origin).
@@ -102,12 +102,12 @@ def pick_table(catalog, phases=("P", "S"), *, need_origin: bool = True) -> pd.Da
 
 
 def new_id(program: str, kind: str) -> ResourceIdentifier:
-    """A new resource identifier (:func:`aseis.core.tables.new_ids`)."""
+    """A new resource identifier (`aseis.core.tables.new_ids()`)."""
     return ResourceIdentifier(tables.new_ids(program, kind, 1)[0])
 
 
 def creation_info(program: str) -> CreationInfo:
-    """Creation info of :func:`aseis.core.tables.new_rows` as an ObsPy object."""
+    """Creation info of `aseis.core.tables.new_rows()` as an ObsPy object."""
     return CreationInfo(
         author=f"aseis/{program}",
         creation_time=UTCDateTime(),
@@ -127,7 +127,7 @@ def make_origin(
 ) -> Origin:
     """
     A new ObsPy origin with the id, method and creation info of
-    :func:`aseis.core.tables.new_rows`; ``kwargs`` are further ``Origin``
+    `aseis.core.tables.new_rows()`; ``kwargs`` are further ``Origin``
     arguments (e.g. ``quality=OriginQuality(...)``, ``depth_type=...``;
     the id, method and creation info too).
     """
@@ -151,7 +151,7 @@ def make_origin(
 def make_arrival(program: str, pick_id: str, phase: str, **kwargs) -> Arrival:
     """
     A new ObsPy arrival referencing a pick, with the id and creation info
-    of :func:`aseis.core.tables.new_rows`; ``kwargs`` are further
+    of `aseis.core.tables.new_rows()`; ``kwargs`` are further
     ``Arrival`` arguments (the id and creation info too), None and NaN
     meaning missing.
     """

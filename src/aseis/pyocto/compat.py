@@ -1,11 +1,11 @@
 """
-PyOcto's interface, computed by the port: :class:`OctoAssociator` takes
+PyOcto's interface, computed by the port: `OctoAssociator` takes
 PyOcto 0.2.2's arguments and returns its ``(events, assignments)``
 DataFrames, so scripts written for PyOcto only need
 ``import aseis.pyocto as pyocto``.
 
 Differences: coordinate reference systems are aseis
-:class:`~aseis.core.proj.Projection` objects (``get_crs`` and ``from_area``
+`~~aseis.core.proj.Projection` objects (``get_crs`` and ``from_area``
 make transverse Mercator ones), and pyproj is not needed; a pyproj ``CRS``
 or a PROJ string of a transverse Mercator or UTM projection is converted.
 ``n_threads`` and ``node_log_interval`` are accepted and ignored (the
@@ -72,7 +72,7 @@ _EPSG_UTM = re.compile(r"^EPSG:(32[67])(\d\d)$", re.IGNORECASE)
 class LocalCRS:
     """
     A projection to local x and y (km) with false easting and northing: an
-    aseis :class:`~aseis.core.proj.Projection` and offsets in km.
+    aseis `~~aseis.core.proj.Projection` and offsets in km.
     """
 
     def __init__(self, projection: Projection, x0: float = 0.0, y0: float = 0.0):
@@ -107,7 +107,7 @@ class LocalCRS:
 
 def as_crs(crs) -> LocalCRS | None:
     """
-    A :class:`LocalCRS` of ``crs``: one, an aseis ``Projection`` (or its
+    A `LocalCRS` of ``crs``: one, an aseis ``Projection`` (or its
     text), a PROJ string or dict of a ``tmerc`` or ``utm`` projection, an
     ``EPSG:326xx``/``EPSG:327xx`` UTM code, or an object with ``to_dict()``
     giving such a dict (a pyproj ``CRS``); None for None.
@@ -137,7 +137,7 @@ def as_crs(crs) -> LocalCRS | None:
 
 
 def _from_dict(params: dict) -> LocalCRS:
-    """A :class:`LocalCRS` of PROJ parameters (tmerc or utm)."""
+    """A `LocalCRS` of PROJ parameters (tmerc or utm)."""
     kind = params.get("proj")
     units = params.get("units", "m")
     if units not in ("m", "km"):
@@ -198,9 +198,9 @@ class OctoAssociator:
     ``time_before`` in s) plus ``legacy_pyocto`` (reproduce 0.2.2's results
     exactly, see the crate's PORTING.md). ``velocity_model`` and
     ``velocity_model_location`` are PyOcto-style models
-    (:class:`~aseis.pyocto.VelocityModel0D`, ...) or anything
-    :func:`aseis.pyocto.resolve_model` takes. ``crs`` is anything
-    :func:`as_crs` takes. ``n_threads`` and ``node_log_interval`` are
+    (`~~aseis.pyocto.VelocityModel0D`, ...) or anything
+    `aseis.pyocto.resolve_model()` takes. ``crs`` is anything
+    `as_crs()` takes. ``n_threads`` and ``node_log_interval`` are
     ignored.
     """
 
@@ -500,7 +500,7 @@ class OctoAssociator:
         **kwargs,
     ) -> OctoAssociator:
         """An associator for a latitude, longitude (degrees) and depth (km)
-        box, with :func:`get_crs`'s projection."""
+        box, with `get_crs()`'s projection."""
         crs = get_crs(pd.DataFrame({"latitude": list(lat), "longitude": list(lon)}))
         xlim, ylim = _bounds(crs, lat, lon)
         return cls(xlim, ylim, zlim, velocity_model, time_before, crs=crs, **kwargs)

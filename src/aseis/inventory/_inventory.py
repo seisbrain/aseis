@@ -1,7 +1,7 @@
 """A lazy ObsPy ``Inventory`` read by aseis's StationXML reader (Rust).
 
-:func:`read_inventory` reads FDSN StationXML in Rust and returns an
-:class:`Inventory` (an ``obspy.Inventory`` subclass) that holds the parsed
+`read_inventory()` reads FDSN StationXML in Rust and returns an
+`Inventory` (an ``obspy.Inventory`` subclass) that holds the parsed
 document instead of ObsPy objects. ObsPy's objects are built, with ObsPy's
 own reader functions on the XML of each part, when they are first needed:
 any use of ``networks`` (iterating, indexing, ``write``, ``plot``,
@@ -21,7 +21,7 @@ makes new ones, as ObsPy's ``select`` makes shallow copies).
 
 Documents the reader does not read exactly as ObsPy would (other formats,
 encodings, values ObsPy warns about, see ``crates/aseis-stationxml``) are
-read by ObsPy, whose result is returned as an aseis :class:`Inventory`.
+read by ObsPy, whose result is returned as an aseis `Inventory`.
 """
 
 from __future__ import annotations
@@ -461,7 +461,7 @@ def _view(inv: Inventory) -> _View | None:
 
 class Inventory(obspy.Inventory):
     """An ObsPy ``Inventory`` whose networks may not be built yet (see
-    :func:`read_inventory`). It is an ``obspy.Inventory`` in every
+    `read_inventory()`). It is an ``obspy.Inventory`` in every
     respect; built from networks, it is an ordinary one."""
 
     @property
@@ -634,7 +634,7 @@ class Inventory(obspy.Inventory):
 
 
 def wrap(inv: obspy.Inventory) -> Inventory:
-    """``inv`` as an aseis :class:`Inventory` (sharing its networks)."""
+    """``inv`` as an aseis `Inventory` (sharing its networks)."""
     if isinstance(inv, Inventory):
         return inv
     new = Inventory.__new__(Inventory)
@@ -713,7 +713,7 @@ def read_inventory(
     path_or_file_object=None, format=None, level="response", *args, **kwargs
 ) -> Inventory:
     """Read an inventory as ``obspy.read_inventory`` does, returning an
-    aseis :class:`Inventory`.
+    aseis `Inventory`.
 
     FDSN StationXML (1.0 to 1.2, at the default ``level="response"``)
     from a file name, path, ``bytes`` or binary file object is read by

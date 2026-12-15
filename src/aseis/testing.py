@@ -119,7 +119,7 @@ def make_synthetic_dataset(
     station ring and of the event cluster around ``center``;
     ``depth_range`` (km below sea level) bounds the event depths.
 
-    ``model`` (default :data:`DEFAULT_MODEL`) is copied: each dataset's
+    ``model`` (default `DEFAULT_MODEL`) is copied: each dataset's
     ``model`` is its own, with its own arrays, so changing it changes
     neither the model given nor any other dataset.
     """
@@ -296,7 +296,7 @@ def assert_runs_on_aseis_pool(
     process has ``threads`` ``aseis-<i>`` threads and no unnamed thread
     that was not there before ``code`` ran (rayon's global pool, built on
     first use in a new process, leaves its unnamed workers running).
-    Returns the census after the call (:func:`thread_census`).
+    Returns the census after the call (`thread_census()`).
 
     A program test passes the calls of its entry points::
 

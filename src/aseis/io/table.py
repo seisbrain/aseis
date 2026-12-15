@@ -2,19 +2,19 @@
 CSV and Parquet tables: station tables, differential times and 1D velocity
 models.
 
-The kind readers (:func:`aseis.io.read_stations`,
-:func:`aseis.io.read_differential_times`,
-:func:`aseis.io.read_velocity_model`) convert a table to the kind's shared
+The kind readers (`aseis.io.read_stations()`,
+`aseis.io.read_differential_times()`,
+`aseis.io.read_velocity_model()`) convert a table to the kind's shared
 type; the functions here read and write the tables themselves, losslessly:
 
 - CSV is UTF-8 with a header line, comma separated, ``\\n`` line endings,
   no index column; a missing number is an empty field. A field cannot
-  hold a carriage return (it would read back as a line end). :func:`read_csv`
+  hold a carriage return (it would read back as a line end). `read_csv()`
   returns every column as text (pandas ``str``) exactly as in the file, so
   codes such as location ``"00"`` and network ``"NA"`` stay text (pandas'
   own ``read_csv`` makes them ``0`` and NaN); the kind readers convert the
   numeric columns.
-- Parquet keeps the column types (:func:`read_parquet` returns them as
+- Parquet keeps the column types (`read_parquet()` returns them as
   stored).
 
 The columns of each kind:
@@ -22,15 +22,15 @@ The columns of each kind:
 - stations: ``network``, ``station``, ``latitude``, ``longitude``,
   ``elevation`` (m), optionally ``location``, ``channel`` and ``depth``
   (m, burial depth): a channel table
-  (:func:`aseis.core.stations.channel_table`).
+  (`aseis.core.stations.channel_table()`).
 - differential times: ``event_id_1``, ``event_id_2``, ``network``,
   ``station``, ``phase``, ``dt`` (s), ``weight``, optionally ``cc`` and
-  ``kind`` (:func:`aseis.core.relative.check_differential_times`), and
+  ``kind`` (`aseis.core.relative.check_differential_times()`), and
   kept as given where present, ``travel_time_1``, ``travel_time_2`` and
   ``origin_time_correction`` (s).
 - 1D velocity models: ``depth`` (km, top of each layer), ``vp``, ``vs``
   (km/s), one row per layer (``model.to_dataframe().reset_index()`` of a
-  :func:`aseis.core.velocity.layered_model`); the model's ``name`` is not
+  `aseis.core.velocity.layered_model()`); the model's ``name`` is not
   stored.
 """
 
@@ -185,7 +185,7 @@ def to_kind(df: pd.DataFrame, kind: str, name: str):
 
 
 def from_kind(data, kind: str) -> pd.DataFrame:
-    """The table of ``data`` of ``kind`` (the inverse of :func:`to_kind`)."""
+    """The table of ``data`` of ``kind`` (the inverse of `to_kind()`)."""
     if kind == "stations":
         return channel_table(data)
     if kind == "differential_times":

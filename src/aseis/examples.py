@@ -47,11 +47,11 @@ class Example:
         ObsPy inventory with the station coordinates.
     model
         Velocity model the picks were computed in, a Dataset: 1D
-        (:func:`aseis.core.velocity.layered_model`), or for
-        ``"synthetic3d"`` 3D (:func:`aseis.core.velocity.velocity_grid`).
+        (`aseis.core.velocity.layered_model()`), or for
+        ``"synthetic3d"`` 3D (`aseis.core.velocity.velocity_grid()`).
     differential_times
         Catalog differential times between event pairs, for GrowClust and
-        HypoDD (:func:`aseis.core.relative.catalog_differential_times`).
+        HypoDD (`aseis.core.relative.catalog_differential_times()`).
     truth
         The true event locations, origin times and mechanism, one row per
         event.

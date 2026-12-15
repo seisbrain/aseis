@@ -94,13 +94,13 @@ def associate_arrays(
     0). Picks are rows of ``pick_time`` (s, any epoch), ``pick_station``
     (a station row, or -1 to leave the pick out) and ``pick_phase`` (0 for
     P, 1 for S). ``model`` is the association model and ``location_model``
-    (default ``model``) the location model, :data:`TravelTimeModel` objects.
+    (default ``model``) the location model, `TravelTimeModel` objects.
     The search volume is ``xlim``, ``ylim`` and ``zlim`` (km); ``time_before``
     (s, at least the longest travel time through the network) is the
     overlap of the time slices.
 
     ``params`` are the association settings (``None`` takes the value of
-    :data:`DEFAULTS`; PyOcto's names and meanings): ``time_slicing``, ``min_node_size``,
+    `DEFAULTS`; PyOcto's names and meanings): ``time_slicing``, ``min_node_size``,
     ``min_node_size_location``, ``pick_match_tolerance``,
     ``min_interevent_time``, ``exponential_edt``, ``edt_pick_std``,
     ``max_pick_overlap``, ``n_picks``, ``n_p_picks``, ``n_s_picks``,
@@ -152,16 +152,16 @@ def resolve_model(
     zdist: float | None = None,
 ) -> TravelTimeModel:
     """
-    A :data:`TravelTimeModel` of ``model``: one as is; a PyOcto-style model
+    A `TravelTimeModel` of ``model``: one as is; a PyOcto-style model
     object (``VelocityModel0D``, ``VelocityModel1D``,
     ``StationSpecificVelocityModel1D``) for the stations ``station_ids``;
     a pair of P and S velocities (km/s, homogeneous); a
-    :data:`TravelTimeTable`; a table file or a directory of station tables
+    `TravelTimeTable`; a table file or a directory of station tables
     (path); or a 1D aseis velocity model (a Dataset,
-    :func:`aseis.core.velocity.layered_model`) or a DataFrame with depth,
+    `aseis.core.velocity.layered_model()`) or a DataFrame with depth,
     vp and vs, whose table (``table_spacing`` km, ``solver``) covers
     ``xdist`` and ``zdist`` km. The other settings are those of
-    :data:`DEFAULTS` (``None`` takes the default).
+    `DEFAULTS` (``None`` takes the default).
     """
     if isinstance(model, TravelTimeModel):
         return model
@@ -252,8 +252,8 @@ def pick_codes(picks: pd.DataFrame, station_ids) -> tuple[np.ndarray, np.ndarray
     Station rows and phase codes (0 P, 1 S) of a PyOcto pick table:
     ``station`` ids of ``station_ids`` and ``phase`` strings whose first
     character is ``"P"`` or ``"S"`` (as PyOcto reads them). Picks at
-    unknown stations (:class:`MissingStationWarning`) or of other phases
-    (:class:`PickSkippedWarning`) get station -1, which leaves them out.
+    unknown stations (`MissingStationWarning`) or of other phases
+    (`PickSkippedWarning`) get station -1, which leaves them out.
     """
     index = pd.Index(list(station_ids))
     if index.has_duplicates:
@@ -290,7 +290,7 @@ def run_df(
     """
     PyOcto's events and bare assignments (event_idx, pick_idx: the row of
     ``picks``, residual) of PyOcto tables, with resolved models;
-    ``settings`` are those of :func:`associate_arrays` with the limits.
+    ``settings`` are those of `associate_arrays()` with the limits.
     """
     require_columns(stations, ("id", "x", "y", "z"), "stations")
     require_columns(picks, ("station", "phase", "time"), "picks")
@@ -350,14 +350,14 @@ def associate_tables(
     (s; NaN is 0). Picks at unknown stations or of other phases are left
     out with a warning. ``velocity_model`` (the association model) and
     ``location_model`` (default ``velocity_model``) are anything
-    :func:`resolve_model` takes, which also takes
+    `resolve_model()` takes, which also takes
     ``tolerance``, the cutoffs, ``table_spacing`` and ``solver`` from
     ``params``; the other arguments and ``params`` are those of
-    :func:`associate_arrays`.
+    `associate_arrays()`.
 
     Returns ``events`` (idx, time, x, y, z, picks: the number of picks) and
     ``assignments`` (event_idx, pick_idx: the row of ``picks``, residual,
-    and the columns of ``picks``). :func:`associate_arrays` gives the raw
+    and the columns of ``picks``). `associate_arrays()` gives the raw
     arrays.
     """
     model_kw = {k: params.pop(k) for k in _MODEL_SETTINGS if k in params}
@@ -443,35 +443,35 @@ def associate(
     picks
         A pick table: network, station, location, channel, phase_hint and
         time (``datetime64``, ``UTCDateTime``, or seconds since 1970)
-        columns, as the picks table of :class:`aseis.core.tables.EventTables`
+        columns, as the picks table of `aseis.core.tables.EventTables`
         or ``obsplus.picks_to_df``; other pick columns of that table (e.g.
         ``resource_id``, ``time_errors``-style uncertainties, evaluation
         mode) are kept, extra columns (e.g. ``probability``) are ignored.
-        P and S picks (by :func:`aseis.core.select.phase_kind`: ``Pg``, ``Sn``
+        P and S picks (by `aseis.core.select.phase_kind()`: ``Pg``, ``Sn``
         ... count) are associated; others are left out with a
-        :class:`PickSkippedWarning`.
+        `PickSkippedWarning`.
     stations
         An ObsPy Inventory or a station DataFrame
-        (:func:`aseis.core.stations.channel_table`). A station of the
+        (`aseis.core.stations.channel_table()`). A station of the
         associator is a network, station and location code, at the
         coordinates of its first picked channel (by channel, else the
         station's first channel); picks without coordinates are left out
-        with a :class:`MissingStationWarning`.
+        with a `MissingStationWarning`.
     velocity_model
         The association model: a 1D aseis model (a Dataset,
-        :func:`aseis.core.velocity.layered_model`; a travel-time table is
+        `aseis.core.velocity.layered_model()`; a travel-time table is
         built with aseis's eikonal ``solver``, ``table_spacing`` km, covering
         the search volume; stations are moved to sea level at the model's
         surface velocities), a ``(vp, vs)`` pair of velocities (km/s), a
         PyOcto table file or directory of station tables, or anything
-        :func:`resolve_model` takes.
+        `resolve_model()` takes.
     location_model
         The model that locates the events (default ``velocity_model``), of
         the same kinds.
     projection
         The map projection (km) of the search; default a transverse
         Mercator projection centred on the picked stations
-        (:func:`station_projection`).
+        (`station_projection()`).
     xlim, ylim, zlim
         The search volume (km; zlim below sea level). xlim and ylim default
         to the projected stations' extent plus ``padding`` km on each side.
@@ -484,27 +484,27 @@ def associate(
         tolerance.
     tolerance, association_cutoff_distance, location_cutoff_distance
         For models given as velocities, tables or files (see
-        :data:`DEFAULTS`).
+        `DEFAULTS`).
     table_spacing, solver
         Node spacing (km) of the travel-time tables built from a 1D
         velocity model, and the eikonal solver
-        that builds them (see :data:`DEFAULTS`).
+        that builds them (see `DEFAULTS`).
     **params
-        The association settings of :func:`associate_arrays` (PyOcto's
-        names; ``None`` takes the value of :data:`DEFAULTS`).
+        The association settings of `associate_arrays()` (PyOcto's
+        names; ``None`` takes the value of `DEFAULTS`).
 
     Returns
     -------
-    Event tables (:class:`aseis.core.tables.EventTables`) with one event per
+    Event tables (`aseis.core.tables.EventTables`) with one event per
     associated event: a preferred origin (PyOcto's location: time,
     latitude, longitude, depth in m below sea level; method
     ``smi:local/aseis/method/pyocto``, automatic), the event's picks and
     their arrivals (time residual, epicentral distance in degrees and
-    azimuth). It is what :func:`aseis.hypoinverse.locate`,
-    :func:`aseis.nonlinloc.locate`, :func:`aseis.growclust.relocate` and
-    :func:`aseis.hypodd.relocate` take, and :func:`aseis.core.to_obspy` and
-    :func:`aseis.core.to_pydantic` convert. Events are ordered by time.
-    :func:`associate_arrays` gives the raw arrays.
+    azimuth). It is what `aseis.hypoinverse.locate()`,
+    `aseis.nonlinloc.locate()`, `aseis.growclust.relocate()` and
+    `aseis.hypodd.relocate()` take, and `aseis.core.to_obspy()` and
+    `aseis.core.to_pydantic()` convert. Events are ordered by time.
+    `associate_arrays()` gives the raw arrays.
     """
     # Bad values fail before the picks are read.
     _po.check_params(**_settings(params, "associate"))

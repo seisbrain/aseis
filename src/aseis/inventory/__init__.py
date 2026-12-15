@@ -1,10 +1,10 @@
 """Inventories and instrument responses in Rust.
 
-:func:`read_inventory` reads FDSN StationXML with a Rust reader into a
-lazy :class:`Inventory` (an ``obspy.Inventory`` whose ObsPy objects are
-built when first used; see :mod:`aseis.inventory._inventory`).
+`read_inventory()` reads FDSN StationXML with a Rust reader into a
+lazy `Inventory` (an ``obspy.Inventory`` whose ObsPy objects are
+built when first used; see `aseis.inventory._inventory`).
 
-:func:`response_spectrum` evaluates responses as ObsPy's
+`response_spectrum()` evaluates responses as ObsPy's
 ``Response.get_evalresp_response_for_frequencies`` (evalresp) does, many
 at once, each distinct stage once. ``aseis.Trace.remove_response`` and
 ``aseis.Stream.remove_response`` use the same code to remove responses
@@ -41,7 +41,7 @@ def fft_frequencies(t_samp: float, nfft: int) -> np.ndarray:
     """The frequencies of a real FFT of ``nfft`` points at sample interval
     ``t_samp``, exactly as ObsPy's ``Response.get_evalresp_response``
     computes them (``np.linspace(0, 1 / (2 * t_samp), nfft // 2 + 1)``).
-    :func:`response_spectrum` recognises this grid and evaluates long FIR
+    `response_spectrum()` recognises this grid and evaluates long FIR
     filters on it with a chirp-z transform."""
     return np.linspace(0, 1 / (t_samp * 2.0), int(nfft // 2) + 1, dtype=np.float64)
 
@@ -64,7 +64,7 @@ def response_spectrum(
     ``"DISP"``, ``"VEL"``, ``"ACC"`` or ``"DEF"`` (the response's own
     input units); ``start_stage`` and ``end_stage`` select stages by
     sequence number. Conditions ObsPy and evalresp print or warn about
-    come as one :class:`ResponseWarning` per kind. ``legacy_obspy=True``
+    come as one `ResponseWarning` per kind. ``legacy_obspy=True``
     runs ObsPy's code. The responses are not modified.
     """
     single = isinstance(response, Response)

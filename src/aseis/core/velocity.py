@@ -1,8 +1,8 @@
 """
-Velocity models as :class:`xarray.Dataset`: one-dimensional layered models
-(:func:`layered_model`) and three-dimensional model grids
-(:func:`velocity_grid`). The two are the same type and differ only in
-their dims; :func:`check_velocity_model` checks either.
+Velocity models as `xarray.Dataset`: one-dimensional layered models
+(`layered_model()`) and three-dimensional model grids
+(`velocity_grid()`). The two are the same type and differ only in
+their dims; `check_velocity_model()` checks either.
 
 A 1D model has ``vp`` and ``vs`` (km/s, float64) on the single dim
 ``("depth",)``, whose coordinate is the top of each layer (km below sea
@@ -20,7 +20,7 @@ It is plain xarray: ``model.to_dataframe()`` is its table,
 number of layers.
 
 A 3D model has ``vp`` and optionally ``vs`` (km/s) on dims
-``("x", "y", "depth")`` (see :mod:`aseis.core.grid`) and a ``projection``
+``("x", "y", "depth")`` (see `aseis.core.grid`) and a ``projection``
 attr, the frame of x and y. Its values are cell values, as NonLinLoc's
 Vel2Grid writes them: the value at node ``(i, j, k)`` is the velocity of
 the cell that extends from that node in +x, +y and +depth. For example,
@@ -65,7 +65,7 @@ _LAYER_VARIABLES = ("vp", "vs")
 def layered_model(depth, vp, vs, *, name: str = "aseis") -> xr.Dataset:
     """
     A 1D model of constant-velocity layers over a half-space, checked by
-    :func:`check_layered_model`.
+    `check_layered_model()`.
 
     Parameters
     ----------
@@ -114,7 +114,7 @@ def layered_model(depth, vp, vs, *, name: str = "aseis") -> xr.Dataset:
 def layered_model_from_vp_vs(
     depth, vp, vp_vs=1.73, *, name: str = "aseis"
 ) -> xr.Dataset:
-    """A :func:`layered_model` of P velocities and a Vp/Vs ratio (one value
+    """A `layered_model()` of P velocities and a Vp/Vs ratio (one value
     or one per layer): ``vs = vp / vp_vs``."""
     vp = _floats(np.atleast_1d(np.asarray(vp)), "vp")
     ratio = _floats(np.asarray(vp_vs), "vp_vs")
@@ -122,7 +122,7 @@ def layered_model_from_vp_vs(
 
 
 def layered_model_from_table(df: pd.DataFrame, *, name: str = "aseis") -> xr.Dataset:
-    """A :func:`layered_model` of a DataFrame with ``depth``, ``vp`` and
+    """A `layered_model()` of a DataFrame with ``depth``, ``vp`` and
     ``vs`` columns, one row per layer (the inverse of
     ``model.to_dataframe().reset_index()``)."""
     if not isinstance(df, pd.DataFrame):
@@ -145,7 +145,7 @@ def is_layered(model) -> TypeGuard[xr.Dataset]:
 
 def check_layered_model(model) -> xr.Dataset:
     """
-    Check a 1D velocity model and return it: an :class:`xarray.Dataset`
+    Check a 1D velocity model and return it: an `xarray.Dataset`
     with ``vp`` and ``vs`` (and nothing else) on the single dim ``depth``,
     a ``depth`` coordinate, at least one layer, finite values, strictly
     increasing depths, positive velocities and ``vs`` below ``vp``.
@@ -222,8 +222,8 @@ def _floats(values: np.ndarray, name: str) -> np.ndarray:
 def check_velocity_model(model, *, cubic: bool = False) -> xr.Dataset:
     """
     Check a 1D or a 3D velocity model and return it: a Dataset on the dim
-    ``depth`` alone by :func:`check_layered_model`, any other Dataset by
-    :func:`check_velocity_grid` (``cubic`` applies to it).
+    ``depth`` alone by `check_layered_model()`, any other Dataset by
+    `check_velocity_grid()` (``cubic`` applies to it).
     ``TypeError`` for anything but a Dataset.
     """
     if not isinstance(model, xr.Dataset):
@@ -242,7 +242,7 @@ def _velocities(model: xr.Dataset, wave: str) -> np.ndarray:
 
 
 def _velocity_at(model: xr.Dataset, depth, wave: str) -> np.ndarray:
-    """:func:`velocity_at` of a checked model."""
+    """`velocity_at()` of a checked model."""
     vel = _velocities(model, wave)
     idx = np.searchsorted(
         model["depth"].values, np.asarray(depth, dtype=float), side="right"
@@ -283,7 +283,7 @@ def layered_to_grid(
     model: xr.Dataset, x, y, depth, projection, *, spacing=None
 ) -> xr.Dataset:
     """
-    A 1D ``model`` sampled onto a 3D model grid (:func:`velocity_grid`):
+    A 1D ``model`` sampled onto a 3D model grid (`velocity_grid()`):
     ``x``, ``y`` and ``depth`` are the evenly spaced node coordinates (km)
     and ``projection`` the frame of x and y. Each node holds the velocity
     at the centre of its cell (``depth + spacing / 2``), so the grid is
@@ -361,7 +361,7 @@ def velocity_grid(vp, vs=None, *, x, y, depth, projection, spacing=None) -> xr.D
     ``(len(x), len(y), len(depth))``, used without a copy; ``vs`` may be a
     single Vp/Vs ratio instead, or None for a P-only model. ``x``, ``y`` and
     ``depth`` are the evenly spaced node coordinates (km; x east and y north
-    in the frame of ``projection``, a :class:`~aseis.core.proj.Projection`
+    in the frame of ``projection``, a `~~aseis.core.proj.Projection`
     or its text; depth below sea level). ``spacing`` (km) is needed only
     for an axis of one node.
 
@@ -387,7 +387,7 @@ def velocity_grid(vp, vs=None, *, x, y, depth, projection, spacing=None) -> xr.D
 def check_velocity_grid(model, *, cubic: bool = False) -> xr.Dataset:
     """
     Check a 3D velocity model and return it: a Dataset with a ``vp`` and an
-    optional ``vs`` grid (:func:`aseis.core.grid.check_grid`) of one
+    optional ``vs`` grid (`aseis.core.grid.check_grid()`) of one
     geometry, with finite positive velocities, ``vs`` below ``vp``, and a
     ``projection`` attr. With ``cubic`` all three spacings must be equal
     (NonLinLoc's travel-time solvers need cubic cells).

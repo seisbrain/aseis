@@ -208,7 +208,7 @@ def characteristic(
         from the traces of a stream.
     **params
         The method's parameters, in seconds where they are windows; see
-        ``DEFAULTS[method]`` (``on`` and ``off`` are for :func:`trigger`).
+        ``DEFAULTS[method]`` (``on`` and ``off`` are for `trigger()`).
 
     Returns
     -------
@@ -253,7 +253,7 @@ def trigger_arrays(
 ) -> pd.DataFrame:
     """
     Triggers of the characteristic function ``method`` of arrays (see
-    :func:`trigger`). Returns one row per trigger: ``trace`` (the row or
+    `trigger()`). Returns one row per trigger: ``trace`` (the row or
     sequence position), ``index`` (first sample at or above ``on``),
     ``end_index`` (last sample before the function falls below ``off``)
     and ``strength`` (the function's maximum between them).
@@ -304,7 +304,7 @@ def trigger(
         An ObsPy Stream, Trace or sequence of traces. Gaps (masked samples)
         split traces.
     method
-        One of :data:`METHODS` (see :func:`characteristic`).
+        One of `METHODS` (see `characteristic()`).
     on, off
         Thresholds (``off <= on``); ``None`` takes ``DEFAULTS[method]``.
     max_length
@@ -326,7 +326,7 @@ def trigger(
 
     Returns
     -------
-    A pick table (:data:`EXTRA_COLUMNS`): ``strength`` is the function's
+    A pick table (`EXTRA_COLUMNS`): ``strength`` is the function's
     maximum during the trigger, ``end_time`` its last sample.
     """
     kw = _method_params(method, params, "trigger")
@@ -362,7 +362,7 @@ def trigger(
 
 def filterpicker_arrays(data, sampling_rate, **params) -> pd.DataFrame:
     """
-    FilterPicker on arrays (see :func:`filterpicker`). Returns one row per
+    FilterPicker on arrays (see `filterpicker()`). Returns one row per
     pick: ``trace``, ``index`` (pick sample), ``trigger`` (trigger sample),
     ``uncertainty`` (s), ``polarity`` (1 up, -1 down, 0 undecidable),
     ``strength``, ``band`` and ``period`` (s).
@@ -397,7 +397,7 @@ def filterpicker(
     stream
         An ObsPy Stream, Trace or sequence of traces.
     phases
-        Phase hint by component (see :func:`trigger`; default only vertical
+        Phase hint by component (see `trigger()`; default only vertical
         components, as P).
     **params
         ``filter_window``, ``long_window``, ``up_window`` (s),
@@ -439,7 +439,7 @@ def filterpicker(
 
 def baer_arrays(data, sampling_rate, **params) -> pd.DataFrame:
     """
-    Baer-Kradolfer picks of arrays (see :func:`baer`): at most one row per
+    Baer-Kradolfer picks of arrays (see `baer()`): at most one row per
     trace with ``trace``, ``index``, ``polarity`` (1, -1, 0), ``quality``
     (0 best to 4) and ``amplitude_ratio``.
     """
@@ -462,7 +462,7 @@ def baer(stream, *, phases: Mapping[str, str] | None = None, **params) -> pd.Dat
     stream
         An ObsPy Stream, Trace or sequence of traces.
     phases
-        Phase hint by component (see :func:`trigger`).
+        Phase hint by component (see `trigger()`).
     **params
         ``max_down``, ``min_up``, ``noise_window`` and ``amplitude_window``
         (s; ObsPy's ``tdownmax``, ``tupevent``, ``preset_len`` and
@@ -499,7 +499,7 @@ def baer(stream, *, phases: Mapping[str, str] | None = None, **params) -> pd.Dat
 
 def ar_aic_arrays(z, n, e, sampling_rate, **params) -> pd.DataFrame:
     """
-    AR-AIC picks of three-component arrays (see :func:`ar_aic`): ``z``,
+    AR-AIC picks of three-component arrays (see `ar_aic()`): ``z``,
     ``n`` and ``e`` hold one trace each per station (1-D, 2-D rows or
     sequences of arrays). Returns one row per station: ``p`` and ``s``
     (samples, -1 for none) and ``s_component`` (1 for ``n``, 2 for ``e``).
@@ -583,7 +583,7 @@ def ar_aic(stream, **params) -> pd.DataFrame:
     segment (gaps split traces) is paired with the horizontal segments that
     overlap it most, and the three are trimmed to their common span; they
     must have one sampling rate and sample grid. Groups without that are
-    left out with a :class:`StationSkippedWarning`.
+    left out with a `StationSkippedWarning`.
 
     Parameters
     ----------
@@ -681,7 +681,7 @@ def refine(stream, picks: pd.DataFrame, *, window: Sequence[float] | None = None
     Useful after any trigger, whose onset comes late.
 
     Returns a copy of ``picks`` with the new times. Picks without a trace
-    are kept unchanged with a :class:`PickSkippedWarning`; so are picks
+    are kept unchanged with a `PickSkippedWarning`; so are picks
     where the AIC has no minimum (a constant window).
     """
     out = picks.copy()

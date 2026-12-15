@@ -1,5 +1,5 @@
 """Rust-backed ``Trace`` and ``Stream``: the gathering of trace arrays, the
-calls into :mod:`aseis._aseis.waveform` and the building of results."""
+calls into `aseis._aseis.waveform` and the building of results."""
 
 from __future__ import annotations
 
@@ -780,7 +780,7 @@ def _merge(st: obspy.Stream, method, fill_value, interpolation_samples, kwargs):
 
 
 class Trace(obspy.Trace):
-    """An ObsPy :class:`~obspy.core.trace.Trace` whose processing methods
+    """An ObsPy `~~obspy.core.trace.Trace` whose processing methods
     run in Rust.
 
     A drop-in subclass: ``isinstance(tr, obspy.Trace)`` holds and every
@@ -804,7 +804,7 @@ class Trace(obspy.Trace):
     def detrend(self, type="simple", *, inplace=False, legacy_obspy=False, **options):
         """Remove a trend: ``"simple"``, ``"linear"`` (``bp`` breakpoints),
         ``"constant"``/``"demean"`` or ``"polynomial"`` (``order``); see
-        :meth:`obspy.core.trace.Trace.detrend`."""
+        `obspy.core.trace.Trace.detrend()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _detrend([self], inplace, type, options)
@@ -823,7 +823,7 @@ class Trace(obspy.Trace):
         legacy_obspy=False,
         **kwargs,
     ):
-        """Taper the ends; see :meth:`obspy.core.trace.Trace.taper`."""
+        """Taper the ends; see `obspy.core.trace.Trace.taper()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _taper(
@@ -837,7 +837,7 @@ class Trace(obspy.Trace):
 
     def filter(self, type, *args, inplace=False, legacy_obspy=False, **options):
         """Filter; Butterworth ``bandpass``, ``bandstop``, ``lowpass`` and
-        ``highpass`` run in Rust; see :meth:`obspy.core.trace.Trace.filter`."""
+        ``highpass`` run in Rust; see `obspy.core.trace.Trace.filter()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _filter([self], inplace, type, args, options)
@@ -849,7 +849,7 @@ class Trace(obspy.Trace):
         self, method="gradient", *, inplace=False, legacy_obspy=False, **options
     ):
         """Differentiate (``np.gradient``); see
-        :meth:`obspy.core.trace.Trace.differentiate`."""
+        `obspy.core.trace.Trace.differentiate()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _calculus([self], inplace, "differentiate", method, options)
@@ -861,7 +861,7 @@ class Trace(obspy.Trace):
         self, method="cumtrapz", *, inplace=False, legacy_obspy=False, **options
     ):
         """Integrate (cumulative trapezoid); see
-        :meth:`obspy.core.trace.Trace.integrate`."""
+        `obspy.core.trace.Trace.integrate()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _calculus([self], inplace, "integrate", method, options)
@@ -871,7 +871,7 @@ class Trace(obspy.Trace):
 
     def normalize(self, norm=None, *, inplace=False, legacy_obspy=False):
         """Divide by ``|norm|`` or by the largest absolute sample; see
-        :meth:`obspy.core.trace.Trace.normalize`."""
+        `obspy.core.trace.Trace.normalize()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             if norm is not None and _number(norm) and not norm:
@@ -904,7 +904,7 @@ class Trace(obspy.Trace):
         legacy_obspy=False,
     ):
         """Cut to ``starttime``-``endtime``; see
-        :meth:`obspy.core.trace.Trace.trim`. With ``inplace=False`` the
+        `obspy.core.trace.Trace.trim()`. With ``inplace=False`` the
         result's data is a new array."""
         inplace = inplace or _obspy_caller()
         if legacy_obspy or _odd_precision(starttime, endtime):
@@ -929,7 +929,7 @@ class Trace(obspy.Trace):
     def slice(self, starttime=None, endtime=None, nearest_sample=True):
         """A new trace from ``starttime`` to ``endtime`` whose data is a
         view of this trace's (as in ObsPy); see
-        :meth:`obspy.core.trace.Trace.slice`."""
+        `obspy.core.trace.Trace.slice()`."""
         if _odd_precision(starttime, endtime):
             return _fallback(self, "slice", True, starttime, endtime, nearest_sample)
         res = _trim([self], starttime, endtime, False, nearest_sample, None, False)
@@ -955,7 +955,7 @@ class Trace(obspy.Trace):
         **kwargs,
     ):
         """Deconvolve the instrument response; see
-        :meth:`obspy.core.trace.Trace.remove_response`. ``inventory`` is an
+        `obspy.core.trace.Trace.remove_response()`. ``inventory`` is an
         ObsPy ``Inventory``, ``Network``, a list of them, a StationXML file
         name or ``None`` (``stats.response``); it is not modified."""
         from aseis.waveform import _response
@@ -1000,7 +1000,7 @@ class Trace(obspy.Trace):
 
     def remove_sensitivity(self, inventory=None, *, inplace=False, legacy_obspy=False):
         """Divide by the overall instrument sensitivity; see
-        :meth:`obspy.core.trace.Trace.remove_sensitivity`. The inventory is
+        `obspy.core.trace.Trace.remove_sensitivity()`. The inventory is
         not modified."""
         from aseis.waveform import _response
 
@@ -1017,14 +1017,14 @@ class Trace(obspy.Trace):
 
 
 class Stream(obspy.Stream):
-    """An ObsPy :class:`~obspy.core.stream.Stream` whose processing methods
+    """An ObsPy `~~obspy.core.stream.Stream` whose processing methods
     run in Rust, over all traces at once in parallel.
 
     A drop-in subclass: every method not listed here is ObsPy's. The
     processing methods take ObsPy's arguments plus ``inplace=False`` and
-    ``legacy_obspy=False`` (see :class:`Trace`); by default they return a
+    ``legacy_obspy=False`` (see `Trace`); by default they return a
     new stream and leave this one unchanged. Traces of any ObsPy class are
-    processed; results are :class:`Trace`.
+    processed; results are `Trace`.
     """
 
     def _done(self, traces, inplace):
@@ -1036,7 +1036,7 @@ class Stream(obspy.Stream):
         return new
 
     def detrend(self, type="simple", *, inplace=False, legacy_obspy=False, **options):
-        """Remove a trend from every trace; see :meth:`Trace.detrend`."""
+        """Remove a trend from every trace; see `Trace.detrend()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _detrend(self.traces, inplace, type, options)
@@ -1055,7 +1055,7 @@ class Stream(obspy.Stream):
         legacy_obspy=False,
         **kwargs,
     ):
-        """Taper every trace; see :meth:`Trace.taper`."""
+        """Taper every trace; see `Trace.taper()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _taper(
@@ -1068,7 +1068,7 @@ class Stream(obspy.Stream):
         )
 
     def filter(self, type, *args, inplace=False, legacy_obspy=False, **options):
-        """Filter every trace; see :meth:`Trace.filter`."""
+        """Filter every trace; see `Trace.filter()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _filter(self.traces, inplace, type, args, options)
@@ -1077,7 +1077,7 @@ class Stream(obspy.Stream):
         return _fallback(self, "filter", inplace, type, *args, **options)
 
     def differentiate(self, method="gradient", *, inplace=False, legacy_obspy=False):
-        """Differentiate every trace; see :meth:`Trace.differentiate`."""
+        """Differentiate every trace; see `Trace.differentiate()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _calculus(self.traces, inplace, "differentiate", method, {})
@@ -1088,7 +1088,7 @@ class Stream(obspy.Stream):
     def integrate(
         self, method="cumtrapz", *, inplace=False, legacy_obspy=False, **options
     ):
-        """Integrate every trace; see :meth:`Trace.integrate`."""
+        """Integrate every trace; see `Trace.integrate()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             out = _calculus(self.traces, inplace, "integrate", method, options)
@@ -1099,7 +1099,7 @@ class Stream(obspy.Stream):
     def normalize(self, global_max=False, *, inplace=False, legacy_obspy=False):
         """Normalize every trace, by its own or (``global_max``) the
         stream's largest absolute sample; see
-        :meth:`obspy.core.stream.Stream.normalize`."""
+        `obspy.core.stream.Stream.normalize()`."""
         inplace = inplace or _obspy_caller()
         if (
             legacy_obspy
@@ -1150,7 +1150,7 @@ class Stream(obspy.Stream):
         inplace=False,
         legacy_obspy=False,
     ):
-        """Cut every trace; see :meth:`obspy.core.stream.Stream.trim`."""
+        """Cut every trace; see `obspy.core.stream.Stream.trim()`."""
         inplace = inplace or _obspy_caller()
         if legacy_obspy or _odd_precision(starttime, endtime):
             return _fallback(
@@ -1194,8 +1194,8 @@ class Stream(obspy.Stream):
     def slice(
         self, starttime=None, endtime=None, keep_empty_traces=False, nearest_sample=True
     ):
-        """A new stream of :meth:`Trace.slice` views; see
-        :meth:`obspy.core.stream.Stream.slice`."""
+        """A new stream of `Trace.slice()` views; see
+        `obspy.core.stream.Stream.slice()`."""
         if not self:
             return copy.copy(self)
         if _odd_precision(starttime, endtime):
@@ -1231,7 +1231,7 @@ class Stream(obspy.Stream):
         **kwargs,
     ):
         """Merge traces of the same id; see
-        :meth:`obspy.core.stream.Stream.merge`."""
+        `obspy.core.stream.Stream.merge()`."""
         inplace = inplace or _obspy_caller()
         if not legacy_obspy:
             merged = _merge(self, method, fill_value, interpolation_samples, kwargs)
@@ -1269,7 +1269,7 @@ class Stream(obspy.Stream):
     ):
         """Deconvolve the instrument response of every trace, all in one
         call in parallel, each distinct response evaluated once; see
-        :meth:`Trace.remove_response`."""
+        `Trace.remove_response()`."""
         from aseis.waveform import _response
 
         inplace = inplace or _obspy_caller()
@@ -1312,7 +1312,7 @@ class Stream(obspy.Stream):
 
     def remove_sensitivity(self, inventory=None, *, inplace=False, legacy_obspy=False):
         """Divide every trace by its overall instrument sensitivity; see
-        :meth:`Trace.remove_sensitivity`."""
+        `Trace.remove_sensitivity()`."""
         from aseis.waveform import _response
 
         inplace = inplace or _obspy_caller()
@@ -1328,7 +1328,7 @@ class Stream(obspy.Stream):
 
 
 def from_obspy(obj):
-    """An aseis :class:`Trace` or :class:`Stream` from an ObsPy one,
+    """An aseis `Trace` or `Stream` from an ObsPy one,
     sharing its data arrays (no data is copied; stats are copied)."""
     if isinstance(obj, obspy.Stream):
         return Stream(traces=[from_obspy(tr) for tr in obj])
@@ -1355,8 +1355,8 @@ def _view_as(tr: obspy.Trace, cls: type[obspy.Trace]) -> obspy.Trace:
 
 
 def read(*args, **kwargs) -> Stream:
-    """:func:`obspy.read` returning an aseis :class:`Stream` of
-    :class:`Trace` (the traces ObsPy read, with their data arrays, are
+    """`obspy.read()` returning an aseis `Stream` of
+    `Trace` (the traces ObsPy read, with their data arrays, are
     kept; nothing is copied)."""
     st = obspy.read(*args, **kwargs)
     for tr in st:

@@ -1,15 +1,15 @@
 """
 NonLinLoc grid files: ``<root>.hdr`` (text header) and ``<root>.buf``
 (values), every grid type (``VELOCITY``, ``SLOW_LEN``, ``TIME``, ``ANGLE``,
-``PROB_DENSITY``, ...), as the xarray grids of :mod:`aseis.core.grid`.
+``PROB_DENSITY``, ...), as the xarray grids of `aseis.core.grid`.
 
-:func:`read_grid` memory-maps the values, pairs a ``.time`` grid with the
+`read_grid()` memory-maps the values, pairs a ``.time`` grid with the
 ``.angle`` grid next to it, and returns a DataArray (a Dataset with
-``time`` and ``angles`` for a paired travel-time grid); :func:`write_grid`
+``time`` and ``angles`` for a paired travel-time grid); `write_grid()`
 replaces each file atomically, one after the other (a reader between them
 can see a new header with an old buffer, or new times with old angles).
-They are :func:`aseis.core.grid.read_grid` and
-:func:`aseis.core.grid.write_grid` (see those for the details).
+They are `aseis.core.grid.read_grid()` and
+`aseis.core.grid.write_grid()` (see those for the details).
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ def read_grid(path, *, mmap: bool = True, phase: str | None = None):
     travel-time grid with its angle grid next to it. ``mmap`` maps the
     values instead of reading them; ``phase`` labels time and angle grids
     (by default taken from names like ``<model>.<phase>.<station>.time``).
-    See :func:`aseis.core.grid.read_grid`.
+    See `aseis.core.grid.read_grid()`.
     """
     return _grid.read_grid(
         require_path(path, "a NonLinLoc grid"), mmap=mmap, phase=phase
@@ -48,7 +48,7 @@ def write_grid(grid: xr.DataArray | xr.Dataset, path) -> None:
     Write a grid to ``<root>.hdr`` and ``<root>.buf`` (``path`` names
     either file or the root), each atomically; a Dataset of ``time`` and
     ``angles`` also writes the ``.angle`` grid. See
-    :func:`aseis.core.grid.write_grid`.
+    `aseis.core.grid.write_grid()`.
     """
     _grid.write_grid(require_path(path, "a NonLinLoc grid"), grid)
 

@@ -1,9 +1,9 @@
 """
-Evenly sampled grids as :class:`xarray.DataArray`.
+Evenly sampled grids as `xarray.DataArray`.
 
 Every grid of aseis (velocity models, travel-time and take-off angle grids,
 location PDFs) is a DataArray that follows one convention, checked by
-:func:`check_grid`:
+`check_grid()`:
 
 - **3D grids** have dims ``("x", "y", "depth")``: x east and y north in the
   frame of the grid's projection, depth in km below sea level (positive
@@ -16,29 +16,29 @@ location PDFs) is a DataArray that follows one convention, checked by
 - **Coordinates** are float64 km: node ``i`` of an axis is at
   ``origin + i * spacing``. The spacing is stored in ``attrs["spacing"]``
   (a tuple, one value per dim) and is the authority: coordinates are built
-  from it by :func:`make_grid` and checked against it, never the other way
+  from it by `make_grid()` and checked against it, never the other way
   round. A unit-step ``isel``/``sel`` keeps a valid grid; a strided or
-  resampled selection does not (rebuild it with :func:`make_grid`).
+  resampled selection does not (rebuild it with `make_grid()`).
 - **Values** are float32 or float64 numpy arrays (no dask), used without a
   copy; any strides are accepted. Angle grids hold NonLinLoc's packed
   float32 angle words.
-- **attrs**: ``grid_type`` (one of :data:`GRID_TYPES`), ``spacing``,
-  ``projection`` (the lossless text of :class:`~aseis.core.proj.Projection`,
-  see :func:`projection_of`), ``nll_transform`` (NonLinLoc's ``TRANSFORM``
+- **attrs**: ``grid_type`` (one of `GRID_TYPES`), ``spacing``,
+  ``projection`` (the lossless text of `~~aseis.core.proj.Projection`,
+  see `projection_of()`), ``nll_transform`` (NonLinLoc's ``TRANSFORM``
   line, when NonLinLoc can express the projection), and for time and angle
-  grids ``station`` (label ``NET_STA_LOC``, see :func:`station_label`),
+  grids ``station`` (label ``NET_STA_LOC``, see `station_label()`),
   ``source`` (x, y, depth km) and ``phase``; ``units``; for 2D grids
   ``x0`` and ``dx``, the x origin and spacing of the NonLinLoc header
   (which 2D grids do not use; kept so that headers round-trip exactly).
 
-A travel-time grid with take-off angles is an :class:`xarray.Dataset` with a
+A travel-time grid with take-off angles is an `xarray.Dataset` with a
 ``time`` and an ``angles`` variable. The angles stay packed (memory-mapped
-from ``.angle.buf`` files); :func:`travel_time_and_angles` reads them in
-Rust, and :func:`unpack_angles` unpacks them explicitly. Plain ``xarray``
+from ``.angle.buf`` files); `travel_time_and_angles()` reads them in
+Rust, and `unpack_angles()` unpacks them explicitly. Plain ``xarray``
 operations (``sel``, ``interp``, ``plot``, ``to_netcdf``) work on every grid, but
 ``interp`` on packed angles is meaningless and on unpacked ones ignores
 NonLinLoc's rules (unwrapping at the 0/360 degree seam, the low-quality
-fallback): use :func:`travel_time_and_angles`.
+fallback): use `travel_time_and_angles()`.
 """
 
 from __future__ import annotations
@@ -145,10 +145,10 @@ def make_grid(
 
     ``dims`` defaults to ``("x", "y", "depth")``, or ``("distance",
     "depth")`` for ``TIME2D``/``ANGLE2D``. ``projection`` (a
-    :class:`~aseis.core.proj.Projection` or its text) is the frame of x and
+    `~~aseis.core.proj.Projection` or its text) is the frame of x and
     y. Other keywords become attrs: ``station``, ``source`` (x, y, depth
     km) and ``phase`` for time and angle grids, ``units``, ``x0`` and ``dx`` for 2D
-    grids. The result passes :func:`check_grid`.
+    grids. The result passes `check_grid()`.
     """
     data = np.asarray(data)
     if grid_type not in GRID_TYPES:
@@ -306,7 +306,7 @@ def geometry(grid) -> tuple[tuple[float, ...], tuple[float, ...], tuple[int, ...
 
 
 def projection_of(grid) -> Projection | None:
-    """The :class:`~aseis.core.proj.Projection` of a grid, or None."""
+    """The `~~aseis.core.proj.Projection` of a grid, or None."""
     text = grid.attrs.get("projection")
     if text is None and isinstance(grid, xr.Dataset):
         text = _first(grid).attrs.get("projection")
@@ -365,13 +365,13 @@ def interpolate(grid: xr.DataArray, *coords) -> np.ndarray:
     to NaN nodes (NonLinLoc's rules); a float64 array of the points' shape.
     Runs in Rust on the grid's values without a copy, with the GIL
     released. For travel times at points in space (2D grids by distance
-    from the source) use :func:`travel_time`.
+    from the source) use `travel_time()`.
     """
     return _interpolate(grid, coords, False)
 
 
 def _interpolate_addresses(grid: xr.DataArray, *coords):
-    """:func:`interpolate` and the addresses of the arrays Rust read (for
+    """`interpolate()` and the addresses of the arrays Rust read (for
     the zero-copy tests)."""
     return _interpolate(grid, coords, True)
 
@@ -399,7 +399,7 @@ def _interpolate(grid: xr.DataArray, coords, debug: bool):
 
 def interpolate_latlon(grid: xr.DataArray, latitude, longitude, depth) -> np.ndarray:
     """
-    :func:`interpolate` of a 3D grid at geographic points (degrees; depth km
+    `interpolate()` of a 3D grid at geographic points (degrees; depth km
     below sea level), through the grid's projection.
     """
     da = check_grid(grid)
@@ -421,14 +421,14 @@ def travel_time(grid, x, y, depth) -> np.ndarray:
 
     ``grid`` is a ``TIME``/``TIME2D`` DataArray, or a Dataset with ``time``
     (and packed ``angles``, which are not read; see
-    :func:`travel_time_and_angles`).
+    `travel_time_and_angles()`).
     """
     return _travel_times(grid, x, y, depth, False)["time"]
 
 
 def travel_time_and_angles(grid, x, y, depth) -> dict[str, np.ndarray]:
     """
-    :func:`travel_time` and the take-off angles of a Dataset grid with
+    `travel_time()` and the take-off angles of a Dataset grid with
     ``time`` and packed ``angles``, as a dict of arrays of the points'
     shape: ``time``, ``ray_azimuth`` (degrees clockwise from the grid's
     north), ``takeoff_angle`` (degrees from the downward vertical) and
@@ -559,7 +559,7 @@ def write_grid(path, grid) -> Path:
 def _remove_angles(aroot: Path) -> None:
     """
     Remove the angle files of an earlier calculation at a time root, so
-    that :func:`read_grid` does not pair them with new times. The header
+    that `read_grid()` does not pair them with new times. The header
     goes first: without it the angles are not read. On Windows a ``.buf``
     still mapped by a live grid cannot be removed and stays, unread.
     """
@@ -642,7 +642,7 @@ def read_grid(path, *, mmap: bool = True, phase: str | None = None):
     ``.buf`` file (nothing is read until used; on Linux and macOS no file
     stays open, on Windows each map holds a file handle, so any number of
     grids can be mapped); otherwise they are read into memory. A mapped
-    file can still be replaced by :func:`write_grid`, but not truncated or
+    file can still be replaced by `write_grid()`, but not truncated or
     overwritten in place.
 
     A travel-time grid ``<root>.time`` with an angle grid ``<root>.angle``
@@ -718,7 +718,7 @@ def pack_angles(azimuth, dip, quality) -> np.ndarray:
     NonLinLoc's packed angle words (float32) of azimuth, dip (degrees) and
     quality (0-15) arrays of one 2D or 3D shape, at 0.1 degree resolution;
     NaN angles pack as NonLinLoc's null angles. Make an angle grid of them
-    with :func:`make_grid` (``grid_type="ANGLE"`` or ``"ANGLE2D"``).
+    with `make_grid()` (``grid_type="ANGLE"`` or ``"ANGLE2D"``).
     """
     a = np.asarray(azimuth, dtype=np.float64)
     d = np.asarray(dip, dtype=np.float64)

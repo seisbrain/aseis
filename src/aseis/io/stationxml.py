@@ -1,10 +1,10 @@
 """
-FDSN StationXML: :func:`read_inventory` (``aseis.read_inventory``, Rust
+FDSN StationXML: `read_inventory()` (``aseis.read_inventory``, Rust
 reader into a lazy ObsPy-compatible inventory, ObsPy for everything else)
-and :func:`write_stationxml`.
+and `write_stationxml()`.
 
-:func:`aseis.io.read_stations` reads StationXML into a channel table
-(:func:`aseis.core.stations.channel_table`); ObsPy's other inventory formats
+`aseis.io.read_stations()` reads StationXML into a channel table
+(`aseis.core.stations.channel_table()`); ObsPy's other inventory formats
 (``SC3ML``, ``STATIONTXT``, ``RESP``, ...) are read when named with
 ``format=``.
 """
@@ -28,7 +28,7 @@ __all__ = ["read_inventory", "write_stationxml"]
 def inventory_of(stations) -> Inventory:
     """
     ``stations`` as an ObsPy Inventory: an Inventory as it is; a station or
-    channel table (:func:`aseis.core.stations.channel_table`) as networks
+    channel table (`aseis.core.stations.channel_table()`) as networks
     of stations of channels with the table's coordinates (a row with an
     empty channel code is a station without channels; a station's
     coordinates are its first row's).
@@ -88,7 +88,7 @@ def write_stationxml(stations, path) -> None:
 
 def read_stations(src: Source, format: str | None = None, **options) -> pd.DataFrame:
     """The channel table of an inventory file read by
-    :func:`read_inventory` (``format`` None: StationXML or detected by
+    `read_inventory()` (``format`` None: StationXML or detected by
     ObsPy)."""
     from aseis.io._obspy import on_disk
 

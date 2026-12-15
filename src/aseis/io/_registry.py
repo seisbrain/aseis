@@ -1,5 +1,5 @@
 """
-The registry of :mod:`aseis.io`: every format by name, alias and
+The registry of `aseis.io`: every format by name, alias and
 extension, the resolution of ``format=`` and content detection.
 
 Detection, in order: an explicit ``format=`` (case-insensitive; a name or
@@ -31,7 +31,7 @@ _BY_NAME = {n: f for f in FORMATS for n in (f.name, *f.aliases)}
 
 
 def check_kind(kind: str | None, allow_none: bool = True) -> None:
-    """``ValueError`` unless ``kind`` is one of :data:`KINDS` (or None)."""
+    """``ValueError`` unless ``kind`` is one of `KINDS` (or None)."""
     if (kind is None and allow_none) or kind in KINDS:
         return
     raise ValueError(f"kind must be one of {list(KINDS)}, not {kind!r}")
@@ -50,7 +50,7 @@ def resolve(name, kind: str, mode: str) -> Format:
     The format named ``name`` (a name or alias, case-insensitive) that
     reads (``mode="read"``) or writes ``kind``; ObsPy's format of that name
     for events, picks and stations when aseis has none for the kind.
-    :class:`FormatError` otherwise.
+    `FormatError` otherwise.
     """
     if not isinstance(name, str):
         raise TypeError(f"format must be a str, not {type(name).__name__}")
@@ -82,7 +82,7 @@ def detect(src: Source, kind: str | None) -> Format:
     """
     The format of ``src`` for reading ``kind`` (None: any kind), by
     extension and then content (see the module docstring);
-    :class:`FormatError` if none or several are recognized.
+    `FormatError` if none or several are recognized.
     """
     candidates = [f for f in FORMATS if kind is None or kind in f.reads]
     if src.extension:
@@ -114,7 +114,7 @@ def check_options(fmt: Format, options: dict, mode: str, function: str) -> None:
 
 def formats(kind: str | None = None) -> pd.DataFrame:
     """
-    The formats of :mod:`aseis.io`, one row each (those that read or write
+    The formats of `aseis.io`, one row each (those that read or write
     ``kind`` when given): ``name`` (pass it as ``format=``), ``aliases``,
     ``reads`` and ``writes`` (the kinds), ``extensions`` (that detect it),
     ``detect`` (whether its content is recognized), ``module`` (its

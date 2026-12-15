@@ -31,7 +31,7 @@ A Hypoinverse P or S velocity model.
 
 Built with ``CrustModel.layered`` (CRH), ``CrustModel.table`` (CRT),
 ``CrustModel.linear_gradient`` (CRL) or ``CrustModel.gradient_over_halfspace``
-(CRV); :func:`read_crh` and :func:`read_crt` also return them.
+(CRV); `read_crh()` and `read_crt()` also return them.
 ``CrustModel.ray`` computes travel times and takeoff angles.
 """
 
@@ -50,9 +50,9 @@ DEFAULTS = Defaults(_python_names(_hyp.DEFAULTS))
 Default values of the parameters left ``None``.
 
 From the Rust binding (read-only; ``dict(DEFAULTS)`` is a mutable copy):
-the location settings of :func:`locate_arrays` and :func:`locate` (those
+the location settings of `locate_arrays()` and `locate()` (those
 of the aseis reference wrapper's command file), ``vp_vs``{.gd-no-link} and
-``s_offset``, and the catalog settings of :func:`locate`. Weightings are
+``s_offset``, and the catalog settings of `locate()`. Weightings are
 ``(start_iteration, cutoff, factor1, factor2)``.
 """
 
@@ -60,7 +60,7 @@ HYPOINVERSE_DEFAULTS = Defaults(_python_names(_hyp.defaults(hypoinverse=True)))
 """
 The location settings as Hypoinverse 1.41 sets them without commands.
 
-They apply with ``hypoinverse_defaults=True`` of :func:`locate_arrays`.
+They apply with ``hypoinverse_defaults=True`` of `locate_arrays()`.
 """
 
 #: The location settings: the keywords both :func:`locate_arrays` and
@@ -196,8 +196,8 @@ def locate_arrays(
     """
     Locate many events from arrays.
 
-    Every setting left ``None`` takes its value from :data:`DEFAULTS` (or
-    :data:`HYPOINVERSE_DEFAULTS` with ``hypoinverse_defaults``). The
+    Every setting left ``None`` takes its value from `DEFAULTS` (or
+    `HYPOINVERSE_DEFAULTS` with ``hypoinverse_defaults``). The
     Hypoinverse command each setting mirrors is in brackets.
 
     Parameters
@@ -302,14 +302,14 @@ def locate_arrays(
     hypoinverse_defaults : bool, default False
         Take the settings left ``None`` from Hypoinverse 1.41's own defaults.
     pick_line, skipped_event, skipped_line : array_like of int, optional
-        The line bookkeeping of :func:`read_dataset`, so that its result
+        The line bookkeeping of `read_dataset()`, so that its result
         passes directly; ``pick_line`` must have one value per pick, and the
         location does not use them.
 
     Returns
     -------
     dict of numpy.ndarray
-        Columns per event: status (see :data:`STATUS`), invalid_pick (row
+        Columns per event: status (see `STATUS`), invalid_pick (row
         of the first invalid pick, -1 for an invalid trial or none),
         origin_time (s, on the time scale of the picks), latitude and
         longitude (degrees), depth (km below sea level), model_depth (km,
@@ -401,7 +401,7 @@ def _rows(x, dtype, name: str) -> int:
 
 
 def _check_lines(pick_time, pick_line, skipped_event, skipped_line) -> None:
-    """Check the line bookkeeping of a :func:`read_dataset` result."""
+    """Check the line bookkeeping of a `read_dataset()` result."""
     if pick_line is not None:
         n = _rows(pick_time, np.float64, "pick_time")
         m = _rows(pick_line, np.int64, "pick_line")
@@ -484,16 +484,16 @@ def locate(
     """
     Locate the events of a catalog with the Hypoinverse rewrite.
 
-    The catalog settings are those of :func:`aseis.reference.hypoinverse.locate`,
+    The catalog settings are those of `aseis.reference.hypoinverse.locate()`,
     which runs the original program on the same inputs. Every setting left
-    ``None`` takes its value from :data:`DEFAULTS`; the Hypoinverse command
+    ``None`` takes its value from `DEFAULTS`; the Hypoinverse command
     each location setting mirrors is in brackets.
 
     Parameters
     ----------
     catalog : Catalog, Event or EventTables
         An ObsPy or obsplus pydantic ``Catalog`` (or ``Event``) or event
-        tables (:class:`aseis.core.tables.EventTables`, or a mapping of
+        tables (`aseis.core.tables.EventTables`, or a mapping of
         table names to DataFrames) with P and S picks (by phase hint, else
         by the phase of the reference origin's arrival that uses the
         pick). Picks on channels without coordinates or without a time,
@@ -502,17 +502,17 @@ def locate(
         Coordinates of the picked channels (by channel, else the station's
         first channel).
     velocity_model : xarray.Dataset or CrustModel
-        A 1D model (:func:`aseis.core.velocity.layered_model`), whose top is
+        A 1D model (`aseis.core.velocity.layered_model()`), whose top is
         the station datum (stations are placed on the model surface) and
-        whose S velocities give S travel times; or a :data:`CrustModel`
+        whose S velocities give S travel times; or a `CrustModel`
         (CRH, CRT, CRL or CRV, or the ``(name, model)`` of ``read_crh``)
         for P. Hypoinverse supports 1D models only: a 3D model raises
-        ``ValueError`` (:func:`aseis.nonlinloc.locate` takes one).
+        ``ValueError`` (`aseis.nonlinloc.locate()` takes one).
     s_velocity_model : CrustModel, optional
-        S model for a :data:`CrustModel` P model [SAL].
+        S model for a `CrustModel` P model [SAL].
     vp_vs : float, default 1.73
         S time = ``vp_vs``{.gd-no-link} times the P time plus ``s_offset``,
-        for a :data:`CrustModel` P model without ``s_velocity_model`` [POS].
+        for a `CrustModel` P model without ``s_velocity_model`` [POS].
     s_offset : float, default 0.0
         Added to the S times computed from ``vp_vs``{.gd-no-link} (s) [PSM].
     use_catalog_trial : bool, default True
@@ -603,7 +603,7 @@ def locate(
         arrivals linked to the picks (residual, weight, distance, azimuth
         and takeoff angle), quality, uncertainties and comments with the
         model depth, depth datum, principal errors, remark and quality
-        letter. Other events are unchanged. :func:`locate_arrays` gives
+        letter. Other events are unchanged. `locate_arrays()` gives
         the raw arrays.
 
     Warns
@@ -643,12 +643,12 @@ def locate(
     iterations after it, and events that iterate past it get remark
     ``"#"``. The damping is halved after 3/5 of ``max_iterations``.
 
-    All warnings subclass :class:`HypoinverseWarning` and, where one
-    exists, the shared kind of :mod:`aseis.core.warnings`. Objects that
+    All warnings subclass `HypoinverseWarning` and, where one
+    exists, the shared kind of `aseis.core.warnings`. Objects that
     repeat a resource id within an event (e.g. a pick appended twice) are
     used once, with the shared ``DuplicateWarning``; events that the event
     tables leave out are unchanged, with the shared
-    ``EventSkippedWarning`` (:mod:`aseis.core.tables`).
+    ``EventSkippedWarning`` (`aseis.core.tables`).
     """
     reject_unknown("locate", extra, _REPLACED)
     T.check_input(catalog, inplace=inplace)

@@ -1,6 +1,6 @@
 """
 Event numbers for formats whose event ids are integers (HypoDD's and
-GrowClust's files). Their writers return the mapping :func:`event_numbers`
+GrowClust's files). Their writers return the mapping `event_numbers()`
 gives, so results read back from the original programs can be joined to
 the text ids of the event tables.
 """

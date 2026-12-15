@@ -95,7 +95,7 @@ def channel_table(stations: StationsLike) -> pd.DataFrame:
 
 def is_channel_table(df) -> TypeGuard[pd.DataFrame]:
     """
-    Whether ``df`` is a channel table as :func:`channel_table` returns it:
+    Whether ``df`` is a channel table as `channel_table()` returns it:
     exactly its columns, text codes without missing values, float
     coordinates, no missing depth, one row per channel.
     """
@@ -132,7 +132,7 @@ def station_table(stations: StationsLike) -> pd.DataFrame:
 class StationLookup:
     """
     Find coordinates for a channel, falling back to station level (the rule
-    of :func:`aseis.core.select.join_stations`, one channel at a time).
+    of `aseis.core.select.join_stations()`, one channel at a time).
     """
 
     def __init__(self, stations: StationsLike):

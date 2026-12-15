@@ -1,7 +1,7 @@
 """
 Map projections shared by the programs.
 
-:class:`Projection` maps latitude and longitude (degrees) to a rectangular
+`Projection` maps latitude and longitude (degrees) to a rectangular
 frame in km (x east, y north, after a clockwise rotation of the axes) and
 back. One class serves every program:
 
@@ -36,7 +36,7 @@ _KINDS = frozenset(
 
 def as_projection(projection) -> Projection | None:
     """
-    A :class:`Projection` from one, from text, or None.
+    A `Projection` from one, from text, or None.
 
     Text is either the lossless form of ``Projection.to_string()`` or
     NonLinLoc ``TRANS`` arguments or a ``TRANSFORM`` line.
