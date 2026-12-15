@@ -12,7 +12,7 @@ The original is ObsPy 1.5.2's FDSN StationXML reader (`obspy/io/stationxml/core.
 | The response columns `aseis.inventory._compile.compile_responses` builds from ObsPy `Response` objects | `compile::compile` (for `compile::compilable` responses) | `aseis.inventory._compile.compile_any` |
 | `Inventory.get_response`'s epoch match (inclusive, open ends, first match wins, `UTCDateTime` comparison at microsecond precision) | `index::Index` | `_View.finder` |
 
-Everything else in a document (descriptions, comments, equipment, operators, extra namespaces, ...) is built by ObsPy's own reader functions on the XML of the network, station or channel concerned (`lib.rs::fragment`) when the inventory's ObsPy objects are first used.
+Everything else in a document (descriptions, comments, equipment, operators, extra namespaces, ...) is checked where ObsPy warns or raises, and built by ObsPy's own reader functions on the XML of the network, station or channel concerned (`lib.rs::fragment`) when the inventory's ObsPy objects are first used.
 
 Stations are read in parallel on the current rayon pool when asked (`aseis._aseis.stationxml.parse` asks for documents of 4 MiB or more): a first pass reads the networks and records the byte range and namespace bindings of each station, then each station is read on its own. The result is identical for any thread count; on an error the document is read again sequentially, so that the error reported is the first in document order (`src/tests.rs::parallel_errors_are_the_first_in_order`, `tests/roundtrip.rs`, `tests/inventory/test_stationxml_bindings.py::test_thread_count_does_not_change_the_document`).
 
@@ -30,7 +30,7 @@ The reader never guesses. Where ObsPy would warn, or where its outcome depends o
 - a root in another StationXML namespace than `http://www.fdsn.org/xml/station/1` (ObsPy reads none of its elements);
 - values ObsPy warns about and drops (`_read_floattype` on text that is not a number, or NaN);
 - non-ASCII numbers and codes (Python's Unicode digits and whitespace), integers beyond 64 bits;
-- identifiers that are not URIs (ObsPy warns), and transfer function types with non-ASCII text.
+- identifiers and `sourceID` attributes that are not URIs (ObsPy warns), and transfer function types with non-ASCII text.
 
 `aseis.read_inventory` also leaves to ObsPy: other formats and levels, URLs, several files, compressed files, and StationXML without `schemaVersion` when the format is detected (ObsPy's detection refuses it).
 

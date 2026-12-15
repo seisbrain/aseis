@@ -247,14 +247,30 @@ fn check_identifier(x: &mut Xml<'_>, e: &Elem<'_>) -> Result<()> {
         (Some(s), Some(t)) => format!("{s}:{t}"),
         (None, t) => t.map(Cow::into_owned).unwrap_or_default(),
     };
-    // ``_is_valid_uri``: a scheme and a path, neither blank.
-    let blank = |s: &str| py_strip(s).is_none_or(str::is_empty);
-    match uri.split_once(':') {
-        Some((s, p)) if !blank(s) && !blank(p) => Ok(()),
-        _ => Err(unsupported(
+    if is_uri(&uri) {
+        Ok(())
+    } else {
+        Err(unsupported(
             e.start,
             "Identifier is not a URI (ObsPy warns)",
-        )),
+        ))
+    }
+}
+
+/// ``_is_valid_uri``: a scheme and a path, neither blank.
+fn is_uri(uri: &str) -> bool {
+    let blank = |s: &str| py_strip(s).is_none_or(str::is_empty);
+    matches!(uri.split_once(':'), Some((s, p)) if !blank(s) && !blank(p))
+}
+
+/// The ``sourceID`` attribute of a network, station or channel: ObsPy
+/// warns when it is not a URI.
+fn check_source_id(e: &Elem<'_>) -> Result<()> {
+    match e.attr_ref("sourceID")? {
+        Some(v) if !v.is_empty() && !is_uri(&v) => {
+            Err(unsupported(e.start, "sourceID is not a URI (ObsPy warns)"))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -892,6 +908,7 @@ fn channel(
     }
     let location_raw = e.attr("locationCode")?;
     let code_raw = e.attr("code")?;
+    check_source_id(e)?;
     let start = Time::of(e.attr("startDate")?.as_deref());
     let end_time = Time::of(e.attr("endDate")?.as_deref());
     let mut first = First::new();
@@ -980,6 +997,7 @@ fn station(x: &mut Xml<'_>, e: &Elem<'_>, network: usize) -> Result<StationOut> 
     let mut out = StationOut::default();
     let code_raw = e.attr("code")?;
     let code = code(e, "code")?;
+    check_source_id(e)?;
     let start = Time::of(e.attr("startDate")?.as_deref());
     let end_time = Time::of(e.attr("endDate")?.as_deref());
     let mut first = First::new();
@@ -1061,6 +1079,7 @@ fn network(
     times: &mut Vec<String>,
 ) -> Result<Network> {
     let code = code(e, "code")?;
+    check_source_id(e)?;
     let start = Time::of(e.attr("startDate")?.as_deref());
     let end_time = Time::of(e.attr("endDate")?.as_deref());
     let mut first = First::new();

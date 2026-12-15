@@ -179,6 +179,8 @@ fn allowed_characters() {
     // ``]]>`` in attribute values, ``]]`` in text, the ``xml`` prefix,
     // processing instructions with other names.
     for xml in [
+        doc(r#"<Network code="N" sourceID="" alternateCode="x"/>"#),
+        doc(r#"<Network code="N" sourceID="a:b"/>"#),
         doc("").replace(r#""UTF-8""#, r#"'utf-8'  standalone='yes' "#),
         doc("").replace(r#""1.0" encoding="#, "\"1.0\"\n\tencoding = "),
         doc(r#"<Network code="N"><a.b-c_d/><é/><p:é xmlns:p="u"/></Network>"#),
@@ -353,6 +355,9 @@ fn invalid_as_obspy_raises() {
 #[test]
 fn unsupported_left_to_obspy() {
     let unsupported = [
+        doc(r#"<Network code="N" sourceID="nocolon"/>"#),
+        sta("").replace(r#"code="S""#, r#"code="S" sourceID=" :x""#),
+        cha(r#"code="C" locationCode="" sourceID="x: ""#, ""),
         sta("").replace("<Latitude>1</Latitude>", "<Latitude>x</Latitude>"),
         sta("").replace("<Latitude>1</Latitude>", "<Latitude>nan</Latitude>"),
         sta("").replace("<Latitude>1</Latitude>", "<Latitude/>"),
