@@ -107,7 +107,7 @@ def removed(tr, inv, method: str = "remove_response", **kwargs):
     data = np.concatenate([t.data for t in traces])
     processing = [
         [
-            re.sub(r"<[\w.]+ object at 0x[0-9a-f]+>", "<inventory>", p)
+            re.sub(r"<[\w.]+ object at 0x[0-9A-Fa-f]+>", "<inventory>", p)
             for p in t.stats.processing
         ]
         for t in traces

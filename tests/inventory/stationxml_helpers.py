@@ -135,8 +135,11 @@ def require_corpus() -> None:
 
 
 def message(e: BaseException) -> str:
-    """An exception's text without object addresses and temporary names."""
-    text = re.sub(r"0x[0-9a-f]+", "0x", str(e))
+    """An exception's text without object addresses and temporary names
+    (addresses are upper case on Windows; ObsPy's temporary files live in
+    the platform's temporary directory)."""
+    text = re.sub(r"0x[0-9A-Fa-f]+", "0x", str(e))
+    text = re.sub(r"\S*obspy-\w+\.tmp", "<obspy temporary file>", text)
     return re.sub(r"/tmp/\S+", "/tmp/...", text)
 
 
