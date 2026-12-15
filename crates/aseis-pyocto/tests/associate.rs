@@ -498,7 +498,7 @@ fn the_output_is_pinned() {
     let found: Vec<usize> = outs.iter().map(|o| o.time.len()).collect();
     assert!(found.iter().all(|&n| n >= 10), "{found:?}");
     assert_eq!(digest(&outs), PINNED, "{found:?}");
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    if aseis_testsupport::GOLDEN_PLATFORM {
         let exponential: Vec<Association> = [false, true]
             .iter()
             .map(|&legacy| {

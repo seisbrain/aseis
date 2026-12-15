@@ -10,8 +10,8 @@
 //!   themselves), every column's length exactly;
 //! - an exact digest of every value's bits, asserted only when
 //!   `ASEIS_GOLDEN_EXACT` is on, on the platform that recorded it
-//!   ([`GOLDEN_PLATFORM`], glibc on x86-64 Linux); otherwise a digest that
-//!   differs is printed as a note. Bits that pass through the math library
+//!   ([`aseis_testsupport::GOLDEN_PLATFORM`], glibc on x86-64 Linux);
+//!   otherwise a digest that differs is printed as a note. Bits that pass through the math library
 //!   (`exp`, `ln`, `atan2`, `hypot`, `sin`, `cos`) may differ in the last
 //!   place without any regression: on another platform, and on the same
 //!   machine with another of glibc's implementations (e.g. without FMA,
