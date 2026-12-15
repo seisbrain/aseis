@@ -84,6 +84,12 @@ def test_windows():
         9 * ns,
         12 * ns,
     )
+    # S close after P: the P window still reaches the S pick (SourceSpec's
+    # would end at 9.75 s, before P).
+    assert core._windows("P", 10 * ns, int(10.5 * ns), 0, 5.0, 1.0, 6.0)[:2] == (
+        9 * ns,
+        int(10.5 * ns),
+    )
     # No pick of the phase: no window.
     assert core._windows("S", 10 * ns, None, 0, 5.0, 1.0, 6.0) is None
     assert core._windows("P", None, 10 * ns, 0, 5.0, 1.0, 6.0) is None

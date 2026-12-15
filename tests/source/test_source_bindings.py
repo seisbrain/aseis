@@ -91,6 +91,7 @@ def test_public_array_functions_match_the_bindings():
     fit = asrc.fit_spectra_arrays(
         F, SIG, SIG * 0.01, np.ones_like(SIG), *per, phase="S"
     )
+    assert np.isfinite(fit["mw"][0])  # a fit (its fc at the upper bound)
     np.testing.assert_array_equal(fit["mw"], fit_call()["mw"])
     loc = asrc.local_magnitudes_arrays([X], R, [0], [1.0], [5.0], [1e4])
     np.testing.assert_array_equal(loc["ml"], local_call()["ml"])
@@ -145,6 +146,28 @@ def test_public_array_functions_match_the_bindings():
 def test_invalid_input_raises_value_error(call, match):
     with pytest.raises((ValueError, TypeError), match=match):
         call()
+
+
+def test_broadcast_inputs_cannot_claim_huge_outputs():
+    """Broadcast (stride 0) arrays have no memory behind their length: the
+    row limits refuse them before any output is sized."""
+    n = 1 << 40
+    big = np.broadcast_to(1.0, (n,))
+    with pytest.raises(ValueError, match="spectra"):
+        block = np.broadcast_to(SIG, (n, len(F)))
+        _src.fit_spectra(F, block, block, block, *[big] * 8)
+    with pytest.raises(ValueError, match="rows"):
+        _src.local_magnitudes([X], R, np.broadcast_to(np.int64(0), (n,)), big, big, big)
+    offsets = np.array([0, n], dtype=np.int64)
+    with pytest.raises(ValueError, match="values"):
+        _src.summarize(big, big, big, offsets)
+    with pytest.raises(ValueError, match="rows"):
+        _src.moment_magnitude(big)
+    # The public functions refuse a broadcast before materializing it.
+    with pytest.raises(ValueError, match="broadcast"):
+        asrc.moment_magnitude(big)
+    with pytest.raises(ValueError, match="broadcast"):
+        asrc.radiation_pattern(big, 45.0, 90.0, 30.0, 10.0)
 
 
 def test_check_params_accept_defaults():

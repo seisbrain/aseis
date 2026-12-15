@@ -251,6 +251,45 @@ def test_energy_pieces_match_sourcespec():
     )
 
 
+@pytest.mark.parametrize("phase", ["P", "S"])
+def test_energy_matches_sourcespec(phase):
+    """The radiated energy of a fit against SourceSpec's assembly
+    (`radiated_energy_and_apparent_stress`): its coefficient for a
+    station-specific radiation pattern and receiver medium, the P/S energy
+    ratio, noise subtraction, the band and the finite-bandwidth correction.
+    The integral is the trapezoid on the common grid (PORTING difference
+    11), evaluated here with SourceSpec's integrand."""
+    er = ssp()["ssp_radiated_energy"]
+    f = np.geomspace(0.5, 40.0, 60)
+    u = 1e-6 / (1 + (f / 6.0) ** 2) * np.exp(-np.pi * f * 0.02)
+    un = 0.05 * u * (f / 10.0) ** 0.5
+    r, rho, v, rad = 2e4, 2400.0, 4500.0, 0.4
+    medium = (r, 4.0, 2600.0, 6000.0, 3500.0, rho, v, rad)
+    got = asrc.fit_spectra_arrays(
+        f,
+        u[None, :],
+        un[None, :],
+        np.ones((1, len(f))),
+        *[[x] for x in medium],
+        phase=phase,
+        energy_freq_max=20.0,
+    )
+    assert got["status"][0] == 0
+    t_star, fc = got["t_star"][0], got["fc"][0]
+    band = f <= 20.0
+
+    def integral(x):
+        data = (2 * np.pi * f * r * x * np.exp(np.pi * t_star * f))[band]
+        return np.trapezoid(data**2, f[band])
+
+    average = 0.52 if phase == "P" else 0.62
+    coeff = er._radiated_energy_coefficient(rho, v, 2.0, rad, average)
+    coeff *= 1 + 15.6 if phase == "P" else 1 + 1 / 15.6
+    want = coeff * (integral(u) - integral(un))
+    want /= er._finite_bandwidth_correction(None, fc, f[band][-1])
+    assert got["energy"][0] == pytest.approx(want, rel=1e-9)
+
+
 def test_summary_statistics_match_sourcespec():
     s = ssp()
     stats = s["ssp_summary_statistics"]

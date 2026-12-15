@@ -89,6 +89,13 @@ def test_source_parameters_average_the_stations():
     out = asrc.source_parameters(bad)
     assert out.mw_count[0] == 7
     assert out.mw[0] == pytest.approx(par.mw[0], abs=0.005)
+    assert out.mw_stations[0] == 7 and out.n_stations[0] == 8
+    # A second instrument of a station adds a fit, not a station.
+    first = fits[fits.event_id == fits.event_id[0]]
+    twin = pd.concat([fits, first.iloc[[1]].assign(location="10")], ignore_index=True)
+    more = asrc.source_parameters(twin)
+    assert more.mw_count[0] == 9
+    assert more.mw_stations[0] == more.n_stations[0] == 8
 
 
 def test_source_parameters_skip_failed_fits_and_need_a_fit_table():
@@ -101,7 +108,9 @@ def test_source_parameters_skip_failed_fits_and_need_a_fit_table():
     with pytest.raises(ValueError, match="n_iqr"):
         asrc.source_parameters(fits, n_iqr=-1.0)
     # Columns of fit_spectra_arrays without some parameters still average.
-    narrow = s_fits()[["event_id", "status", "mw", "mw_lower", "mw_upper"]]
+    narrow = s_fits()[
+        ["event_id", "network", "station", "status", "mw", "mw_lower", "mw_upper"]
+    ]
     out = asrc.source_parameters(narrow)
     assert np.isnan(out.fc).all() and np.isfinite(out.mw).all()
 
@@ -218,3 +227,48 @@ def test_spectral_magnitudes_warn_for_events_without_one():
     assert not cat[1].magnitudes
     with pytest.raises(ValueError, match="source_parameters"):
         asrc.spectral_magnitudes(d.catalog, par.drop(columns="me"))
+
+
+def test_geometry_uses_the_instrument_and_its_burial_depth():
+    """A combined channel (``HHH``) takes the coordinates of its own
+    instrument, not the station's first channel, and the depth below the
+    sensor counts its burial."""
+    from aseis.core.geo import gps2dist_azimuth
+
+    refs = pd.DataFrame(
+        {
+            "latitude": [0.0],
+            "longitude": [0.0],
+            "depth": [5000.0],
+            "time": [pd.Timestamp("2020-01-01")],
+            "resource_id": ["o"],
+        },
+        index=pd.Index(["e"], name="event_id"),
+    )
+    chan = pd.DataFrame(
+        {
+            "network": ["N", "N"],
+            "station": ["S", "S"],
+            "location": ["", "10"],
+            "channel": ["HHZ", "HHN"],
+            "latitude": [0.0, 0.1],
+            "longitude": [0.1, 0.1],
+            "elevation": [0.0, 300.0],
+            "depth": [0.0, 200.0],
+        }
+    )
+    rows = pd.DataFrame(
+        {
+            "event_id": ["e", "e"],
+            "network": ["N", "N"],
+            "station": ["S", "S"],
+            "location": ["10", ""],
+            "channel": ["HHH", "HHZ"],
+        }
+    )
+    geo = C.geometry(rows, refs, chan)
+    epi = [gps2dist_azimuth(0.0, 0.0, lat, 0.1)[0] for lat in (0.1, 0.0)]
+    np.testing.assert_allclose(geo.elevation, [100.0, 0.0])
+    np.testing.assert_allclose(
+        geo.distance, [np.hypot(epi[0], 5100.0), np.hypot(epi[1], 5000.0)]
+    )

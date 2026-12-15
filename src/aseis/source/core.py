@@ -9,6 +9,7 @@ angles in degrees). The methods follow SourceSpec (Satriano, 2025);
 
 from __future__ import annotations
 
+import math
 from types import MappingProxyType
 from typing import Any
 
@@ -34,7 +35,7 @@ from aseis.source._warnings import (
 #: ``freq_min``, ``freq_max`` in Hz, ``motion``), the fits (``density`` in
 #: kg/m³, ``free_surface``, ``radiation_p``, ``radiation_s``,
 #: ``geometric_spreading``, ``spreading_exponent``, ``spreading_cutoff``
-#: in m, ``weighting``, ``radius_constant``, ``t_star_0``, ``t_star_min``,
+#: in m, ``weighting``, ``radius_constant``, ``t_star_min``,
 #: ``t_star_max`` in s, ``fc_min``, ``fc_max`` in Hz, ``mw_variability``,
 #: ``max_misfit``, ``energy_freq_min``, ``energy_freq_max`` in Hz), the
 #: averages (``n_iqr``) and local magnitudes (``distance_correction``,
@@ -64,7 +65,6 @@ _FIT = (
     "spreading_cutoff",
     "weighting",
     "radius_constant",
-    "t_star_0",
     "t_star_min",
     "t_star_max",
     "fc_min",
@@ -119,12 +119,25 @@ def _n_iqr(value) -> float | None:
     return None if np.isinf(k) else k
 
 
+def _broadcast(values) -> tuple[tuple[int, ...], list[np.ndarray]]:
+    """The broadcast shape of ``values`` and each value broadcast to it,
+    flattened; refused beyond ``LIMITS["max_rows"]`` values before any is
+    materialized."""
+    shape = np.broadcast_shapes(*(v.shape for v in values))
+    size = math.prod(shape)
+    if size > LIMITS["max_rows"]:
+        raise ValueError(
+            f"the inputs broadcast to {size} values, more than {LIMITS['max_rows']}"
+        )
+    return shape, [
+        np.ascontiguousarray(np.broadcast_to(v, shape).ravel()) for v in values
+    ]
+
+
 def _elementwise(function, *arrays):
     """``function`` of float64 arrays of one shape, of that shape (a float
     for scalars)."""
-    values = [np.asarray(a, dtype=np.float64) for a in arrays]
-    shape = np.broadcast_shapes(*(v.shape for v in values))
-    flat = [np.ascontiguousarray(np.broadcast_to(v, shape).ravel()) for v in values]
+    shape, flat = _broadcast([np.asarray(a, dtype=np.float64) for a in arrays])
     out = np.asarray(function(*flat)).reshape(shape)
     return float(out) if out.ndim == 0 else out
 
@@ -247,13 +260,12 @@ def radiation_pattern(strike, dip, rake, takeoff, azimuth) -> pd.DataFrame:
         Columns ``p``, ``sv``, ``sh`` and ``s`` (the root of the summed
         squares of SV and SH), one row per broadcast element.
     """
-    values = np.broadcast_arrays(
-        *(
+    _, flat = _broadcast(
+        [
             np.atleast_1d(np.asarray(a, dtype=np.float64))
             for a in (strike, dip, rake, takeoff, azimuth)
-        )
+        ]
     )
-    flat = [np.ascontiguousarray(v.ravel()) for v in values]
     return pd.DataFrame(_src.radiation_pattern(*flat))
 
 
@@ -309,11 +321,9 @@ def _windows(phase: str, p, s, origin, window_length, pre, noise_pre):
         if p is None:
             return None
         start = p - pre_ns
-        if s is None:
-            end = start + win
-        else:
-            s_pre = min(pre_ns, (s - p) // 2)
-            end = start + min(win, s - p + s_pre)
+        # Up to the S pick (SourceSpec's `s - pre + s_pre` ends before P
+        # when S follows P by less than twice the pre-pick time).
+        end = start + win if s is None else min(start + win, max(s, p + 1))
     # The noise ends at most where the P window starts (at the origin
     # without a P pick).
     if p is None:
@@ -665,7 +675,6 @@ def fit_spectra_arrays(
     spreading_cutoff=None,
     weighting=None,
     radius_constant=None,
-    t_star_0=None,
     t_star_min=None,
     t_star_max=None,
     fc_min=None,
@@ -704,7 +713,7 @@ def fit_spectra_arrays(
         As for `fit_spectra()`.
     spreading_exponent, spreading_cutoff, weighting, radius_constant : optional
         As for `fit_spectra()`.
-    t_star_0, t_star_min, t_star_max, fc_min, fc_max : optional
+    t_star_min, t_star_max, fc_min, fc_max : optional
         As for `fit_spectra()`.
     mw_variability, max_misfit, energy_freq_min, energy_freq_max : optional
         As for `fit_spectra()`.
@@ -752,7 +761,6 @@ def fit_spectra(
     spreading_cutoff=None,
     weighting=None,
     radius_constant=None,
-    t_star_0=None,
     t_star_min=None,
     t_star_max=None,
     fc_min=None,
@@ -814,19 +822,22 @@ def fit_spectra(
         k of the source radius (default 0.3724 for S, Brune, 1970, and
         0.38 for P, Kaneko & Shearer, 2014; Madariaga, 1976, gives 0.21
         for S and 0.32 for P).
-    t_star_0 : float, optional
-        Starting t* (s, default 0.045).
     t_star_min, t_star_max : float, optional
         Bounds of t* (s, default 0.001 and 0.25).
     fc_min, fc_max : float, optional
-        Bounds of fc (Hz; default a decade around the starting value).
+        Bounds of fc (Hz; default a decade below and above the starting
+        value, SourceSpec's frequency of the first maximum of the weight).
+        Given bounds hold even when the starting value is outside them.
     mw_variability : float, optional
         Allowed Mw above and below the spectrum's range (default 0.1).
     max_misfit : float, optional
         Largest root-mean-square misfit (magnitude units) of a fit to keep
         (default none).
     energy_freq_min, energy_freq_max : float, optional
-        Band of the energy integral (Hz; default the whole spectrum).
+        Band of the energy integral (Hz; default the whole spectrum). As in
+        SourceSpec, the finite-bandwidth correction restores the energy
+        above the band only: raising `energy_freq_min` above the lowest
+        frequencies lowers the energy.
     **kwargs
         Unknown keywords raise ``TypeError``.
 
@@ -945,15 +956,18 @@ def source_parameters(fits: pd.DataFrame, *, n_iqr=None) -> pd.DataFrame:
     -------
     pandas.DataFrame
         One row per event with a usable fit: ``event_id``, ``n_stations``
-        (fits used), and for each of ``mw``, ``m0`` (N·m), ``fc`` (Hz),
-        ``t_star`` (s), ``radius`` (m), ``stress_drop`` (Pa),
+        (distinct stations with a usable fit), and for each of ``mw``,
+        ``m0`` (N·m), ``fc`` (Hz), ``t_star`` (s), ``radius`` (m), ``stress_drop`` (Pa),
         ``quality_factor``, ``energy`` (J), ``apparent_stress`` (Pa) and
         ``me`` the value with ``<name>_lower`` and ``<name>_upper``
         (distances to the ends of its interval) and ``<name>_count``
-        (fits averaged).
+        (fits averaged: one per instrument, as in SourceSpec), and
+        ``mw_stations``, ``energy_stations`` and ``me_stations`` (distinct
+        stations among the fits averaged, the magnitudes' station count).
     """
     k = _n_iqr(n_iqr)
-    missing = [c for c in ("event_id", "status", "mw") if c not in fits.columns]
+    required = ("event_id", "network", "station", "status", "mw")
+    missing = [c for c in required if c not in fits.columns]
     if missing:
         raise ValueError(f"fits must be a table of fit_spectra(); missing {missing}")
     good = fits[fits["status"].to_numpy() == 0]
@@ -964,7 +978,16 @@ def source_parameters(fits: pd.DataFrame, *, n_iqr=None) -> pd.DataFrame:
         [[0], np.cumsum(np.bincount(codes, minlength=len(events)))]
     )
     out = pd.DataFrame({"event_id": np.asarray(events, dtype=object).astype(str)})
-    out["n_stations"] = np.diff(offsets)
+    station = (
+        good["network"].astype(str) + "." + good["station"].astype(str)
+    ).to_numpy()
+
+    def stations(used):
+        """Distinct stations of each event among the ``used`` fits."""
+        counts = pd.Series(station[used]).groupby(codes[used]).nunique()
+        return counts.reindex(range(len(events)), fill_value=0).to_numpy()
+
+    out["n_stations"] = stations(np.ones(len(good), dtype=bool))
     for name, log in _AVERAGED:
 
         def column(suffix, name=name):
@@ -985,12 +1008,16 @@ def source_parameters(fits: pd.DataFrame, *, n_iqr=None) -> pd.DataFrame:
         out[f"{name}_lower"] = s["lower"]
         out[f"{name}_upper"] = s["upper"]
         out[f"{name}_count"] = s["n"]
+        if name in ("mw", "energy"):
+            used = ~np.asarray(s["outlier"], dtype=bool) & np.isfinite(column(""))
+            out[f"{name}_stations"] = stations(used)
     er = out["energy"].to_numpy()
     me = energy_magnitude(er)
     out["me"] = me
     out["me_lower"] = me - energy_magnitude(er - out["energy_lower"].to_numpy())
     out["me_upper"] = energy_magnitude(er + out["energy_upper"].to_numpy()) - me
     out["me_count"] = out["energy_count"]
+    out["me_stations"] = out["energy_stations"]
     return out
 
 
@@ -1052,7 +1079,7 @@ def spectral_magnitudes(catalog, parameters: pd.DataFrame, *, inplace: bool = Fa
         par["mw"],
         par["mw_lower"],
         par["mw_upper"],
-        par["mw_count"],
+        par["mw_stations"],
         comments,
         C.without_preferred_magnitude(tables, ids),
     )
@@ -1064,7 +1091,7 @@ def spectral_magnitudes(catalog, parameters: pd.DataFrame, *, inplace: bool = Fa
         par["me"][has_me],
         par["me_lower"][has_me],
         par["me_upper"][has_me],
-        par["me_count"][has_me],
+        par["me_stations"][has_me],
         [""] * int(has_me.sum()),
         np.zeros(int(has_me.sum()), dtype=bool),
     )
@@ -1170,6 +1197,23 @@ def horizontal_peaks_arrays(first, second) -> dict[str, np.ndarray]:
     )
 
 
+def _common_span(x: Trace, y: Trace) -> tuple[np.ndarray, np.ndarray] | None:
+    """The samples of two components over their common span, or None
+    without one (other sampling rates, no overlap, or samples more than 1%
+    of an interval apart)."""
+    if x.stats.sampling_rate != y.stats.sampling_rate:
+        return None
+    start = max(x.stats.starttime, y.stats.starttime)
+    end = min(x.stats.endtime, y.stats.endtime)
+    if start > end:
+        return None
+    x, y = x.slice(start, end), y.slice(start, end)
+    if abs(x.stats.starttime - y.stats.starttime) > 0.01 * x.stats.delta:
+        return None
+    n = min(len(x.data), len(y.data))
+    return C.data(x)[:n], C.data(y)[:n]
+
+
 def horizontal_peaks(stream) -> pd.DataFrame:
     """
     Horizontal peak ground motion of each instrument, as gmprocess
@@ -1177,7 +1221,9 @@ def horizontal_peaks(stream) -> pd.DataFrame:
 
     The two horizontal components of an instrument (channels ending in N
     and E, else 1 and 2, of one location and band) are cut to their
-    common span. The combinations (Boore et al., 2006; Boore, 2010):
+    common span; for traces in segments, the common spans of every pair
+    of segments (with one sampling rate and sample times within 1% of an
+    interval) are measured together. The combinations (Boore et al., 2006; Boore, 2010):
     ``larger`` (the larger of the two peaks), ``geometric_mean``
     (``sqrt(peak1 peak2)``), ``vector_sum`` (the peak of
     ``sqrt(x1² + x2²)``), ``rotd50`` and ``rotd100`` (the median and the
@@ -1197,28 +1243,23 @@ def horizontal_peaks(stream) -> pd.DataFrame:
         ``rotd50`` and ``rotd100``.
     """
     traces = C.traces_of(stream)
-    pairs: dict[tuple, dict[str, Trace]] = {}
+    pairs: dict[tuple, dict[str, list[Trace]]] = {}
     for tr in traces:
         st = tr.stats
         key = (st.network, st.station, st.location, st.channel[:-1])
-        pairs.setdefault(key, {}).setdefault(st.channel[-1:], tr)
+        pairs.setdefault(key, {}).setdefault(st.channel[-1:], []).append(tr)
     keys, first, second = [], [], []
     for key, comps in pairs.items():
         for a, b in (("N", "E"), ("1", "2")):
             if a in comps and b in comps:
-                x, y = comps[a], comps[b]
-                if x.stats.sampling_rate != y.stats.sampling_rate:
-                    continue
-                start = max(x.stats.starttime, y.stats.starttime)
-                end = min(x.stats.endtime, y.stats.endtime)
-                if start > end:
-                    continue
-                x = x.slice(start, end)
-                y = y.slice(start, end)
-                n = min(len(x.data), len(y.data))
-                keys.append(key)
-                first.append(C.data(x)[:n])
-                second.append(C.data(y)[:n])
+                spans = [_common_span(x, y) for x in comps[a] for y in comps[b]]
+                spans = [span for span in spans if span is not None]
+                if spans:
+                    # Peaks are maxima over samples: the common spans of
+                    # every pair of segments are measured together.
+                    keys.append(key)
+                    first.append(np.concatenate([x for x, _ in spans]))
+                    second.append(np.concatenate([y for _, y in spans]))
                 break
     out = _src.horizontals(first, second)
     table = pd.DataFrame(keys, columns=["network", "station", "location", "channel"])

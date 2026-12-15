@@ -17,6 +17,7 @@ from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.geo import gps2dist_azimuth
 from aseis.core.select import join_stations, phase_picks, reference_origins
+from aseis.core.stations import channel_table
 from aseis.core.velocity import check_layered_model, velocity_at
 from aseis.source._warnings import (
     EventSkippedWarning,
@@ -156,7 +157,7 @@ class Geometry:
     distance: np.ndarray
     #: Azimuth from the source (degrees).
     azimuth: np.ndarray
-    #: Station elevation (m).
+    #: Sensor elevation (m): the station's less the burial depth.
     elevation: np.ndarray
     #: Origin depth (m below sea level).
     depth: np.ndarray
@@ -166,15 +167,43 @@ class Geometry:
     origin_id: np.ndarray
 
 
+def _instrument_channels(rows: pd.DataFrame, chan: pd.DataFrame) -> pd.DataFrame:
+    """``rows`` with each channel not in the channel table ``chan`` (a
+    combined ``HHH``) replaced by the first listed channel of its
+    instrument (network, station, location, band and instrument code)."""
+    inst = ["network", "station", "location", "instrument"]
+    first = (
+        chan.assign(instrument=chan["channel"].str[:-1])
+        .drop_duplicates(inst)[[*inst, "channel"]]
+        .rename(columns={"channel": "member"})
+    )
+    found = rows.assign(instrument=rows["channel"].str[:-1]).merge(
+        first, on=inst, how="left"
+    )
+    known = pd.MultiIndex.from_frame(
+        chan[["network", "station", "location", "channel"]]
+    )
+    listed = pd.MultiIndex.from_frame(
+        rows[["network", "station", "location", "channel"]]
+    ).isin(known)
+    member = found["member"].to_numpy(dtype=object)
+    use = ~listed & pd.notna(member)
+    return rows.assign(
+        channel=np.where(use, member, rows["channel"].to_numpy(dtype=object))
+    )
+
+
 def geometry(rows: pd.DataFrame, refs: pd.DataFrame, stations) -> Geometry:
     """
     The geometry of ``rows`` (event_id, network, station, location,
     channel columns): hypocentral distance from the WGS84 epicentral
-    distance and the depth below the station, with one
+    distance and the depth below the sensor (the station's elevation less
+    the channel's burial depth), with one
     `MissingStationWarning` for rows without station coordinates (left
     out). Rows of events without a reference origin are left out too.
     """
-    joined = join_stations(rows, stations, how="left")
+    chan = channel_table(stations)
+    joined = join_stations(_instrument_channels(rows, chan), chan, how="left")
     pos = pd.Index(refs.index).get_indexer(rows["event_id"])
     has_origin = pos >= 0
     has_station = np.isfinite(joined["latitude"].to_numpy(dtype=np.float64))
@@ -193,6 +222,7 @@ def geometry(rows: pd.DataFrame, refs: pd.DataFrame, stations) -> Geometry:
     st_lat = joined["latitude"].to_numpy(dtype=np.float64)[keep]
     st_lon = joined["longitude"].to_numpy(dtype=np.float64)[keep]
     elevation = np.nan_to_num(joined["elevation"].to_numpy(dtype=np.float64)[keep])
+    elevation -= np.nan_to_num(joined["depth"].to_numpy(dtype=np.float64)[keep])
     epi, az, _ = gps2dist_azimuth(lat, lon, st_lat, st_lon)
     return Geometry(
         keep=keep,

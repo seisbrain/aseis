@@ -209,10 +209,36 @@ def test_horizontal_peaks_cut_to_the_common_span():
     far_n = Trace(np.ones(3), header={**hdr, "channel": "EHN"})
     far_e = Trace(np.ones(3), header={**hdr, "channel": "EHE"})
     far_e.stats.starttime += 100
-    out = asrc.horizontal_peaks(Stream([n, e, other_rate, other_e, far_n, far_e]))
+    off_n = Trace(np.ones(3), header={**hdr, "channel": "SHN"})
+    off_e = Trace(np.ones(3), header={**hdr, "channel": "SHE"})
+    off_e.stats.starttime += 0.4  # samples between the other's
+    out = asrc.horizontal_peaks(
+        Stream([n, e, other_rate, other_e, far_n, far_e, off_n, off_e])
+    )
     assert list(out.channel) == ["HH"]
     assert out.larger[0] == 2.0
     arrays = asrc.horizontal_peaks_arrays([n.data], [n.data])
     assert arrays["vector_sum"][0] == pytest.approx(9 * np.sqrt(2))
     with pytest.raises(ValueError):
         asrc.horizontal_peaks_arrays([n.data], [e.data])
+
+
+def test_horizontal_peaks_measure_every_segment():
+    """Gappy traces: the peaks are those of all segments, in any order."""
+    rng = np.random.default_rng(7)
+    x, y = rng.standard_normal(400), rng.standard_normal(400)
+    y[250] = 50.0  # the largest motion is in the second segment
+    hdr = dict(network="N", station="S", sampling_rate=10.0)
+    segments = []
+    for start in (0, 200):
+        for data, cha in ((x, "HHN"), (y, "HHE")):
+            tr = Trace(data[start : start + 100].copy(), header={**hdr, "channel": cha})
+            tr.stats.starttime += start / 10.0
+            segments.append(tr)
+    out = asrc.horizontal_peaks(Stream(segments))
+    reverse = asrc.horizontal_peaks(Stream(segments[::-1]))
+    pd.testing.assert_frame_equal(out, reverse)
+    xs = np.concatenate([x[:100], x[200:300]])
+    ys = np.concatenate([y[:100], y[200:300]])
+    assert out.rotd50[0] == pytest.approx(rotd(xs, ys, 50))
+    assert out.larger[0] == np.abs(ys).max()

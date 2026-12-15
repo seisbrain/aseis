@@ -132,9 +132,12 @@ For PGA, convert first, e.g. `st.remove_response(inventory, output="ACC")` or `s
 
 - One frequency grid for every spectrum (from `freq_min`), so spectra form one xarray Dataset.
 - Every sample of an even window enters the FFT (SourceSpec drops one and mislabels the frequencies).
-- Windows are not clipped to the trace: zero-padded, and refused when more than a quarter is outside.
+- Windows are not clipped to the trace: zero-padded, and refused when more than a quarter of the signal or noise window is outside.
+- A P window ends at the S pick, also when S follows P closely (SourceSpec's would then end before P).
+- Given `fc_min` and `fc_max` hold; SourceSpec widens them to its starting fc.
 - The fit is a grid search followed by bounded Levenberg–Marquardt, not TNC; on SourceSpec's own spectra it agrees within 0.001 in Mw and 0.5% in fc, with a misfit at least as small.
 - Stress drop and apparent stress are in Pa (SourceSpec: MPa); the apparent-stress interval is fixed.
+- A magnitude's station count is of distinct stations; the averages, as SourceSpec's, are over the fits of every instrument.
 - Average radiation patterns only; no station-specific patterns from focal mechanisms yet.
 - More in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-source/PORTING.md).
 
