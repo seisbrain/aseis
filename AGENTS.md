@@ -117,15 +117,16 @@ cargo fmt --all --check
 cargo llvm-cov -p aseis-<prog> --summary-only
 .venv/bin/python -m pytest tests/<prog> --cov=src/aseis/<prog>
 .venv/bin/python -m pytest tests --oracle                # with the oracle tests (needs ASEIS_BIN_DIR)
+ASEIS_ORACLE=1 cargo test -p aseis-<prog> --release      # Rust differential tests: fail, not skip, on a missing oracle
 ruff check src tests && ruff format --check src tests
 cargo +nightly fuzz run --fuzz-dir fuzz/<prog> <target> -- -max_total_time=300
 ```
 
 Optional test switches: `ASEIS_GOLDEN_EXACT=1` asserts exact golden digests (Linux x86_64 only), `ASEIS_SLOW_TESTS=1` runs the slow tests.
 
-Every on/off switch (`ASEIS_SLOW_TESTS`, `ASEIS_GOLDEN_EXACT`, `ASEIS_GOLDEN_PRINT`, ...) follows one rule, in Rust (`aseis_core::env::flag`) and Python (`tests/shared.py::env_flag`): off when unset, empty, `0`, `false`, `no` or `off`; on for `1`, `true`, `yes` or `on` (case-insensitive); any other value fails the run. Read switches only through these helpers.
+Every on/off switch (`ASEIS_ORACLE`, `ASEIS_SLOW_TESTS`, `ASEIS_GOLDEN_EXACT`, `ASEIS_GOLDEN_PRINT`, ...) follows one rule, in Rust (`aseis_core::env::flag`) and Python (`tests/shared.py::env_flag`): off when unset, empty, `0`, `false`, `no` or `off`; on for `1`, `true`, `yes` or `on` (case-insensitive); any other value fails the run. Read switches only through these helpers.
 
-The oracle tests (`tests/oracle_tests/`) are skipped unless pytest runs with `--oracle` (`pytest tests --oracle`). With it they run, and a missing oracle fails the run with an error that names it and how to get it: a reference binary not in `ASEIS_BIN_DIR`, the HypoDD examples (`ASEIS_HYPODD_EXAMPLES`, else those of the HypoDD build next to `ASEIS_BIN_DIR`), or `pyocto==0.2.2` or `filterpicker==1.1.0` not installed.
+The oracle tests (`tests/oracle_tests/`) are skipped unless pytest runs with `--oracle` (`pytest tests --oracle`). With it they run, and a missing oracle fails the run with an error that names it and how to get it: a reference binary not in `ASEIS_BIN_DIR`, the HypoDD examples (`ASEIS_HYPODD_EXAMPLES`, else those of the HypoDD build next to `ASEIS_BIN_DIR`), or `pyocto==0.2.2` or `filterpicker==1.1.0` not installed. The Rust differential tests in `crates/*/tests` skip a missing reference binary, and fail instead with `ASEIS_ORACLE=1`, the cargo counterpart of `--oracle`.
 
 Tests must hold on Linux, macOS and Windows against an installed wheel (`.github/workflows/release.yaml` runs them with `src/` removed): no fixed CPU-time bounds (compare best-of-N ratios), skip POSIX-only checks (`resource`, `/proc`, fork) elsewhere, and never rely on hypothesis's example sequence for statistics (hypothesis mixes in constants from local modules).
 

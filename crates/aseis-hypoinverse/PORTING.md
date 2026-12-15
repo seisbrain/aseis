@@ -189,7 +189,7 @@ These are oddities of the original that are kept because they are part of the me
 
 ## Differential tests
 
-`tests/testone.rs` and `tests/differential.rs` compare with `hyp2000` built from `vendor/hypoinverse` (`$ASEIS_BIN_DIR/hyp2000`, run with `@file`, `LOC`, `STO`). The oracle part is skipped (with a message) when `ASEIS_BIN_DIR` is unset, and fails when `ASEIS_REQUIRE_REFERENCE` is on (the switch rule of AGENTS.md, Testing). A missing `hyp2000` in `ASEIS_BIN_DIR` skips the same way. `testone_matches_reference_archive` always compares with the archive shipped with the original (`testone.arc2`), and `tests/differential.rs` always checks every synthetic event of the 30-event cases against the known truth (located in both modes, within max(3 km, 3 ERH) of the true epicenter).
+`tests/testone.rs` and `tests/differential.rs` compare with `hyp2000` built from `vendor/hypoinverse` (`$ASEIS_BIN_DIR/hyp2000`, run with `@file`, `LOC`, `STO`). The oracle part is skipped (with a message) when `ASEIS_BIN_DIR` is unset, and fails when `ASEIS_ORACLE` is on (the switch rule of AGENTS.md, Testing). A missing `hyp2000` in `ASEIS_BIN_DIR` skips the same way. `testone_matches_reference_archive` always compares with the archive shipped with the original (`testone.arc2`), and `tests/differential.rs` always checks every synthetic event of the 30-event cases against the known truth (located in both modes, within max(3 km, 3 ERH) of the true epicenter).
 
 The synthetic cases (`tests/common/synth.rs`) write station, delay, phase and command files with this crate's writers from seeded synthetic data (`aseis_core::rng::Rng::for_stream`), read them back with this crate's readers and locate them with both programs. Picks are rounded to 0.01 s, stations to 0.01 minutes and models to the precision of the original's formats, so both programs see identical inputs.
 
@@ -237,7 +237,7 @@ Explained events of the 30-event cases:
 
 ### Large cases
 
-Rare discrete divergences need more events than the 30 of a case to show. `table_crt_large` is `table_crt` with 10,000 events (its first 30 are those of `table_crt`). `catalog_trial_layered_large` is the setup of the aseis wrapper on data like those of `aseis.testing`: independent P and S layered models of the testing model (SAL, a layer top at 4 km), P and S at every station at sea level, events at 6-14 km and header trials a few km from the truth (`catalog_trial_layered` is its first 30 events). The large cases take about 400 MB and 5-25 s each, so they run only with `ASEIS_SLOW_TESTS` on (the switch rule of AGENTS.md, Testing). They need the oracle: without it they skip, or fail with `ASEIS_REQUIRE_REFERENCE` set. This prints every explained event with its cause:
+Rare discrete divergences need more events than the 30 of a case to show. `table_crt_large` is `table_crt` with 10,000 events (its first 30 are those of `table_crt`). `catalog_trial_layered_large` is the setup of the aseis wrapper on data like those of `aseis.testing`: independent P and S layered models of the testing model (SAL, a layer top at 4 km), P and S at every station at sea level, events at 6-14 km and header trials a few km from the truth (`catalog_trial_layered` is its first 30 events). The large cases take about 400 MB and 5-25 s each, so they run only with `ASEIS_SLOW_TESTS` on (the switch rule of AGENTS.md, Testing). They need the oracle: without it they skip, or fail with `ASEIS_ORACLE` set. This prints every explained event with its cause:
 
 ```text
 ASEIS_SLOW_TESTS=1 ASEIS_BIN_DIR=build/reference/aseis/bin \

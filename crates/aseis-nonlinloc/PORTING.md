@@ -345,7 +345,7 @@ NonLinLoc's own copies of shared code were replaced by `aseis_core` (civil time,
 
 ## Differential tests
 
-`tests/grids.rs`, `tests/accuracy.rs`, `tests/nlloc.rs` (Rust) and `tests/oracle_tests/test_nonlinloc.py` (Python) run the original binaries from `ASEIS_BIN_DIR` (Vel2Grid, Grid2Time, NLLoc). The Rust tests skip with a reason when the binaries are missing, and fail instead with `ASEIS_REQUIRE_REFERENCE` on; the Python tests run with `pytest --oracle`, which fails when they are missing (AGENTS.md, Testing). "FMM" is the port's fast-marching solver, "PLFD" its Podvin-Lecomte solver; "original grids" means the port runs on Grid2Time's own grid files. Caps are the measured values plus the stated margin; `ACC_MEASURE=1` prints the values of `tests/grids.rs`, `tests/accuracy.rs` and `tests/nlloc.rs` to re-record them.
+`tests/grids.rs`, `tests/accuracy.rs`, `tests/nlloc.rs` (Rust) and `tests/oracle_tests/test_nonlinloc.py` (Python) run the original binaries from `ASEIS_BIN_DIR` (Vel2Grid, Grid2Time, NLLoc). The Rust tests skip with a reason when the binaries are missing, and fail instead with `ASEIS_ORACLE` on; the Python tests run with `pytest --oracle`, which fails when they are missing (AGENTS.md, Testing). "FMM" is the port's fast-marching solver, "PLFD" its Podvin-Lecomte solver; "original grids" means the port runs on Grid2Time's own grid files. Caps are the measured values plus the stated margin; `ACC_MEASURE=1` prints the values of `tests/grids.rs`, `tests/accuracy.rs` and `tests/nlloc.rs` to re-record them.
 
 | Quantity | Solver | Tolerance | Measured | Reason |
 | --- | --- | --- | --- | --- |
