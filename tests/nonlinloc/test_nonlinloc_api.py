@@ -1137,13 +1137,13 @@ def test_dropped_pick_warnings_of_locate_arrays():
     grids = small_grids()
     picks = pick_arrays(grids, [(2.0, -1.5, 6.0)], [500.0])
     n = len(picks["station"])
-    picks["station"] = [*picks["station"], picks["station"][0], "NONE", "NONE"]
+    picks["station"] = [*picks["station"], picks["station"][0], *["NONE"] * 3]
     # a Series not indexed from 0: phases are read by position
-    phases = [*picks["phase"], picks["phase"][0], "P", "$"]
-    picks["phase"] = pd.Series(phases, index=range(100, 100 + n + 3))
-    picks["time"] = np.append(picks["time"], [500.0, 501.0, 502.0])
-    picks["error"] = np.append(picks["error"], [0.05] * 3)
-    picks["offsets"] = np.array([0, n + 3])
+    phases = [*picks["phase"], picks["phase"][0], "P", "$", ""]
+    picks["phase"] = pd.Series(phases, index=range(100, 100 + n + 4))
+    picks["time"] = np.append(picks["time"], [500.0, 501.0, 502.0, 503.0])
+    picks["error"] = np.append(picks["error"], [0.05] * 4)
+    picks["offsets"] = np.array([0, n + 4])
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         nll.locate_arrays(**picks, grids=grids, search_grid=SEARCH)
@@ -1153,7 +1153,8 @@ def test_dropped_pick_warnings_of_locate_arrays():
         "1 pick(s) dropped by the location: duplicate (P 1)"
     )
     assert messages[nll.PickSkippedWarning] == (
-        "2 pick(s) dropped by the location: no_grid (P 1), dollar_phase ($ 1)"
+        "3 pick(s) dropped by the location: no_grid (P 1, '' 1), "
+        "dollar_phase ($ 1)"
     )
 
 
