@@ -16,10 +16,11 @@ from aseis.core import warnings as aw
 from aseis.core.params import Defaults
 from aseis.core.relative import check_differential_times
 from aseis.core.stations import StationsLike
-from aseis.core.velocity import VelocityModel
+from aseis.core.velocity import VelocityModel, require_1d
 from aseis.hypodd import io
 from aseis.hypodd._catalog import (
     SKIPPED,
+    THREE_D_ALTERNATIVE,
     Dropped,
     Inputs,
     catalog_picks,
@@ -444,7 +445,8 @@ def travel_times(
     Raises
     ------
     ValueError
-        More than :data:`MAX_BROADCAST_RAYS` rays, unless an input holds a value for
+        A 3D ``velocity_model`` (HypoDD supports 1D models only), or more than
+        :data:`MAX_BROADCAST_RAYS` rays, unless an input holds a value for
         every ray in memory of its own (broadcast and overlapping window views do not);
         checked on the inputs as given, before anything is converted or broadcast.
 
@@ -461,6 +463,7 @@ def travel_times(
     never traces such paths, because it raises stations below the top of the model to
     the top.
     """
+    require_1d(velocity_model, "HypoDD", THREE_D_ALTERNATIVE)
     if not isinstance(velocity_model, VelocityModel):
         raise TypeError("velocity_model must be an aseis VelocityModel")
     # As given (no dtype conversion, so no copy of an array): the check
@@ -1067,7 +1070,8 @@ def relocate_df(
     ValueError
         Invalid parameters or tables (checked before the catalog is read), such as a
         negative ``max_distance`` when ph2dt runs, or ``solver="svd"`` with more than
-        ``DEFAULTS["max_svd_events"]`` events.
+        ``DEFAULTS["max_svd_events"]`` events; a 3D ``velocity_model`` (HypoDD supports
+        1D models only; :func:`aseis.growclust.relocate` takes 3D ones).
 
     Warns
     -----
@@ -1268,7 +1272,8 @@ def relocate(
     ValueError
         Invalid parameters or tables (checked before the catalog is read), such as a
         negative ``max_distance`` when ph2dt runs, or ``solver="svd"`` with more than
-        ``DEFAULTS["max_svd_events"]`` events.
+        ``DEFAULTS["max_svd_events"]`` events; a 3D ``velocity_model`` (HypoDD supports
+        1D models only; :func:`aseis.growclust.relocate` takes 3D ones).
 
     Warns
     -----

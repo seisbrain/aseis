@@ -13,7 +13,7 @@ from aseis.core import warnings as aw
 from aseis.core.checks import as_1d
 from aseis.core.params import Defaults
 from aseis.core.stations import StationsLike
-from aseis.core.velocity import VelocityModel
+from aseis.core.velocity import VelocityModel, require_1d
 from aseis.hypoinverse import _catalog
 from aseis.hypoinverse._catalog import (
     STATUS,
@@ -417,6 +417,8 @@ def _check_lines(pick_time, pick_line, skipped_event, skipped_line) -> None:
 
 def _models(velocity_model, s_velocity_model, vp_vs, s_offset, has_s: bool):
     """The P model and the S model keywords of ``locate_arrays``."""
+    for model in (velocity_model, s_velocity_model):
+        require_1d(model, "Hypoinverse", _catalog.THREE_D_ALTERNATIVE)
     if isinstance(velocity_model, tuple) and len(velocity_model) == 2:
         velocity_model = velocity_model[1]  # (name, model) from read_crh
     if isinstance(velocity_model, VelocityModel):
@@ -503,7 +505,8 @@ def locate(
         the station datum (stations are placed on the model surface) and
         whose S velocities give S travel times; or a :data:`CrustModel`
         (CRH, CRT, CRL or CRV, or the ``(name, model)`` of ``read_crh``)
-        for P.
+        for P. Hypoinverse supports 1D models only: a 3D model raises
+        ``ValueError`` (:func:`aseis.nonlinloc.locate` takes one).
     s_velocity_model : CrustModel, optional
         S model for a :data:`CrustModel` P model [SAL].
     vp_vs : float, default 1.73

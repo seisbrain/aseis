@@ -13,8 +13,9 @@ from aseis.core import warnings as aw
 from aseis.core.checks import as_1d
 from aseis.core.params import Defaults
 from aseis.core.stations import StationsLike
-from aseis.core.velocity import VelocityModel
+from aseis.core.velocity import VelocityModel, require_1d
 from aseis.hash._catalog import (
+    THREE_D_ALTERNATIVE,
     check_sp_ratios,
     collect,
     mechanism_rows,
@@ -161,7 +162,9 @@ def takeoff_table(
     Notes
     -----
     Parameters left ``None`` take the ``table_*`` values of :data:`DEFAULTS`.
+    A 3D model raises ``ValueError``: HASH supports 1D models only.
     """
+    require_1d(model, "HASH", THREE_D_ALTERNATIVE)
     deepest = DEFAULTS["table_max_depth"] if max_depth is None else max_depth
     bottom = max(200.0, float(model.depth[-1]) + 100.0, float(deepest) + 100.0)
     depth, vel = model.nodes(bottom, "P")
@@ -403,7 +406,9 @@ def focal_mechanisms(
         :func:`aseis.core.stations.channel_table`).
     velocity_models : VelocityModel or sequence of VelocityModel, optional
         1D models to compute takeoff angles in; without them the arrivals'
-        rays are used.
+        rays are used. HASH supports 1D models only: for a 3D model, locate
+        with :func:`aseis.nonlinloc.locate` and pass the located catalog
+        without velocity models.
     sp_ratios : DataFrame, optional
         S/P ratio table; when given, only impulsive polarities are used.
     min_observations : int, default 8
@@ -461,8 +466,8 @@ def focal_mechanisms(
     Raises
     ------
     ValueError
-        If a parameter is invalid, or ``velocity_models`` are given without
-        ``stations``.
+        If a parameter is invalid, ``velocity_models`` are given without
+        ``stations``, or a velocity model is 3D.
 
     Warns
     -----

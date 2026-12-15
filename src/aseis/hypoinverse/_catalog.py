@@ -31,7 +31,7 @@ from aseis.core.select import (
 )
 from aseis.core.stations import StationsLike
 from aseis.core.times import epoch_seconds, to_datetime64
-from aseis.core.velocity import VelocityModel
+from aseis.core.velocity import VelocityModel, require_1d
 from aseis.hypoinverse._warnings import (
     DuplicatePickWarning,
     LocationFailedWarning,
@@ -119,6 +119,12 @@ def weight_code(uncertainty: float | None, thresholds: Sequence[float]) -> int:
     return int(weight_codes(value, thresholds))
 
 
+#: What to do instead of giving Hypoinverse a 3D velocity model.
+THREE_D_ALTERNATIVE = (
+    "locate in a 3D model with aseis.nonlinloc.locate, which takes one"
+)
+
+
 def layered_model(velocity_model: VelocityModel, wave: str = "P") -> _hyp.CrustModel:
     """
     The P or S velocities of a layered model as a Hypoinverse CRH model.
@@ -135,7 +141,13 @@ def layered_model(velocity_model: VelocityModel, wave: str = "P") -> _hyp.CrustM
     CrustModel
         The layers, with depths measured from the model top (where the
         stations are).
+
+    Raises
+    ------
+    ValueError
+        For a 3D model: Hypoinverse supports 1D models only.
     """
+    require_1d(velocity_model, "Hypoinverse", THREE_D_ALTERNATIVE)
     wave = wave.upper()
     if wave not in ("P", "S"):
         raise ValueError(f"wave must be 'P' or 'S', got {wave!r}")

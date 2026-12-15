@@ -1297,3 +1297,14 @@ def test_max_distance_signs(dataset):
     with pytest.warns(hypodd.NotRelocatedWarning):
         none = hypodd.relocate_df(*args, max_distance=0.0, **kw)
     assert not none["relocated"].any()
+
+
+@pytest.mark.parametrize("name", ["relocate", "relocate_df"])
+def test_a_3d_velocity_model_is_refused(dataset, name):
+    """HypoDD takes 1D models only and names the alternative."""
+    grid = dataset.model.to_grid(
+        [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], "AZIMUTHAL_EQUIDIST WGS-84 40 -120 0"
+    )
+    match = "HypoDD supports 1D velocity models only; .*aseis.growclust.relocate"
+    with pytest.raises(ValueError, match=match):
+        getattr(hypodd, name)(dataset.catalog, dataset.inventory, grid)

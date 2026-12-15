@@ -27,7 +27,7 @@ from aseis.core.select import (
     preferred_origins,
 )
 from aseis.core.stations import StationsLike
-from aseis.core.velocity import VelocityModel
+from aseis.core.velocity import VelocityModel, require_1d
 from aseis.hash._warnings import (
     MissingRayWarning,
     MissingStationWarning,
@@ -37,15 +37,26 @@ from aseis.hash._warnings import (
 PROGRAM = "hash"
 
 
+#: What to do instead of giving HASH a 3D velocity model.
+THREE_D_ALTERNATIVE = (
+    "compute take-off angles with aseis.nonlinloc.locate and pass the located "
+    "catalog without velocity_models (HASH then uses the take-off angles of its "
+    "arrivals)"
+)
+
+
 def models(velocity_models) -> list[VelocityModel]:
-    """The velocity models as a list (empty for None)."""
+    """The velocity models as a list (empty for None); 3D models refused."""
     if velocity_models is None:
         return []
+    require_1d(velocity_models, "HASH", THREE_D_ALTERNATIVE)
     if isinstance(velocity_models, VelocityModel):
         return [velocity_models]
     out = list(velocity_models)
     if not out:
         raise ValueError("give at least one velocity model")
+    for model in out:
+        require_1d(model, "HASH", THREE_D_ALTERNATIVE)
     return out
 
 

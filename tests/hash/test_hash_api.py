@@ -965,3 +965,14 @@ def test_catalog_api_asks_for_no_acceptable_mechanisms(dataset, monkeypatch):
     focal_mechanisms(dataset.catalog[:1], dataset.inventory, dataset.model, n_trials=2)
     # The parameter check (no events), then the event.
     assert seen == [(0, 0, 0), (1, 0, 0)]
+
+
+@pytest.mark.parametrize("wrap", [lambda m: m, lambda m: [m]])
+def test_a_3d_velocity_model_is_refused(dataset, wrap):
+    """HASH takes 1D models only and names the alternative."""
+    grid = dataset.model.to_grid(
+        [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], "AZIMUTHAL_EQUIDIST WGS-84 40 -120 0"
+    )
+    match = "HASH supports 1D velocity models only; .*aseis.nonlinloc.locate"
+    with pytest.raises(ValueError, match=match):
+        focal_mechanisms(dataset.catalog, dataset.inventory, wrap(grid))

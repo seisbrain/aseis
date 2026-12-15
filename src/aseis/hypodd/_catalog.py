@@ -36,7 +36,7 @@ from aseis.core.select import (
 )
 from aseis.core.stations import StationsLike, channel_table, first_channels
 from aseis.core.times import epoch_seconds
-from aseis.core.velocity import VelocityModel
+from aseis.core.velocity import VelocityModel, require_1d
 from aseis.hypodd._warnings import (
     DataDroppedWarning,
     EventSkippedWarning,
@@ -94,8 +94,16 @@ def _warn_weight_change(picks: pd.DataFrame, weight: np.ndarray) -> None:
         )
 
 
+#: What to do instead of giving HypoDD a 3D velocity model.
+THREE_D_ALTERNATIVE = (
+    "relocate in a 3D model with aseis.growclust.relocate, which takes one"
+)
+
+
 def model_columns(model: VelocityModel) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Layer tops (km below the datum), vp and vs of a model."""
+    """Layer tops (km below the datum), vp and vs of a model; 3D models are
+    refused."""
+    require_1d(model, "HypoDD", THREE_D_ALTERNATIVE)
     if not isinstance(model, VelocityModel):
         raise TypeError("velocity_model must be an aseis VelocityModel")
     top = np.ascontiguousarray(model.depth - model.depth[0], dtype=np.float64)
