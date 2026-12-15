@@ -60,7 +60,7 @@ _RUST_NAMES = {
     "min_ray_parameter": "rayparam_min",
 }
 
-#: The keywords of :func:`relocate_tables` (and :func:`aseis.growclust.relocate`)
+#: The keywords of `relocate_tables()` (and `aseis.growclust.relocate()`)
 #: and, in the comment, the GrowClust (``grow_params``) or GrowClust3D
 #: parameter of each.
 _KEYWORDS = (
@@ -95,7 +95,7 @@ _KEYWORDS = (
 #: The 1D travel-time grid (GrowClust's control file names, km): depths
 #: below the datum ``tt_dep0`` to ``tt_dep1`` every ``tt_ddep`` (also the
 #: interpolation step of the velocity model), distances ``tt_del0`` to
-#: ``tt_del1`` every ``tt_ddel``. None: :func:`table_grid`'s.
+#: ``tt_del1`` every ``tt_ddel``. None: `table_grid()`'s.
 _GRID_KEYWORDS = ("tt_dep0", "tt_dep1", "tt_ddep", "tt_del0", "tt_del1", "tt_ddel")
 
 #: Keywords of the Python layer alone (not parameters of the binding).
@@ -107,7 +107,7 @@ DEFAULTS = Defaults(
     | {"legacy_growclust": False}
 )
 """
-Defaults of the options of :func:`relocate_tables` and :func:`relocate`.
+Defaults of the options of `relocate_tables()` and `relocate()`.
 
 The values come from the Rust crate. The mapping is read-only;
 ``dict(DEFAULTS)`` is an editable copy. None given as a keyword means the
@@ -120,7 +120,7 @@ a station's only grid to its missing phase (S = P x factor, P = S /
 factor), and None means the value here. ``legacy_growclust`` is the one
 default of the Python layer (GrowClust3D's reading of grid projections).
 The grid keywords ``tt_dep0`` ... ``tt_ddel`` default to None: the grid of
-:func:`table_grid` for the events and stations of the call.
+`table_grid()` for the events and stations of the call.
 """
 
 #: Largest inputs of a call (more are a ValueError, checked before any
@@ -137,7 +137,7 @@ _REPLACED = {
     "iponly": "use p_only",
     **{rust: f"use {flat}" for flat, rust in _RUST_NAMES.items()},
 }
-#: The original's names that the binding (:func:`relocate_arrays`) spells
+#: The original's names that the binding (`relocate_arrays()`) spells
 #: differently, and the replacement of each.
 _ARRAY_REPLACED = {
     "iponly": "use p_only",
@@ -173,7 +173,7 @@ RESULT_COLUMNS = (
     "rms_p",
     "rms_s",
 )
-"""Columns of the result table of :func:`relocate_tables`, in order.
+"""Columns of the result table of `relocate_tables()`, in order.
 
 The names follow the obsplus events schema where one exists.
 """
@@ -182,7 +182,7 @@ TravelTimeTables = _growclust.TravelTimeTables
 """
 P and S travel-time tables of a layered model (GrowClust's VZFILLIN and DEPTABLE).
 
-Build them with :func:`travel_time_tables`. The class is the Rust
+Build them with `travel_time_tables()`. The class is the Rust
 binding's: ``TravelTimeTables(depth, vp, vs, **params)`` takes the model's
 points (``depth`` in km below the model top, or radius with
 ``vzmodel_type=2``; ``vp`` and ``vs`` in km/s, a Vs of 0 meaning
@@ -201,7 +201,7 @@ it was built with.
 _GRID_KINDS = {"TIME": "volume", "TIME2D": "distance"}
 
 #: Largest distance (km) between a grid's source and its station's
-#: coordinates before :class:`GridSourceWarning`.
+#: coordinates before `GridSourceWarning`.
 _SOURCE_TOLERANCE = 1e-3
 
 
@@ -209,7 +209,7 @@ def _time_grid(grid) -> xr.DataArray:
     """
     The travel-time grid of ``grid`` (a ``TIME`` or ``TIME2D`` DataArray, or
     the ``time`` variable of a Dataset with angles), checked by
-    :func:`aseis.core.grid.check_grid`.
+    `aseis.core.grid.check_grid()`.
     """
     if isinstance(grid, xr.Dataset) and "time" in grid.data_vars:
         grid = grid["time"]
@@ -239,7 +239,7 @@ def _grid_spec(grid: xr.DataArray) -> tuple:
 
 
 def _frame(projection) -> Projection | None:
-    """A :class:`~aseis.core.proj.Projection` of ``projection`` (one or its
+    """A `~~aseis.core.proj.Projection` of ``projection`` (one or its
     text), refusing NonLinLoc's ``NONE``, whose x and y are degrees."""
     projection = as_projection(projection)
     if projection is not None and projection.kind == "identity":
@@ -321,7 +321,7 @@ def table_grid(max_depth: float, max_distance: float) -> dict[str, float]:
     -------
     dict of str to float
         ``tt_dep0``, ``tt_dep1``, ``tt_ddep``, ``tt_del0``, ``tt_del1`` and
-        ``tt_ddel`` (km), the keywords of :class:`TravelTimeTables`.
+        ``tt_ddel`` (km), the keywords of `TravelTimeTables`.
     """
     dep1 = math.ceil(max_depth * 1.5 + 10.0)
     del1 = math.ceil(max_distance + 20.0)
@@ -350,22 +350,22 @@ def travel_time_tables(
     Parameters
     ----------
     velocity_model : xarray.Dataset, str or PathLike
-        1D model (:func:`aseis.core.velocity.layered_model`), depths in km
+        1D model (`aseis.core.velocity.layered_model()`), depths in km
         below sea level, or the path of a 1D model file
-        (:func:`aseis.io.as_velocity_model`).
+        (`aseis.io.as_velocity_model()`).
     max_depth : float
-        Deepest source (km below sea level); see :func:`table_grid`.
+        Deepest source (km below sea level); see `table_grid()`.
     max_distance : float
-        Farthest station (km); see :func:`table_grid`.
+        Farthest station (km); see `table_grid()`.
     datum : float, default 0.0
-        Datum (km above sea level) where the stations are; see :func:`model_nodes`.
+        Datum (km above sea level) where the stations are; see `model_nodes()`.
     min_ray_parameter : float, optional
         Smallest P ray parameter (s/km), GrowClust's ``rayparam_min``.
     **params
-        Keywords of :class:`TravelTimeTables`, which override these: the
-        grid (``tt_dep0``, ``tt_dep1``, ``tt_ddep``, ``tt_del0``,
-        ``tt_del1``, ``tt_ddel``, km; :func:`table_grid`'s by default),
-        ``vpvs_factor`` and others.
+        Keywords of `TravelTimeTables`, which override these: the grid
+        (``tt_dep0``, ``tt_dep1``, ``tt_ddep``, ``tt_del0``, ``tt_del1``,
+        ``tt_ddel``, km; `table_grid()`'s by default), ``vpvs_factor`` and
+        others.
 
     Returns
     -------
@@ -444,9 +444,9 @@ def relocate_arrays(
     rxcor : array_like of float
         Cross-correlation coefficient of each differential time.
     tables : TravelTimeTables, optional
-        Travel-time tables of a layered model (:func:`travel_time_tables`).
+        Travel-time tables of a layered model (`travel_time_tables()`).
     grids : list of xarray.DataArray or xarray.Dataset, optional
-        ``TIME`` or ``TIME2D`` travel-time grids (:mod:`aseis.core.grid`),
+        ``TIME`` or ``TIME2D`` travel-time grids (`aseis.core.grid`),
         in the frame of ``projection``; selects GrowClust3D and needs a
         ``projection``. Their values are read in place.
     p_grid : array_like of int, optional
@@ -454,7 +454,7 @@ def relocate_arrays(
     s_grid : array_like of int, optional
         Index in ``grids`` of each station's S grid, -1 for none.
     projection : Projection or str, optional
-        The GrowClust3D frame (:class:`aseis.core.proj.Projection` or its
+        The GrowClust3D frame (`aseis.core.proj.Projection` or its
         text); selects GrowClust3D.
     **params
         Parameters of the binding, named as the fields of the Rust
@@ -498,14 +498,14 @@ def relocate_arrays(
     above sea level, ``"zero"`` or ``"stations"``).
 
     The travel-time grid is the ``tables``' own (``tables.grid``; build
-    them with :func:`travel_time_tables` and the grid keywords ``tt_dep0``
+    them with `travel_time_tables()` and the grid keywords ``tt_dep0``
     ... ``tt_ddel``); a grid parameter given here must equal it. The
     tables must reach the deepest event (below the datum) and the
     farthest station of a used differential time.
 
     A ``datum`` (km above sea level) places the top of the tables, whose
     depths are counted from it, never the depths given or returned: build
-    the tables with the same ``datum`` (:func:`travel_time_tables`).
+    the tables with the same ``datum`` (`travel_time_tables()`).
 
     ``rxcor`` is what ``rmin``, ``rpsavgmin`` and ``rmincut`` select on; it
     was ``weight`` before the migration onto the shared core. Arrays of the
@@ -624,7 +624,7 @@ def _check_grid(grid: Mapping) -> None:
     ``ValueError("<name>: ...")`` for a given grid keyword that no grid can
     have: not a finite number, a spacing that is not positive, a start below
     0, or an end not beyond its given start. The resolved grid (given values
-    and :func:`table_grid`'s) is checked when the tables are built, and its
+    and `table_grid()`'s) is checked when the tables are built, and its
     extent against the events and stations by the relocation.
     """
     for name, value in grid.items():
@@ -652,7 +652,7 @@ def _check_sizes(
     n_events: int, n_stations: int | None, n_dts: int, config: Mapping
 ) -> None:
     """
-    The engine's size limits (:data:`LIMITS`), checked on
+    The engine's size limits (`LIMITS`), checked on
     the input sizes before any preprocessing, since the relocation would
     fail on them after it (``n_stations`` None: not known yet).
     """
@@ -680,7 +680,7 @@ def _event_times(values) -> tuple[np.ndarray, np.ndarray]:
     Event times as int64 nanoseconds since 1970 (``_NAT`` where missing or
     outside ``datetime64[ns]``: never an error) and as float seconds since
     1970 for Rust (NaN there). Numbers are seconds since 1970, passed on as
-    given; anything else is read by :mod:`aseis.core.times` (datetime64 of
+    given; anything else is read by `aseis.core.times` (datetime64 of
     any unit, Timestamps, ``UTCDateTime``, ISO strings).
     """
     col = pd.Series(values).reset_index(drop=True)
@@ -735,7 +735,7 @@ def _check_cc(dts: pd.DataFrame) -> None:
 
 def _kind_missing(dts: pd.DataFrame) -> np.ndarray:
     """Rows of ``dts`` (as given) without a ``kind`` (no column, a missing
-    value or ""), whose kind :func:`check_differential_times` infers."""
+    value or ""), whose kind `check_differential_times()` infers."""
     if "kind" not in dts.columns:
         return np.ones(len(dts), dtype=bool)
     kind = dts["kind"]
@@ -751,7 +751,7 @@ def _rxcor(
     (``kind`` "ct"), which counts as fully correlated. A cross-correlation
     time (``kind`` "cc") with ``cc`` NaN is a failed correlation: those
     rows are returned to be left out, with a
-    :class:`MissingCorrelationWarning` that counts them. ``cc`` outside
+    `MissingCorrelationWarning` that counts them. ``cc`` outside
     [-1, 1] (infinite included) is a ValueError. Rows without a ``kind``
     (``inferred``) and with ``cc`` NaN read as catalog times; next to
     cross-correlation rows they warn too.
@@ -791,7 +791,7 @@ def _inputs(
     tdifmax: float,
 ):
     """
-    Arrays for :func:`relocate_arrays` from the three tables. Column-wise
+    Arrays for `relocate_arrays()` from the three tables. Column-wise
     numpy and pandas work, with strings built only for distinct values:
     memory proportional to the number of differential times, nothing of
     size events x stations.
@@ -949,10 +949,10 @@ def _location_grids(grids: Mapping) -> dict[str, dict[str, dict[str, object]]]:
 
 def _check_sources(used, stas: pd.DataFrame, projection: Projection) -> None:
     """
-    :class:`GridSourceWarning` for grids whose ``source`` attr (x, y,
+    `GridSourceWarning` for grids whose ``source`` attr (x, y,
     depth, km) is more than 1 m from their station's position in the grid's
     frame (``projection`` for grids without one) and depth below sea level
-    (elevation and burial depth, as :func:`aseis.nonlinloc.travel_time_grids`
+    (elevation and burial depth, as `aseis.nonlinloc.travel_time_grids()`
     places it).
     """
     by_frame: dict[str, tuple[list, list]] = {}
@@ -1085,7 +1085,7 @@ def _max_station_distance(arrays: dict) -> float:
     """An upper bound (km, within 0.5 %) of the epicentral distance between
     an event and a station that its differential times use: the largest
     chord between unit vectors, as a great circle on the sphere of
-    :data:`_MAX_CURVATURE_RADIUS_KM`."""
+    `_MAX_CURVATURE_RADIUS_KM`."""
     if not len(arrays["station"]):
         return 0.0
 
@@ -1114,7 +1114,7 @@ def _mean_elevation_km(arrays: dict) -> float:
 
 def _is_3d(model) -> TypeGuard[xr.Dataset]:
     """Whether ``model`` is a Dataset that is not a 1D model (checked as a
-    3D model by :func:`_check_model`)."""
+    3D model by `_check_model()`)."""
     return isinstance(model, xr.Dataset) and not is_layered(model)
 
 
@@ -1143,7 +1143,7 @@ def _model_grids(model: xr.Dataset, stas: pd.DataFrame, arrays: dict):
     """
     The 3D travel-time grids of a (checked) 3D velocity model for the
     stations that the differential times use, at their first channel's
-    coordinates (:func:`aseis.nonlinloc.travel_time_grids`, P and, if the
+    coordinates (`aseis.nonlinloc.travel_time_grids()`, P and, if the
     model has ``vs``, S), keyed by station label and phase.
     """
     from aseis.nonlinloc import travel_time_grids
@@ -1208,7 +1208,7 @@ def relocate_tables(
     The algorithm is GrowClust (Trugman & Shearer, 2017) with a 1D velocity
     model, or GrowClust3D (Trugman et al., 2023) with a projection,
     travel-time grids or a 3D velocity model, both rewritten in Rust. For a
-    catalog use :func:`aseis.growclust.relocate`.
+    catalog use `aseis.growclust.relocate()`.
 
     Parameters
     ----------
@@ -1223,23 +1223,23 @@ def relocate_tables(
         One row per event pair, station and phase: ``event_id_1``,
         ``event_id_2``, ``network``, ``station``, ``phase``, ``dt`` (travel
         time 1 minus travel time 2, s), ``cc`` and optionally ``kind``.
-    velocity_model : xarray.Dataset, optional
-        1D model (:func:`aseis.core.velocity.layered_model`, depths in km
+    velocity_model : xarray.Dataset, str or PathLike, optional
+        1D model (`aseis.core.velocity.layered_model()`, depths in km
         below sea level) for the travel-time tables, or a 3D model
-        (:func:`aseis.core.velocity.velocity_grid`), whose travel-time
-        grids :func:`aseis.nonlinloc.travel_time_grids` computes (selects
+        (`aseis.core.velocity.velocity_grid()`), whose travel-time
+        grids `aseis.nonlinloc.travel_time_grids()` computes (selects
         GrowClust3D); or the path of a model file, read with
-        :func:`aseis.io.as_velocity_model`; give this or ``grids``.
+        `aseis.io.as_velocity_model()`; give this or ``grids``.
     grids : Mapping or iterable, optional
         Travel-time grids (``TIME`` or ``TIME2D`` DataArrays of
-        :mod:`aseis.core.grid`, or Datasets with a ``time`` variable, as
-        :func:`aseis.nonlinloc.travel_time_grids` returns them), keyed by
+        `aseis.core.grid`, or Datasets with a ``time`` variable, as
+        `aseis.nonlinloc.travel_time_grids()` returns them), keyed by
         ``(station label, phase)`` with labels ``NET_STA_LOC``
-        (:func:`aseis.core.grid.station_label`) and phase ``"P"`` or
+        (`aseis.core.grid.station_label()`) and phase ``"P"`` or
         ``"S"``, or an iterable of grids with ``station`` and ``phase``
         attrs; selects GrowClust3D.
     projection : Projection or str, optional
-        The GrowClust3D frame (:class:`aseis.core.proj.Projection` or its
+        The GrowClust3D frame (`aseis.core.proj.Projection` or its
         text); selects GrowClust3D. With grids or a 3D model it defaults to
         theirs, and must equal it.
     min_cc : float, default 0.6
@@ -1263,11 +1263,11 @@ def relocate_tables(
     tt_dep0, tt_dep1, tt_ddep : float, optional
         Depths of the travel-time tables of a 1D velocity model (km below
         the datum): first, last and spacing, which is also the velocity
-        model's interpolation step. None: :func:`aseis.growclust.table_grid`'s
+        model's interpolation step. None: `aseis.growclust.table_grid()`'s
         (0, 1.5 x the deepest event + 10 km, at least 0.5 km).
     tt_del0, tt_del1, tt_ddel : float, optional
         Distances of the travel-time tables (km): first, last and spacing.
-        None: :func:`aseis.growclust.table_grid`'s (0, the farthest station
+        None: `aseis.growclust.table_grid()`'s (0, the farthest station
         + 20 km, at least 1 km).
     distmax : float, default 8.0
         Largest distance (km) between two cluster centroids to try a merge.
@@ -1312,7 +1312,7 @@ def relocate_tables(
     -------
     pandas.DataFrame
         One row per input event, in input order, with the columns of
-        :data:`RESULT_COLUMNS`: ``event_id`` (text), ``time``
+        `RESULT_COLUMNS`: ``event_id`` (text), ``time``
         (datetime64[ns]; the input time shifted by the relocation's time
         offset where relocated, NaT where unusable), ``latitude``,
         ``longitude``, ``depth`` (m below sea level),
@@ -1325,7 +1325,7 @@ def relocate_tables(
         event's P and S differential times in its cluster's residuals: its
         data with a correlation of at least ``min_cc`` at stations within
         ``max_station_distance``), ``rms_p`` and ``rms_s``.
-        :func:`relocate_arrays` gives the raw arrays (cluster merges and
+        `relocate_arrays()` gives the raw arrays (cluster merges and
         bootstrap samples included). ``attrs["travel_time_grid"]`` is the
         grid of the 1D travel-time tables used, a dict of the keywords
         ``tt_dep0`` ... ``tt_ddel`` (km) that gives it again, or None with
@@ -1372,7 +1372,7 @@ def relocate_tables(
 
     Notes
     -----
-    Options given as None take the value in :data:`DEFAULTS`. ``maxlink``,
+    Options given as None take the value in `DEFAULTS`. ``maxlink``,
     ``nbeststa``, ``torgdifmax`` and ``shallow`` apply only to GrowClust3D;
     ``shallow`` is ``"flat"``, ``"reflect"``, ``"linear"`` or ``"throw"``.
     ``min_ray_parameter`` and the grid keywords apply only to the tables
@@ -1385,7 +1385,7 @@ def relocate_tables(
     different travel times and can change merges. As in the original, the
     tables must reach the deepest event and the farthest station of a used
     differential time (``ValueError`` otherwise), while an event above
-    ``tt_dep0`` only warns (:class:`TravelTimeWarning`), and a relocation
+    ``tt_dep0`` only warns (`TravelTimeWarning`), and a relocation
     that moves an event outside the tables stops with ``ValueError``.
     ``vpvs_factor`` with a velocity model scales the S ray-parameter cut
     (``min_ray_parameter`` x factor; None: the model's mean Vp/Vs), and
@@ -1394,7 +1394,7 @@ def relocate_tables(
 
     Event times may be datetime64, ``UTCDateTime``, ISO strings or seconds
     since 1970. Event ids are read as text
-    (:func:`aseis.core._keys.id_strings`, so ObsPy and pydantic resource
+    (`aseis.core._keys.id_strings()`, so ObsPy and pydantic resource
     ids give their id), as in the differential times.
 
     Stations: the first channel (row) of a network and station is used.
@@ -1406,7 +1406,7 @@ def relocate_tables(
 
     The velocity model's top layer is extended up to the datum if it
     starts below it, and the part above the datum is cut off (see
-    :func:`model_nodes`). A model in the original's own convention (depths
+    `model_nodes()`). A model in the original's own convention (depths
     below the mean station elevation h, km) is this model with h
     subtracted from every depth.
 
@@ -1414,7 +1414,7 @@ def relocate_tables(
     GrowClust reads as rxcor (``min_cc``, ``min_pair_cc`` and
     ``min_cc_keep`` select on it), in [-1, 1] or NaN where none was
     measured. ``kind`` is "ct" (catalog time) or "cc" (cross-correlation
-    time); where missing, :func:`aseis.core.relative.check_differential_times`
+    time); where missing, `aseis.core.relative.check_differential_times()`
     infers "cc" where ``cc`` is finite, else "ct". A catalog time without a
     ``cc`` counts as fully correlated (rxcor 1.0); a cross-correlation time
     with ``cc`` NaN is a failed correlation and is left out. A ``weight``
@@ -1443,11 +1443,11 @@ def relocate_tables(
     (0.67 % at the equator, 0.25 % at 60°N).
 
     A 3D velocity model's P (and, with ``vs``, S) grids are computed with
-    :func:`aseis.nonlinloc.travel_time_grids` (``"plfd"`` solver, 3D
+    `aseis.nonlinloc.travel_time_grids()` (``"plfd"`` solver, 3D
     grids on the model's nodes and in its frame, which is the relocation
     projection) for the stations the differential times use; stations
     outside the model are left out with its ``GridFailedWarning`` and this
-    module's :class:`MissingStationWarning`.
+    module's `MissingStationWarning`.
     """
     options = DEFAULTS.collect(locals())
     if not isinstance(events, pd.DataFrame):
@@ -1544,7 +1544,7 @@ def _shifted(ns: np.ndarray, seconds: np.ndarray) -> np.ndarray:
 
 def _result_table(ids, ns, events: pd.DataFrame, rows, results: dict) -> pd.DataFrame:
     """
-    The result table of :func:`relocate_tables`. Times are exact to the
+    The result table of `relocate_tables()`. Times are exact to the
     ns: an event's input time (``ns``), shifted by its relocation's time
     offset where relocated.
     """

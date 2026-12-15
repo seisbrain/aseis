@@ -135,8 +135,8 @@ fn config(
     Ok((c, o))
 }
 
-/// Check the parameters of :func:`relocate` (or, with ``three_d``, of
-/// :func:`relocate_3d`, which also takes the GrowClust3D options) without
+/// Check the parameters of `relocate()` (or, with ``three_d``, of
+/// `relocate_3d()`, which also takes the GrowClust3D options) without
 /// any data: ``ValueError`` for an unknown name or a bad value
 /// (``Config::validate`` and ``GrowClust3DOptions::validate``).
 #[pyfunction]
@@ -798,7 +798,7 @@ fn grid_index(
 /// ``tables`` (1-D, by epicentral distance) or from ``grids``.
 ///
 /// The event, station and differential-time arrays are those of
-/// :func:`relocate` (depths in km below sea level; the grids define their
+/// `relocate()` (depths in km below sea level; the grids define their
 /// own vertical reference, so there is no datum). ``grids`` is a list of
 /// ``(values, kind, origin, spacing, scale)``: ``values`` a 3-D float64 or
 /// float32 array of travel times (s), read in place; ``kind``
@@ -810,9 +810,9 @@ fn grid_index(
 /// phase's grid scaled by ``vpvs_factor``). ``maxlink``, ``nbeststa``,
 /// ``torgdifmax`` (s) and ``shallow`` (``"flat"``, ``"reflect"``,
 /// ``"linear"`` or ``"throw"``) are the GrowClust3D options; other
-/// keyword parameters are those of :func:`relocate`.
+/// keyword parameters are those of `relocate()`.
 ///
-/// Returns the dict of :func:`relocate`. With ``_debug_input_addresses``,
+/// Returns the dict of `relocate()`. With ``_debug_input_addresses``,
 /// also ``_input_addresses`` (the grids as ``"grids[k]"``).
 #[pyfunction]
 #[pyo3(signature = (
