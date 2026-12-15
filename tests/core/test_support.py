@@ -358,8 +358,28 @@ class TestVelocity:
             check(m.drop_vars("depth"))
         with pytest.raises(ValueError, match="at least one layer"):
             check(m.isel(depth=slice(0, 0)))
-        with pytest.raises(ValueError, match="must be numbers"):
+        with pytest.raises(ValueError, match="vp must be real numbers, not <U1"):
             check(m.assign(vp=("depth", ["a", "b"])))
+        with pytest.raises(ValueError, match="vs must be real numbers: "):
+            check(m.assign(vs=("depth", np.array([3.0, "x"], dtype=object))))
+        with pytest.raises(ValueError, match="depth must be real numbers"):
+            layered_model(np.array(["2020", "NaT"], "datetime64[ns]"), [5, 6], [3, 3])
+        with pytest.raises(ValueError, match="vp must be real numbers"):
+            layered_model([0.0], [5.0 + 1j], [3.0])
+        with pytest.raises(ValueError, match="vp_vs must be real numbers"):
+            velocity.layered_model_from_vp_vs([0.0], [5.0], 1.7j)
+        objects = check(m.assign(vs=("depth", np.array([3.0, 3.5], dtype=object))))
+        assert objects["vs"].dtype == np.float64
+        # converted variables keep their attrs, the rest their buffers
+        given = m.assign(vs=m.vs.astype(np.float32).assign_attrs(units="km/s"))
+        got = check(given)
+        assert got["vs"].dtype == np.float64 and got["vs"].attrs == {"units": "km/s"}
+        assert got["vp"].values is given["vp"].values
+        assert got["depth"].values.ctypes.data == m["depth"].values.ctypes.data
+        # a model without a name gets the default
+        unnamed = m.copy()
+        unnamed.attrs = {}
+        assert check(unnamed).attrs["name"] == "aseis" and unnamed.attrs == {}
 
     def test_check_velocity_model(self):
         m = layered_model([0.0, 4.0], [5.0, 6.0], [3.0, 3.5])

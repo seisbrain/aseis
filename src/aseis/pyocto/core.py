@@ -165,7 +165,7 @@ def resolve_model(
     """
     if isinstance(model, TravelTimeModel):
         return model
-    if hasattr(model, "to_model"):
+    if not isinstance(model, xr.Dataset) and hasattr(model, "to_model"):
         return model.to_model(station_ids)
     tol = float(DEFAULTS.value("tolerance", tolerance))
     cutoffs = {

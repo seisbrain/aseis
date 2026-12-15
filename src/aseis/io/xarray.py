@@ -240,9 +240,10 @@ def _model_problem(ds: xr.Dataset) -> str:
     return ""
 
 
-def _check_kind(data, kind: str) -> None:
-    if kind == "velocity_model":
-        check_velocity_model(data)
+def _check_kind(data, kind: str):
+    """``data`` to write as ``kind``: a velocity model as checked (a 1D one
+    with its values float64)."""
+    return check_velocity_model(data) if kind == "velocity_model" else data
 
 
 def _read_netcdf(src: Source, kind: str, engine: str | None = None):
@@ -250,8 +251,7 @@ def _read_netcdf(src: Source, kind: str, engine: str | None = None):
 
 
 def _write_netcdf(data, dest, kind: str, engine: str | None = None) -> None:
-    _check_kind(data, kind)
-    write_netcdf(data, dest, engine=engine)
+    write_netcdf(_check_kind(data, kind), dest, engine=engine)
 
 
 def _read_zarr(src: Source, kind: str):
@@ -259,8 +259,7 @@ def _read_zarr(src: Source, kind: str):
 
 
 def _write_zarr(data, dest, kind: str) -> None:
-    _check_kind(data, kind)
-    write_zarr(data, dest)
+    write_zarr(_check_kind(data, kind), dest)
 
 
 def _sniff_zarr(src: Source, kind: str | None) -> bool:

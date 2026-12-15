@@ -13,6 +13,7 @@ from pyocto_helpers import SMALL, VP, VS, grid_stations, limits, match, syntheti
 
 import aseis.pyocto as po
 from aseis.core import tables as T
+from aseis.core import velocity
 from aseis.core.proj import Projection
 from aseis.core.velocity import layered_model
 from aseis.pyocto import compat
@@ -183,6 +184,9 @@ class TestResolveModel:
         assert po.resolve_model(str(tmp_path / "t")).kind == "table"
         kw = dict(xdist=20.0, zdist=10.0)
         assert po.resolve_model(layered, **kw).kind == "table"
+        # an attr is no PyOcto model method
+        tagged = layered.assign_attrs(to_model="v1")
+        assert po.resolve_model(tagged, **kw).kind == "table"
         assert po.resolve_model(frame, **kw).kind == "table"
         assert po.resolve_model(po.VelocityModel0D(6, 3.5, 1)).kind == "homogeneous"
 
@@ -199,6 +203,17 @@ class TestResolveModel:
             po.resolve_model(layered_model(depth=[0.0], vp=[6.0], vs=[3.5]))
         with pytest.raises(TypeError, match="model must be"):
             po.resolve_model(3.0)
+        grid = velocity.layered_to_grid(
+            layered_model(depth=[0.0], vp=[6.0], vs=[3.5]),
+            [0.0, 1.0],
+            [0.0, 1.0],
+            [0.0, 1.0],
+            "AZIMUTHAL_EQUIDIST WGS-84 40 -120 0",
+        )
+        with pytest.raises(ValueError, match="PyOcto supports 1D velocity models"):
+            po.resolve_model(grid, xdist=20.0, zdist=10.0)
+        with pytest.raises(ValueError, match="PyOcto supports 1D velocity models"):
+            po.travel_time_table(grid, xdist=20.0, zdist=10.0)
 
 
 # ------------------------------------------------------------ arrays / df

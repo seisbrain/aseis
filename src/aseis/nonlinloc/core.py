@@ -38,7 +38,7 @@ from aseis.core.proj import Projection, as_projection
 from aseis.core.stations import StationsLike, channel_table
 from aseis.core.tables import stream_id as stream_id  # re-exported
 from aseis.core.times import epoch_seconds
-from aseis.core.velocity import check_layered_model, check_velocity_grid, is_layered
+from aseis.core.velocity import check_velocity_grid, check_velocity_model, is_layered
 from aseis.nonlinloc._catalog import collect, result_rows
 from aseis.nonlinloc._warnings import (
     DuplicatePickWarning,
@@ -441,7 +441,7 @@ def travel_time_grids(
             )
         mode = "3D" if mode is None else mode
     else:
-        velocity_model = check_layered_model(velocity_model)
+        velocity_model = check_velocity_model(velocity_model)
     spacing = float(DEFAULTS.value("grid_spacing", grid_spacing))
     margin = float(DEFAULTS.value("margin", margin))
     max_depth = float(DEFAULTS.value("max_depth", max_depth))
@@ -1252,7 +1252,7 @@ def locate(
             )
         model, *bounds, projection = _velocity_model(velocity_model, projection)
     elif grids is None:
-        velocity_model = check_layered_model(velocity_model)
+        velocity_model = check_velocity_model(velocity_model)
     uncertainty = _positive(
         "pick_uncertainty", DEFAULTS.value("pick_uncertainty", pick_uncertainty)
     )

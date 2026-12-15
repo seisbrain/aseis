@@ -94,7 +94,10 @@ def layered_model(depth, vp, vs, *, name: str = "aseis") -> xr.Dataset:
     >>> float(model.vp.sel(depth=4.0)), model.attrs["name"]
     (6.0, 'crust')
     """
-    arrays = [np.atleast_1d(np.asarray(v, dtype=np.float64)) for v in (depth, vp, vs)]
+    arrays = [
+        _floats(np.atleast_1d(np.asarray(v)), n)
+        for v, n in zip((depth, vp, vs), ("depth", "vp", "vs"), strict=True)
+    ]
     if any(a.ndim != 1 for a in arrays):
         raise ValueError("depth, vp and vs must be one-dimensional")
     depth, vp, vs = arrays
@@ -113,8 +116,9 @@ def layered_model_from_vp_vs(
 ) -> xr.Dataset:
     """A :func:`layered_model` of P velocities and a Vp/Vs ratio (one value
     or one per layer): ``vs = vp / vp_vs``."""
-    vp = np.asarray(vp, dtype=np.float64)
-    return layered_model(depth, vp, vp / np.asarray(vp_vs, dtype=np.float64), name=name)
+    vp = _floats(np.atleast_1d(np.asarray(vp)), "vp")
+    ratio = _floats(np.asarray(vp_vs), "vp_vs")
+    return layered_model(depth, vp, vp / ratio, name=name)
 
 
 def layered_model_from_table(df: pd.DataFrame, *, name: str = "aseis") -> xr.Dataset:
@@ -172,12 +176,10 @@ def check_layered_model(model) -> xr.Dataset:
         )
     if model.sizes["depth"] == 0:
         raise ValueError("a 1D velocity model needs at least one layer")
-    given = [model[n].values for n in ("depth", *_LAYER_VARIABLES)]
-    try:
-        depth, vp, vs = (np.ascontiguousarray(a, dtype=np.float64) for a in given)
-    except (TypeError, ValueError) as e:
-        raise ValueError(f"1D velocity model values must be numbers: {e}") from e
-    if not np.all(np.isfinite(np.concatenate([depth, vp, vs]))):
+    names = ("depth", *_LAYER_VARIABLES)
+    given = [model[n].values for n in names]
+    depth, vp, vs = checked = [_floats(a, n) for a, n in zip(given, names, strict=True)]
+    if not all(np.all(np.isfinite(a)) for a in checked):
         raise ValueError("velocity model values must be finite")
     if np.any(np.diff(depth) <= 0):
         raise ValueError("layer depths must be strictly increasing")
@@ -185,13 +187,36 @@ def check_layered_model(model) -> xr.Dataset:
         raise ValueError("velocities must be positive")
     if np.any(vs >= vp):
         raise ValueError("vs must be smaller than vp in every layer")
-    if all(a is b for a, b in zip(given, (depth, vp, vs), strict=True)):
-        return model  # (float64 and contiguous: ascontiguousarray copied nothing)
-    return xr.Dataset(
-        {"vp": ("depth", vp), "vs": ("depth", vs)},
-        coords={"depth": depth},
-        attrs=dict(model.attrs),
-    )
+    if "name" in model.attrs and all(
+        a is b for a, b in zip(given, checked, strict=True)
+    ):
+        return model  # (float64 and contiguous: nothing was converted)
+    # a shallow copy: the arrays that need no conversion stay as they are
+    out = model.copy(deep=False)
+    if checked[0] is not given[0]:
+        out = out.assign_coords(depth=("depth", depth, model["depth"].attrs))
+    for n, a, b in zip(names[1:], given[1:], checked[1:], strict=True):
+        if a is not b:
+            out[n] = ("depth", b, model[n].attrs)
+    out.attrs.setdefault("name", "aseis")
+    return out
+
+
+def _floats(values: np.ndarray, name: str) -> np.ndarray:
+    """``values`` as contiguous float64 (themselves if they are): real
+    numbers only (Python objects that are such numbers included)."""
+    if values.dtype.kind == "O":
+        try:
+            values = np.array(values.tolist(), dtype=np.float64)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"1D velocity model {name} must be real numbers: {e}"
+            ) from e
+    if values.dtype.kind not in "iuf":
+        raise ValueError(
+            f"1D velocity model {name} must be real numbers, not {values.dtype}"
+        )
+    return np.ascontiguousarray(values, dtype=np.float64)
 
 
 def check_velocity_model(model, *, cubic: bool = False) -> xr.Dataset:

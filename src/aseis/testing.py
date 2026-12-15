@@ -30,7 +30,11 @@ from obspy.geodetics import gps2dist_azimuth, kilometers2degrees
 from aseis.core._keys import id_string
 from aseis.core.geo import wrap_longitude
 from aseis.core.traveltime import first_arrival
-from aseis.core.velocity import check_layered_model, layered_model_from_vp_vs
+from aseis.core.velocity import (
+    check_layered_model,
+    layered_model,
+    layered_model_from_vp_vs,
+)
 
 #: A simple crustal model used by default (each dataset gets its own copy).
 DEFAULT_MODEL = layered_model_from_vp_vs(
@@ -119,8 +123,10 @@ def make_synthetic_dataset(
     ``model`` is its own, with its own arrays, so changing it changes
     neither the model given nor any other dataset.
     """
-    model = check_layered_model(DEFAULT_MODEL if model is None else model).copy(
-        deep=True
+    given = check_layered_model(DEFAULT_MODEL if model is None else model)
+    model = layered_model(
+        *(given[n].values.copy() for n in ("depth", "vp", "vs")),
+        name=given.attrs["name"],
     )
     rng = np.random.default_rng(seed)
     start = start or UTCDateTime(2024, 5, 1, 12, 0, 0)

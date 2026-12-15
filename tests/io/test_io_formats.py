@@ -77,6 +77,13 @@ def test_1d_velocity_model_round_trip(tmp_path, fmt):
         assert isinstance(got["vp"].variable._data, np.ndarray)
 
 
+def test_1d_velocity_models_are_written_as_float64(tmp_path):
+    model = model_1d().assign(vs=model_1d().vs.astype(np.float32))
+    aio.write_velocity_model(model, tmp_path / "m.nc")
+    with xr.open_dataset(tmp_path / "m.nc") as ds:
+        assert ds["vs"].dtype == np.float64 and ds.attrs["name"] == "aseis"
+
+
 def test_bad_1d_velocity_model_file(tmp_path):
     bad = model_1d().assign(vp=model_1d().vs, vs=model_1d().vp)
     axr.write_netcdf(bad, tmp_path / "bad.nc")
