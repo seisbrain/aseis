@@ -179,7 +179,7 @@ pub fn parse_catalog(text: &str, path: &str) -> Result<CatalogFile> {
             continue;
         }
         let ln = n + 1;
-        let v = Fields::new(line, &CAT_WIDTHS, path, ln);
+        let v = Fields::complete(line, &CAT_WIDTHS, path, ln)?;
         let int = |k: usize| v.int(k);
         let real = |k: usize| v.real(k);
         let t = file_time(int(0)?, int(1)?, int(2)?, int(3)?, int(4)?, real(5)?);
@@ -346,12 +346,12 @@ pub fn parse_clusters(text: &str, path: &str) -> Result<ClusterFile> {
         }
         let ln = n + 1;
         let header = line.trim_end().len() <= CLUST_HEAD.iter().sum::<usize>();
-        let v = Fields::new(
+        let v = Fields::complete(
             line,
             if header { &CLUST_HEAD } else { &CLUST_EVENT },
             path,
             ln,
-        );
+        )?;
         let int = |k: usize| v.int(k);
         let real = |k: usize| v.real(k);
         if header {
@@ -507,6 +507,26 @@ impl<'a> Fields<'a> {
             path,
             line: ln,
         }
+    }
+
+    /// The fields of a line that reaches its last field: the writers fill
+    /// every field, so a shorter line is cut off (its missing fields would
+    /// read as zeros, the Fortran rule for blanks).
+    fn complete(line: &str, widths: &[usize], path: &'a str, ln: usize) -> Result<Self> {
+        let last = widths[..widths.len() - 1].iter().sum::<usize>();
+        let len = line.trim_end().len();
+        if len <= last {
+            return Err(GrowClustError::parse(
+                path,
+                ln,
+                format!(
+                    "line ends at column {len}, before its last field (columns {} to {})",
+                    last + 1,
+                    last + widths[widths.len() - 1]
+                ),
+            ));
+        }
+        Ok(Self::new(line, widths, path, ln))
     }
 
     fn int(&self, k: usize) -> Result<i64> {
@@ -1023,6 +1043,16 @@ mod tests {
             parse_catalog(&bad, "cat"),
             Err(GrowClustError::Parse { .. })
         ));
+        // a line cut off before its last field (whose blanks would read
+        // as zeros), and one that reaches it
+        let first = text.lines().next().unwrap();
+        let err = parse_catalog(&first[..169], "cat").unwrap_err().to_string();
+        assert!(
+            err.contains("before its last field (columns 170 to 177)"),
+            "{err}"
+        );
+        assert_eq!(parse_catalog(&first[..176], "cat").unwrap().id, [c.id[0]]);
+        assert!(parse_catalog("2015  3 29\n", "cat").is_err());
         let mut short = o.clone();
         short.events.se_t.pop();
         assert!(matches!(
@@ -1108,6 +1138,16 @@ mod tests {
         bad.clusters.lat.pop();
         assert!(format_clusters(&c, &bad, &cfg(1)).is_err());
         assert!(parse_clusters("       1       x\n", "cl").is_err());
+        // cut-off header and event lines
+        let text = format_clusters(&c, &o, &cfg(1)).unwrap();
+        let mut lines = text.lines();
+        let (head, event) = (lines.next().unwrap(), lines.next().unwrap());
+        assert!(parse_clusters(&head[..45], "cl").is_err());
+        let one = parse_clusters(&head[..head.len() - 1], "cl").unwrap();
+        assert_eq!(one.clusters.len(), 1);
+        assert!(parse_clusters(&event[..event.len() - 8], "cl").is_err());
+        let one = parse_clusters(&event[..event.len() - 1], "cl").unwrap();
+        assert_eq!(one.members.len(), 1);
         let text = format_clusters(&c, &o, &cfg(1)).unwrap();
         let line = text.lines().nth(1).unwrap().replace("33", "xx");
         let line = line.replacen("11", "x1", 1);
