@@ -12,7 +12,7 @@ from aseis._aseis import xcorr as _xcorr
 from aseis._aseis.common import _data_address
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from shared import run_with_threads
+from shared import fresh_value_error, run_with_threads
 from waveform_helpers import RATE, shifted_pair
 
 import aseis.waveform as wf
@@ -101,9 +101,14 @@ def test_binding_errors():
         _xcorr.measure("ab", r, T1, I1, T2, I2)
     with pytest.raises(ValueError, match="sampling_rate has 1 values"):
         _xcorr.measure([A, B], r[:1], T1, I1, T2, I2)
-    huge = np.broadcast_to(np.float64(RATE), (1 << 40,))
-    with pytest.raises(ValueError, match=f"sampling_rate has {1 << 40} values"):
-        _xcorr.measure([A, B], huge, T1, I1, T2, I2)
+    # (In a fresh interpreter: a copy of the rates would abort the process.)
+    message = fresh_value_error(
+        "import numpy as np\nfrom aseis._aseis import xcorr\n"
+        "rates = np.broadcast_to(100.0, (1 << 40,))\n"
+        "i, f = np.zeros(1, np.int64), np.zeros(1)\n"
+        "xcorr.measure([np.zeros(100)], rates, i, f, i, f)"
+    )
+    assert message.startswith(f"sampling_rate has {1 << 40} values"), message
     with pytest.raises(ValueError, match=r"travel_time_2\[1\] is inf"):
         _xcorr.measure([A, B], r, T1, I1, T2, I2, travel_time_2=np.array([1.0, np.inf]))
     with pytest.raises(ValueError, match="travel_time_1 has 1 values"):

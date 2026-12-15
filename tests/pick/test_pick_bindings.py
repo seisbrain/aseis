@@ -13,7 +13,7 @@ from aseis._aseis.common import _data_address
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from pick_helpers import RATE, onset_signal, three_component
-from shared import run_with_threads
+from shared import fresh_value_error, run_with_threads
 
 from aseis.testing import assert_runs_on_aseis_pool
 
@@ -82,9 +82,13 @@ def test_strided_inputs_are_copied_and_give_the_same_results():
     # before anything is allocated from it.
     both = _pick.characteristic([X, wide], np.broadcast_to(RATE, (2,)), "classic")
     np.testing.assert_array_equal(both[1], _pick.characteristic([X], R, "classic")[0])
-    rates = np.broadcast_to(np.float64(RATE), (1 << 40,))
-    with pytest.raises(ValueError, match=f"sampling_rate has {1 << 40} values"):
-        _pick.characteristic([X], rates, "classic")
+    # (In a fresh interpreter: a copy of the rates would abort the process.)
+    message = fresh_value_error(
+        "import numpy as np\nfrom aseis._aseis import pick\n"
+        "rates = np.broadcast_to(100.0, (1 << 40,))\n"
+        "pick.characteristic([np.zeros(100)], rates, 'classic')"
+    )
+    assert message.startswith(f"sampling_rate has {1 << 40} values"), message
 
 
 @pytest.mark.parametrize(
