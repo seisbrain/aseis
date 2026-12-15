@@ -646,13 +646,13 @@ def locate(
     Catalog, Event or EventTables
         The catalog, of the kind of ``catalog``, in which every located
         event has a new preferred origin (depth in m below sea level; depth
-        type ``"operator assigned"`` with ``fix_depth``, else ``"from
-        location"``) with arrivals linked to the picks (residual, weight,
-        distance, azimuth and takeoff angle), quality, uncertainties and
-        comments with the model depth, depth datum, principal errors,
-        remark and quality letter, which `origin_table()` gives as
-        columns. Other events are unchanged. `locate_arrays()` gives the
-        raw arrays.
+        type ``"operator assigned"`` for a depth held at its trial with
+        ``fix_depth``, else ``"from location"``) with arrivals linked to
+        the picks (residual, weight, distance, azimuth and takeoff angle),
+        quality, uncertainties and comments with the model depth, depth
+        datum, principal errors, remark and quality letter, which
+        `origin_table()` gives as columns. Other events are unchanged.
+        `locate_arrays()` gives the raw arrays.
 
     Warns
     -----
@@ -808,7 +808,10 @@ def _results(inputs: _catalog.Inputs, out: dict, fix_depth: bool) -> dict:
         "azimuth": out["pick_azimuth"][rows],
         "takeoff": out["pick_takeoff"][rows],
     }
-    return _catalog.results(inputs, solutions, readings, fix_depth=fix_depth)
+    # A fixed depth that stayed at its trial (with max_iterations=0 the
+    # first step solves for depth too, as in the original).
+    held = fix_depth & (out["model_depth"][located] == out["trial_depth"][located])
+    return _catalog.results(inputs, solutions, readings, held_depth=held)
 
 
 def origin_table(catalog) -> pd.DataFrame:
@@ -839,12 +842,14 @@ def origin_table(catalog) -> pd.DataFrame:
           Hypoinverse iterates on and prints (``depth`` is ``model_depth``
           minus ``depth_datum``);
         - ``depth_datum``: elevation of the model top (m above sea level),
-          the mean elevation of the closest stations (0 for gradient
-          `CrustModel` models, whose depths are below sea level);
+          the mean elevation of up to 5 sites within 100 km at or above
+          ``min_datum_elevation``, else the closest station's (0 for
+          gradient `CrustModel` models, whose depths are below sea level);
         - ``remark``: Hypoinverse's remark, a key of `REMARKS`: ``" "``
-          none, ``"#"`` convergence problem, ``"-"`` depth fixed or
-          unresolved, ``"X"`` or ``"O"`` hypocenter (and origin time)
-          fixed;
+          none, ``"#"`` convergence problem, ``"-"`` depth fixed or a
+          parameter unresolved, ``"X"`` hypocenter fixed, ``"O"`` origin
+          time fixed (the last two only from `locate_arrays()`'s
+          ``trial_fix``);
         - ``quality``: the HYPO71 quality letter, ``"A"`` (best) to
           ``"D"``: the rounded mean of a solution grade (RMS, ``erh``,
           ``erz``) and a station-geometry grade (weighted readings, gap,
@@ -855,12 +860,14 @@ def origin_table(catalog) -> pd.DataFrame:
 
     Notes
     -----
-    Whether a depth was held is also in QuakeML's own ``depth_type``:
-    ``"operator assigned"`` with ``fix_depth``, else ``"from location"``.
+    Whether `locate()` held a depth is also in QuakeML's own
+    ``depth_type``: ``"operator assigned"`` for a depth held at its trial
+    with ``fix_depth``, else ``"from location"`` (the reference wrapper
+    always gives ``"from location"``).
     An event that was not located keeps its input origins: compare the
     preferred origin ids before and after `locate()` to find it.
     """
-    tables = T.to_tables(catalog, read_picks=False)
+    tables = T.to_tables(catalog, need_origin=False, read_picks=False)
     origins = tables.origins
     mine = origins["method_id"] == f"smi:local/aseis/method/{_catalog.PROGRAM}"
     out = origins[mine.to_numpy()].reset_index(drop=True)

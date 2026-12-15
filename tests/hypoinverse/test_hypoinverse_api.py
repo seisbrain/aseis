@@ -119,7 +119,7 @@ def test_options(dataset):
         assert origin.depth == pytest.approx(9000.0, abs=1.0)
         assert origin.depth_type == "operator assigned"
         texts = [c.text for c in origin.comments]
-        assert "Hypoinverse remark: - (depth fixed or unresolved)" in texts
+        assert "Hypoinverse remark: - (depth fixed or a parameter unresolved)" in texts
     assert set(hp.origin_table(fixed)["remark"]) == {"-"}
     legacy = locate(cat, dataset.inventory, dataset.model, legacy_hypoinverse141=True)
     default = locate(cat, dataset.inventory, dataset.model)
@@ -620,16 +620,24 @@ def test_origin_table(dataset, tmp_path):
     # Every kind of catalog, and QuakeML, carries them.
     path = tmp_path / "located.xml"
     cat.write(str(path), format="QUAKEML")
-    for other in (
-        T.to_tables(cat),
-        T.to_pydantic(cat),
-        obspy.read_events(str(path)),
-        cat[0],
+    columns = ["event_id", "model_depth", "depth_datum", "remark", "quality"]
+    for other, n in (
+        (T.to_tables(cat), 3),
+        (T.to_pydantic(cat), 3),
+        (obspy.read_events(str(path)), 3),
+        (cat[0], 1),
     ):
         again = hp.origin_table(other)
-        columns = ["event_id", "model_depth", "depth_datum", "remark", "quality"]
-        n = len(again)
         pd.testing.assert_frame_equal(again[columns], table[columns].iloc[:n])
+    # An event whose preferred origin is another, unreadable one keeps its
+    # Hypoinverse origin in the table.
+    odd = cat.copy()
+    old = odd[0].origins[0]
+    old.time = UTCDateTime(1500, 1, 1)
+    odd[0].preferred_origin_id = old.resource_id
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert len(hp.origin_table(odd)) == 3
     # Origins of other methods are left out.
     assert hp.origin_table(dataset.catalog).empty
     both = locate(cat, dataset.inventory, dataset.model, max_iterations=0)
@@ -650,7 +658,15 @@ def test_origin_table_reads_older_and_missing_comments(dataset):
         "Hypoinverse quality: C",
     )
     origins.at[rows[1], "comments"] = ()
-    origins.at[rows[2], "comments"] = ("Hypoinverse model depth nan km", "a comment")
+    # Malformed texts are not read and leave the values before them.
+    origins.at[rows[2], "comments"] = (
+        "Hypoinverse model depth nan km",
+        "a comment",
+        "Hypoinverse quality: B",
+        "Hypoinverse remark: - (depth fixed or a parameter unresolved)",
+        "Hypoinverse quality: unknown",
+        "Hypoinverse remark: pending",
+    )
     table = hp.origin_table(
         T.EventTables(
             events=tables.events,
@@ -663,10 +679,34 @@ def test_origin_table_reads_older_and_missing_comments(dataset):
     assert table["depth_datum"].tolist()[0] == 710.0
     assert np.isnan(table["model_depth"][1:]).all()
     assert np.isnan(table["depth_datum"][1:]).all()
-    assert table["remark"].tolist() == ["#", " ", " "]
-    assert table["quality"].tolist() == ["C", "", ""]
+    assert table["remark"].tolist() == ["#", " ", "-"]
+    assert table["quality"].tolist() == ["C", "", "B"]
 
 
 def test_remarks_are_the_engines_codes():
     # The codes locate_arrays gives (Remark::code in the crate).
     assert set(hp.REMARKS) == set(" #-XO")
+    assert hp.REMARKS["X"].startswith("hypocenter fixed")
+    assert hp.REMARKS["O"].startswith("origin time fixed")
+
+
+def test_depth_type_is_operator_assigned_only_where_held(dataset):
+    # With max_iterations=0 the first step solves for depth too (as the
+    # original does with CON 0), so a fixed depth can move: not held.
+    kw = dict(fix_depth=True, use_catalog_trial=False, trial_depth=9.0)
+    held = hp.origin_table(
+        locate(dataset.catalog[:2], dataset.inventory, dataset.model, **kw)
+    )
+    moved = hp.origin_table(
+        locate(
+            dataset.catalog[:2],
+            dataset.inventory,
+            dataset.model,
+            max_iterations=0,
+            **kw,
+        )
+    )
+    assert (held["model_depth"] == 9000.0).all()
+    assert (held["depth_type"] == "operator assigned").all()
+    assert (moved["model_depth"] != 9000.0).all()
+    assert (moved["depth_type"] == "from location").all()

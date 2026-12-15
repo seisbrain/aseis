@@ -68,10 +68,10 @@ print(
 print(f"quality {out['quality'][0]}, remark {out['remark'][0]!r}")
 ```
 
-The original, Hypoinverse 1.41 (the "6/2015 VERSION 1.41" that heads `testone.prt`, run in April 2016; the `readme` still describes an earlier 1.40 run), gives 38°48.82′ N, 122°48.97′ W, quality A and no remark in `testone.sum2`, and the same 2.45 km model depth with a 710 m datum and 1.74 km below sea level in `testone.arc`. The depth of a HYPO71 summary such as `testone.sum2` is the model depth. All readers and writers: [reference](../reference/index.qmd#hypoinverse-files).
+The original, Hypoinverse 1.41 (the "6/2015 VERSION 1.41" that heads `testone.prt`, run in April 2016; the `readme` still describes an earlier 1.40 run), gives 38°48.82′ N, 122°48.97′ W, quality A and no remark in `testone.sum2`, and the same 2.45 km model depth with a 710 m datum and 1.74 km below sea level in `testone.arc`. The depth of a HYPO71 summary such as `testone.sum2` is the model depth (with Hypoinverse's default `GEO F`; `GEO T` prints the depth below sea level). All readers and writers: [reference](../reference/index.qmd#hypoinverse-files).
 
 - **Trial:** `read_dataset` takes trials from the terminator lines (`trials="terminator"`, as Hypoinverse's `H71` terminator format 1). `testone.phs`'s terminator has none, so the location starts below the station with the earliest weighted P at `trial_depth` (5 km); the previous solution in the header is not used. `trials="header"` starts from it.
-- **Weights:** `pick_weight` is each reading's final weight, scaled to a mean of 1. `n_weighted` counts readings whose final weight is above 0.1 (`n_s_weighted`: the S among them), and `rms` is the weighted RMS of the residuals:
+- **Weights:** `pick_weight` is each reading's final weight, scaled to a mean of 1 over the readings the residual weighting kept (those with a weight above 0). `n_weighted` counts readings whose final weight is above 0.1 (`n_s_weighted`: the S among them), and `rms` is the weighted RMS of the residuals:
 
 ```{python}
 import numpy as np
@@ -171,7 +171,7 @@ The reference wrapper's `commands`, `workdir` and `timeout` raise `TypeError` he
 
 ## Results
 
-- **Origin:** a new preferred origin; depth in m below sea level, RMS in `quality.standard_error`, plus gap, closest distance and phase and station counts. `depth_type` is `"operator assigned"` with `fix_depth`, else `"from location"`.
+- **Origin:** a new preferred origin; depth in m below sea level, RMS in `quality.standard_error`, plus gap, closest distance and phase and station counts. `depth_type` is `"operator assigned"` for a depth `fix_depth` held at its trial, else `"from location"`.
 - **Errors (m):** ERH in `origin_uncertainty.horizontal_uncertainty`, ERZ in `depth_errors.uncertainty`.
 - **Arrivals:** linked to picks, with residual, final weight, distance, azimuth and takeoff angle.
 - **Comments:** model depth and depth datum, error ellipsoid axes, remark and HYPO71 quality letter. ObsPy, pydantic, event tables and QuakeML files all keep them, and `hypo.origin_table` reads them back as columns:
@@ -179,8 +179,8 @@ The reference wrapper's `commands`, `workdir` and `timeout` raise `TypeError` he
 | Column | Meaning |
 |---|---|
 | `model_depth` | Depth below the model top (m): the depth Hypoinverse iterates on and prints. |
-| `depth_datum` | Elevation of the model top (m above sea level): the mean elevation of the 5 closest stations within 100 km, counting each site once (else the closest). 0 for gradient models (CRL, CRV). |
-| `remark` | `" "` none; `"#"` convergence problem (iterations past `max_iterations`, last step damped, moved back or kept below the model top, or weighting cancelled by `keep_weak_events`); `"-"` depth fixed or unresolved (fewer than 4 parameters resolved in the last iteration: `fix_depth`, the depth held until the epicentral step fell below `dxfix`, or a singular value at or below `eigtol`); `"X"`, `"O"` hypocenter (and time) fixed, from `locate_arrays`'s `trial_fix` only. `hypo.REMARKS` has these meanings. |
+| `depth_datum` | Elevation of the model top (m above sea level): the mean elevation of the 5 closest sites within 100 km whose elevation is at least `min_datum_elevation` (else the closest station's). 0 for gradient models (CRL, CRV). |
+| `remark` | `" "` none; `"#"` convergence problem (iterations past `max_iterations`, last step damped, moved back or kept below the model top, or weighting cancelled by `keep_weak_events`); `"-"` depth fixed or a parameter unresolved (fewer than 4 parameters resolved in the last iteration: `fix_depth`, the depth held until the epicentral step fell below `dxfix`, or a singular value at or below `eigtol`, whose direction may be horizontal); `"X"` hypocenter fixed, `"O"` origin time and depth fixed (and the epicenter, when given), from `locate_arrays`'s `trial_fix` only. `hypo.REMARKS` has these meanings. |
 | `quality` | HYPO71 quality, `A` (best) to `D`: the rounded mean of the grades below, halves rounded up. |
 
 `depth` = `model_depth` − `depth_datum`. The quality grades (`QUALITY` in `hysum.for`):
@@ -225,12 +225,12 @@ A relocated event's preferred origin has a new id and method `smi:local/aseis/me
 
 ### Unresolved depths
 
-Flag remark `-` (and check `depth_errors`): such a depth is the trial's, or where the iterations left it, not one the data determine.
+Remark `-` marks events to inspect: the depth was held (it is the trial's, or where the iterations left it), or some direction, often the depth but possibly a horizontal one, was not resolved. Check `depth_uncertainty` and the geometry before trusting the depth.
 
 ```{python}
 table = hypo.origin_table(out).query("preferred")
-table = table.assign(unresolved=table["remark"] == "-")
-table[["event_id", "depth", "depth_uncertainty", "remark", "unresolved"]].head(3)
+table = table.assign(inspect=table["remark"] == "-")
+table[["event_id", "depth", "depth_uncertainty", "remark", "inspect"]].head(3)
 ```
 
 A poorly constrained depth can also come out without a remark. Locate from several trial depths and compare: a wide spread means the depth is not resolved.
@@ -254,7 +254,7 @@ print(f"largest spread {spread.max():.0f} m")
 
 ### Depth datum
 
-Hypoinverse's layered models have no absolute elevation: layer depths are below the model top, and the model top is hung at each event's depth datum, the mean elevation of its closest stations. Stations are on the model top (their elevations set the datum only; station delays stand in for elevation corrections). So:
+Hypoinverse's layered models have no absolute elevation: layer depths are below the model top, and the model top is hung at each event's depth datum, the mean elevation of its closest stations (at or above `min_datum_elevation`). Stations are on the model top (their elevations set the datum only; station delays stand in for elevation corrections). So:
 
 - Moving every layer top of a `velocity_model` by the same amount changes nothing: `locate` measures the layers from the first top.
 - A source above the depth datum cannot be reached: model depths stay at or below the model top (0). The shallowest depth below sea level is `-depth_datum`.

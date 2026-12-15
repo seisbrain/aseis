@@ -60,11 +60,13 @@ REMARKS = {
     "step was damped (dzmax, dxmax), moved back (rback) or kept below the "
     "model top, or distance and residual weighting were cancelled "
     "(keep_weak_events)",
-    "-": "depth fixed or unresolved: the last iteration resolved fewer than 4 "
-    "parameters (the depth held by fix_depth or until the epicentral step "
-    "fell below dxfix, or a singular value at or below eigtol)",
-    "X": "hypocenter fixed",
-    "O": "hypocenter and origin time fixed",
+    "-": "depth fixed or a parameter unresolved: the last iteration resolved "
+    "fewer than 4 parameters (the depth held by fix_depth or until the "
+    "epicentral step fell below dxfix, or a singular value at or below eigtol, "
+    "whose direction may be horizontal)",
+    "X": "hypocenter fixed: fix code X (trial_fix 2) with a trial epicenter",
+    "O": "origin time fixed: fix code O (trial_fix 3) with a trial time; the "
+    "depth fixed too, and the epicenter when the trial gives one",
 }
 """
 Meaning of Hypoinverse's remark codes (``remark`` of
@@ -524,7 +526,7 @@ def _comments(s: dict, k: int) -> tuple[str, ...]:
     ]
     remark, quality = str(s["remark"][k]), str(s["quality"][k])
     if remark.strip():
-        meaning = REMARKS[remark].split(":")[0]
+        meaning = REMARKS[remark].split(":")[0]  # "hypocenter fixed", ...
         out.append(f"Hypoinverse remark: {remark} ({meaning})")
     if quality.strip():
         out.append(f"Hypoinverse quality: {quality}")
@@ -535,8 +537,8 @@ _NUMBER = r"([-+]?\d+(?:\.\d*)?)"
 _DEPTH_COMMENT = re.compile(
     rf"Hypoinverse model depth {_NUMBER} km, depth datum {_NUMBER} m"
 )
-_REMARK_COMMENT = re.compile(r"Hypoinverse remark: (\S)")
-_QUALITY_COMMENT = re.compile(r"Hypoinverse quality: (\S)")
+_REMARK_COMMENT = re.compile(r"Hypoinverse remark: ([#\-XO])(?: \(.*\))?")
+_QUALITY_COMMENT = re.compile(r"Hypoinverse quality: ([A-D])")
 
 
 def quality_columns(
@@ -546,7 +548,8 @@ def quality_columns(
     The Hypoinverse columns of origins from their comments (one tuple of
     texts per origin, as `_comments()` writes them): ``model_depth`` and
     ``depth_datum`` (m; NaN without the comment), ``remark`` (``" "``
-    without one) and ``quality`` (``""`` without one).
+    without one) and ``quality`` (``""`` without one). Other texts,
+    malformed ones too, are not read.
     """
     n = len(comments)
     model_depth = np.full(n, np.nan)
@@ -555,12 +558,12 @@ def quality_columns(
     quality = np.full(n, "", dtype=object)
     for i, texts in enumerate(comments):
         for text in texts:
-            if m := _DEPTH_COMMENT.match(text):
+            if m := _DEPTH_COMMENT.fullmatch(text):
                 model_depth[i] = 1000.0 * float(m[1])
                 datum[i] = float(m[2])
-            elif m := _REMARK_COMMENT.match(text):
+            elif m := _REMARK_COMMENT.fullmatch(text):
                 remark[i] = m[1]
-            elif m := _QUALITY_COMMENT.match(text):
+            elif m := _QUALITY_COMMENT.fullmatch(text):
                 quality[i] = m[1]
     return {
         "model_depth": model_depth,
@@ -584,14 +587,15 @@ def _per_origin(origin: np.ndarray, n: int, mask=None, *keys) -> np.ndarray:
 
 
 def results(
-    inputs: Inputs, solutions: dict, readings: dict, *, fix_depth: bool = False
+    inputs: Inputs, solutions: dict, readings: dict, *, held_depth=None
 ) -> dict[str, pd.DataFrame]:
     """
     New ``origins`` and ``arrivals`` rows (`aseis.core.tables.new_rows()`)
     of the ``solutions`` (`SOLUTION_COLUMNS`) and their
     ``readings`` (`READING_COLUMNS`): each origin (depth in m below
     sea level, depth and horizontal uncertainties in m; depth type
-    ``"operator assigned"`` with ``fix_depth``, else ``"from location"``)
+    ``"operator assigned"`` where ``held_depth`` (one bool per solution),
+    else ``"from location"``)
     becomes its event's preferred origin, with arrivals linked to the
     picks (residual, weight, distance in degrees, azimuth and takeoff
     angle), quality (phase and station counts of the arrivals, those with
@@ -637,7 +641,11 @@ def results(
         latitude=np.asarray(s["latitude"], dtype=np.float64),
         longitude=np.asarray(s["longitude"], dtype=np.float64),
         depth=np.asarray(s["depth"], dtype=np.float64) * 1000.0,
-        depth_type="operator assigned" if fix_depth else "from location",
+        depth_type=np.where(
+            np.zeros(n, dtype=bool) if held_depth is None else held_depth,
+            "operator assigned",
+            "from location",
+        ).astype(object),
         depth_uncertainty=np.where(np.isfinite(erz), erz * 1000.0, np.nan),
         horizontal_uncertainty=np.where(np.isfinite(erh), erh * 1000.0, np.nan),
         preferred_description=np.where(
