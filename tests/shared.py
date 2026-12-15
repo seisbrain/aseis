@@ -65,6 +65,11 @@ ORACLE_PACKAGES = {
     "sourcespec": "1.8",
 }
 
+#: Undeclared requirements of the oracle packages: SourceSpec 1.8 imports
+#: ``six`` without depending on it (its ``scipy.integrate.cumtrapz``, gone
+#: from SciPy 1.14, is shimmed by ``tests/oracle_tests/test_source.py``).
+ORACLE_REQUIREMENTS = {"sourcespec": ("six",)}
+
 #: The HypoDD example data (``hypodd_examples``) is an oracle too.
 HYPODD_EXAMPLES = "hypodd_examples"
 
@@ -120,10 +125,16 @@ def missing_oracles(names) -> list[str]:
             "it prints"
         )
     for name, version in ORACLE_PACKAGES.items():
-        if name in names and _package_version(name) != version:
+        if name not in names:
+            continue
+        extra = ORACLE_REQUIREMENTS.get(name, ())
+        absent = [p for p in extra if _package_version(p) is None]
+        if _package_version(name) != version or absent:
+            wanted = " ".join([f"{name}=={version}", *extra])
+            lacking = f", without {' '.join(absent)}" if absent else ""
             problems.append(
-                f"{name}=={version} is not installed (found "
-                f"{_package_version(name) or 'none'}): pip install {name}=={version}"
+                f"{wanted} is not installed (found "
+                f"{_package_version(name) or 'none'}{lacking}): pip install {wanted}"
             )
     if HYPODD_EXAMPLES in names and hypodd_examples() is None:
         problems.append(
