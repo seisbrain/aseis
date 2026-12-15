@@ -128,10 +128,12 @@ _ENGINE_KEYWORDS = (
     "keep_pdf",
     "legacy_nonlinloc",
 )
-#: Those that :func:`locate` passes on as they are (it sets the projection
-#: and uses every pick's weight).
+#: Those that :func:`locate` passes on as they are (it sets the projection,
+#: uses every pick's weight and returns no pdf).
 _CATALOG_KEYWORDS = tuple(
-    k for k in _ENGINE_KEYWORDS if k not in ("projection", "use_prior_weights")
+    k
+    for k in _ENGINE_KEYWORDS
+    if k not in ("projection", "use_prior_weights", "keep_scatter", "keep_pdf")
 )
 
 #: Keywords of :func:`aseis.reference.nonlinloc.locate` and their names here.
@@ -1059,12 +1061,8 @@ def locate(
     delays=None,
     exclude=None,
     seed: int | None = None,
-    keep_scatter: bool | None = None,
-    keep_pdf: bool | None = None,
     legacy_nonlinloc: bool | None = None,
-    output: str | None = None,
     inplace: bool = False,
-    return_arrays: bool = False,
     **extra,
 ):
     """
@@ -1159,25 +1157,16 @@ def locate(
         ``LOCEXCLUDE`` arrivals to ignore, as in :func:`locate_arrays`.
     seed : int, default 0
         Random seed of the pdf samples (see Notes).
-    keep_scatter : bool, default False
-        Return the pdf samples (with ``return_arrays``).
-    keep_pdf : bool, default False
-        Return the pdf (with ``return_arrays``).
     legacy_nonlinloc : bool, default False
         Reproduce the original's defects, as in :func:`locate_arrays`.
-    output : str, optional
-        ``"obspy"``, ``"pydantic"`` or ``"tables"``; by default the kind of
-        ``catalog`` (:func:`aseis.core.tables.check_output`).
     inplace : bool, default False
         Add the origins to the events of ``catalog`` instead of to copies
-        (needs ``output`` of the input's kind).
-    return_arrays : bool, default False
-        Also return the result of :func:`locate_arrays` (pdf, scatter...).
+        (not for a mapping of tables).
 
     Returns
     -------
-    Catalog or EventTables, or tuple
-        The catalog, as ``output``, in which each located event has a new
+    Catalog or EventTables
+        The catalog, of the kind of ``catalog``, in which each located event has a new
         preferred origin: time, latitude, longitude and depth (m) of the
         maximum-likelihood point; errors from the covariance; the 68%
         confidence ellipsoid (m); quality (phase and station counts, RMS,
@@ -1185,13 +1174,11 @@ def locate(
         (residual, posterior weight, distance in degrees, azimuth, take-off
         angle from down, station correction); and comments with the search
         summary and the rectangular coordinates. Events not located keep
-        their origins. With ``return_arrays``, ``(catalog, arrays)``:
-        ``arrays["event_index"]`` maps result rows to the events' positions
-        in ``catalog`` (rows of its events table for tables input), also
-        when the event tables leave an event out. Results share unchanged
-        objects with the input; deepcopy to edit them (every output event
-        has its own lists, but picks, unchanged origins and other children
-        are the input's objects).
+        their origins. :func:`locate_arrays` gives the raw arrays (the pdf
+        samples of ``keep_scatter`` and the pdf of ``keep_pdf`` included).
+        Results share unchanged objects with the input; deepcopy to edit
+        them (every result event has its own lists, but picks, unchanged
+        origins and other children are the input's objects).
 
     Warns
     -----
@@ -1239,7 +1226,7 @@ def locate(
     # parameters first, so errors come before any work on the catalog
     params = DEFAULTS.collect(locals(), _CATALOG_KEYWORDS)
     _check_octree(octree)
-    output = T.check_output(output, source=catalog, inplace=inplace)
+    T.check_input(catalog, inplace=inplace)
     if grids is None and velocity_model is None:
         raise ValueError("give a velocity_model or grids")
     grids = None if grids is None else _grid_list(grids)
@@ -1293,8 +1280,7 @@ def locate(
         count=len(skipped),
     )
     if not len(order):
-        out = T.output_results(catalog, tables, {}, output=output, inplace=inplace)
-        return (out, None) if return_arrays else out
+        return T.output_results(catalog, tables, {}, inplace=inplace)
 
     # The projection, search grid and depths come from the stations and
     # the parameters only, so an event's location does not depend on the
@@ -1385,7 +1371,6 @@ def locate(
         projection=projection,
         **params,
     )
-    result["event_index"] = _positions(catalog, ev["event_id"])[order]
     dropped = [
         (int(k), DROP_REASONS[int(r)])
         for k, r in zip(result["dropped_pick"], result["dropped_reason"], strict=True)
@@ -1405,20 +1390,7 @@ def locate(
     )
     located = _warn_failed(ev["event_id"].to_numpy(dtype=object)[order], result)
     results = result_rows(tables, picks, order, result, projection, located)
-    out = T.output_results(catalog, tables, results, output=output, inplace=inplace)
-    return (out, result) if return_arrays else out
-
-
-def _positions(catalog, event_ids) -> np.ndarray:
-    """
-    The position of each event of the tables of ``catalog`` (``event_ids``):
-    its row of the normalized events table for tables input (a mapping of
-    tables too), else its position in the catalog
-    (:func:`aseis.core.tables.source_positions`).
-    """
-    if T.object_kind(catalog) == "tables":
-        return np.arange(len(event_ids), dtype=np.int64)
-    return T.source_positions(catalog, event_ids)
+    return T.output_results(catalog, tables, results, inplace=inplace)
 
 
 def _warn_failed(ids: np.ndarray, result: dict) -> np.ndarray:

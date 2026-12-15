@@ -253,7 +253,8 @@ reference:
         - core.velocity.layered_to_grid
         - core.EventTables
         - core.to_tables
-        - core.from_tables
+        - core.to_obspy
+        - core.to_pydantic
         - core.station_table
         - core.channel_table
         - core.pick_table

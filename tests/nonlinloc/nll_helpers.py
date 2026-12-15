@@ -99,3 +99,13 @@ class Draws(shared.Draws):
         if self.draw is not None:
             return self.draw(st.binary(max_size=max_size))
         return self.rng.bytes(self.integer(0, max_size))
+
+
+def with_arrays(call, *args, **kwargs):
+    """``call(*args, **kwargs)`` and the arrays of its :func:`locate_arrays`
+    call (None without one), which it does not return; ``keep_scatter`` and
+    ``keep_pdf``, which only the arrays hold, go to that call."""
+    also = {k: kwargs.pop(k) for k in ("keep_scatter", "keep_pdf") if k in kwargs}
+    return shared.spy_arrays(
+        "aseis.nonlinloc.core.locate_arrays", call, *args, also=also, **kwargs
+    )

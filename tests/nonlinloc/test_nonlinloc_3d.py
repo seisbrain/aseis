@@ -9,13 +9,14 @@ original Grid2Time on a 3D model is in ``tests/grids.rs``
 from __future__ import annotations
 
 import inspect
+import os
 import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
-from nll_helpers import MODEL, PROJECTION, is_mapped, stations
+from nll_helpers import MODEL, PROJECTION, is_mapped, stations, with_arrays
 from shared import run_with_threads
 
 from aseis import examples
@@ -202,11 +203,8 @@ def test_stations_outside_the_model(ex):
 def test_a_p_only_model(ex):
     """With ``vp`` alone, S picks have no grid and are dropped."""
     with pytest.warns(nll.PickSkippedWarning, match="no_grid"):
-        out, arrays = nll.locate(
-            fresh().catalog,
-            ex.inventory,
-            velocity_model=ex.model[["vp"]],
-            return_arrays=True,
+        out, arrays = with_arrays(
+            nll.locate, fresh().catalog, ex.inventory, velocity_model=ex.model[["vp"]]
         )
     # 16 stations, P picks alone
     assert (arrays["status"] == 0).all() and arrays["used_phase_count"].max() == 16
@@ -245,13 +243,16 @@ def test_cropped_mapped_grids_are_borrowed(ex, tmp_path, monkeypatch):
 SCRIPT = """
 import pickle, sys, warnings
 import numpy as np
+from nll_helpers import with_arrays
 from aseis import examples, nonlinloc as nll
 warnings.simplefilter("ignore")
 solver = {solver!r}
 ex = examples.load("synthetic3d")
 grids = nll.travel_time_grids(ex.inventory, ex.model, solver=solver)
-_, arrays = nll.locate(ex.catalog, ex.inventory, velocity_model=ex.model,
-                       solver=solver, return_arrays=True, keep_scatter=True)
+_, arrays = with_arrays(
+    nll.locate, ex.catalog, ex.inventory, velocity_model=ex.model, solver=solver,
+    keep_scatter=True,
+)
 arrays["search_info"] = arrays["search_info"].to_pylist()
 times = [g["time"].values for g in grids.values()]
 angles = [g["angles"].values for g in grids.values()]
@@ -261,7 +262,10 @@ sys.stdout.buffer.write(pickle.dumps((arrays, times, angles)))
 
 @pytest.mark.parametrize("solver", ["plfd", "fmm"])
 def test_thread_count_does_not_change_3d_results(solver):
-    (arrays, times, _), _ = run_with_threads(SCRIPT.format(solver=solver))
+    # tests/nonlinloc (nll_helpers), and tests for shared.py
+    here = os.path.dirname(os.path.abspath(__file__))
+    script = SCRIPT.format(solver=solver)
+    (arrays, times, _), _ = run_with_threads(script, path=[here, os.path.dirname(here)])
     assert len(times) == 32 and (arrays["status"] == 0).all()
 
 

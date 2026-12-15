@@ -19,6 +19,7 @@ from nll_helpers import (
     pick_arrays,
     small_grids,
     stations,
+    with_arrays,
 )
 from obspy import Catalog, UTCDateTime
 from obspy.core.event import Event, Pick, QuantityError, WaveformStreamID
@@ -39,8 +40,8 @@ from aseis.testing import make_synthetic_dataset
 def located(synthetic):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        return nll.locate(
-            synthetic.catalog, synthetic.inventory, synthetic.model, return_arrays=True
+        return with_arrays(
+            nll.locate, synthetic.catalog, synthetic.inventory, synthetic.model
         )
 
 
@@ -50,7 +51,7 @@ def test_locations_recover_the_truth(synthetic, located):
     0.2 km in depth and 0.03 s in time (0.5 km grid nodes, oct-tree cells
     down to 0.01 km)."""
     cat, res = located
-    assert list(res["event_index"]) == list(range(6))
+    assert len(res["status"]) == len(cat) == 6
     for row, (event, truth) in enumerate(
         zip(cat, synthetic.truth.itertuples(index=False), strict=True)
     ):
@@ -256,7 +257,7 @@ def test_warnings_and_skipped_data(synthetic):
         )
     )
     with pytest.warns(nll.NonLinLocWarning) as record:
-        out, res = nll.locate(cat, ds.inventory, ds.model, return_arrays=True)
+        out, res = with_arrays(nll.locate, cat, ds.inventory, ds.model)
     kinds: dict[type, str] = {}
     for w in record:
         kinds[type(w.message)] = kinds.get(type(w.message), "") + str(w.message)
@@ -291,7 +292,8 @@ def test_warnings_and_skipped_data(synthetic):
     assert "smi:x/nostation" in kinds[nll.EventSkippedWarning]
     assert "smi:x/few (not_located, too_few_phases)" in kinds[nll.LocationFailedWarning]
     assert len(out[-1].origins) == 0 and len(out[-3].origins) == 0
-    assert res["event_index"].tolist() == [0, 1, 2, 3, 4, 5, 8]
+    # (the events of the result rows: 0-5 and 8)
+    assert len(res["status"]) == 7
     assert nll.STATUS[int(res["status"][-1])] == "not_located"
 
 
@@ -302,7 +304,7 @@ def test_nothing_to_locate(synthetic):
     assert len(out) == 1 and out is not cat
     with pytest.warns(nll.EventSkippedWarning):
         assert (
-            nll.locate(cat, synthetic.inventory, synthetic.model, return_arrays=True)[1]
+            with_arrays(nll.locate, cat, synthetic.inventory, synthetic.model)[1]
             is None
         )
 
@@ -399,9 +401,7 @@ def test_default_grids_cover_the_default_search(synthetic, margin):
     grids = nll.travel_time_grids(ds.inventory, ds.model, **kw)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        out, res = nll.locate(
-            ds.catalog, ds.inventory, grids=grids, return_arrays=True, **kw
-        )
+        out, res = with_arrays(nll.locate, ds.catalog, ds.inventory, grids=grids, **kw)
     assert len(res["dropped_pick"]) == 0
     for event, truth in zip(out, ds.truth.itertuples(index=False), strict=True):
         q = event.preferred_origin().quality
@@ -430,14 +430,14 @@ def test_grids_cover_the_search_for_any_search_spacing(synthetic, mode):
     for spacing in (0.7, 2.0, 3.0, 4.5, 11.0):
         with warnings.catch_warnings():
             warnings.simplefilter("error", nll.PickSkippedWarning)
-            _, res = nll.locate(
+            _, res = with_arrays(
+                nll.locate,
                 ds.catalog,
                 ds.inventory,
                 grids=grids,
                 margin=5.0,
                 search_spacing=spacing,
                 octree=(4, 4, 2, 0.5, 300, True),
-                return_arrays=True,
             )
         assert len(res["dropped_pick"]) == 0, spacing
     # the last node never rounds past the box plus margin
@@ -481,7 +481,7 @@ def test_grids_of_some_stations_are_those_of_all(synthetic, mode):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", nll.LocationFailedWarning)
         warnings.simplefilter("error", nll.PickSkippedWarning)
-        _, res = nll.locate(cat, ds.inventory, grids=some, return_arrays=True)
+        _, res = with_arrays(nll.locate, cat, ds.inventory, grids=some)
     assert len(res["dropped_pick"]) == 0
     assert np.sum(res["used_phase_count"]) == sum(len(e.picks) for e in cat) > 0
 
@@ -741,15 +741,9 @@ def test_correlated_errors(synthetic):
     weights and the misfit change, the locations stay near the truth.
     """
     noisy = make_synthetic_dataset(pick_noise=0.05, seed=3)
-    _, plain = nll.locate(
-        noisy.catalog, noisy.inventory, noisy.model, return_arrays=True
-    )
-    _, corr = nll.locate(
-        noisy.catalog,
-        noisy.inventory,
-        noisy.model,
-        return_arrays=True,
-        correlation_length=20.0,
+    _, plain = with_arrays(nll.locate, noisy.catalog, noisy.inventory, noisy.model)
+    _, corr = with_arrays(
+        nll.locate, noisy.catalog, noisy.inventory, noisy.model, correlation_length=20.0
     )
     assert np.all(np.isfinite(corr["hypocenter"]))
     assert np.any(corr["arrival_weight"] != plain["arrival_weight"])
@@ -818,14 +812,14 @@ def test_grid_search_pdf_and_arrays(synthetic):
     """``search='grid'`` with ``keep_pdf`` gives the likelihood grid; its
     maximum is the located point."""
     ds = synthetic
-    _, res = nll.locate(
+    _, res = with_arrays(
+        nll.locate,
         Catalog(ds.catalog[:1]),
         ds.inventory,
         ds.model,
         search="grid",
         method="GAU_ANALYTIC",
         keep_pdf=True,
-        return_arrays=True,
         search_spacing=2.0,
     )
     shape = (int(res["pdf"][:, 0].size),)
@@ -874,7 +868,8 @@ def _scatter_checks(res, search_grid=None):
 @pytest.mark.parametrize("search", ["octree", "grid"])
 def test_scatter_values(synthetic, search):
     ds = synthetic
-    _, res = nll.locate(
+    _, res = with_arrays(
+        nll.locate,
         Catalog(ds.catalog[:1]),
         ds.inventory,
         ds.model,
@@ -883,7 +878,6 @@ def test_scatter_values(synthetic, search):
         num_scatter=500,
         keep_scatter=True,
         keep_pdf=True,
-        return_arrays=True,
         search_spacing=2.0,
     )
     offset = _scatter_checks(res)
@@ -938,13 +932,9 @@ def test_legacy_flag_changes_only_the_documented_values(synthetic):
     left out, ``B`` not squared); the location is unchanged."""
     ds = synthetic
     noisy = make_synthetic_dataset(pick_noise=0.05, seed=3)
-    _, new = nll.locate(noisy.catalog, noisy.inventory, noisy.model, return_arrays=True)
-    _, old = nll.locate(
-        noisy.catalog,
-        noisy.inventory,
-        noisy.model,
-        return_arrays=True,
-        legacy_nonlinloc=True,
+    _, new = with_arrays(nll.locate, noisy.catalog, noisy.inventory, noisy.model)
+    _, old = with_arrays(
+        nll.locate, noisy.catalog, noisy.inventory, noisy.model, legacy_nonlinloc=True
     )
     np.testing.assert_array_equal(new["hypocenter"], old["hypocenter"])
     assert np.all(np.isfinite(new["vp_vs"])) and np.all(np.isfinite(old["vp_vs"]))

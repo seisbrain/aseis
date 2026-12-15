@@ -9,7 +9,7 @@ import warnings
 import numpy as np
 import pytest
 import xarray as xr
-from growclust_helpers import VPVS, heterogeneous_dataset, relative_error
+from growclust_helpers import VPVS, heterogeneous_dataset, relative_error, with_arrays
 
 from aseis import examples
 from aseis.core.grid import station_label, travel_time
@@ -93,13 +93,13 @@ def test_nonlinloc_grids_in_its_frames(case, frame):
     assert {g.attrs["projection"] for g in grids.values()} == {projection.to_string()}
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        cat, res = relocate(
+        cat, res = with_arrays(
+            relocate,
             data["catalog"],
             data["stations"],
             dts,
             grids=grids,
             vpvs_factor=VPVS,
-            return_arrays=True,
         )
     assert (res["events"]["cluster_size"] == 12).all()
     x, y = projection.to_xy(
@@ -166,14 +166,14 @@ def test_a_three_d_velocity_model():
     args = (ex.catalog, ex.inventory, ex.differential_times)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        cat3, res3 = relocate(*args, ex.model, return_arrays=True)
-    cat1, res1 = relocate(*args, one_d, return_arrays=True)
+        cat3, res3 = with_arrays(relocate, *args, ex.model)
+    cat1, res1 = with_arrays(relocate, *args, one_d)
     m = ex.model
     sampled = layered_to_grid(
         one_d, m["x"].values, m["y"].values, m["depth"].values, projection, spacing=1.0
     )
-    cats, ress = relocate(*args, sampled, return_arrays=True)
-    assert res3["settings"]["datum"] == "zero" and "tables" in res3["timings"]
+    cats, ress = with_arrays(relocate, *args, sampled)
+    assert res3["settings"]["datum"] == "zero"
     np.testing.assert_array_equal(
         res3["events"]["cluster_size"], res1["events"]["cluster_size"]
     )
@@ -189,7 +189,7 @@ def test_a_three_d_velocity_model():
     # angles, whose times are used).
     grids = travel_time_grids(ex.inventory, ex.model)
     assert all(isinstance(g, xr.Dataset) for g in grids.values())
-    _, again = relocate(*args, grids=grids, return_arrays=True)
+    _, again = with_arrays(relocate, *args, grids=grids)
     for name in ("latitude", "longitude", "depth"):
         np.testing.assert_array_equal(again["events"][name], res3["events"][name])
     # A P-only model gives P grids alone (S from vpvs_factor).
@@ -223,12 +223,10 @@ def test_no_station_inside_a_three_d_model():
         pytest.warns(GridFailedWarning),
         pytest.warns(MissingStationWarning, match="16 station"),
     ):
-        _, res = relocate(
-            ex.catalog, far, ex.differential_times, ex.model, return_arrays=True
-        )
+        _, res = with_arrays(relocate, ex.catalog, far, ex.differential_times, ex.model)
     assert (res["events"]["cluster_size"] == 1).all()
     empty = ex.differential_times.iloc[:0]
-    _, res = relocate(ex.catalog, ex.inventory, empty, ex.model, return_arrays=True)
+    _, res = with_arrays(relocate, ex.catalog, ex.inventory, empty, ex.model)
     assert (res["events"]["cluster_size"] == 1).all()
 
 
