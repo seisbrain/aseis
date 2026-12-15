@@ -202,7 +202,7 @@ fn check_name(name: &str, at: usize) -> Result<()> {
 
 /// The version and encoding of an XML declaration (`decl`: from ``xml``
 /// to before ``?>``), if it follows XML 1.0's ``XMLDecl`` production.
-fn xml_decl(decl: &str) -> Option<(&str, Option<&str>)> {
+pub(crate) fn xml_decl(decl: &str) -> Option<(&str, Option<&str>)> {
     let space = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
     let mut rest = decl.strip_prefix("xml")?;
     let mut pseudo = Vec::new();
@@ -289,11 +289,6 @@ impl<'a> Xml<'a> {
     /// The byte offset of the reader in the document.
     pub fn position(&self) -> usize {
         self.base + self.reader.buffer_position() as usize
-    }
-
-    /// The namespace bindings in scope.
-    pub fn bindings(&self) -> &[Binding] {
-        &self.bindings
     }
 
     /// The namespace bindings in scope around the element just returned by
