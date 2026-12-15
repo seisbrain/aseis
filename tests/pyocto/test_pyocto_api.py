@@ -14,7 +14,7 @@ from pyocto_helpers import SMALL, VP, VS, grid_stations, limits, match, syntheti
 import aseis.pyocto as po
 from aseis.core import tables as T
 from aseis.core.proj import Projection
-from aseis.core.velocity import VelocityModel
+from aseis.core.velocity import layered_model
 from aseis.pyocto import compat
 from aseis.pyocto.models import _adjust_depth_velocity, _node_velocities, table_of
 from aseis.testing import make_synthetic_dataset
@@ -32,7 +32,7 @@ def case():
 
 class TestTables:
     def test_layered_model_half_space(self):
-        model = VelocityModel(depth=[0.0], vp=[6.0], vs=[3.5])
+        model = layered_model(depth=[0.0], vp=[6.0], vs=[3.5])
         t = po.travel_time_table(model, delta=1.0, xdist=60.0, zdist=30.0)
         x = np.arange(61)[:, None]
         z = np.arange(31)[None, :]
@@ -43,7 +43,7 @@ class TestTables:
         """Surface-to-surface times of a layer over a half-space: the
         direct wave, then the head wave beyond the crossover distance."""
         h, v1, v2 = 10.0, 5.0, 8.0
-        model = VelocityModel(depth=[0.0, h], vp=[v1, v2], vs=[3.0, 4.6])
+        model = layered_model(depth=[0.0, h], vp=[v1, v2], vs=[3.0, 4.6])
         t = po.travel_time_table(
             model, delta=0.5, xdist=150.0, zdist=20.0, solver=solver
         )
@@ -126,7 +126,7 @@ class TestModelClasses:
         model = (
             pd.DataFrame({"depth": [0.0, 20.0], "vp": [6.0, 7.0], "vs": [3.5, 4.0]})
             if velocity == "frame"
-            else VelocityModel(depth=[0.0, 20.0], vp=[6.0, 7.0], vs=[3.5, 4.0])
+            else layered_model(depth=[0.0, 20.0], vp=[6.0, 7.0], vs=[3.5, 4.0])
         )
         path = tmp_path / "m"
         po.VelocityModel1D.create_model(model, 1.0, 50.0, 30.0, path, solver="fmm")
@@ -173,7 +173,7 @@ class TestResolveModel:
     def test_forms(self, tmp_path):
         table = po.TravelTimeTable.homogeneous(6.0, 3.5, 1.0, 10, 10)
         table.write(tmp_path / "t")
-        layered = VelocityModel(depth=[0.0], vp=[6.0], vs=[3.5])
+        layered = layered_model(depth=[0.0], vp=[6.0], vs=[3.5])
         frame = pd.DataFrame({"depth": [0.0], "vp": [6.0], "vs": [3.5]})
         model = po.TravelTimeModel.homogeneous(6.0, 3.5, 1.0)
         assert po.resolve_model(model) is model
@@ -196,7 +196,7 @@ class TestResolveModel:
 
     def test_errors(self):
         with pytest.raises(ValueError, match="xdist"):
-            po.resolve_model(VelocityModel(depth=[0.0], vp=[6.0], vs=[3.5]))
+            po.resolve_model(layered_model(depth=[0.0], vp=[6.0], vs=[3.5]))
         with pytest.raises(TypeError, match="model must be"):
             po.resolve_model(3.0)
 
@@ -207,7 +207,7 @@ class TestResolveModel:
 class TestArraysAndFrames:
     def test_associate_tables_with_a_layered_model(self, case):
         stations, picks, truth = case
-        layered = VelocityModel(depth=[0.0], vp=[VP], vs=[VS])
+        layered = layered_model(depth=[0.0], vp=[VP], vs=[VS])
         events, _ = po.associate_tables(
             picks,
             stations,
