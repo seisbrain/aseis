@@ -6,8 +6,10 @@ NonLinLoc grid files: ``<root>.hdr`` (text header) and ``<root>.buf``
 :func:`read_grid` memory-maps the values, pairs a ``.time`` grid with the
 ``.angle`` grid next to it, and returns a DataArray (a Dataset with
 ``time`` and ``angles`` for a paired travel-time grid); :func:`write_grid`
-writes both files atomically. They are :func:`aseis.core.grid.read_grid`
-and :func:`aseis.core.grid.write_grid` (see those for the details).
+replaces each file atomically, one after the other (a reader between them
+can see a new header with an old buffer, or new times with old angles).
+They are :func:`aseis.core.grid.read_grid` and
+:func:`aseis.core.grid.write_grid` (see those for the details).
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from pathlib import Path
 
 import xarray as xr
 
+from aseis._aseis import common as _common
 from aseis.core import grid as _grid
 from aseis.io._format import Format
 from aseis.io._source import Source, require_path
@@ -62,7 +65,7 @@ def _sniff(src: Source, kind: str | None) -> bool:
         return False
     hdr = header_path(src.path)
     try:
-        _grid._common.parse_grid_header(hdr.read_bytes().decode("utf-8", "replace"))
+        _grid._common.parse_grid_header(_common.read_text(hdr))
     except (OSError, ValueError):
         return False
     return True

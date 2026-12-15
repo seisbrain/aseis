@@ -27,11 +27,12 @@ from __future__ import annotations
 
 import bz2
 import contextlib
+import errno
 import gzip
-import itertools
 import lzma
 import os
 import shutil
+import tempfile
 import zlib
 from collections.abc import Generator
 from pathlib import Path, PurePath
@@ -51,8 +52,6 @@ _MAGIC = (
 
 #: Compressions by file name suffix (lower case).
 COMPRESSIONS = {".gz": "gzip", ".bz2": "bz2", ".xz": "xz", ".zst": "zstd"}
-
-_COUNT = itertools.count()
 
 
 def _zstd():
@@ -264,12 +263,25 @@ def write_bytes(dest, data: bytes) -> None:
             data = compress(data, compression)
         _common.write_file(path, data)
     elif callable(getattr(dest, "write", None)):
-        dest.write(data)
+        _write_all(dest, data)
     else:
         raise TypeError(
             "a destination is a path (str or os.PathLike) or a binary file "
             f"object, not {type(dest).__name__}"
         )
+
+
+def _write_all(f, data: bytes) -> None:
+    """Write all of ``data`` to the file object ``f``, which (unbuffered) may
+    take part of it per call."""
+    view = memoryview(data)
+    while view:
+        n = f.write(view)
+        if n is None:  # (a writer that does not count takes everything)
+            return
+        if n <= 0:
+            raise OSError(f"the file object took no bytes ({n!r} from write())")
+        view = view[n:]
 
 
 def write_text(dest, text: str) -> None:
@@ -286,47 +298,58 @@ def require_path(dest, what: str) -> Path:
     return Path(dest)
 
 
-def temporary(path: Path, tag: str = "tmp") -> Path:
-    """A name next to ``path``, unique in this process."""
-    return path.with_name(f"{path.name}.{tag}{os.getpid()}-{next(_COUNT)}")
-
-
-def _remove(path: Path) -> None:
-    """Remove a file or directory tree, if it exists."""
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path, ignore_errors=True)
-    else:
-        path.unlink(missing_ok=True)
+def _temporary_dir(path: Path) -> Path:
+    """A new, empty directory next to ``path``, made for this call alone."""
+    return Path(
+        tempfile.mkdtemp(prefix=f"{path.name}.", suffix=".tmp", dir=path.parent)
+    )
 
 
 @contextlib.contextmanager
 def replacing(path: Path) -> Generator[Path]:
     """
-    A temporary path next to ``path`` for a writer that writes files
-    itself (a file, or a directory such as a zarr store). When the block
-    succeeds the temporary replaces ``path``; when it fails the temporary
-    is removed and ``path`` is unchanged. A file is renamed over the old
-    one (``aseis._aseis.common.rename_over``); a directory, which cannot
-    be, moves the old one aside first and deletes it last.
+    A path, in a new directory next to ``path``, for a writer that writes a
+    file itself (a NetCDF library). When the block succeeds the file is
+    renamed over ``path`` (``aseis._aseis.common.rename_over``); either way
+    the directory is removed, so a failure leaves ``path`` unchanged.
+    ``IsADirectoryError`` if ``path`` is a directory.
     """
-    tmp = temporary(path)
+    if path.is_dir():
+        raise IsADirectoryError(
+            errno.EISDIR, "cannot write a file over a directory", str(path)
+        )
+    folder = _temporary_dir(path)
     try:
+        tmp = folder / path.name
         yield tmp
-    except BaseException:
-        _remove(tmp)
-        raise
-    if tmp.is_dir() or path.is_dir():
-        aside = temporary(path, "old") if path.exists() else None
-        if aside is not None:
-            path.rename(aside)
-        try:
-            tmp.rename(path)
-        except OSError:
-            _remove(tmp)
-            if aside is not None:
-                aside.rename(path)
-            raise
-        if aside is not None:
-            _remove(aside)
-    else:
         _common.rename_over(tmp, path)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def creating_directory(path: Path) -> Generator[Path]:
+    """
+    A path, in a new directory next to ``path``, for a writer that writes
+    a directory (a zarr store). When the block succeeds the directory is
+    renamed to ``path``, so ``path`` is either absent or complete; either
+    way the temporary directory is removed. A directory cannot be renamed
+    over another on every platform, so ``FileExistsError`` if ``path``
+    exists.
+    """
+
+    def check() -> None:
+        if os.path.lexists(path):
+            raise FileExistsError(
+                errno.EEXIST, "exists; remove it to write a new one", str(path)
+            )
+
+    check()
+    folder = _temporary_dir(path)
+    try:
+        tmp = folder / path.name
+        yield tmp
+        check()
+        tmp.rename(path)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)

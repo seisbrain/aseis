@@ -39,7 +39,10 @@ ObsPy.
 
 Writers. A writer's ``path`` is a path, written atomically (a temporary
 file next to it renamed over it: readers see the old file or the new one,
-and a failed write leaves the old file), compressed by a ``.gz``,
+and a failed write leaves the old file; a zarr store, a directory, is
+written whole under a temporary name and never replaces an existing one;
+a NonLinLoc grid's files are each replaced atomically, one after the
+other), compressed by a ``.gz``,
 ``.bz2``, ``.xz`` or ``.zst`` suffix (not NetCDF, zarr or grid files),
 or a binary file object (not NetCDF, zarr or grid files). Text is written as
 UTF-8 bytes with ``\\n`` line endings on every platform. Writers return

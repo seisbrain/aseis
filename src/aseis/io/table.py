@@ -8,7 +8,8 @@ The kind readers (:func:`aseis.io.read_stations`,
 type; the functions here read and write the tables themselves, losslessly:
 
 - CSV is UTF-8 with a header line, comma separated, ``\\n`` line endings,
-  no index column; a missing number is an empty field. :func:`read_csv`
+  no index column; a missing number is an empty field. A field cannot
+  hold a carriage return (it would read back as a line end). :func:`read_csv`
   returns every column as text (pandas ``str``) exactly as in the file, so
   codes such as location ``"00"`` and network ``"NA"`` stay text (pandas'
   own ``read_csv`` makes them ``0`` and NaN); the kind readers convert the
@@ -24,7 +25,9 @@ The columns of each kind:
   (:func:`aseis.core.stations.channel_table`).
 - differential times: ``event_id_1``, ``event_id_2``, ``network``,
   ``station``, ``phase``, ``dt`` (s), ``weight``, optionally ``cc`` and
-  ``kind`` (:func:`aseis.core.relative.check_differential_times`).
+  ``kind`` (:func:`aseis.core.relative.check_differential_times`), and
+  kept as given where present, ``travel_time_1``, ``travel_time_2`` and
+  ``origin_time_correction`` (s).
 - 1D velocity models: ``depth`` (km, top of each layer), ``vp``, ``vs``
   (km/s), one row per layer (:meth:`aseis.core.VelocityModel.to_dataframe`);
   the model's ``name`` is not stored.
@@ -32,11 +35,14 @@ The columns of each kind:
 
 from __future__ import annotations
 
+import csv
 import io
+import warnings
 
 import numpy as np
 import pandas as pd
 
+from aseis._aseis import common as _common
 from aseis.core.relative import DT_COLUMNS, check_differential_times
 from aseis.core.stations import channel_table
 from aseis.core.velocity import VelocityModel
@@ -53,15 +59,31 @@ REQUIRED = {
 }
 _NUMERIC = {
     "stations": ("latitude", "longitude", "elevation", "depth"),
-    "differential_times": ("dt", "weight", "cc"),
+    "differential_times": (
+        "dt",
+        "weight",
+        "cc",
+        "travel_time_1",
+        "travel_time_2",
+        "origin_time_correction",
+    ),
     "velocity_model": ("depth", "vp", "vs"),
 }
+#: Differential time columns kept as given next to the checked ones.
+_DT_EXTRA = ("travel_time_1", "travel_time_2", "origin_time_correction")
 
 
 def _csv(src: Source) -> pd.DataFrame:
+    # index_col=False: a row with more fields than the header is an error,
+    # never pandas' guess that the first column is an index
     try:
-        return pd.read_csv(io.StringIO(src.text()), dtype="str", na_filter=False)
-    except ValueError as e:  # (pandas' ParserError and EmptyDataError included)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", pd.errors.ParserWarning)
+            return pd.read_csv(
+                io.StringIO(src.text()), dtype="str", na_filter=False, index_col=False
+            )
+    except (ValueError, pd.errors.ParserWarning) as e:
+        # (pandas' ParserError and EmptyDataError are ValueErrors)
         raise ValueError(f"{src.name}: not a CSV table: {e}") from e
 
 
@@ -84,16 +106,20 @@ def write_csv(table: pd.DataFrame, path) -> None:
     """
     if not isinstance(table, pd.DataFrame):
         raise TypeError(f"table must be a DataFrame, not {type(table).__name__}")
-    write_text(path, table.to_csv(index=False, lineterminator="\n"))
+    text = table.to_csv(index=False, lineterminator="\n")
+    if "\r" in text:
+        raise ValueError(
+            "a field or column name holds a carriage return, which a CSV file "
+            "cannot keep (it reads back as a line end); write Parquet"
+        )
+    write_text(path, text)
 
 
 def _parquet(src: Source) -> pd.DataFrame:
-    import pyarrow as pa
-
     data = src.path if src.path is not None else io.BytesIO(src.data())
     try:
         return pd.read_parquet(data)
-    except (pa.ArrowException, OSError, ValueError) as e:
+    except Exception as e:  # (pyarrow, and pandas on bad metadata, raise many kinds)
         raise ValueError(f"{src.name}: not a Parquet table: {e}") from e
 
 
@@ -131,6 +157,12 @@ def _numbers(df: pd.DataFrame, kind: str, name: str) -> pd.DataFrame:
     return df
 
 
+def _differential_times(df: pd.DataFrame) -> pd.DataFrame:
+    """The checked differential time table with its extra columns."""
+    out = check_differential_times(df)
+    return out.assign(**{c: df[c] for c in _DT_EXTRA if c in df.columns})
+
+
 def to_kind(df: pd.DataFrame, kind: str, name: str):
     """A table read from ``name`` as the shared type of ``kind``."""
     missing = [c for c in REQUIRED[kind] if c not in df.columns]
@@ -141,7 +173,7 @@ def to_kind(df: pd.DataFrame, kind: str, name: str):
         if kind == "stations":
             return channel_table(df)
         if kind == "differential_times":
-            return check_differential_times(df)
+            return _differential_times(df)
         return VelocityModel.from_dataframe(df)
     except (TypeError, ValueError) as e:
         raise ValueError(f"{name}: {e}") from e
@@ -152,7 +184,7 @@ def from_kind(data, kind: str) -> pd.DataFrame:
     if kind == "stations":
         return channel_table(data)
     if kind == "differential_times":
-        return check_differential_times(data)
+        return _differential_times(data)
     if not isinstance(data, VelocityModel):
         raise TypeError(
             "a 1D velocity model is written from an aseis.core.VelocityModel, "
@@ -162,19 +194,20 @@ def from_kind(data, kind: str) -> pd.DataFrame:
 
 
 def _sniff_csv(src: Source, kind: str | None) -> bool:
-    """A comma on the first line, no NUL bytes, and the start of the content
-    (cut at its last full line) parses as a CSV table with the kind's
-    columns."""
+    """A header line (in the first 64 KiB, which hold no NUL byte) naming
+    the columns of ``kind``, or of any table kind for ``None``. Only the
+    header is looked at: the data rows (whose quoted fields may span
+    lines) are the reader's."""
     head = src.prefix()
-    if b"," not in head.split(b"\n", 1)[0] or b"\x00" in head:
+    if b"\x00" in head:
         return False
-    if len(head) == PREFIX and b"\n" in head:
-        head = head[: head.rfind(b"\n") + 1]
-    try:
-        df = _csv(Source(src.name, data=head))
-    except ValueError:
+    text = _common.decode_text(head)
+    line, newline, _ = text.partition("\n")
+    if "," not in line or not (newline or len(head) < PREFIX):
         return False
-    return kind not in REQUIRED or set(REQUIRED[kind]) <= set(df.columns)
+    columns = set(next(csv.reader([line])))
+    kinds = _KINDS if kind is None else (kind,)
+    return any(set(REQUIRED[k]) <= columns for k in kinds if k in REQUIRED)
 
 
 def _read_csv(src: Source, kind: str):

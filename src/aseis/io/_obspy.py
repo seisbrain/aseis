@@ -74,26 +74,44 @@ def write_events(catalog, dest, format: str, **options) -> None:
     write_bytes(dest, obspy_bytes(catalog, format, "events", options))
 
 
+def _written(obj, target, format: str, options: dict):
+    """``obj.write(target, ...)``, or None if the writer cannot write to a
+    target of this kind (ObsPy's writers disagree on file objects); other
+    errors, a ``TypeError`` for an unknown keyword included, are raised."""
+    try:
+        obj.write(target, format=format, **options)
+    except (TypeError, AttributeError) as e:
+        if "keyword argument" in str(e):
+            raise
+        return None
+    return target
+
+
 def obspy_bytes(obj, format: str, what: str, options: dict) -> bytes:
     """
     The file ObsPy's ``obj.write`` writes in ``format``, written to memory:
     a binary buffer, or a text one for writers that write text (whose
-    ``\n`` endings stay as they are, where a text file on Windows would
-    get ``\r\n``).
+    ``\n`` endings stay as they are, where a text file on Windows would get
+    ``\r\n``), or, for writers that take only a file name, a file in a new
+    temporary directory (with the line endings the writer writes).
+    ``ValueError`` for a format that writes several files.
     """
     try:
-        try:
-            buf = io.BytesIO()
-            obj.write(buf, format=format, **options)
+        buf = _written(obj, io.BytesIO(), format, options)
+        if buf is not None:
             return buf.getvalue()
-        except TypeError as e:
-            if "bytes-like" not in str(e):
-                raise
-            text = io.StringIO()
-            obj.write(text, format=format, **options)
+        text = _written(obj, io.StringIO(), format, options)
+        if text is not None:
             return text.getvalue().encode("utf-8")
+        with tempfile.TemporaryDirectory(prefix="aseis-io-") as tmp:
+            obj.write(os.path.join(tmp, "out"), format=format, **options)
+            files = os.listdir(tmp)  # (a writer may add an extension)
+            if len(files) != 1:
+                raise ValueError(f"it writes {len(files)} files, not one")
+            with open(os.path.join(tmp, files[0]), "rb") as f:
+                return f.read()
     except TypeError:
-        raise
+        raise  # (unknown keywords)
     except Exception as e:  # (ObsPy's writers raise many kinds)
         raise ValueError(f"cannot write the {what} as {format}: {e}") from e
 

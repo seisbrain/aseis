@@ -134,19 +134,31 @@ pub fn temporary_name(path: &Path, tag: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// A new file next to `path` ([`temporary_name`]), created exclusively:
+/// a name that exists already (left by another process, say) is skipped,
+/// never truncated.
+fn create_temporary(path: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    loop {
+        let tmp = temporary_name(path, "tmp");
+        match std::fs::File::create_new(&tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            file => return file.map(|f| (tmp, f)),
+        }
+    }
+}
+
 /// Write a new file next to `path` through a [`WRITE_BUFFER`]-byte buffer
 /// and return its name; nothing is left behind on an error.
 pub fn write_temporary(
     path: &Path,
     write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>,
 ) -> std::io::Result<PathBuf> {
-    let tmp = temporary_name(path, "tmp");
-    let out = std::fs::File::create(&tmp).and_then(|f| {
-        let mut w = std::io::BufWriter::with_capacity(WRITE_BUFFER, f);
-        write(&mut w)?;
+    let (tmp, file) = create_temporary(path)?;
+    let mut w = std::io::BufWriter::with_capacity(WRITE_BUFFER, file);
+    let out = write(&mut w).and_then(|()| {
         w.into_inner()
-            .map_err(std::io::IntoInnerError::into_error)?;
-        Ok(())
+            .map(drop)
+            .map_err(std::io::IntoInnerError::into_error)
     });
     match out {
         Ok(()) => Ok(tmp),
@@ -247,6 +259,40 @@ mod tests {
                 .to_string_lossy()
                 .contains(".t")
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn existing_temporary_names_are_skipped() {
+        let dir = tmp("taken");
+        let path = dir.join("b.txt");
+        // take the next names (other tests may use some of them meanwhile)
+        let next = temporary_name(&path, "tmp");
+        let stem = next
+            .to_string_lossy()
+            .rsplit_once('-')
+            .unwrap()
+            .0
+            .to_owned();
+        let k: usize = next
+            .to_string_lossy()
+            .rsplit_once('-')
+            .unwrap()
+            .1
+            .parse()
+            .unwrap();
+        let taken: Vec<PathBuf> = (k + 1..k + 65)
+            .map(|i| PathBuf::from(format!("{stem}-{i}")))
+            .collect();
+        for t in &taken {
+            std::fs::write(t, b"keep").unwrap();
+        }
+        let t = write_temporary(&path, |w| w.write_all(b"new")).unwrap();
+        assert!(!taken.contains(&t));
+        assert_eq!(std::fs::read(&t).unwrap(), b"new");
+        for t in &taken {
+            assert_eq!(std::fs::read(t).unwrap(), b"keep");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

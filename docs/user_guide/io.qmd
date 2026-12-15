@@ -106,7 +106,7 @@ aio.write_stations(stations, folder / "stations.csv.xz")    # compressed CSV
 print(aio.read_stations(folder / "stations.xml").equals(stations))
 ```
 
-Every path is written atomically: a temporary file next to it is written and then renamed over it, so readers see the old file or the new one, never a part, and a failed write leaves the old file. Text is written as UTF-8 with `\n` line endings on every platform (never through a text-mode file, which on Windows writes `\r\n`). A `.gz`, `.bz2`, `.xz` or `.zst` suffix compresses text and Parquet files.
+Every file is written atomically: a temporary file next to it is written and then renamed over it, so readers see the old file or the new one, never a part, and a failed write leaves the old file. A file is never written over a directory. A zarr store is a directory, which cannot be replaced in one step on every platform: it is written whole under a temporary name and renamed into place, and writing over an existing store raises `FileExistsError` (remove it first). The two files of a NonLinLoc grid are each replaced atomically, one after the other. Text is written as UTF-8 with `\n` line endings on every platform (never through a text-mode file, which on Windows writes `\r\n`). A `.gz`, `.bz2`, `.xz` or `.zst` suffix compresses text and Parquet files.
 
 ## Velocity models and grids
 

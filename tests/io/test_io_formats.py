@@ -142,12 +142,12 @@ def test_3d_velocity_model_netcdf_round_trip(tmp_path, engine):
 def test_3d_velocity_model_zarr_round_trip(tmp_path):
     path = tmp_path / "model.zarr"
     aio.write_velocity_model(model_3d(), path)
-    aio.write_velocity_model(model_3d() * 1.0 + 0.5, path)  # replaces the store
     with aio.read_velocity_model(path) as got:
         got.load()
-        xr.testing.assert_identical(
-            got, (model_3d() + 0.5).assign_attrs(model_3d().attrs)
-        )
+        xr.testing.assert_identical(got, model_3d())
+    # an existing store is not replaced (that cannot be done in one step)
+    with pytest.raises(FileExistsError, match="remove it"):
+        aio.write_velocity_model(model_3d() + 0.5, path)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["model.zarr"]
 
 
@@ -166,12 +166,12 @@ def test_grid_round_trip_keeps_every_bit(tmp_path, fmt):
         check_grid(got)
     # an unnamed grid stays unnamed; a Dataset of two grids stays a Dataset
     unnamed = time_grid().rename(None)
-    aio.write_grid(unnamed, path)
-    with aio.read_grid(path) as got:
+    aio.write_grid(unnamed, tmp_path / f"u.{fmt}")
+    with aio.read_grid(tmp_path / f"u.{fmt}") as got:
         assert got.name is None
     both = xr.Dataset({"a": time_grid(), "b": time_grid()})
-    aio.write_grid(both, path)
-    with aio.read_grid(path) as got:
+    aio.write_grid(both, tmp_path / f"b.{fmt}")
+    with aio.read_grid(tmp_path / f"b.{fmt}") as got:
         assert isinstance(got, xr.Dataset) and set(got.data_vars) == {"a", "b"}
 
 
@@ -257,6 +257,24 @@ def test_nonlinloc_grid_round_trip(tmp_path):
     assert agrid.grid_header(time).startswith("2 3 4")
 
 
+def test_nonlinloc_buffers_are_never_decompressed(tmp_path):
+    """A .buf whose first sample's bytes look like gzip (5.01698... as
+    float32 is 1f 8b a0 40) reads as samples, and a header with a byte
+    order mark is still detected."""
+    root = tmp_path / "g.P.mod"
+    model = model_3d()["vp"].astype(np.float32).assign_attrs(grid_type="VELOCITY")
+    model[0, 0, 0] = np.float32(5.016982555389404)
+    aio.write_grid(model, root, format="nonlinloc.grid")
+    buf = root.with_name("g.P.mod.buf")
+    assert buf.read_bytes()[:2] == b"\x1f\x8b"
+    for path in (buf, root.with_name("g.P.mod.hdr"), root):
+        for fmt in (None, "nonlinloc.grid"):
+            assert same_bits(aio.read_grid(path, fmt).values, model.values)
+    hdr = root.with_name("g.P.mod.hdr")
+    hdr.write_bytes(b"\xef\xbb\xbf" + hdr.read_bytes())
+    assert aio.detect_format(root) == "nonlinloc.grid"
+
+
 def test_nonlinloc_grid_needs_a_path():
     with pytest.raises(ValueError, match="needs a path"):
         aio.read_grid(b"bytes", format="nonlinloc.grid")
@@ -340,3 +358,86 @@ def test_events_without_origins_are_kept(synthetic):
     got = aio.read_events(buf.getvalue())
     assert len(got.events) == len(cat) and len(got.origins) == 0
     assert len(got.picks) == sum(len(e.picks) for e in cat)
+
+
+@pytest.mark.parametrize("text", ["a,b\nx,1,2\n", "a,b\n1,2\n3,4,5\n"])
+def test_csv_rows_longer_than_the_header_are_errors(text):
+    with pytest.raises(ValueError, match="not a CSV table"):
+        table.read_csv(text=text)
+
+
+def test_differential_time_extra_columns_are_kept(tmp_path):
+    dt = differential_times().assign(
+        origin_time_correction=0.25, travel_time_1=3.0, travel_time_2=np.nan
+    )
+    for name in ("dt.csv", "dt.parquet"):
+        aio.write_differential_times(dt, tmp_path / name)
+        got = aio.read_differential_times(tmp_path / name)
+        for col in ("origin_time_correction", "travel_time_1", "travel_time_2"):
+            np.testing.assert_array_equal(got[col], dt[col])
+
+
+def test_csv_refuses_carriage_returns_in_fields(tmp_path):
+    for bad in (
+        pd.DataFrame({"a": ["x\ry"]}),
+        pd.DataFrame({"a": ["x\r\ny"]}),
+        pd.DataFrame({"a\rb": [1]}),
+    ):
+        with pytest.raises(ValueError, match="carriage return"):
+            table.write_csv(bad, tmp_path / "t.csv")
+    assert not list(tmp_path.iterdir())
+    # a newline in a quoted field round trips
+    ok = pd.DataFrame({"a": ["x\ny", "z"]})
+    table.write_csv(ok, tmp_path / "t.csv")
+    pd.testing.assert_frame_equal(table.read_csv(tmp_path / "t.csv"), ok)
+
+
+def test_parquet_with_bad_pandas_metadata_is_a_value_error():
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    t = pa.table({"a": [1, 2]}).replace_schema_metadata({b"pandas": b"{}"})
+    buf = io.BytesIO()
+    pq.write_table(t, buf)
+    with pytest.raises(ValueError, match="not a Parquet table"):
+        table.read_parquet(buf.getvalue())
+
+
+def test_velocity_models_are_checked(tmp_path):
+    other = xr.Dataset({"temperature": ("x", np.arange(3.0))})
+    other.to_netcdf(tmp_path / "t.nc", engine="scipy")
+    with pytest.raises(ValueError, match="not a 3D velocity model: its variables"):
+        aio.read_velocity_model(tmp_path / "t.nc")
+    no_projection = model_3d()
+    no_projection.attrs = {}
+    axr.write_netcdf(no_projection, tmp_path / "p.nc")
+    with pytest.raises(ValueError, match="no projection"):
+        aio.read_velocity_model(tmp_path / "p.nc")
+    flat = model_3d().isel(depth=0)
+    axr.write_netcdf(flat, tmp_path / "f.nc")
+    with pytest.raises(ValueError, match="3D grids"):
+        aio.read_velocity_model(tmp_path / "f.nc")
+    # the files were closed: they can be replaced (also on Windows)
+    for name in ("t.nc", "p.nc", "f.nc"):
+        axr.write_netcdf(model_3d(), tmp_path / name)
+    with pytest.raises(ValueError, match="needs a 'vp' variable"):
+        aio.write_velocity_model(other, tmp_path / "o.nc")
+    assert not (tmp_path / "o.nc").exists()
+
+
+def test_text_tuple_attrs_are_kept_and_failed_reads_close(tmp_path, monkeypatch):
+    ds = xr.Dataset({"a": ("x", np.arange(3.0))}, attrs={"source": "S1"})
+    ds.to_netcdf(tmp_path / "a.nc", engine="scipy")
+    with axr.read_netcdf(tmp_path / "a.nc") as got:
+        assert got.attrs["source"] == "S1"
+    closed = []
+
+    def failing(ds):
+        close = ds._close
+        ds.set_close(lambda: (closed.append(True), close and close()))
+        raise RuntimeError("bad attrs")
+
+    monkeypatch.setattr(axr, "_normalized", failing)
+    with pytest.raises(RuntimeError, match="bad attrs"):
+        axr.read_netcdf(tmp_path / "a.nc")
+    assert closed == [True]

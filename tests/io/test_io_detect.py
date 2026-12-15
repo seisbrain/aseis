@@ -21,7 +21,7 @@ from io_helpers import (
 
 import aseis.io as aio
 from aseis.core.stations import channel_table
-from aseis.io import FormatError, _registry, table
+from aseis.io import FormatError, _obspy, _registry, table
 from aseis.io import grid as agrid
 from aseis.io import xarray as axr
 
@@ -210,6 +210,21 @@ def test_obspy_event_formats_by_name_and_by_content(tmp_path, synthetic):
         aio.write_events(cat, tmp_path / "c.shp", format="shapefile", bogus=1)
     with pytest.raises(TypeError):
         aio.write_events("not a catalog", tmp_path / "c.xml")
+    # writers that take only a file name (NORDIC), or write several files
+    aio.write_events(cat, tmp_path / "c.nordic", format="nordic")
+    nordic = aio.read_events(tmp_path / "c.nordic", format="nordic")
+    assert len(nordic.events) == len(cat)
+
+    class TwoFiles:
+        def write(self, target, format):
+            if not isinstance(target, str):
+                raise TypeError("expected str, not a file object")
+            for name in (target, target + ".idx"):
+                with open(name, "w") as f:
+                    f.write("x")
+
+    with pytest.raises(ValueError, match="writes 2 files, not one"):
+        _obspy.obspy_bytes(TwoFiles(), "TWO", "events", {})
     # ObsPy's own keyword errors stay TypeErrors
     with pytest.raises(TypeError, match="unexpected keyword argument 'bogus'"):
         aio.write_events(cat, tmp_path / "c.txt", format="nordic", bogus=1)

@@ -12,10 +12,11 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from aseis._aseis import common as _common
-from io_helpers import stations
+from io_helpers import stations, time_grid
 
 import aseis.io as aio
 from aseis.io import _source, table
+from aseis.io import xarray as axr
 
 HAS_ZSTD = _source._zstd() is not None
 needs_zstd = pytest.mark.skipif(not HAS_ZSTD, reason="this Python has no zstd")
@@ -159,42 +160,80 @@ def test_library_writers_replace_atomically(tmp_path):
         raise RuntimeError("disk full")
     assert path.read_bytes() == b"old"
     with _source.replacing(path) as tmp:
+        assert tmp.name == "x" and tmp.parent.parent == tmp_path
         tmp.write_bytes(b"new")
     assert path.read_bytes() == b"new"
-    # a directory replaces a file or a directory
-    with _source.replacing(path) as tmp:
+    assert [p.name for p in tmp_path.iterdir()] == ["x"]
+    # a file is never written over a directory (nor its contents removed)
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "keep").write_bytes(b"1")
+    with pytest.raises(IsADirectoryError), _source.replacing(store):
+        pass
+    with pytest.raises(IsADirectoryError):
+        axr.write_netcdf(time_grid(), store)
+    assert [p.name for p in store.iterdir()] == ["keep"]
+
+
+def test_directories_are_created_whole_and_never_replaced(tmp_path):
+    path = tmp_path / "store"
+    with pytest.raises(RuntimeError), _source.creating_directory(path) as tmp:
+        tmp.mkdir()
+        raise RuntimeError("disk full")
+    assert not list(tmp_path.iterdir())
+    with _source.creating_directory(path) as tmp:
         tmp.mkdir()
         (tmp / "a").write_bytes(b"1")
-    with _source.replacing(path) as tmp:
-        tmp.mkdir()
-        (tmp / "b").write_bytes(b"2")
-    assert [p.name for p in path.iterdir()] == ["b"]
-    with _source.replacing(path) as tmp:
-        tmp.write_bytes(b"file again")
-    assert path.read_bytes() == b"file again"
-    assert [p.name for p in tmp_path.iterdir()] == ["x"]
-
-
-def test_a_failed_directory_swap_restores_the_old_one(tmp_path, monkeypatch):
-    path = tmp_path / "store"
-    path.mkdir()
-    (path / "old").write_bytes(b"1")
-    rename = Path.rename
-
-    def failing(self, target):
-        if ".tmp" in self.name:
-            raise OSError("cannot rename")
-        return rename(self, target)
-
-    monkeypatch.setattr(Path, "rename", failing)
-    with pytest.raises(OSError, match="cannot rename"), _source.replacing(path) as tmp:
-        tmp.mkdir()
+    assert [p.name for p in path.iterdir()] == ["a"]
     assert [p.name for p in tmp_path.iterdir()] == ["store"]
-    assert [p.name for p in path.iterdir()] == ["old"]
-    # a new directory with nothing to restore
-    with pytest.raises(OSError), _source.replacing(tmp_path / "new") as tmp:
+    with pytest.raises(FileExistsError), _source.creating_directory(path):
+        pass
+    # made meanwhile by someone else: kept, and the new one removed
+    other = tmp_path / "other"
+    with pytest.raises(FileExistsError), _source.creating_directory(other) as tmp:
         tmp.mkdir()
-    assert [p.name for p in tmp_path.iterdir()] == ["store"]
+        other.mkdir()
+        (other / "theirs").write_bytes(b"2")
+    assert [p.name for p in other.iterdir()] == ["theirs"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["other", "store"]
+
+
+def test_file_objects_get_every_byte():
+    whole = io.BytesIO()
+    table.write_csv(stations(), whole)
+
+    class Trickle(io.RawIOBase):
+        def __init__(self):
+            self.out = bytearray()
+
+        def writable(self):
+            return True
+
+        def write(self, b):
+            self.out += bytes(b[:1])
+            return 1
+
+    f = Trickle()
+    table.write_csv(stations(), f)
+    assert bytes(f.out) == whole.getvalue()
+
+    class Stuck(Trickle):
+        def write(self, b):
+            return 0
+
+    with pytest.raises(OSError, match="took no bytes"):
+        table.write_csv(stations(), Stuck())
+
+    class Uncounted:
+        def __init__(self):
+            self.out = b""
+
+        def write(self, b):
+            self.out += bytes(b)
+
+    u = Uncounted()
+    table.write_csv(stations(), u)
+    assert u.out == whole.getvalue()
 
 
 def test_source_errors(tmp_path):
@@ -246,7 +285,6 @@ def test_sources_of_files(tmp_path):
     lazy = _source.Source("p", path=plain)
     assert lazy.prefix() == b"a,b\n"
     assert _source.Source("q", path=tmp_path / "root").prefix() == b""
-    assert _source.temporary(plain) != _source.temporary(plain)
 
 
 @pytest.mark.parametrize(

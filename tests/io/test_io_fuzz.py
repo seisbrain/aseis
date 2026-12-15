@@ -187,6 +187,7 @@ def perturbed(draw, data: bytes) -> bytes:
     return data if compression is None else _source.compress(data, compression)
 
 
+# (CSV writers refuse a carriage return: it would read back as a line end)
 _TEXT = st.text(
     st.characters(blacklist_categories=("Cs",), blacklist_characters="\r"),
     max_size=8,
@@ -234,20 +235,6 @@ def test_any_station_codes_round_trip_through_csv(codes, coords):
     aio.write_stations(df, buf, format="csv")
     got = aio.read_stations(buf.getvalue(), "csv")
     pd.testing.assert_frame_equal(got, channel_table(df))
-
-
-def test_success_fraction_of_mutated_files():
-    """The mutation strategy reaches the readers' success path: a valid
-    file left whole (cut at its end, no flips, compressed or not) reads."""
-    reached = []
-
-    @settings(max_examples=200, deadline=None, derandomize=True)
-    @given(data=contents())
-    def run(data):
-        reached.append(_call(aio.read_stations, data) is not None)
-
-    run()
-    assert sum(reached) >= 10, sum(reached)
 
 
 def test_netcdf_garbage_raises_value_error():

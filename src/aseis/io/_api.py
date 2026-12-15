@@ -20,16 +20,16 @@ _OBSPY_KINDS = ("events", "picks", "stations")
 
 
 def _source(source, text) -> Source:
-    """The source of a reader; a NonLinLoc grid root (no file of that name,
-    a ``.hdr`` next to it) is a path too."""
-    if (
-        text is None
-        and is_path(source)
-        and not Path(source).exists()
-        and header_path(Path(source)).exists()
-    ):
+    """The source of a reader. A NonLinLoc grid path with its ``.hdr`` next
+    to it (the root, which is no file, or either file) is kept as the path
+    alone: a ``.buf`` holds raw samples, which may start like compressed
+    data."""
+    if text is None and is_path(source):
         path = Path(source)
-        return Source(str(path), path=path, extension=suffix(path.name))
+        if (not path.exists() or path.suffix in (".hdr", ".buf")) and header_path(
+            path
+        ).exists():
+            return Source(str(path), path=path, extension=suffix(path.name))
     return open_source(source, text=text)
 
 
@@ -172,7 +172,9 @@ def read_velocity_model(
     km, ``vp`` and ``vs`` in km/s), or a 3D model, an :class:`xarray.Dataset`
     with ``vp`` (and ``vs``) grids (:func:`aseis.core.velocity.velocity_grid`),
     from ``netcdf`` or ``zarr``, opened lazily (values load when first
-    used). Which of the two depends on the file, never on a keyword.
+    used; the variables, dimensions and projection are checked on reading,
+    the values by :func:`aseis.core.velocity.check_velocity_grid`). Which
+    of the two depends on the file, never on a keyword.
 
     ``source`` is a path, ``bytes`` or a file object (compressed or not),
     or literal text through ``text=``; ``format`` names the format
@@ -280,8 +282,9 @@ def write_differential_times(differential_times, path, format=None, **options) -
 def write_velocity_model(model, path, format=None, **options) -> None:
     """
     Write a velocity model: a 1D :class:`aseis.core.VelocityModel` as
-    ``csv`` or ``parquet``, a 3D model (an :class:`xarray.Dataset`) as
-    ``netcdf`` or ``zarr``.
+    ``csv`` or ``parquet``, a 3D model (an :class:`xarray.Dataset` that
+    :func:`aseis.core.velocity.check_velocity_grid` accepts) as ``netcdf``
+    or ``zarr`` (a new store: ``FileExistsError`` if ``path`` exists).
 
     ``path`` is a path, written atomically (compressed by a ``.gz``,
     ``.bz2``, ``.xz`` or ``.zst`` suffix for text formats), or a binary
@@ -295,8 +298,9 @@ def write_velocity_model(model, path, format=None, **options) -> None:
 def write_grid(grid, path, format=None, **options) -> None:
     """
     Write a grid (DataArray) or a Dataset of grids as ``nonlinloc.grid``
-    (``<root>.hdr`` and ``<root>.buf``), ``netcdf`` or ``zarr``, each
-    atomically.
+    (``<root>.hdr`` and ``<root>.buf``, each replaced atomically),
+    ``netcdf`` or ``zarr`` (a new store: ``FileExistsError`` if ``path``
+    exists).
 
     ``path`` is a path, written atomically (compressed by a ``.gz``,
     ``.bz2``, ``.xz`` or ``.zst`` suffix for text formats), or a binary

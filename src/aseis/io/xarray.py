@@ -25,6 +25,7 @@ installed and NetCDF 3 otherwise; both read back the same.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 from typing import Any
@@ -32,8 +33,16 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
+from aseis.core.velocity import check_velocity_grid
 from aseis.io._format import Format
-from aseis.io._source import COMPRESSIONS, Source, open_source, replacing, require_path
+from aseis.io._source import (
+    COMPRESSIONS,
+    Source,
+    creating_directory,
+    open_source,
+    replacing,
+    require_path,
+)
 
 __all__ = ["read_netcdf", "read_zarr", "write_netcdf", "write_zarr"]
 
@@ -59,7 +68,8 @@ def _attrs_in(attrs: dict) -> dict:
     out = {}
     for key, value in attrs.items():
         if key in _TUPLES and isinstance(value, list | tuple | np.ndarray):
-            value = tuple(float(v) for v in np.ravel(value))
+            with contextlib.suppress(TypeError, ValueError):  # (text kept as is)
+                value = tuple(float(v) for v in np.ravel(value))
         elif isinstance(value, np.generic):
             value = value.item()
         out[key] = value
@@ -102,7 +112,11 @@ def _open(target, name: str, **kwargs) -> xr.Dataset:
         raise ValueError(
             f"{name}: not a readable {kwargs.get('engine') or 'NetCDF'} file: {e}"
         ) from e
-    return _normalized(ds)
+    try:
+        return _normalized(ds)
+    except BaseException:
+        ds.close()
+        raise
 
 
 def _open_netcdf(src: Source, engine: str | None) -> xr.Dataset:
@@ -169,41 +183,66 @@ def read_zarr(path) -> xr.Dataset:
 
 def write_zarr(data, path) -> None:
     """
-    Write a grid (DataArray) or a Dataset as the zarr store (directory)
-    ``path`` (needs the ``aseis[io]`` extra), replacing an existing one: the
-    store is written next to it and swapped in when complete.
+    Write a grid (DataArray) or a Dataset as the new zarr store (directory)
+    ``path`` (needs the ``aseis[io]`` extra). The store is written next to
+    it and renamed into place when complete, so ``path`` is never a part of
+    one. ``FileExistsError`` if ``path`` exists: a directory cannot be
+    replaced in one step on every platform, and a store opened lazily
+    elsewhere would read the new chunks with its old metadata.
     """
     _require_zarr()
     dest = require_path(path, "a zarr store")
     ds = _to_write(data)
-    with replacing(dest) as tmp:
+    with creating_directory(dest) as tmp:
         ds.to_zarr(tmp, mode="w-", consolidated=False, encoding=_encoding(ds))
 
 
 # ------------------------------------------------------------------- kinds
 
 
-def _as_kind(ds: xr.Dataset, kind: str):
+def _as_kind(ds: xr.Dataset, kind: str, name: str):
     """A grid file of one variable as its DataArray (as written), of
-    several as the Dataset; a velocity model always as the Dataset."""
+    several as the Dataset; a velocity model always as the Dataset, after
+    the checks that need no values (they stay lazy; see
+    :func:`aseis.core.velocity.check_velocity_grid` for the rest)."""
+    if kind == "velocity_model":
+        problem = _model_problem(ds)
+        if problem:
+            ds.close()
+            raise ValueError(f"{name}: not a 3D velocity model: {problem}")
     if kind == "grid" and len(ds.data_vars) == 1:
-        (name,) = ds.data_vars
-        da = ds[name].rename(None) if name == _UNNAMED else ds[name]
+        (var,) = ds.data_vars
+        da = ds[var].rename(None) if var == _UNNAMED else ds[var]
         da.set_close(ds.close)  # (closing the grid closes the file)
         return da
     return ds
 
 
+def _model_problem(ds: xr.Dataset) -> str:
+    """What makes ``ds`` no 3D velocity model, judged without its values
+    ("" if nothing)."""
+    names = set(map(str, ds.data_vars))
+    if "vp" not in names or names - {"vp", "vs"}:
+        return f"its variables are {sorted(names)}, not vp and an optional vs"
+    if not isinstance(ds.attrs.get("projection"), str):
+        return "it has no projection attr"
+    if any(ds[v].ndim != 3 for v in names):
+        return "vp and vs must be 3D grids"
+    return ""
+
+
 def _check_kind(data, kind: str) -> None:
-    if kind == "velocity_model" and not isinstance(data, xr.Dataset):
-        raise TypeError(
-            "a 3D velocity model is an xarray.Dataset with vp (and vs), not "
-            f"{type(data).__name__} (write 1D models as csv or parquet)"
-        )
+    if kind == "velocity_model":
+        if not isinstance(data, xr.Dataset):
+            raise TypeError(
+                "a 3D velocity model is an xarray.Dataset with vp (and vs), not "
+                f"{type(data).__name__} (write 1D models as csv or parquet)"
+            )
+        check_velocity_grid(data)
 
 
 def _read_netcdf(src: Source, kind: str, engine: str | None = None):
-    return _as_kind(_open_netcdf(src, engine), kind)
+    return _as_kind(_open_netcdf(src, engine), kind, src.name)
 
 
 def _write_netcdf(data, dest, kind: str, engine: str | None = None) -> None:
@@ -212,7 +251,7 @@ def _write_netcdf(data, dest, kind: str, engine: str | None = None) -> None:
 
 
 def _read_zarr(src: Source, kind: str):
-    return _as_kind(_open_zarr(src), kind)
+    return _as_kind(_open_zarr(src), kind, src.name)
 
 
 def _write_zarr(data, dest, kind: str) -> None:
