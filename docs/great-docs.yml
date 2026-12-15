@@ -151,12 +151,9 @@ reference:
         - nonlinloc.locate
         - nonlinloc.locate_arrays
         - nonlinloc.travel_time_grids
-        - nonlinloc.Grid
-        - nonlinloc.Projection
+        - nonlinloc.pdf_grid
     - subtitle: NonLinLoc files
       contents:
-        - nonlinloc.read_grid
-        - nonlinloc.write_grid
         - nonlinloc.control_inputs
         - nonlinloc.parse_obs
         - nonlinloc.obs_inputs
