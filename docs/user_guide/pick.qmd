@@ -103,7 +103,7 @@ Zero-phase filters are right where timing does not depend on the onset: plots, a
 
 ## Trace edges and tapers
 
-FilterPicker ignores triggers in the first `long_window` (5 s) of each trace, while its running averages warm up; filterpicker 1.1.0 does the same. The STA/LTA functions are 0 over their first `lta`. A taper longer than that is still rising when the warm-up ends, and the rising amplitude can trigger. On a 2-minute record, a 5% taper lasts 6 s: in a test on 12 real stations, picks fell between 5.0 and 5.9 s at several of them, inside the taper. A 1% taper (1.2 s) or none gave no picks there.
+FilterPicker ignores triggers in the first `long_window` (5 s) of each trace, while its running averages warm up; filterpicker 1.1.0 does the same. The STA/LTA functions have a warm-up of about their `lta` window, where they are 0 or not yet meaningful (it differs by method). A taper longer than the warm-up is still rising when the warm-up ends, and the rising amplitude can trigger. On a 2-minute record, a 5% taper lasts 6 s: in a test on 12 real stations, picks fell between 5.0 and 5.9 s at several of them, inside the taper. A 1% taper (1.2 s) or none gave no picks there.
 
 Keep the taper shorter than the warm-up, or drop picks inside it:
 
@@ -155,7 +155,7 @@ seconds = (rows["time"] - start).dt.total_seconds()
 (seconds * tr.stats.sampling_rate).round().astype(int).tolist()
 ```
 
-With several traces, take each trace's rows by `network`, `station`, `location` and `channel`.
+With several traces, take each trace's rows by `network`, `station`, `location` and `channel`, and by its time span where one channel has several segments.
 
 ## Methods
 

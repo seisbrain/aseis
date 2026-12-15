@@ -112,6 +112,12 @@ def test_strided_inputs_are_copied_and_give_the_same_results():
             "sampling",
         ),
         (lambda: _pick.trigger_onset([X, X], R, on=1.0, off=0.0), "sampling_rate"),
+        (lambda: _pick.trigger_onset([], R[:0], on="x", off=0.0), "on: expected"),
+        (lambda: _pick.trigger_onset([], R[:0], on=1.0, off=2.0), "off"),
+        (
+            lambda: _pick.trigger_onset([], R[:0], on=1.0, off=0.0, max_length=-1.0),
+            "max_length",
+        ),
         (lambda: _pick.baer([X], R, min_up=np.inf), "min_up"),
         (lambda: _pick.ar_aic([Z], [N], [E], R, order_p=-1), "order_p"),
         (lambda: _pick.ar_aic([Z], [N, N], [E], R), "n has 2"),

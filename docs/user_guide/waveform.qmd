@@ -66,7 +66,7 @@ float64, float32, int64, int32 and int16 data are processed in Rust; other dtype
 
 ## Time windows
 
-`trim` and `slice` keep the samples nearest their bounds by default (`nearest_sample=True`), so a sample just past the end can be kept. `nearest_sample=False` keeps only the samples inside the bounds, both included. For a half-open window `[t1, t2)`, as when cutting a day into hours, use `nearest_sample=False` and end one microsecond (the precision of `UTCDateTime` comparisons) before `t2`:
+`trim` and `slice` keep the samples nearest their bounds by default (`nearest_sample=True`), so a sample just past the end can be kept. `nearest_sample=False` keeps only the samples inside the bounds, both included. For a half-open window `[t1, t2)`, as when cutting a day into hours, use `nearest_sample=False` and drop a last sample that falls exactly on `t2`:
 
 ```{python}
 import numpy as np
@@ -76,18 +76,20 @@ t2 = t1 + 2.0
 for offset in (0.0, 4e-6):  # a sample grid on t1, and one 4 µs late
     tr = aseis.Trace(np.zeros(100), header={"sampling_rate": 10.0,
                                            "starttime": t1 - 1.0 + offset})
-    for end, nearest in ((t2, True), (t2, False), (t2 - 1e-6, False)):
-        part = tr.trim(t1, end, nearest_sample=nearest)
-        name = "t2 - 1 µs" if end < t2 else "t2"
-        print(f"grid {offset * 1e6:.0f} µs late, end {name}, nearest_sample={nearest}: "
-              f"{part.stats.npts} samples, the last {part.stats.endtime - t2:+.6f} s from t2")
+    nearest = tr.trim(t1, t2)                          # the default
+    part = tr.trim(t1, t2, nearest_sample=False)       # t1 <= t <= t2
+    if part.stats.npts and part.stats.endtime == t2:   # drop a sample on t2
+        part = part.trim(endtime=t2 - part.stats.delta, nearest_sample=False)
+    print(f"grid {offset * 1e6:.0f} µs late: default {nearest.stats.npts} samples "
+          f"to {nearest.stats.endtime - t2:+.6f} s from t2; half-open "
+          f"{part.stats.npts} samples to {part.stats.endtime - t2:+.6f} s")
 ```
 
-Only the last form gives 20 samples, all before `t2`, on both grids.
+The default keeps 21 samples on both grids, the last on or after `t2`; the half-open window keeps 20, all before it. As in ObsPy, bounds are compared after rounding to 10⁻⁷ of a sample, so on very slow channels a sample a few microseconds from a bound counts as on it (at 0.01 Hz, 4 µs is 4 × 10⁻⁸ of a sample).
 
 ## Overlaps and sample grids
 
-`Stream.get_gaps` counts an overlap in samples, so two copies of the same data, one a fraction of a sample off the other's grid, look the same as two aligned copies. `merge(method=-1)` merges only traces whose overlapping samples are equal, and only when their grids agree within `misalignment_threshold` (a fraction of a sample, 0.01 by default). A trace left over after the merge is a conflict or an offset grid. A threshold smaller than the default finds offsets the default merges away:
+`Stream.get_gaps` counts an overlap in samples, so two copies of the same data, one a fraction of a sample off the other's grid, look the same as two aligned copies. `merge(method=-1)` merges overlapping traces of one id only where their overlapping samples are equal and their grids agree within `misalignment_threshold` (a positive fraction of a sample, 0.01 by default). So when two traces that `get_gaps` shows overlapping stay apart after the merge, their samples conflict or their grids are offset (traces separated by a gap stay apart too). A threshold smaller than the default finds offsets the default merges away:
 
 ```{python}
 x = np.random.default_rng(0).normal(size=3000)

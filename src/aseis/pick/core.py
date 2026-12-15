@@ -319,7 +319,7 @@ def trigger(
     off: float | None = None,
     max_length: float | None = None,
     delete_long: bool | None = None,
-    phases: Mapping[str, str] | None = None,
+    phases: Mapping[str, str | None] | None = None,
     **params,
 ) -> pd.DataFrame:
     """
@@ -417,7 +417,10 @@ def trigger_onset_arrays(
     cf : numpy.ndarray or sequence of numpy.ndarray
         The functions: a 1-D array, a 2-D array with one function per row,
         or a sequence of 1-D arrays, such as `characteristic()` returns.
-        float64 arrays are not copied.
+        Contiguous float64 rows are not copied; other rows are copied as
+        float64. Thresholds are compared in float64, so a float32 sample
+        equal to a threshold in float32 (where ObsPy compares) can fall
+        just below it here.
     sampling_rate : float or array_like
         Samples per second, one, or one per function; it converts
         ``max_length`` to samples.
@@ -513,7 +516,7 @@ def filterpicker_arrays(data, sampling_rate, **params) -> pd.DataFrame:
 
 
 def filterpicker(
-    stream, *, phases: Mapping[str, str] | None = None, **params
+    stream, *, phases: Mapping[str, str | None] | None = None, **params
 ) -> pd.DataFrame:
     """
     Pick onsets with FilterPicker (Lomax, Satriano & Vassallo, 2012).
@@ -612,7 +615,9 @@ def baer_arrays(data, sampling_rate, **params) -> pd.DataFrame:
     return pd.DataFrame({k: r[k] for k in r})
 
 
-def baer(stream, *, phases: Mapping[str, str] | None = None, **params) -> pd.DataFrame:
+def baer(
+    stream, *, phases: Mapping[str, str | None] | None = None, **params
+) -> pd.DataFrame:
     """
     The first P onset of each trace by the Baer & Kradolfer (1987) picker.
 

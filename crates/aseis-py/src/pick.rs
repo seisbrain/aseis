@@ -558,23 +558,31 @@ fn trigger<'py>(
 /// ObsPy's ``trigger_onset`` with the thresholds ``on`` and ``off``, and
 /// ``max_length`` (s) and ``delete_long`` as keyword arguments
 /// (``**params``, ``DEFAULTS["trigger"]``). NaN is below both thresholds.
+/// The thresholds and ``max_length`` are checked before any trace.
 #[pyfunction]
 #[pyo3(signature = (traces, sampling_rate, *, on, off, _debug_input_addresses=false, **params))]
 fn trigger_onset<'py>(
     py: Python<'py>,
     traces: &Bound<'py, PyAny>,
     sampling_rate: &Bound<'py, PyAny>,
-    on: f64,
-    off: f64,
+    on: &Bound<'py, PyAny>,
+    off: &Bound<'py, PyAny>,
     _debug_input_addresses: bool,
     params: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let (on, off) = (f64::get(on, "on")?, f64::get(off, "off")?);
     let mut l = trigger_length();
     apply(&mut l, params, "trigger_onset")?;
     let TriggerLength {
         max_length,
         delete_long,
     } = l;
+    // The checks of every trace, without one (an empty batch).
+    aseis_pick::trigger_onset(&[], on, off, None, false).map_err(value_error)?;
+    if let Some(s) = max_length {
+        // Finite and not negative; its samples depend on each trace's rate.
+        samples("max_length", s, 0.0, 0).map_err(value_error)?;
+    }
     let t = Traces::new(traces, sampling_rate, "traces")?;
     let mut a = Addresses::new(_debug_input_addresses);
     let data = t.data(&mut a, "traces")?;
