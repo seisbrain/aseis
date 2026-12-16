@@ -16,7 +16,7 @@ from shared import fresh_value_error, run_with_threads
 
 import aseis
 import aseis.waveform as wf
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 RATE = 100.0
 PER_TRACE = ["shift", "cluster", "stack_cc"]

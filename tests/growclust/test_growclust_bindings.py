@@ -20,7 +20,7 @@ from shared import run_with_threads
 from aseis.core.velocity import layer_nodes
 from aseis.examples import DEFAULT_MODEL
 from aseis.locate.growclust import TravelTimeTables, relocate_arrays
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 EVENT_COLUMNS = {
     "event_index",

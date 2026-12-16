@@ -1,5 +1,5 @@
 """The rewrite against the original Hypoinverse
-(``aseis.testing.reference.hypoinverse``).
+(``aseis.test.reference.hypoinverse``).
 
 Both run on the same catalogs through their ObsPy-level APIs. The
 reference wrapper writes picks rounded to 0.01 s and reads results from
@@ -24,7 +24,7 @@ from shared import requires_reference
 
 from aseis.examples import make_synthetic
 from aseis.locate.hypoinverse import locate, origin_table
-from aseis.testing.reference.hypoinverse import locate as reference
+from aseis.test.reference.hypoinverse import locate as reference
 
 pytestmark = requires_reference("hyp2000")
 

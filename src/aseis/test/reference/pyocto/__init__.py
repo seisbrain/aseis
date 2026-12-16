@@ -7,6 +7,6 @@ compiles its C++ core, or ``ASEIS_PYOCTO=1 scripts/build_reference.sh``).
 Its ``VelocityModel1D.create_model`` also needs pyrocko.
 """
 
-from aseis.testing.reference.pyocto.core import VERSION, associate, available, load
+from aseis.test.reference.pyocto.core import VERSION, associate, available, load
 
 __all__ = ["VERSION", "associate", "available", "load"]

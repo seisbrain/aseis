@@ -20,7 +20,7 @@ from shared import SAMPLE_SEED, Draws, run_with_threads, slow
 
 from aseis.examples import double_couple_tensor, radiation
 from aseis.source.hash import LIMITS, TakeoffTable, focal_mechanisms_arrays
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 # Depths (m) and velocities (m/s) of a profile, and a small table grid (m).
 LAYERS = (

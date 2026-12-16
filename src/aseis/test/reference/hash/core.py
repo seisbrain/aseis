@@ -26,9 +26,9 @@ from aseis.source.hash._catalog import (
     models,
 )
 from aseis.source.hash._warnings import EventSkippedWarning, MechanismFailedWarning
-from aseis.testing.reference import km_model
-from aseis.testing.reference._programs import ProgramError, run_program
-from aseis.testing.reference._workdir import working_directory
+from aseis.test.reference import km_model
+from aseis.test.reference._programs import ProgramError, run_program
+from aseis.test.reference._workdir import working_directory
 
 #: Limits compiled into hash_aseis (see vendor/hash/*.inc).
 MAX_VELOCITY_MODELS = 10

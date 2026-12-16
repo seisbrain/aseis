@@ -6,11 +6,11 @@ subprocess.
 The oracle needs Julia (``ASEIS_JULIA``, else ``julia`` on the PATH) and a
 Julia project with SeisDvv.jl and SeisNoise.jl pinned to
 `SEISDVV_COMMIT` and `SEISNOISE_COMMIT` (``ASEIS_SEISDVV_PROJECT``), made
-once with ``julia src/aseis/testing/reference/dvv/setup.jl <directory>`` or
-`setup_project()`. See `aseis.testing.reference.dvv.core`.
+once with ``julia src/aseis/test/reference/dvv/setup.jl <directory>`` or
+`setup_project()`. See `aseis.test.reference.dvv.core`.
 """
 
-from aseis.testing.reference.dvv.core import (
+from aseis.test.reference.dvv.core import (
     JULIA_VARIABLE,
     PROJECT_VARIABLE,
     SEISDVV_COMMIT,

@@ -15,7 +15,7 @@ from shared import run_with_threads
 
 import aseis.waveform as wf
 from aseis import examples
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 FS = 20.0
 REF, CUR = examples.make_dvv_pair(dvv=[0.004, -0.002], noise=0.1)
@@ -223,7 +223,7 @@ SCRIPT = """
 import pickle, sys
 import numpy as np
 import aseis.waveform as wf
-from aseis import examples, testing
+from aseis import examples
 ref, cur = examples.make_dvv_pair(dvv=np.linspace(-0.006, 0.006, 24), noise=0.3,
                                  correlation=True, seed=5)
 r = ref.data

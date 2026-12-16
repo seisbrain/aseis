@@ -644,7 +644,7 @@ def locate(
     Notes
     -----
     Parameters and models are checked before the catalog is read. The
-    settings are those of `aseis.testing.reference.hypoinverse.locate()`, which runs
+    settings are those of `aseis.test.reference.hypoinverse.locate()`, which runs
     the original program on the same inputs.
 
     Each event's picks are read as the phase cards of a Hypoinverse phase

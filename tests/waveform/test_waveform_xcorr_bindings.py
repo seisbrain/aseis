@@ -16,7 +16,7 @@ from shared import fresh_value_error, run_with_threads
 from waveform_helpers import RATE, shifted_pair
 
 import aseis.waveform as wf
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 A, B = shifted_pair(0.013, noise=0.05)
 T1 = np.array([[0, 1], [1, -1]], dtype=np.int64)

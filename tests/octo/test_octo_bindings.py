@@ -23,7 +23,7 @@ from octo_helpers import (
 )
 from shared import run_with_threads
 
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 F, INT = np.float64, np.int64
 

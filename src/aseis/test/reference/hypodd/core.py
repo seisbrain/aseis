@@ -27,9 +27,9 @@ from aseis.core import tables as T
 from aseis.core._relative import check_differential_times, event_numbers, station_codes
 from aseis.core.stations import StationsLike, station_table
 from aseis.locate.hypodd import DEFAULTS
-from aseis.testing.reference import km_model
-from aseis.testing.reference._programs import ProgramError, run_program
-from aseis.testing.reference._workdir import working_directory
+from aseis.test.reference import km_model
+from aseis.test.reference._programs import ProgramError, run_program
+from aseis.test.reference._workdir import working_directory
 
 #: MAXEVE0 of the aseis HypoDD build: the most events its SVD solver takes.
 MAX_SVD_EVENTS = 215

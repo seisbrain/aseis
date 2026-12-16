@@ -15,9 +15,9 @@ from aseis.core import tables as T
 from aseis.core.stations import StationLookup, StationsLike
 from aseis.core.times import to_datetime64, to_utcdatetimes
 from aseis.locate.hypoinverse import DEFAULTS, _catalog
-from aseis.testing.reference._programs import ProgramError, run_program
-from aseis.testing.reference._workdir import working_directory
-from aseis.testing.reference.hypoinverse.formats import (
+from aseis.test.reference._programs import ProgramError, run_program
+from aseis.test.reference._workdir import working_directory
+from aseis.test.reference.hypoinverse.formats import (
     PhaseLine,
     read_archive,
     station_line,

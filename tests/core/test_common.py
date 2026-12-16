@@ -18,7 +18,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
-from aseis.testing import assert_runs_on_aseis_pool, assert_strings_moved, thread_census
+from aseis.test import assert_runs_on_aseis_pool, assert_strings_moved, thread_census
 
 
 def test_inputs_are_not_copied():
@@ -107,7 +107,7 @@ if headroom:  # the limit is what the process holds now plus the headroom
     resource.setrlimit(resource.RLIMIT_AS, (size + headroom, size + headroom))
 if one_cpu:  # (the halving alone, without the address-space cap)
     n = _testing._build_pool(int(os.environ["RAYON_NUM_THREADS"]))
-    from aseis.testing import thread_census
+    from aseis.test import thread_census
     print(n, thread_census()["aseis"])
     sys.exit()
 n = _testing._pool_threads()

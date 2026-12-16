@@ -47,7 +47,7 @@ def located(synthetic):
 
 
 def test_locations_recover_the_truth(synthetic, located):
-    """Exact picks of a 1D model (ray-traced in ``aseis.testing``): the
+    """Exact picks of a 1D model (ray-traced in ``aseis.test``): the
     maximum-likelihood point is within 100 m of the truth horizontally,
     200 m in depth and 0.03 s in time (500 m grid nodes, oct-tree cells
     down to 10 m)."""
@@ -951,7 +951,7 @@ def test_invalid_arguments(synthetic):
         nll.locate(ds.catalog, ds.inventory, ds.model, solver="podvin")
     with pytest.raises(TypeError):
         nll.locate(ds.catalog, ds.inventory, ds.model, nonsense=1)
-    # keywords of aseis.testing.reference.nonlinloc.locate, some former, name their
+    # keywords of aseis.test.reference.nonlinloc.locate, some former, name their
     # replacement
     for old, new in [
         ("margin_km", "margin"),

@@ -20,7 +20,7 @@ from aseis.core import grid as G
 from aseis.core.proj import Projection
 from aseis.examples import make_synthetic
 from aseis.locate import nonlinloc as nll
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 SPECIAL = [np.nan, np.inf, -np.inf, 1e300, -1e300, 0.0, -1.0]
 #: Vel2Grid layers: top (m), vp, its gradient, vs, its gradient (m/s, 1/s),

@@ -2,7 +2,7 @@
 Test helpers: zero-copy and thread-pool checks for the bindings.
 
 The original programs, run as oracles for the differential tests, are in
-`aseis.testing.reference`. Example datasets are in `aseis.examples`.
+`aseis.test.reference`. Example datasets are in `aseis.examples`.
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def thread_census() -> dict[str, int]:
 
 _POOL_CHECK = """
 import json, sys
-from aseis.testing import thread_census
+from aseis.test import thread_census
 before = thread_census()
 exec(compile(sys.argv[1], "<pool check>", "exec"), {"__name__": "__pool_check__"})
 print(json.dumps([before, thread_census()]))
@@ -109,17 +109,19 @@ def assert_runs_on_aseis_pool(
     first use in a new process, leaves its unnamed workers running).
     Returns the census after the call (`thread_census()`).
 
-    A program test passes the calls of its entry points::
+    A program test passes the calls of its entry points:
 
-        from aseis import testing
+    ```python
+    from aseis.test import assert_runs_on_aseis_pool
 
-        testing.assert_runs_on_aseis_pool(
-            "import aseis.source.hash as ahash\n"
-            "from aseis import testing\n"
-            "d = testing.make_synthetic_dataset()\n"
-            "ahash.focal_mechanisms(d.catalog, d.inventory, d.model)\n",
-            threads=3,
-        )
+    assert_runs_on_aseis_pool(
+        "import aseis.source.hash as ahash\n"
+        "from aseis import examples\n"
+        "d = examples.make_synthetic()\n"
+        "ahash.focal_mechanisms(d.catalog, d.inventory, d.model)\n",
+        threads=3,
+    )
+    ```
 
     ``_pool_threads()`` alone cannot show this: it builds aseis's pool
     itself, whatever the program's binding used.

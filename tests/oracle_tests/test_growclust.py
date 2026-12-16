@@ -1,4 +1,4 @@
-"""The rewrite against the original GrowClust (``aseis.testing.reference.growclust``).
+"""The rewrite against the original GrowClust (``aseis.test.reference.growclust``).
 
 Both run on the same catalog, stations, differential times and model. The
 reference writes its inputs as text (latitudes to 1e-6 degrees, depths to
@@ -37,11 +37,11 @@ from aseis.core.velocity import layered_model
 from aseis.examples import make_synthetic
 from aseis.locate import catalog_differential_times
 from aseis.locate.growclust import io, relocate, relocate_tables
-from aseis.testing.reference._programs import run_program
-from aseis.testing.reference.growclust import read_catalog
-from aseis.testing.reference.growclust import relocate as reference
-from aseis.testing.reference.growclust.core import DEFAULTS as CONTROL
-from aseis.testing.reference.growclust.core import control_file, write_inputs
+from aseis.test.reference._programs import run_program
+from aseis.test.reference.growclust import read_catalog
+from aseis.test.reference.growclust import relocate as reference
+from aseis.test.reference.growclust.core import DEFAULTS as CONTROL
+from aseis.test.reference.growclust.core import control_file, write_inputs
 
 pytestmark = requires_reference("growclust")
 

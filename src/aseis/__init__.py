@@ -16,8 +16,8 @@ pydantic catalog.
 `aseis.core` holds what the programs share: event tables and their
 conversions, station tables, velocity models (`aseis.core.velocity`:
 xarray Datasets, 1D and 3D), times, warnings and parameter defaults.
-`aseis.testing` makes synthetic datasets with known truth. The
-original programs are not shipped; `aseis.testing.reference` runs them,
+`aseis.test` makes synthetic datasets with known truth. The
+original programs are not shipped; `aseis.test.reference` runs them,
 when built locally, as oracles for testing the rewrites.
 
 `aseis.waveform` runs ObsPy's trace processing in Rust; its

@@ -27,7 +27,7 @@ from stationxml_helpers import (
 )
 
 from aseis.inventory._inventory import _time_ns
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 
 def address(b: bytes) -> int:

@@ -1,6 +1,6 @@
 """
 Differential tests against the original PyOcto (``pyocto==0.2.2`` from
-PyPI, see :mod:`aseis.testing.reference.pyocto`); they run with ``pytest
+PyPI, see :mod:`aseis.test.reference.pyocto`); they run with ``pytest
 --oracle``. Legacy mode (``legacy_pyocto=True``) must reproduce the
 original bit for bit; the default mode differs only where the cache of
 tried pick groups mattered (PORTING.md, deviation 1), which these inputs
@@ -34,7 +34,7 @@ from octo_helpers import (
 from shared import requires_reference
 
 import aseis.associate.octo as po
-from aseis.testing.reference import pyocto as ref
+from aseis.test.reference import pyocto as ref
 
 pytestmark = requires_reference("pyocto")
 

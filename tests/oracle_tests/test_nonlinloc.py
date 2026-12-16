@@ -1,5 +1,5 @@
 """
-The rewrite against the original NonLinLoc (``aseis.testing.reference.nonlinloc``):
+The rewrite against the original NonLinLoc (``aseis.test.reference.nonlinloc``):
 locations, travel-time grids and every file the original programs write
 (grids, control file, observations, hyp and scatter files), read and
 written back by :mod:`aseis.locate.nonlinloc`.
@@ -25,7 +25,7 @@ from shared import requires_reference
 from aseis.core import grid as G
 from aseis.examples import make_synthetic
 from aseis.locate import nonlinloc as nll
-from aseis.testing.reference.nonlinloc import locate as reference_locate
+from aseis.test.reference.nonlinloc import locate as reference_locate
 
 pytestmark = requires_reference("Vel2Grid", "Grid2Time", "NLLoc")
 
@@ -621,8 +621,8 @@ def test_nlloc_on_3d_grids(tmp_path):
     from aseis.core._events import pick_table
     from aseis.core.stations import StationLookup
     from aseis.examples import load
-    from aseis.testing.reference._programs import run_program
-    from aseis.testing.reference.nonlinloc.core import write_observations
+    from aseis.test.reference._programs import run_program
+    from aseis.test.reference.nonlinloc.core import write_observations
 
     ex = load("synthetic3d")
     frame = G.projection_of(ex.model["vp"])
@@ -713,7 +713,7 @@ def test_vp_vs_ratio_matches_nlloc(run, tmp_path, phases):
     grids too, an S pick with a used P pick of its station still takes the
     P grid times the ratio, and S000's S picks (no P pick) take their S
     grids."""
-    from aseis.testing.reference._programs import run_program
+    from aseis.test.reference._programs import run_program
 
     _, _, wd = run
     ratio = 1.70

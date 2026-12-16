@@ -640,16 +640,16 @@ class TestGeo:
     def test_epicentral_distance(self):
         from obspy.geodetics import gps2dist_azimuth
 
-        from aseis import testing
+        from aseis import test
 
-        metres = testing.epicentral_distance(35.0, -120.0, 35.5, -119.0)
+        metres = test.epicentral_distance(35.0, -120.0, 35.5, -119.0)
         assert metres == pytest.approx(gps2dist_azimuth(35.0, -120.0, 35.5, -119.0)[0])
 
     def test_thread_census_reads_task_names(self, tmp_path, monkeypatch):
         # A stand-in for /proc/self/task, so this runs on every platform:
         # the main thread, a pool worker, an unnamed and a named thread, and
         # one that ended while it was read (no comm).
-        from aseis import testing
+        from aseis import test
 
         tasks = tmp_path / "task"
         for tid, name in [(os.getpid(), "python"), (1, "aseis-0"), (2, "python")]:
@@ -658,14 +658,14 @@ class TestGeo:
         (tasks / "3").mkdir()
         (tasks / "4").mkdir()
         (tasks / "4" / "comm").write_text("tokio-runtime\n")
-        real = testing.Path
+        real = test.Path
         monkeypatch.setattr(
-            testing, "Path", lambda p: tasks if p == "/proc/self/task" else real(p)
+            test, "Path", lambda p: tasks if p == "/proc/self/task" else real(p)
         )
-        assert testing.thread_census() == {"aseis": 1, "unnamed": 1, "named": 1}
+        assert test.thread_census() == {"aseis": 1, "unnamed": 1, "named": 1}
         tasks = tmp_path / "missing"  # (no /proc: not Linux; read late)
         with pytest.raises(RuntimeError, match="needs Linux"):
-            testing.thread_census()
+            test.thread_census()
 
     def test_synthetic_dataset_across_antimeridian(self):
         from aseis.examples import make_synthetic

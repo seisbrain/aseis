@@ -25,7 +25,7 @@ from shared import run_with_threads, slow
 import aseis.locate.hypoinverse as hp
 from aseis.locate.hypoinverse import CrustModel, locate_arrays
 from aseis.locate.hypoinverse.formats import _text_arrays
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 TESTONE = Path(__file__).parents[2] / "vendor" / "hypoinverse" / "testone"
 

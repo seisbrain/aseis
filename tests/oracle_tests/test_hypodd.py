@@ -1,5 +1,5 @@
 """The rewrite against the original HypoDD and ph2dt (black-box binaries
-run by :mod:`aseis.testing.reference.hypodd`) on synthetic catalogs.
+run by :mod:`aseis.test.reference.hypodd`) on synthetic catalogs.
 
 Tolerances: hypoDD.reloc prints latitudes and longitudes to 1e-6 degrees
 (0.1 m) and depths to 1 m. Each test states what it measured; its caps
@@ -49,8 +49,8 @@ from aseis.core.stations import station_table
 from aseis.core.velocity import layered_model
 from aseis.examples import make_synthetic
 from aseis.locate.hypodd import io
-from aseis.testing.reference import hypodd as reference
-from aseis.testing.reference._programs import run_program
+from aseis.test.reference import hypodd as reference
+from aseis.test.reference._programs import run_program
 
 pytestmark = requires_reference("ph2dt", "hypoDD")
 
@@ -472,8 +472,8 @@ def test_borehole_stations_under_a_velocity_inversion(tmp_path):
 def test_reference_argument_errors(noisy, monkeypatch, tmp_path):
     from types import SimpleNamespace
 
-    from aseis.testing.reference._programs import ProgramError
-    from aseis.testing.reference.hypodd import core as reference_core
+    from aseis.test.reference._programs import ProgramError
+    from aseis.test.reference.hypodd import core as reference_core
 
     args = (noisy.catalog, noisy.inventory, noisy.model)
     with pytest.raises(ValueError, match="give cross_dt"):
@@ -681,7 +681,7 @@ def test_read_inputs_matches_the_compiled_hypodd(tmp_path, data, top_shift):
     data counts within 3: reweighting in single precision moves a few
     observations across the residual cutoffs.
     """
-    from aseis.testing.reference._programs import run_program
+    from aseis.test.reference._programs import run_program
 
     kinds = {"both": ("cc", "ct"), "ct": ("ct",), "cc": ("cc",)}[data]
     write_hypodd_files(

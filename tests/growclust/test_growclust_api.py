@@ -761,7 +761,7 @@ def test_defaults_are_the_defaults(dataset, dts):
 
     from aseis.core._params import Defaults
     from aseis.locate.growclust import DEFAULTS, events_table, relocate_tables
-    from aseis.testing.reference.growclust.core import DEFAULTS as REFERENCE_DEFAULTS
+    from aseis.test.reference.growclust.core import DEFAULTS as REFERENCE_DEFAULTS
 
     assert isinstance(DEFAULTS, Defaults)
     with pytest.raises(TypeError):

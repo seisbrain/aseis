@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 from pick_helpers import RATE, onset_signal, three_component
 from shared import fresh_value_error, run_with_threads
 
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 X = onset_signal(0, n=3000, at=2000)
 Z, N, E = three_component(1, n=3000, p=1200, s=2000)

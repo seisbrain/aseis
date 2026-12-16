@@ -16,7 +16,7 @@
 # The original programs (HASH, Hypoinverse, NonLinLoc, GrowClust, HypoDD) are
 # not built here, so differential tests against them skip; they run locally
 # (AGENTS.md). Coverage is therefore measured without them, and the reference
-# wrappers in src/aseis/testing/reference are left out of the Python figure.
+# wrappers in src/aseis/test/reference are left out of the Python figure.
 
 name: test
 
@@ -50,7 +50,7 @@ env:
   # dependencies, except on tags.
   USE_CACHE: ${{ !startsWith(github.ref, 'refs/tags/') }}
   # Coverage floors (lines), measured without the reference programs:
-  # Python 100% (src/aseis/testing/reference excluded), Rust 98.97% (aseis-py
+  # Python 100% (src/aseis/test/reference excluded), Rust 98.97% (aseis-py
   # excluded), rounded down. AGENTS.md's per-program minimum is 90%.
   PYTHON_COVERAGE_MIN: "100"
   RUST_COVERAGE_MIN: "98"
@@ -108,7 +108,7 @@ jobs:
         run: .venv/bin/python -m pytest tests -q -ra -p no:cacheprovider --cov=src/aseis --cov-report=
       - name: report
         run: |
-          .venv/bin/python -m coverage report --omit='src/aseis/testing/reference/*' --show-missing --skip-covered \
+          .venv/bin/python -m coverage report --omit='src/aseis/test/reference/*' --show-missing --skip-covered \
             --fail-under="${PYTHON_COVERAGE_MIN}" | tee coverage.txt
       - name: summary
         if: ${{ !cancelled() }}

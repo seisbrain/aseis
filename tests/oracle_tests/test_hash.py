@@ -1,4 +1,4 @@
-"""The rewrite against the original HASH (``aseis.testing.reference.hash``)."""
+"""The rewrite against the original HASH (``aseis.test.reference.hash``)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from aseis.core._params import Defaults
 from aseis.examples import make_synthetic
 from aseis.io import hash as hio
 from aseis.source.hash import DEFAULTS, focal_mechanisms, focal_mechanisms_arrays
-from aseis.testing.reference.hash import focal_mechanisms as reference
+from aseis.test.reference.hash import focal_mechanisms as reference
 
 pytestmark = requires_reference("hash_aseis")
 
@@ -84,7 +84,7 @@ def test_defaults_come_from_the_port(dataset, monkeypatch):
     assert {"n_trials", "azimuth_uncertainty", "takeoff_uncertainty"} <= shared
     assert all(ref[name].default == port[name].default for name in shared)
     # Changed defaults reach hash_aseis.
-    mod = importlib.import_module("aseis.testing.reference.hash.core")
+    mod = importlib.import_module("aseis.test.reference.hash.core")
     changed = dict(
         min_observations=7,
         max_azimuthal_gap=80.0,

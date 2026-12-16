@@ -42,7 +42,7 @@
 //! * Parallel work: release the GIL with [`detach`], not ``py.detach``,
 //!   so rayon runs on aseis's own pool, which shrinks instead of panicking
 //!   when threads cannot be started. Prove it in the program's Python
-//!   tests with ``aseis.testing.assert_runs_on_aseis_pool`` (Linux).
+//!   tests with ``aseis.test.assert_runs_on_aseis_pool`` (Linux).
 //!   Serial work that scales with the input (parsing and formatting text,
 //!   file I/O, element-wise loops) also runs without the GIL, with
 //!   ``py.detach``, which is right only when nothing inside reaches rayon.
@@ -1546,7 +1546,7 @@ mod testing {
 
     /// The sum of ``0..n`` computed on rayon's global pool (``py.detach``,
     /// not [`detach`]): what a binding must not do, for the tests of
-    /// ``aseis.testing.assert_runs_on_aseis_pool``.
+    /// ``aseis.test.assert_runs_on_aseis_pool``.
     #[pyfunction]
     fn _sum_on_global_pool(py: Python<'_>, n: u64) -> u64 {
         py.detach(|| (0..n).into_par_iter().sum())

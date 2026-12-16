@@ -24,9 +24,9 @@ from aseis.core._events import (
     reference_origin,
 )
 from aseis.core.stations import StationLookup, StationsLike
-from aseis.testing.reference import km_model
-from aseis.testing.reference._programs import ProgramError, run_program
-from aseis.testing.reference._workdir import working_directory
+from aseis.test.reference import km_model
+from aseis.test.reference._programs import ProgramError, run_program
+from aseis.test.reference._workdir import working_directory
 
 PROGRAM = "nonlinloc"
 KM_PER_DEG = 111.19492664455873

@@ -216,13 +216,13 @@ fn wrapper_layered_sal() {
     );
 }
 
-/// The data of `aseis.testing` as the aseis wrapper locates them (the
-/// setup of `aseis.testing.reference.hypoinverse.locate`): SAL with the testing
+/// The data of `aseis.test` as the aseis wrapper locates them (the
+/// setup of `aseis.test.reference.hypoinverse.locate`): SAL with the testing
 /// model, P and S picks at stations at sea level, events at 6-14 km, and
 /// header trials from a catalog a few km from the truth.
 fn catalog_trial_case(name: &str, n_events: usize) -> Case {
-    let ptext = "SYNP aseis.testing P\n 5.00 0.00\n 6.00 4.00\n 6.6015.00\n 8.0030.00\n";
-    let stext = "SYNS aseis.testing S\n 2.86 0.00\n 3.43 4.00\n 3.7715.00\n 4.5730.00\n";
+    let ptext = "SYNP aseis.test P\n 5.00 0.00\n 6.00 4.00\n 6.6015.00\n 8.0030.00\n";
+    let stext = "SYNS aseis.test S\n 2.86 0.00\n 3.43 4.00\n 3.7715.00\n 4.5730.00\n";
     let layered = |text: &str| VelocityModel::Layered(read_crh(text).unwrap().1);
     let sp = SynthSpec {
         seed: 7,

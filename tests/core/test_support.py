@@ -681,7 +681,7 @@ class TestGrowClustInputs:
             relative.check_differential_times(self._table().iloc[:0], reads_cc=True)
 
     def test_growclust_reference_warns(self, small_synthetic, tmp_path):
-        from aseis.testing.reference.growclust.core import write_inputs
+        from aseis.test.reference.growclust.core import write_inputs
 
         dt = relative.catalog_differential_times(small_synthetic.catalog).drop(
             columns="cc"

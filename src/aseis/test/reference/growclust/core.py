@@ -21,9 +21,9 @@ from aseis.core._relative import (
     station_codes,
 )
 from aseis.core.velocity import check_layered_model, layer_nodes, layered_model
-from aseis.testing.reference import km_model
-from aseis.testing.reference._programs import ProgramError, run_program
-from aseis.testing.reference._workdir import working_directory
+from aseis.test.reference import km_model
+from aseis.test.reference._programs import ProgramError, run_program
+from aseis.test.reference._workdir import working_directory
 
 PROGRAM = "growclust"
 

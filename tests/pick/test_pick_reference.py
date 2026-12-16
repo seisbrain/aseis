@@ -19,7 +19,7 @@ from obspy.signal import trigger as obspy_trigger
 from pick_helpers import RATE, onset_signal, three_component, wavelet
 
 import aseis.pick as ap
-import aseis.testing.reference.pick as ref
+import aseis.test.reference.pick as ref
 
 
 @pytest.mark.parametrize("seed", range(4))

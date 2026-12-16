@@ -31,7 +31,7 @@ from shared import run_with_threads
 
 from aseis.inventory import fft_frequencies
 from aseis.inventory._compile import compile_responses
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 DTYPES = ("float64", "float32", "int64", "int32", "int16")
 

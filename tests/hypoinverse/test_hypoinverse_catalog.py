@@ -42,8 +42,8 @@ from aseis.locate.hypoinverse import (
     weight_codes,
 )
 from aseis.locate.hypoinverse._catalog import pick_uncertainty
-from aseis.testing.reference import hypoinverse as reference
-from aseis.testing.reference.hypoinverse.formats import PhaseLine
+from aseis.test.reference import hypoinverse as reference
+from aseis.test.reference.hypoinverse.formats import PhaseLine
 
 
 @pytest.fixture(scope="module")

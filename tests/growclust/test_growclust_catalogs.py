@@ -624,7 +624,7 @@ def test_reference_inputs_are_built_independently(dataset):
     from obspy.core.inventory import Station
 
     from aseis.core.stations import station_table
-    from aseis.testing.reference.growclust.core import _reference_origin, _station_rows
+    from aseis.test.reference.growclust.core import _reference_origin, _station_rows
 
     cat = dataset.catalog.copy()
     cat[1].preferred_origin_id = cat[2].origins[0].resource_id
@@ -650,7 +650,7 @@ def test_reference_station_reader_reads_missing_values(dataset, tmp_path, monkey
     elevation); the largest distance skips NaN coordinates and is computed
     in blocks of events."""
     from aseis.core.stations import station_table
-    from aseis.testing.reference.growclust import core as ref
+    from aseis.test.reference.growclust import core as ref
 
     table = station_table(dataset.inventory)
     odd = table.astype({"network": object, "elevation": object})

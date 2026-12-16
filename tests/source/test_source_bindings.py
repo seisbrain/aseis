@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 from shared import run_with_threads
 
 import aseis.source as asrc
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 RATE = 100.0
 rng = np.random.default_rng(11)

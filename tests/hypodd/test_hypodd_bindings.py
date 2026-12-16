@@ -20,7 +20,7 @@ from shared import SAMPLE_SEED, run_with_threads, slow
 import aseis.locate.hypodd as hypodd
 from aseis.core.velocity import layered_model
 from aseis.locate.hypodd._catalog import model_columns
-from aseis.testing import assert_runs_on_aseis_pool
+from aseis.test import assert_runs_on_aseis_pool
 
 PH2DT = dict(min_links=2, min_observations=4, max_distance=200000.0)
 MODEL = layered_model(
