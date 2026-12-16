@@ -236,6 +236,26 @@ def derived_uncertainty(uncertainty, lower, upper) -> np.ndarray:
     return np.where(np.isnan(unc), side, unc)
 
 
+def _reference_arrivals(tables) -> pd.DataFrame:
+    """
+    The arrivals of each event's reference origin (`preferred_origins()`),
+    the last one of each event and pick.
+    """
+    arrivals = tables.arrivals
+    if not len(arrivals):
+        return arrivals
+    ref = preferred_origins(tables)
+    # (event, origin) keys: origin ids may repeat across events.
+    arr = arrivals[
+        isin(
+            keys(arrivals, "event_id", "origin_id"),
+            keys(ref, "event_id", "resource_id"),
+        )
+    ]
+    # Arrivals name picks of their own event only.
+    return arr.drop_duplicates(["event_id", "pick_id"], keep="last")
+
+
 def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataFrame:
     """
     The picks of the given phases, with a ``phase`` column (P or S, by
@@ -260,16 +280,7 @@ def phase_picks(tables, phases=("P", "S"), *, arrivals: bool = True) -> pd.DataF
     weight = np.full(len(picks), np.nan)
     arrival_id = np.full(len(picks), "", dtype=object)
     if len(tables.arrivals):
-        ref = preferred_origins(tables)
-        # (event, origin) keys: origin ids may repeat across events.
-        arr = tables.arrivals[
-            isin(
-                keys(tables.arrivals, "event_id", "origin_id"),
-                keys(ref, "event_id", "resource_id"),
-            )
-        ]
-        # Arrivals name picks of their own event only.
-        arr = arr.drop_duplicates(["event_id", "pick_id"], keep="last")
+        arr = _reference_arrivals(tables)
         pos = pd.Index(keys(arr, "event_id", "pick_id")).get_indexer(
             keys(picks, "event_id", "resource_id")
         )

@@ -22,11 +22,11 @@ from aseis.core import warnings as aw
 from aseis.core.checks import require_columns
 from aseis.core.geo import degrees_to_metres, gps2dist_azimuth
 from aseis.core.select import (
+    _reference_arrivals,
     join_stations,
     offsets,
     phase_picks,
     polarity_codes,
-    preferred_origins,
     reference_origins,
 )
 from aseis.core.stations import StationsLike
@@ -199,16 +199,7 @@ def _arrival_rays(tables, picks: pd.DataFrame, takeoff_uncertainty: float):
     several do), NaN where it has none or the arrival lacks an azimuth or
     takeoff angle, and the first such ray of each station of each event.
     """
-    ref = preferred_origins(tables)
-    arr = tables.arrivals
-    if len(arr):
-        own = pd.MultiIndex.from_arrays(
-            [ref["event_id"].to_numpy(), ref["resource_id"].to_numpy()]
-        )
-        at = pd.MultiIndex.from_arrays(
-            [arr["event_id"].to_numpy(), arr["origin_id"].to_numpy()]
-        )
-        arr = arr[at.isin(own)].drop_duplicates(["event_id", "pick_id"], keep="last")
+    arr = _reference_arrivals(tables)
     cols = ["azimuth", "takeoff_angle", "takeoff_angle_uncertainty", "distance"]
     merged = picks[["event_id", "resource_id"]].merge(
         arr[["event_id", "pick_id", *cols]],
