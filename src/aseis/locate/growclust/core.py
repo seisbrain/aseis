@@ -16,15 +16,15 @@ from aseis._aseis import growclust as _growclust
 from aseis.core import grid as G
 from aseis.core import warnings as aw
 from aseis.core._keys import id_strings
-from aseis.core.checks import require_columns
-from aseis.core.params import Defaults, reject_unknown
-from aseis.core.proj import Projection, as_projection
-from aseis.core.relative import (
+from aseis.core._relative import (
     DT_COLUMNS,
     check_differential_times,
     dt_events,
     growclust_rxcor,
 )
+from aseis.core.checks import require_columns
+from aseis.core.params import Defaults, reject_unknown
+from aseis.core.proj import Projection, as_projection
 from aseis.core.stations import StationsLike, channel_table, first_channels
 from aseis.core.times import checked_ns, epoch_seconds
 from aseis.core.velocity import (
@@ -35,7 +35,7 @@ from aseis.core.velocity import (
     layered_model,
     require_1d,
 )
-from aseis.growclust._warnings import (
+from aseis.locate.growclust._warnings import (
     DifferentialTimeWarning,
     GridSourceWarning,
     MissingCorrelationWarning,
@@ -65,7 +65,7 @@ _RUST_NAMES = {
     "min_ray_parameter": "rayparam_min",
 }
 
-#: The keywords of `relocate_tables()` (and `aseis.growclust.relocate()`)
+#: The keywords of `relocate_tables()` (and `aseis.locate.growclust.relocate()`)
 #: and, in the comment, the GrowClust (``grow_params``) or GrowClust3D
 #: parameter of each.
 _KEYWORDS = (
@@ -830,7 +830,7 @@ def _kind_missing(dts: pd.DataFrame) -> np.ndarray:
 def _rxcor(dts: pd.DataFrame, inferred: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """
     GrowClust's rxcor of each checked differential time
-    (`aseis.core.relative.growclust_rxcor()`: ``cc`` in [-1, 1] as given,
+    (`aseis.core._relative.growclust_rxcor()`: ``cc`` in [-1, 1] as given,
     1.0 where NaN) and the failed correlations: a cross-correlation time
     (``kind`` "cc") with ``cc`` NaN is a failed correlation: those rows are
     returned to be left out, with a `MissingCorrelationWarning` that
@@ -1026,7 +1026,7 @@ def _check_sources(used, stas: pd.DataFrame, projection: Projection) -> None:
     `GridSourceWarning` for grids whose ``source`` attr (x, y,
     depth, m) is more than 1 m from their station's position in the grid's
     frame (``projection`` for grids without one) and depth below sea level
-    (elevation and burial depth, as `aseis.nonlinloc.travel_time_grids()`
+    (elevation and burial depth, as `aseis.locate.nonlinloc.travel_time_grids()`
     places it).
     """
     by_frame: dict[str, tuple[list, list]] = {}
@@ -1187,7 +1187,7 @@ def _mean_elevation(arrays: dict) -> float:
 #: What to do with a 3D velocity model, which the relocation does not take.
 THREE_D_ALTERNATIVE = (
     "compute its travel-time grids first, grids = "
-    "aseis.nonlinloc.travel_time_grids(stations, velocity_model) (labels= "
+    "aseis.locate.nonlinloc.travel_time_grids(stations, velocity_model) (labels= "
     "limits them to the stations the differential times use; phases=('P',) "
     "for a model without vs), then relocate with grids=grids and no "
     "velocity_model"
@@ -1258,7 +1258,7 @@ def relocate_tables(
 
     The algorithm is GrowClust (Trugman & Shearer, 2017) with a 1D velocity
     model, or GrowClust3D (Trugman et al., 2023) with a projection or
-    travel-time grids. For a catalog use `aseis.growclust.relocate()`.
+    travel-time grids. For a catalog use `aseis.locate.growclust.relocate()`.
 
     Parameters
     ----------
@@ -1283,7 +1283,7 @@ def relocate_tables(
     grids : Mapping or iterable, optional
         Travel-time grids (``TIME`` or ``TIME2D`` DataArrays of
         `aseis.core.grid`, or Datasets with a ``time`` variable, as
-        `aseis.nonlinloc.travel_time_grids()` returns them), keyed by
+        `aseis.locate.nonlinloc.travel_time_grids()` returns them), keyed by
         ``(station label, phase)`` with labels ``NET_STA_LOC``
         (`aseis.core.grid.station_label()`) and phase ``"P"`` or
         ``"S"``, or an iterable of grids with ``station`` and ``phase``
@@ -1313,11 +1313,11 @@ def relocate_tables(
     tt_dep0, tt_dep1, tt_ddep : float, optional
         Depths of the travel-time tables of a 1D velocity model (m below
         the datum): first, last and spacing, which is also the velocity
-        model's interpolation step. None: `aseis.growclust.table_grid()`'s
+        model's interpolation step. None: `aseis.locate.growclust.table_grid()`'s
         (0, 1.5 x the deepest event + 10000 m, at least 500 m).
     tt_del0, tt_del1, tt_ddel : float, optional
         Distances of the travel-time tables (m): first, last and spacing.
-        None: `aseis.growclust.table_grid()`'s (0, the farthest station
+        None: `aseis.locate.growclust.table_grid()`'s (0, the farthest station
         + 20000 m, at least 1000 m).
     distmax : float, default 8000.0
         Largest distance (m) between two cluster centroids to try a merge.
@@ -1465,7 +1465,7 @@ def relocate_tables(
     GrowClust reads as rxcor (``min_cc``, ``min_pair_cc`` and
     ``min_cc_keep`` select on it), in [-1, 1] or NaN where none was
     measured. ``kind`` is "ct" (catalog time) or "cc" (cross-correlation
-    time); where missing, `aseis.core.relative.check_differential_times()`
+    time); where missing, `aseis.locate.check_differential_times()`
     infers "cc" where ``cc`` is finite, else "ct". A catalog time without a
     ``cc`` counts as fully correlated (rxcor 1.0); a cross-correlation time
     with ``cc`` NaN is a failed correlation and is left out. A ``weight``
@@ -1495,7 +1495,7 @@ def relocate_tables(
 
     A 3D velocity model (`aseis.core.velocity.velocity_grid()`) is a
     ``ValueError``: compute its grids with
-    `aseis.nonlinloc.travel_time_grids()` (3D grids on the model's nodes
+    `aseis.locate.nonlinloc.travel_time_grids()` (3D grids on the model's nodes
     and in its frame, which becomes the relocation projection) and pass
     them as ``grids``. Its ``labels`` keyword limits the work to the
     stations that the differential times use, which matters on a large
@@ -1507,7 +1507,7 @@ def relocate_tables(
     if not isinstance(events, pd.DataFrame):
         raise TypeError(
             "events must be a pandas DataFrame (see events_table); for a "
-            "catalog use aseis.growclust.relocate"
+            "catalog use aseis.locate.growclust.relocate"
         )
     velocity_model, config = _checked(options, velocity_model, grids, projection)
     _check_sizes(

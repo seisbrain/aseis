@@ -18,10 +18,10 @@ from obspy.signal.cross_correlation import (
 from waveform_helpers import RATE, dataset_with_waveforms, shifted_pair
 
 import aseis
-import aseis.growclust as grow
-import aseis.hypodd as hdd
+import aseis.locate.growclust as grow
+import aseis.locate.hypodd as hdd
 import aseis.waveform as wf
-from aseis.core.relative import (
+from aseis.core._relative import (
     DT_ALL_COLUMNS,
     catalog_differential_times,
     check_differential_times,

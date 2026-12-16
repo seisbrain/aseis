@@ -7,7 +7,7 @@ search) and NonLinLoc file formats. See `locate()` for catalogs,
 (`aseis.core.grid`) and projections `aseis.core.proj.Projection`.
 """
 
-from aseis.nonlinloc._files import (
+from aseis.locate.nonlinloc._files import (
     CONTROL_FIELDS,
     control_inputs,
     format_control,
@@ -21,7 +21,7 @@ from aseis.nonlinloc._files import (
     write_obs,
     write_scatter,
 )
-from aseis.nonlinloc._warnings import (
+from aseis.locate.nonlinloc._warnings import (
     DuplicatePickWarning,
     EventSkippedWarning,
     GridFailedWarning,
@@ -30,7 +30,7 @@ from aseis.nonlinloc._warnings import (
     NonLinLocWarning,
     PickSkippedWarning,
 )
-from aseis.nonlinloc.core import (
+from aseis.locate.nonlinloc.core import (
     DEFAULTS,
     DROP_REASONS,
     IGNORE_REASONS,

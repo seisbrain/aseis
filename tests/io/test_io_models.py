@@ -21,11 +21,11 @@ from io_helpers import model_1d, model_3d
 import aseis.io as aio
 from aseis.core import grid as G
 from aseis.core import velocity
-from aseis.growclust import io as gio
-from aseis.hypodd import io as hio
-from aseis.hypoinverse import formats as hpf
 from aseis.io import grid as agrid
-from aseis.nonlinloc import format_control
+from aseis.locate.growclust import io as gio
+from aseis.locate.hypodd import io as hio
+from aseis.locate.hypoinverse import formats as hpf
+from aseis.locate.nonlinloc import format_control
 
 VENDOR_CRH = (
     Path(__file__).parents[2] / "vendor" / "hypoinverse" / "testone" / "gey.crh"
@@ -103,7 +103,7 @@ def test_crh_round_trips_the_hypoinverse_model():
     np.testing.assert_array_equal(model["depth"], params["top"])
     np.testing.assert_array_equal(model["vp"], params["velocity"])
     np.testing.assert_array_equal(model["vs"], params["velocity"] / 1.78)
-    from aseis.hypoinverse._catalog import layered_model
+    from aseis.locate.hypoinverse._catalog import layered_model
 
     again = layered_model(model, "P").parameters()
     for key in ("top", "velocity"):
@@ -560,5 +560,5 @@ def test_model_readers_take_any_text(text, fmt, options):
 def test_hypoinverse_formats_module_is_named():
     """formats() names the module of each format's lossless functions."""
     table = aio.formats("velocity_model").set_index("name")["module"]
-    assert table["hypoinverse.crh"] == "aseis.hypoinverse.formats"
+    assert table["hypoinverse.crh"] == "aseis.locate.hypoinverse.formats"
     assert isinstance(table, pd.Series)

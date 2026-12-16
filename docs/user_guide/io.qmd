@@ -8,7 +8,7 @@ title: "Files and formats"
 |---|---|---|---|
 | stations | `read_stations` | channel table (network, station, location, channel, latitude, longitude, elevation and depth in m) | `write_stations` |
 | events | `read_events` | `aseis.core.EventTables` (picks are its `picks` table) | `write_events` |
-| differential times | `read_differential_times` | the table of `aseis.core.relative.check_differential_times` | `write_differential_times` |
+| differential times | `read_differential_times` | the table of `aseis.locate.check_differential_times` | `write_differential_times` |
 | velocity models | `read_velocity_model` | an `xarray.Dataset`, 1D or 3D | `write_velocity_model` |
 | grids | `read_grid` | an `xarray.DataArray`, or a `Dataset` for a file of several grids | `write_grid` |
 

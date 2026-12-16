@@ -2,12 +2,12 @@
 
 The run files are built here from the catalog's ObsPy objects (events,
 reference origins, picks and their arrivals, magnitudes) and the station
-table, independently of the aseis.hypodd port and of the shared readers
+table, independently of the aseis.locate.hypodd port and of the shared readers
 of `aseis.core.select`, so that the original programs check the
 port's reading of the catalog as well as its algorithms. Shared are the
-defaults (`aseis.hypodd.DEFAULTS`), so that both programs get the
+defaults (`aseis.locate.hypodd.DEFAULTS`), so that both programs get the
 same parameters, the event and station numbering of
-`aseis.core.relative`, the checks of differential time tables, and
+`aseis.core._relative`, the checks of differential time tables, and
 `aseis.core.tables` for the output.
 """
 
@@ -24,11 +24,11 @@ import pandas as pd
 import xarray as xr
 
 from aseis.core import tables as T
+from aseis.core._relative import check_differential_times, event_numbers, station_codes
 from aseis.core.programs import ProgramError, run_program
-from aseis.core.relative import check_differential_times, event_numbers, station_codes
 from aseis.core.stations import StationsLike, station_table
 from aseis.core.workdir import working_directory
-from aseis.hypodd import DEFAULTS
+from aseis.locate.hypodd import DEFAULTS
 from aseis.reference import km_model
 
 #: MAXEVE0 of the aseis HypoDD build: the most events its SVD solver takes.
@@ -389,7 +389,7 @@ def relocate(
 
     The catalog (an ObsPy or obsplus pydantic Catalog, the latter
     converted to ObsPy) is read from its objects as
-    `aseis.hypodd.relocate()` reads it, but by code of its own: the
+    `aseis.locate.hypodd.relocate()` reads it, but by code of its own: the
     events with a complete reference origin (preferred, else last), each
     station at its first channel, and the first P and S pick per event,
     station and phase (a pick without a phase hint takes that of the last
@@ -398,11 +398,11 @@ def relocate(
     negative one (ph2dt's flag of a pick to use always) keeps its sign.
     The top of the velocity model
     is the datum of depths and station elevations. The parameters mean
-    the same, with the same defaults (`aseis.hypodd.DEFAULTS`).
+    the same, with the same defaults (`aseis.locate.hypodd.DEFAULTS`).
     Catalog differential times are made by ph2dt from the picks, unless
     ``catalog_dt`` gives them or ``use_catalog`` is False; waveform
     cross-correlation differential times can be added with ``cross_dt``.
-    Events are numbered by `aseis.core.relative.event_numbers()`.
+    Events are numbered by `aseis.core._relative.event_numbers()`.
 
     HypoDD is not bundled in aseis wheels because its license does not allow
     redistribution of modified code; build it locally with
@@ -418,20 +418,20 @@ def relocate(
         Layered model (constant velocity layers, depths of layer tops).
     catalog_dt, cross_dt
         Optional catalog and cross-correlation differential times
-        (`aseis.core.relative` tables). Catalog rows take their
+        (`aseis.core._relative` tables). Catalog rows take their
         travel_time_1 and travel_time_2 columns when given, else dt and 0.
     use_catalog
         Use catalog differential times (default True); False relocates
         with ``cross_dt`` alone (IDAT).
     min_weight, max_separation, max_neighbors, min_links,
     min_observations, max_observations
-        As in `aseis.hypodd.catalog_differential_times()` (lengths in m).
+        As in `aseis.locate.hypodd.catalog_differential_times()` (lengths in m).
     max_distance, min_obs_cc, min_obs_ct, iterations, remove_airquakes
-        As in `aseis.hypodd.relocate()` (lengths in m); ``max_distance``
+        As in `aseis.locate.hypodd.relocate()` (lengths in m); ``max_distance``
         sets ph2dt's MAXDIST and hypoDD's DIST, by default 500000 and
         150000 m.
     solver
-        "svd" or "lsqr"; by default as `aseis.hypodd.relocate()`
+        "svd" or "lsqr"; by default as `aseis.locate.hypodd.relocate()`
         chooses. SVD takes at most `MAX_SVD_EVENTS` events.
     workdir
         Directory in which to keep the run files; a temporary one is used

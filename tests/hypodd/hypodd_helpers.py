@@ -10,7 +10,7 @@ import numpy as np
 from obspy.core.event import Arrival, Origin
 
 from aseis.core.velocity import layered_model
-from aseis.hypodd._catalog import catalog_picks, collect
+from aseis.locate.hypodd._catalog import catalog_picks, collect
 from aseis.testing import make_synthetic_dataset
 
 #: ph2dt parameters for the small synthetic catalogs.
@@ -130,8 +130,8 @@ def write_hypodd_files(
     """
     import pandas as pd
 
-    import aseis.hypodd as hypodd
-    from aseis.hypodd import io
+    import aseis.locate.hypodd as hypodd
+    from aseis.locate.hypodd import io
 
     inputs, picks, _ = synthetic_arrays()
     model = exact_dataset().model
@@ -188,7 +188,7 @@ def file_arrays(directory) -> dict:
     parameters of relocate_arrays, by the readers alone."""
     import pandas as pd
 
-    from aseis.hypodd import io
+    from aseis.locate.hypodd import io
 
     inp = io.read_hypodd_inp(directory / "hypoDD.inp")
     stations = io.read_stations(directory / "station.dat")
@@ -237,7 +237,7 @@ def relocate_in_file_frame(directory, kinds=("cc", "ct")) -> dict:
     oracle tests and of the original program."""
     from aseis._aseis import hypodd as _hypodd
 
-    from aseis.hypodd import io
+    from aseis.locate.hypodd import io
 
     arrays = file_arrays(directory)
     model = arrays.pop("velocity_model")

@@ -7,7 +7,7 @@ PyOcto groups the P and S picks of a continuous pick stream into events [@munchm
 ## Associate a pick table
 
 ```{python}
-import aseis.hypoinverse as hypo
+import aseis.locate.hypoinverse as hypo
 import aseis.pyocto as octo
 from aseis import core, testing
 

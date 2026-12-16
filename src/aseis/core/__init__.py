@@ -13,7 +13,7 @@ Shared helpers of the program interfaces.
 - `aseis.core.geo`: longitude wrapping, spherical distances and WGS84
   geodesic distances and azimuths.
 - `aseis.core.stations`, `aseis.core.velocity`,
-  `aseis.core.relative`: station tables, velocity models and
+  `aseis.core._relative`: station tables, velocity models and
   differential times. Velocity models are xarray Datasets:
   `~~aseis.core.velocity.layered_model()` makes 1D models and
   `~~aseis.core.velocity.velocity_grid()` 3D ones.

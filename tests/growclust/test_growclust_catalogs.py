@@ -19,11 +19,11 @@ from obspy.core.event import Origin, ResourceIdentifier
 
 from aseis.core import warnings as aw
 from aseis.core.tables import to_tables
-from aseis.growclust import (
+from aseis.locate import catalog_differential_times
+from aseis.locate.growclust import (
     GrowClustWarning,
     MissingCorrelationWarning,
     UnusableEventWarning,
-    catalog_differential_times,
     events_table,
     relocate,
     relocate_tables,
@@ -145,7 +145,7 @@ def test_unreadable_reference_origin_leaves_the_event(dataset, dts):
     assert out[0].picks[0].time.year == 1500
 
 
-@pytest.mark.filterwarnings("ignore::aseis.growclust.UnknownEventWarning")
+@pytest.mark.filterwarnings("ignore::aseis.locate.growclust.UnknownEventWarning")
 @pytest.mark.parametrize("dropped", [0, 5])
 def test_results_reach_their_events(dataset, dts, dropped):
     """Each result row reaches its event of the catalog, also when the
@@ -173,7 +173,7 @@ def test_results_reach_their_events(dataset, dts, dropped):
     assert len(out[dropped].origins) == 1
 
 
-@pytest.mark.filterwarnings("ignore::aseis.growclust.UnknownEventWarning")
+@pytest.mark.filterwarnings("ignore::aseis.locate.growclust.UnknownEventWarning")
 @pytest.mark.parametrize("dropped", [0, 5])
 def test_results_reach_the_events_of_a_mapping_of_tables(dataset, dts, dropped):
     """For a mapping of tables, each result row reaches its event, also
@@ -488,7 +488,7 @@ TIME_FORMS = {
 }
 
 
-@pytest.mark.filterwarnings("ignore::aseis.growclust.UnknownEventWarning")
+@pytest.mark.filterwarnings("ignore::aseis.locate.growclust.UnknownEventWarning")
 @pytest.mark.parametrize("form", TIME_FORMS)
 def test_result_table_of_unusable_events(dataset, dts, form):
     """An event left out for an unusable time (missing, infinite, outside
@@ -568,8 +568,8 @@ def test_relocated_times_near_the_end_of_datetime64(dataset, dts):
     range (before: input times above 9.2e9 s plus a positive offset gave
     NaT on rows reported as relocated); one beyond it is reported as not
     relocated, with time NaT, the input location and a
-    :class:`aseis.growclust.TimeOutOfRangeWarning`."""
-    from aseis.growclust import TimeOutOfRangeWarning
+    :class:`aseis.locate.growclust.TimeOutOfRangeWarning`."""
+    from aseis.locate.growclust import TimeOutOfRangeWarning
 
     ev = events_table(dataset.catalog)
     at = ev.assign(time=np.full(len(ev), np.datetime64(int(9.2e18), "ns")))
@@ -692,8 +692,8 @@ def test_table_inputs_are_counted_before_reading(dataset, dts, monkeypatch):
     """The size limit applies to event tables given as a mapping as well,
     on the count of their events table, before anything is read."""
     from aseis.core.tables import to_tables
-    from aseis.growclust import core as gc_core
-    from aseis.growclust._catalog import _n_events
+    from aseis.locate.growclust import core as gc_core
+    from aseis.locate.growclust._catalog import _n_events
 
     tables = to_tables(dataset.catalog)
     mapping = {"events": tables.events, "origins": tables.origins}
@@ -710,7 +710,7 @@ def test_shared_result_columns(dataset, dts):
     ``depth_uncertainty`` (before: ``vertical_uncertainty``), and
     ``n_dt_p``/``n_dt_s`` count all of an event's differential times in
     its cluster's residuals."""
-    from aseis.growclust import RESULT_COLUMNS
+    from aseis.locate.growclust import RESULT_COLUMNS
 
     assert "depth_uncertainty" in RESULT_COLUMNS
     assert "vertical_uncertainty" not in RESULT_COLUMNS

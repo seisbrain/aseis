@@ -17,7 +17,7 @@ Python 3.14 or newer; see [Installation](user-guide/installation.qmd).
 `examples.load()` gives a bundled synthetic dataset: 12 events at 16 stations with exact picks, starting locations a few kilometres off and the true locations, so nothing needs downloading.
 
 ```{python}
-import aseis.hypoinverse as hypo
+import aseis.locate.hypoinverse as hypo
 from aseis import examples
 
 ex = examples.load()
@@ -65,15 +65,16 @@ print(f"depth {depth:.0f} m (true {ex.truth.depth[0]:.0f} m)")
 Five programs on the same example. Relocation starts from the Hypoinverse locations, with differential times made from them.
 
 ```{python}
-import aseis.growclust as grow
+import aseis.locate.growclust as grow
+import aseis.locate.hypodd as hdd
+import aseis.locate.nonlinloc as nll
 import aseis.source.hash as ahash
-import aseis.hypodd as hdd
-import aseis.nonlinloc as nll
+from aseis import locate
 
 cat, inv, model = ex.catalog, ex.inventory, ex.model
 
 probabilistic = nll.locate(cat, inv, model)
-dt = grow.catalog_differential_times(located)
+dt = locate.catalog_differential_times(located)
 clustered = grow.relocate(located, inv, model, differential_times=dt)
 pairs = hdd.catalog_differential_times(located, inv, model)  # ph2dt
 relocated = hdd.relocate(located, inv, model, differential_times=pairs)

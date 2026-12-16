@@ -9,21 +9,21 @@ readers and writers handle the original's station, delay, CRH and CRT
 model and Y2000 archive (phase) files as columns.
 """
 
-from aseis.hypoinverse._catalog import (
+from aseis.locate.hypoinverse._catalog import (
     REMARKS,
     STATUS,
     layered_model,
     weight_code,
     weight_codes,
 )
-from aseis.hypoinverse._warnings import (
+from aseis.locate.hypoinverse._warnings import (
     DuplicatePickWarning,
     HypoinverseWarning,
     LocationFailedWarning,
     MissingStationWarning,
     PickSkippedWarning,
 )
-from aseis.hypoinverse.core import (
+from aseis.locate.hypoinverse.core import (
     DEFAULTS,
     HYPOINVERSE_DEFAULTS,
     CrustModel,
@@ -32,7 +32,7 @@ from aseis.hypoinverse.core import (
     locate_arrays,
     origin_table,
 )
-from aseis.hypoinverse.formats import (
+from aseis.locate.hypoinverse.formats import (
     read_archive,
     read_crh,
     read_crt,

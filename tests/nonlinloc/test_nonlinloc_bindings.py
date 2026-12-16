@@ -16,9 +16,9 @@ from hypothesis import strategies as st
 from nll_helpers import SEARCH, Draws, is_mapped, pick_arrays, small_grids
 from shared import SAMPLE_SEED, run_with_threads
 
-from aseis import nonlinloc as nll
 from aseis.core import grid as G
 from aseis.core.proj import Projection
+from aseis.locate import nonlinloc as nll
 from aseis.testing import assert_runs_on_aseis_pool, make_synthetic_dataset
 
 SPECIAL = [np.nan, np.inf, -np.inf, 1e300, -1e300, 0.0, -1.0]
@@ -766,7 +766,7 @@ SCRIPT = """
 import pickle, sys
 import numpy as np
 from nll_helpers import SEARCH, pick_arrays, small_grids
-from aseis import nonlinloc as nll
+from aseis.locate import nonlinloc as nll
 grids = small_grids(mode="3D", grid_spacing=1000.0)
 hypos = [
     (x, y, z)
@@ -860,7 +860,7 @@ def test_model_grid_inputs_are_borrowed():
 
 DATASET = (
     "from aseis.testing import make_synthetic_dataset\n"
-    "from aseis import nonlinloc as nll\n"
+    "from aseis.locate import nonlinloc as nll\n"
     "d = make_synthetic_dataset(n_events=2, n_stations=6, seed=3)\n"
 )
 

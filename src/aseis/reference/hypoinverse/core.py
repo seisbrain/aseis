@@ -16,7 +16,7 @@ from aseis.core.programs import ProgramError, run_program
 from aseis.core.stations import StationLookup, StationsLike
 from aseis.core.times import to_datetime64, to_utcdatetimes
 from aseis.core.workdir import working_directory
-from aseis.hypoinverse import DEFAULTS, _catalog
+from aseis.locate.hypoinverse import DEFAULTS, _catalog
 from aseis.reference.hypoinverse.formats import (
     PhaseLine,
     read_archive,
@@ -197,8 +197,8 @@ def locate(
     Locate the events of a catalog with Hypoinverse.
 
     The catalog is read, and the results written, by the same code as
-    `aseis.hypoinverse.locate()` (``aseis.hypoinverse._catalog``), and
-    the defaults are its `aseis.hypoinverse.DEFAULTS`.
+    `aseis.locate.hypoinverse.locate()` (``aseis.locate.hypoinverse._catalog``), and
+    the defaults are its `aseis.locate.hypoinverse.DEFAULTS`.
 
     Parameters
     ----------
@@ -224,7 +224,7 @@ def locate(
         fix codes with trials from the archive headers (format 3).
     use_catalog_trial
         Start from each event's reference origin, as
-        `aseis.hypoinverse.locate()` describes (the depth converted to
+        `aseis.locate.hypoinverse.locate()` describes (the depth converted to
         a model depth with the depth datum at the origin's epicenter);
         otherwise Hypoinverse starts below the earliest station.
     min_stations
@@ -244,7 +244,7 @@ def locate(
     timeout
         Seconds after which the run is aborted.
     inplace
-        As in `aseis.hypoinverse.locate()`.
+        As in `aseis.locate.hypoinverse.locate()`.
 
     Returns
     -------
@@ -316,7 +316,7 @@ def locate(
 
 def _results(inputs: _catalog.Inputs, located: dict, pick_rows: dict) -> dict:
     """
-    The origin and arrival rows (`aseis.hypoinverse._catalog.results()`)
+    The origin and arrival rows (`aseis.locate.hypoinverse._catalog.results()`)
     of the archive events ``located`` (event row: archive event), their
     readings matched to the picks. The archive's km become metres here.
     """

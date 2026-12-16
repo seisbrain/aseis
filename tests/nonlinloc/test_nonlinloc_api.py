@@ -1,4 +1,4 @@
-"""The ObsPy-level API of :mod:`aseis.nonlinloc` against synthetic truth."""
+"""The ObsPy-level API of :mod:`aseis.locate.nonlinloc` against synthetic truth."""
 
 from __future__ import annotations
 
@@ -26,14 +26,14 @@ from obspy.core.event import Event, Pick, QuantityError, WaveformStreamID
 from obspy.geodetics import gps2dist_azimuth
 from shared import Unreadable
 
-from aseis import nonlinloc as nll
 from aseis.core import grid as G
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.params import Defaults
 from aseis.core.proj import Projection, as_projection
 from aseis.core.velocity import layered_model
-from aseis.nonlinloc.core import _search_grid
+from aseis.locate import nonlinloc as nll
+from aseis.locate.nonlinloc.core import _search_grid
 from aseis.testing import make_synthetic_dataset
 
 

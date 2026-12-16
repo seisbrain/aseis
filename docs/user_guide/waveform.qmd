@@ -107,7 +107,7 @@ Samples that differ in the overlap, or masked ones (gaps a merge filled), are no
 
 ## Cross-correlation differential times
 
-`wf.correlation_differential_times(catalog, stream)` measures, for every pick pair that `grow.catalog_differential_times` makes, the delay that best aligns the two events' waveforms [@schaff2004]. It returns the differential-time table that [GrowClust](growclust.qmd) and [HypoDD](hypodd.qmd) take, with `kind` `"cc"`.
+`wf.correlation_differential_times(catalog, stream)` measures, for every pick pair that `locate.catalog_differential_times` makes, the delay that best aligns the two events' waveforms [@schaff2004]. It returns the differential-time table that [GrowClust](growclust.qmd) and [HypoDD](hypodd.qmd) take, with `kind` `"cc"`.
 
 Filter first, with `zerophase=True` so that arrivals stay near their picks, and split a stream with gaps (`st.split()`), as filters refuse masked data.
 
@@ -155,13 +155,14 @@ for event in catalog:
 ```
 
 ```{python}
-import aseis.growclust as grow
+import aseis.locate.growclust as grow
 import aseis.waveform as wf
 import pandas as pd
+from aseis import locate
 
 filtered = st.filter("bandpass", freqmin=1.0, freqmax=15.0, zerophase=True)
 cc = wf.correlation_differential_times(catalog, filtered)
-ct = grow.catalog_differential_times(catalog)
+ct = locate.catalog_differential_times(catalog)
 relocated = grow.relocate(
     catalog, ex.inventory, ex.model, differential_times=pd.concat([ct, cc])
 )
@@ -248,7 +249,7 @@ print(f"{len(tri)} triangles: median misfit {misfit.median() * 1e3:.2f} ms, "
 Number the events as in the event file you write with it (`aio.number_events`), then write one file per program: HypoDD reads `weight` from the third column, GrowClust reads `cc` there. dt.cc has no network column, so station codes must be unique across networks.
 
 ```python
-import aseis.hypodd as hdd
+import aseis.locate.hypodd as hdd
 import aseis.io as aio
 
 _, ids = aio.number_events(catalog)

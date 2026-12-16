@@ -22,9 +22,9 @@ from hypothesis.extra.numpy import arrays
 from obspy import UTCDateTime
 from shared import run_with_threads, slow
 
-import aseis.hypoinverse as hp
-from aseis.hypoinverse import CrustModel, locate_arrays
-from aseis.hypoinverse.formats import _text_arrays
+import aseis.locate.hypoinverse as hp
+from aseis.locate.hypoinverse import CrustModel, locate_arrays
+from aseis.locate.hypoinverse.formats import _text_arrays
 from aseis.testing import assert_runs_on_aseis_pool
 
 TESTONE = Path(__file__).parents[2] / "vendor" / "hypoinverse" / "testone"
@@ -36,7 +36,7 @@ def test_layered_model_reaches_rust_without_a_copy(monkeypatch):
     from types import SimpleNamespace
 
     from aseis.core.velocity import layered_model
-    from aseis.hypoinverse import _catalog
+    from aseis.locate.hypoinverse import _catalog
 
     model = layered_model(
         np.array([-1.0, 4.0, 15.0]),
@@ -1276,7 +1276,7 @@ SCRIPT = """
 import pickle, sys
 import numpy as np
 from hypoinverse_helpers import exact_picks, layered
-from aseis.hypoinverse import locate_arrays
+from aseis.locate.hypoinverse import locate_arrays
 rng = np.random.default_rng(3)
 events = [(38.5 + rng.uniform(-0.2, 0.2), -122.5 + rng.uniform(-0.2, 0.2),
            rng.uniform(2, 20), 1.6e9 + 100 * i) for i in range(40)]
@@ -1302,7 +1302,7 @@ import numpy as np
 sys.path.insert(0, {here!r})
 from hypoinverse_helpers import EVENTS, exact_picks, layered
 from aseis._aseis import hypoinverse as _hyp
-import aseis.hypoinverse as hp
+import aseis.locate.hypoinverse as hp
 from aseis.testing import make_synthetic_dataset
 model = layered()
 data = exact_picks(model, EVENTS)

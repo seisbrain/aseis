@@ -1,4 +1,4 @@
-"""The ObsPy-level API of :mod:`aseis.hypodd` against synthetic truth."""
+"""The ObsPy-level API of :mod:`aseis.locate.hypodd` against synthetic truth."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from obspy import UTCDateTime
 from obspy.core.event import Event, Origin
 from shared import Unreadable
 
-import aseis.hypodd as hypodd
-from aseis.core.relative import DT_COLUMNS
-from aseis.core.relative import catalog_differential_times as core_dt
+import aseis.locate.hypodd as hypodd
+from aseis.core._relative import DT_COLUMNS
+from aseis.core._relative import catalog_differential_times as core_dt
 from aseis.core.stations import station_table
 from aseis.core.velocity import layered_model, layered_to_grid
 
@@ -184,7 +184,7 @@ def test_explicit_pair_selection_is_the_implicit_one(dataset):
     pairs ``relocate`` selected itself before (ph2dt run inside, with
     ``max_distance`` for both MAXDIST and DIST): the same rows as the pairs
     of ph2dt's arrays from the picks, relocated by ``relocate_arrays``."""
-    from aseis.hypodd._catalog import catalog_picks, collect
+    from aseis.locate.hypodd._catalog import catalog_picks, collect
 
     args = (dataset.catalog, dataset.inventory, dataset.model)
     ph = dict(PH, max_neighbors=4, max_observations=12, min_weight=0.1)
@@ -321,7 +321,7 @@ def test_warnings_point_at_the_caller(dataset):
 def test_phase_and_weight_fallbacks(dataset):
     """Picks without a phase hint take their arrival's phase; a pick
     weighs the time_weight of its arrival, else 1, whatever its time
-    uncertainty (the shared rule of aseis.core.relative)."""
+    uncertainty (the shared rule of aseis.core._relative)."""
     from obspy.core.event import Arrival, QuantityError
 
     kw = dict(min_links=2, min_observations=4, max_distance=200000.0)
@@ -420,7 +420,7 @@ def test_errors_reach_the_catalog(dataset):
 
 def test_svd_limits(dataset, monkeypatch):
     from aseis.core.params import Defaults
-    from aseis.hypodd import core
+    from aseis.locate.hypodd import core
 
     def defaults(**kw):
         monkeypatch.setattr(core, "DEFAULTS", Defaults({**core.DEFAULTS, **kw}))
@@ -481,7 +481,7 @@ def test_dt_is_the_data(dataset):
     pd.testing.assert_frame_equal(relocate(joined), base)
     pd.testing.assert_frame_equal(relocate(joined.drop(columns=times)), base)
     # A table joined with one without travel times (as that of
-    # aseis.core.relative): rows without them use dt.
+    # aseis.core._relative): rows without them use dt.
     mixed = pd.concat([halves[0], halves[1].drop(columns=times)])
     pd.testing.assert_frame_equal(relocate(mixed), base)
     # An infinite travel time is checked, not taken as missing.
@@ -493,7 +493,7 @@ def test_dt_is_the_data(dataset):
 def test_a_missing_station_code_is_no_station():
     """A row without a station code matches no station (pandas factorizes
     a missing value as -1, which must not index the last station)."""
-    from aseis.hypodd._catalog import _station_rows_of
+    from aseis.locate.hypodd._catalog import _station_rows_of
 
     table = pd.DataFrame({"network": ["XX", "XX", "XX"], "station": ["B", None, "A"]})
     rows = _station_rows_of(table, [("XX", "A"), ("XX", "B")])
@@ -537,9 +537,9 @@ def test_unknown_differential_time_rows_are_dropped(dataset):
     assert str(missing.message) == stations
 
 
-@pytest.mark.filterwarnings("ignore::aseis.hypodd.PickWeightChangeWarning")
+@pytest.mark.filterwarnings("ignore::aseis.locate.hypodd.PickWeightChangeWarning")
 def test_negative_weights_of_the_core_table_are_named(dataset):
-    """Picks flagged by a negative weight: aseis.core.relative.
+    """Picks flagged by a negative weight: aseis.core._relative.
     catalog_differential_times weighs their pairs (|w1| + |w2|) / 2, as
     ph2dt does, so its table is used whole and nothing is reported dropped.
     A table that does hold negative weights is not dropped silently either:
@@ -974,7 +974,7 @@ def test_repeated_pick_ids_keep_the_first(dataset):
 def test_longitudes_are_read_exactly(dataset):
     """The origins' coordinates reach HypoDD as given (obsplus's table
     changed six of these longitudes by one unit in the last place)."""
-    from aseis.hypodd._catalog import collect
+    from aseis.locate.hypodd._catalog import collect
 
     inputs = collect(dataset.catalog, dataset.inventory, dataset.model)
     for k, event in enumerate(dataset.catalog):
@@ -1012,7 +1012,7 @@ def test_magnitudes_preferred_else_last(dataset):
     else its last; NaN without one."""
     from obspy.core.event import Magnitude
 
-    from aseis.hypodd._catalog import collect
+    from aseis.locate.hypodd._catalog import collect
 
     catalog = dataset.catalog.copy()
     a, b = Magnitude(mag=2.5), Magnitude(mag=3.0)
@@ -1049,7 +1049,7 @@ def test_pick_weight_change_is_announced_once(dataset, monkeypatch):
     before (its uncertainty, through reference_uncertainty)."""
     from obspy.core.event import Arrival, QuantityError
 
-    from aseis.hypodd import _catalog
+    from aseis.locate.hypodd import _catalog
 
     monkeypatch.setattr(_catalog, "_weight_change_shown", False)
     args = (dataset.inventory, dataset.model)
@@ -1282,7 +1282,7 @@ def test_cluster_status_codes():
 
 
 def test_cluster_status_of_a_relocation(dataset):
-    from aseis.hypodd._catalog import catalog_picks, collect
+    from aseis.locate.hypodd._catalog import catalog_picks, collect
 
     inputs = collect(dataset.catalog, dataset.inventory, dataset.model)
     cols, _ = catalog_picks(inputs)
@@ -1349,7 +1349,7 @@ def test_a_3d_velocity_model_is_refused(dataset, name):
         [0.0, 1.0],
         "AZIMUTHAL_EQUIDIST WGS-84 40 -120 0",
     )
-    match = "HypoDD supports 1D velocity models only; .*aseis.growclust.relocate"
+    match = "HypoDD supports 1D velocity models only; .*aseis.locate.growclust.relocate"
     with pytest.raises(ValueError, match=match):
         getattr(hypodd, name)(
             dataset.catalog, dataset.inventory, grid, differential_times=NO_DT

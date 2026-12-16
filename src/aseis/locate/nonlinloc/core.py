@@ -40,8 +40,8 @@ from aseis.core.proj import Projection, as_projection
 from aseis.core.stations import StationsLike, channel_table
 from aseis.core.times import epoch_seconds
 from aseis.core.velocity import check_velocity_grid, check_velocity_model, is_layered
-from aseis.nonlinloc._catalog import collect, result_rows
-from aseis.nonlinloc._warnings import (
+from aseis.locate.nonlinloc._catalog import collect, result_rows
+from aseis.locate.nonlinloc._warnings import (
     DuplicatePickWarning,
     EventSkippedWarning,
     GridFailedWarning,
@@ -1305,7 +1305,7 @@ def _check_sources(velocity_model, grids, **grid_options) -> None:
         raise ValueError(
             f"{' and '.join(given)} set how locate computes grids from a "
             "velocity_model; with precomputed grids, leave them out (or pass "
-            "them to aseis.nonlinloc.travel_time_angle_grids)"
+            "them to aseis.locate.nonlinloc.travel_time_angle_grids)"
         )
 
 
@@ -1520,7 +1520,7 @@ def locate(
     Examples
     --------
     ```python
-    import aseis.nonlinloc as nll
+    import aseis.locate.nonlinloc as nll
     from aseis import examples
 
     ex = examples.load()

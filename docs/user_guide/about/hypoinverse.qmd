@@ -3,7 +3,7 @@ title: "About Hypoinverse"
 tbl-colwidths: [30, 25, 45]
 ---
 
-Background on `aseis.hypoinverse`; to use it, see [Hypoinverse](../hypoinverse.qmd).
+Background on `aseis.locate.hypoinverse`; to use it, see [Hypoinverse](../hypoinverse.qmd).
 
 ## Based on
 
@@ -45,7 +45,7 @@ from pathlib import Path
 
 import numpy as np
 
-import aseis.hypoinverse as hypo
+import aseis.locate.hypoinverse as hypo
 
 os.chdir("../data/hypoinverse")
 read = lambda name: Path(name).read_text()
@@ -91,7 +91,7 @@ print(f"{out['rms'][0]:.6f} {np.sqrt(np.sum((w * r) ** 2) / np.sum(w**2)):.6f}")
 - **Bugs fixed:** CRL models shifted by the reference elevation, CRT depth interpolation testing the distance grid, the layered direct-ray search stopping at the midpoint of a wide bracket, an azimuth of 0 for a station due north or south.
 - **Robustness:** no array limits; bad data or an uncomputable travel time fails one event, not the run; iterations always end (a guard 100 iterations after `max_iterations`).
 - **Added:** several trial depths per call; networks across the antimeridian; both the depth below sea level and the model depth are reported (no `GEO` switch).
-- **Defaults:** `aseis.hypoinverse.DEFAULTS` differs from Hypoinverse's (`hypo.HYPOINVERSE_DEFAULTS`) in `trial_depth` (5000 m, not 7 km) and `reading_error` (0.10 s, not 0.15 s).
+- **Defaults:** `aseis.locate.hypoinverse.DEFAULTS` differs from Hypoinverse's (`hypo.HYPOINVERSE_DEFAULTS`) in `trial_depth` (5000 m, not 7 km) and `reading_error` (0.10 s, not 0.15 s).
 - `legacy_hypoinverse141=True` restores the truncation, rounding and three travel-time bugs.
 
 Each difference, with the original routine and the test that shows it: [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-hypoinverse/PORTING.md).
@@ -120,7 +120,7 @@ Hypoinverse's commands and the keywords that replace them (lengths in m, not km)
 | `dxfix`, `dzmax`, `dzair`, `damp`, `eigtol`, `rback`, `bacfac`, `dxmax`, `d2far` | `DAM` | |
 | `weight_thresholds`, `legacy_hypoinverse141` | none | |
 
-The reference wrapper's `commands`, `workdir` and `timeout` raise `TypeError` in `aseis.hypoinverse.locate`.
+The reference wrapper's `commands`, `workdir` and `timeout` raise `TypeError` in `aseis.locate.hypoinverse.locate`.
 
 ## Licence and attribution
 

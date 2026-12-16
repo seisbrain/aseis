@@ -1,4 +1,4 @@
-"""GrowClust3D through ``aseis.growclust``: 3-D travel-time grids
+"""GrowClust3D through ``aseis.locate.growclust``: 3-D travel-time grids
 (``aseis.core.grid`` DataArrays) in a laterally heterogeneous medium against
 a 1-D approximation, NonLinLoc grid files, station labels, projections
 (the shared ``aseis.core.proj.Projection``, ``legacy_growclust``) and the
@@ -31,7 +31,7 @@ import aseis.io as aio
 from aseis.core.grid import make_grid, station_label
 from aseis.core.proj import Projection
 from aseis.core.velocity import layered_model
-from aseis.growclust import (
+from aseis.locate.growclust import (
     DEFAULTS,
     GridSourceWarning,
     MissingStationWarning,
@@ -465,7 +465,7 @@ def test_nonlinloc_grid_files(tmp_path, data):
     ],
 )
 # (one distance grid serves every station, so its source is not theirs)
-@pytest.mark.filterwarnings("ignore::aseis.growclust.GridSourceWarning")
+@pytest.mark.filterwarnings("ignore::aseis.locate.growclust.GridSourceWarning")
 def test_nonlinloc_frames_are_accepted(tmp_path, data, transform, kind, legacy):
     """NonLinLoc's AZIMUTHAL_EQUIDIST, SIMPLE and SDC grids (refused before
     aseis shared its projections) relocate in NonLinLoc's own formulas;

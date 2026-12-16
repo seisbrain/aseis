@@ -24,8 +24,8 @@ from obspy import Inventory, read_inventory
 
 import aseis
 import aseis.io as aio
+from aseis.core._relative import check_differential_times
 from aseis.core.grid import check_grid
-from aseis.core.relative import check_differential_times
 from aseis.core.stations import channel_table
 from aseis.core.tables import to_tables
 from aseis.core.velocity import check_velocity_grid

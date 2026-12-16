@@ -42,7 +42,7 @@ PROGRAM = "hash"
 
 #: What to do instead of giving HASH a 3D velocity model.
 THREE_D_ALTERNATIVE = (
-    "locate with aseis.nonlinloc.locate, which takes the 3D velocity_model and "
+    "locate with aseis.locate.nonlinloc.locate, which takes the 3D velocity_model and "
     "gives take-off angles, then pass the located catalog without "
     "velocity_models (HASH then uses the take-off angles of its arrivals)"
 )

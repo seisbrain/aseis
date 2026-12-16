@@ -13,7 +13,7 @@ Locate first; the example events share one mechanism, strike/dip/rake 30/60/90:
 
 ```{python}
 import aseis.source.hash as ahash
-import aseis.hypoinverse as hypo
+import aseis.locate.hypoinverse as hypo
 from aseis import examples
 
 ex = examples.load()

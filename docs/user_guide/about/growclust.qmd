@@ -2,7 +2,7 @@
 title: "About GrowClust"
 ---
 
-Background on `aseis.growclust`: where it comes from, how it was made and checked, and its licence. To use it, see [GrowClust](../growclust.qmd).
+Background on `aseis.locate.growclust`: where it comes from, how it was made and checked, and its licence. To use it, see [GrowClust](../growclust.qmd).
 
 ## Based on
 
@@ -11,7 +11,7 @@ Background on `aseis.growclust`: where it comes from, how it was made and checke
 
 ## How it was made
 
-`aseis.growclust` is a rewrite in Rust of the Fortran source of GrowClust, routine by routine, and of GrowClust3D.jl for the 3D path, called from Python. The compiled Fortran program and GrowClust3D.jl serve as reference oracles in the tests; they are not shipped. The core keeps the original's km internally; the Python API converts to metres, m/s and s/m at its boundary.
+`aseis.locate.growclust` is a rewrite in Rust of the Fortran source of GrowClust, routine by routine, and of GrowClust3D.jl for the 3D path, called from Python. The compiled Fortran program and GrowClust3D.jl serve as reference oracles in the tests; they are not shipped. The core keeps the original's km internally; the Python API converts to metres, m/s and s/m at its boundary.
 
 ## Validation
 
@@ -31,8 +31,8 @@ The `synthetic3d` example's differential times come from a laterally varying mod
 ```{python}
 #| code-fold: true
 #| code-summary: "Setup: both relocations"
-import aseis.growclust as grow
-import aseis.nonlinloc as nll
+import aseis.locate.growclust as grow
+import aseis.locate.nonlinloc as nll
 from aseis import examples
 from aseis.core import channel_table, grid
 
@@ -76,7 +76,7 @@ print(f"3D model: {spread(three_d):.0f} m, layered model: {spread(one_d):.0f} m"
 - **`tdifmax`** also drops large negative times, with a warning.
 - **Datum:** the mean elevation of the stations used, not all listed; depths are below sea level, not the datum.
 - **GrowClust3D grids:** NonLinLoc's `AZIMUTHAL_EQUIDIST`, `SIMPLE` and `SDC` grids work, with NonLinLoc's ellipsoids, and projections compare exactly (`==`). `legacy_growclust=True` reads grid projections as GrowClust3D does (PROJ's ellipsoids, PROJ's `aeqd` for NonLinLoc's spherical `AZIMUTHAL_EQUIDIST`; `SIMPLE` and `SDC` refused): positions differ by 4 mm in 100 000 m with `WGS-84` and 4.1 m with `International`, up to 0.33% of the distance with `AZIMUTHAL_EQUIDIST` at 36°N (0.67% at the equator).
-- **3D models:** `aseis.nonlinloc.travel_time_grids` computes a 3D velocity model's grids, by an explicit call.
+- **3D models:** `aseis.locate.nonlinloc.travel_time_grids` computes a 3D velocity model's grids, by an explicit call.
 
 Every deviation, with the original routine, the reason and its test: [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-growclust/PORTING.md).
 
@@ -101,7 +101,7 @@ The keyword for each control-file, `grow_params.f90` or GrowClust3D.jl name. A k
 
 ## Licence and attribution
 
-GrowClust is Copyright 2016-2024 Daniel T. Trugman (with Peter M. Shearer), and GrowClust3D.jl Copyright Daniel T. Trugman, both under the GNU General Public License v3. `aseis.growclust` is a derivative work of both and is licensed GPL-3.0-only, as is aseis.
+GrowClust is Copyright 2016-2024 Daniel T. Trugman (with Peter M. Shearer), and GrowClust3D.jl Copyright Daniel T. Trugman, both under the GNU General Public License v3. `aseis.locate.growclust` is a derivative work of both and is licensed GPL-3.0-only, as is aseis.
 
 ## Limits
 

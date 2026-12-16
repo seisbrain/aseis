@@ -17,9 +17,9 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from shared import SAMPLE_SEED, run_with_threads, slow
 
-import aseis.hypodd as hypodd
+import aseis.locate.hypodd as hypodd
 from aseis.core.velocity import layered_model
-from aseis.hypodd._catalog import model_columns
+from aseis.locate.hypodd._catalog import model_columns
 from aseis.testing import assert_runs_on_aseis_pool
 
 PH2DT = dict(min_links=2, min_observations=4, max_distance=200000.0)
@@ -657,7 +657,7 @@ def test_the_ray_limit_counts_stored_memory(monkeypatch, name, source_x, exempt)
     """Which inputs lift the limit, with the limit lowered to 1,000 rays: an
     input holding a value for every ray in memory of its own (any strides,
     any dtype), but not broadcast or overlapping-window views."""
-    from aseis.hypodd import core
+    from aseis.locate.hypodd import core
 
     monkeypatch.setattr(core, "LIMITS", {**core.LIMITS, "max_broadcast_rays": 1000})
     x = source_x()
@@ -766,9 +766,9 @@ def test_fuzz_travel_times(coords, phase, tops):
 SCRIPT = """
 import pickle, sys
 import numpy as np
-from aseis.hypodd._catalog import catalog_picks, collect
+from aseis.locate.hypodd._catalog import catalog_picks, collect
 from aseis.testing import make_synthetic_dataset
-import aseis.hypodd as hypodd
+import aseis.locate.hypodd as hypodd
 d = make_synthetic_dataset(n_events=16, pick_noise=0.01, seed=5)
 inputs = collect(d.catalog, d.inventory, d.model)
 picks, _ = catalog_picks(inputs)
@@ -798,8 +798,8 @@ _POOL_SETUP = (
     "warnings.simplefilter('ignore')\n"
     "import numpy as np\n"
     "from aseis.testing import make_synthetic_dataset\n"
-    "import aseis.hypodd as h\n"
-    "from aseis.hypodd._catalog import catalog_picks, collect\n"
+    "import aseis.locate.hypodd as h\n"
+    "from aseis.locate.hypodd._catalog import catalog_picks, collect\n"
     "d = make_synthetic_dataset(n_events=12, pick_noise=0.01, seed=3)\n"
     "i = collect(d.catalog, d.inventory, d.model)\n"
     "p, _ = catalog_picks(i)\n"
@@ -821,7 +821,7 @@ POOL_CODE = {
     " min_obs_ct=4, solver='lsqr')\n",
     "travel_times": "import numpy as np\n"
     "from aseis.core.velocity import layered_model\n"
-    "import aseis.hypodd as h\n"
+    "import aseis.locate.hypodd as h\n"
     "m = layered_model([0.0, 5000.0], [5000.0, 8000.0], [3000.0, 4600.0])\n"
     "h.travel_times(m, 'P', 0.0, 0.0, 2000.0, np.linspace(0, 50000, 1000), 0.0, 0.0)\n",
     "format_dt_ct": _POOL_SETUP

@@ -14,13 +14,13 @@ import xarray as xr
 from obspy import Catalog, Inventory, UTCDateTime
 from obspy.core.event import Event, Origin, OriginUncertainty, QuantityError
 
-from aseis.core.events import attach_origin, make_origin
-from aseis.core.programs import ProgramError, run_program
-from aseis.core.relative import (
+from aseis.core._relative import (
     check_differential_times,
     event_numbers,
     station_codes,
 )
+from aseis.core.events import attach_origin, make_origin
+from aseis.core.programs import ProgramError, run_program
 from aseis.core.velocity import check_layered_model, layer_nodes, layered_model
 from aseis.core.workdir import working_directory
 from aseis.reference import km_model
@@ -28,7 +28,7 @@ from aseis.reference import km_model
 PROGRAM = "growclust"
 
 #: Values written to the control file for keywords given as None (those of
-#: the rewrite, `aseis.growclust.DEFAULTS`, in aseis's units: m and
+#: the rewrite, `aseis.locate.growclust.DEFAULTS`, in aseis's units: m and
 #: s/m). The namelist parameters (``distmax`` ... ``samp_type``) given as
 #: None are not written, so the values compiled into grow_params.f90 apply.
 DEFAULTS = {
@@ -219,7 +219,7 @@ def write_inputs(
     """
     Write the event list, station list, cross-correlation data and velocity
     model. Returns the event numbers by event id (as
-    `aseis.core.relative.event_numbers()` gives them), and the maximum
+    `aseis.core._relative.event_numbers()` gives them), and the maximum
     event depth and station distance (km) used to size the travel-time
     tables.
 
@@ -417,7 +417,7 @@ def relocate(
         datum, station list format 2) during relocation.
     differential_times
         Table with columns event_id_1, event_id_2 (event ids as
-        `aseis.core.relative.event_numbers()` names them), network,
+        `aseis.core._relative.event_numbers()` names them), network,
         station, phase (P/S), dt (travel time 1 minus travel time 2, s),
         weight (not read), and optionally cc, the cross-correlation
         coefficient that GrowClust reads as rxcor (as given; 1.0 where NaN
@@ -425,13 +425,13 @@ def relocate(
         "cc", inferred from cc where missing): a "cc" row with cc NaN is a
         failed correlation and is not written. Unlike the rewrite, no
         ``cc`` value is refused: the original reads what it is given. See
-        `aseis.core.relative.catalog_differential_times()`.
+        `aseis.locate.catalog_differential_times()`.
     velocity_model
         Layered model used to compute travel-time tables, depths in m
         below sea level and velocities in m/s as everywhere in aseis. It
         is written to GrowClust in km below the datum, its top layer
         extended up to the datum or the part above it cut off, as
-        `aseis.growclust.relocate()` does (`datum_model()`).
+        `aseis.locate.growclust.relocate()` does (`datum_model()`).
     min_cc, max_station_distance, max_rms
         rmin, delmax and rmsmax of GrowClust: the correlation and station
         distance (m) used for event-pair similarity, and the maximum RMS
@@ -456,7 +456,7 @@ def relocate(
 
     None takes the default: `DEFAULTS` for the control-file values,
     the compiled value for the namelist ones (the rewrite's defaults,
-    `aseis.growclust.DEFAULTS`, are the same).
+    `aseis.locate.growclust.DEFAULTS`, are the same).
 
     Returns
     -------

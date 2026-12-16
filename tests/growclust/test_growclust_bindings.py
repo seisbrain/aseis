@@ -18,7 +18,7 @@ from hypothesis import strategies as st
 from shared import run_with_threads
 
 from aseis.core.velocity import layer_nodes
-from aseis.growclust import TravelTimeTables, relocate_arrays
+from aseis.locate.growclust import TravelTimeTables, relocate_arrays
 from aseis.testing import DEFAULT_MODEL, assert_runs_on_aseis_pool
 
 EVENT_COLUMNS = {
@@ -546,7 +546,7 @@ import pickle, sys
 from growclust_helpers import (
     cluster_arrays, heterogeneous_dataset, small_tables, with_arrays
 )
-from aseis.growclust import relocate, relocate_arrays
+from aseis.locate.growclust import relocate, relocate_arrays
 a, _ = cluster_arrays(n_events=12, seed=3)
 out = []
 for samp in (1, 2):
@@ -699,6 +699,7 @@ def test_parallel_work_runs_on_the_aseis_pool(entry):
         f"import sys; sys.path[:0] = [{here!r}, {os.path.dirname(here)!r}]\n"
         "from growclust_helpers import cluster_arrays, heterogeneous_dataset, "
         "small_tables\n"
-        "from aseis.growclust import relocate, relocate_arrays\n" + POOL_CALLS[entry]
+        "from aseis.locate.growclust import relocate, relocate_arrays\n"
+        + POOL_CALLS[entry]
     )
     assert_runs_on_aseis_pool(code, threads=3)

@@ -2,7 +2,7 @@
 The rewrite against the original NonLinLoc (``aseis.reference.nonlinloc``):
 locations, travel-time grids and every file the original programs write
 (grids, control file, observations, hyp and scatter files), read and
-written back by :mod:`aseis.nonlinloc`.
+written back by :mod:`aseis.locate.nonlinloc`.
 
 The rewrite's travel times come from both of its solvers (Podvin-Lecomte,
 the default, and fast marching); the original's from Grid2Time
@@ -22,8 +22,8 @@ import xarray as xr
 from nll_helpers import epicentral_m, is_mapped
 from shared import requires_reference
 
-from aseis import nonlinloc as nll
 from aseis.core import grid as G
+from aseis.locate import nonlinloc as nll
 from aseis.reference.nonlinloc import locate as reference_locate
 from aseis.testing import make_synthetic_dataset
 
@@ -523,7 +523,7 @@ def test_both_apply_the_same_uncertainty_rule(tmp_path):
     from obspy.core.event import QuantityError
 
     from aseis.core import tables as T
-    from aseis.nonlinloc._catalog import collect
+    from aseis.locate.nonlinloc._catalog import collect
 
     ds = make_synthetic_dataset(n_events=2, seed=11)
     cat = ds.catalog.copy()
@@ -579,7 +579,7 @@ def test_both_locate_an_event_with_an_unreadable_origin(tmp_path):
     from obspy.core.event import Origin
 
     from aseis.core import tables as T
-    from aseis.nonlinloc._catalog import collect
+    from aseis.locate.nonlinloc._catalog import collect
 
     ds = make_synthetic_dataset(n_events=2, seed=11)
     cat = ds.catalog.copy()

@@ -19,8 +19,8 @@ from aseis.core import warnings as aw
 from aseis.core.params import Defaults
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import check_layered_model, layered_model, require_1d
-from aseis.hypodd import io
-from aseis.hypodd._catalog import (
+from aseis.locate.hypodd import io
+from aseis.locate.hypodd._catalog import (
     SKIPPED,
     THREE_D_ALTERNATIVE,
     Inputs,
@@ -34,7 +34,7 @@ from aseis.hypodd._catalog import (
     model_path,
     results,
 )
-from aseis.hypodd._warnings import (
+from aseis.locate.hypodd._warnings import (
     HypoddWarning,
     NotRelocatedWarning,
 )
@@ -545,12 +545,12 @@ def catalog_differential_times(
     Returns
     -------
     pandas.DataFrame
-        The differential time table of `aseis.core.relative`
-        (`aseis.core.relative.DT_ALL_COLUMNS`: ``event_id_1``, ``event_id_2`` (the
+        The differential time table of `aseis.core._relative`
+        (`aseis.core._relative.DT_ALL_COLUMNS`: ``event_id_1``, ``event_id_2`` (the
         event ids of `aseis.core.tables.to_tables()`), ``network``, ``station``,
         ``phase``, ``dt`` (travel time at event 1 minus at event 2, s), ``weight``
         (ph2dt's (|w1| + |w2|) / 2 of the two picks, as in
-        `aseis.core.relative.catalog_differential_times()`; never negative), ``cc``
+        `aseis.locate.catalog_differential_times()`; never negative), ``cc``
         (NaN: no correlation) and ``kind`` ("ct")) with the columns ``pick_id_1``,
         ``pick_id_2``, ``travel_time_1`` and ``travel_time_2`` (s) added.
         `catalog_differential_times_arrays()` gives the raw arrays.
@@ -569,7 +569,7 @@ def catalog_differential_times(
     Parameters left ``None`` take the value of ``DEFAULTS["ph2dt"]``; they are checked
     before the catalog is read. The pairs are chosen as HypoDD's ph2dt chooses them (see
     `catalog_differential_times_arrays()`); the table is that of
-    `aseis.core.relative.catalog_differential_times()`, which pairs every two events
+    `aseis.locate.catalog_differential_times()`, which pairs every two events
     within a distance instead.
 
     ``catalog`` is anything `aseis.core.tables.to_tables()` reads (an ObsPy or
@@ -582,7 +582,7 @@ def catalog_differential_times(
     else last) at known stations are paired.
 
     A pick's a-priori weight w is the ``time_weight`` of its arrival at the reference
-    origin where that is finite, else 1 (the rule of `aseis.core.relative`). As in
+    origin where that is finite, else 1 (the rule of `aseis.core._relative`). As in
     ph2dt (OFR 01-113), a negative weight flags a pick to use always, with the weight
     |w|.
 
@@ -604,8 +604,8 @@ def catalog_differential_times(
     Choose the pairs once and reuse them:
 
     ```python
-    import aseis.hypodd as hdd
-    import aseis.hypoinverse as hypo
+    import aseis.locate.hypodd as hdd
+    import aseis.locate.hypoinverse as hypo
     from aseis import examples
 
     ex = examples.load()
@@ -701,7 +701,7 @@ def _check(opt: dict, velocity_model: xr.Dataset) -> pd.DataFrame:
     if not isinstance(opt["differential_times"], pd.DataFrame):
         raise TypeError(
             "differential_times must be a DataFrame: catalog differential times "
-            "(aseis.hypodd.catalog_differential_times), cross-correlation ones "
+            "(aseis.locate.hypodd.catalog_differential_times), cross-correlation ones "
             "(aseis.waveform.correlation_differential_times) or both in one table"
         )
     model = model_columns(velocity_model)
@@ -896,7 +896,7 @@ def relocate_tables(
         sea level, or the path of a 1D model file
         (`aseis.io.as_velocity_model()`); its top is HypoDD's surface.
     differential_times : DataFrame
-        The differential times, an `aseis.core.relative` table: catalog rows
+        The differential times, an `aseis.core._relative` table: catalog rows
         (``kind`` "ct", dt.ct; `catalog_differential_times()`), cross-correlation
         rows (``kind`` "cc", dt.cc; `aseis.waveform.correlation_differential_times()`)
         or both (see Notes).
@@ -948,13 +948,13 @@ def relocate_tables(
         user guide calls not meaningful), relative to the other events of the cluster,
         not absolute: ``horizontal_uncertainty`` (m, the larger of the east and north
         errors, with the min, max and azimuth of the max), ``depth_uncertainty`` (m) and
-        ``time_uncertainty`` (s). The same column of `aseis.growclust` holds a
+        ``time_uncertainty`` (s). The same column of `aseis.locate.growclust` holds a
         bootstrap MAD, not a 95% half-width; `relocate()` writes these errors with
         ``confidence_level`` 95. Then ``relocated``, ``status`` (see
         `STATUS`; -1 for events skipped for an incomplete origin) and
         ``reason`` (empty for relocated events); the ``cluster`` (-1 when none); the
         numbers of P and S differential times used, all data (``n_dt_p``, ``n_dt_s``, as
-        in `aseis.growclust`) and by kind (``n_cc_p``, ``n_cc_s``
+        in `aseis.locate.growclust`) and by kind (``n_cc_p``, ``n_cc_s``
         cross-correlation, ``n_ct_p``, ``n_ct_s`` catalog); and their rms residuals by
         kind (s; ``rms_cc``, ``rms_ct``). ``attrs["selection"]`` holds the counts
         of the data selection (the ``selection`` of `relocate_arrays()`, as ints:
@@ -971,7 +971,7 @@ def relocate_tables(
         Invalid parameters or tables (checked before the catalog is read), such as
         ``solver="svd"`` with more than ``LIMITS["max_svd_events"]`` events; a 3D
         ``velocity_model`` (HypoDD supports 1D models only;
-        `aseis.growclust.relocate()` takes travel-time grids of 3D ones).
+        `aseis.locate.growclust.relocate()` takes travel-time grids of 3D ones).
 
     Warns
     -----
@@ -997,7 +997,7 @@ def relocate_tables(
     obsplus pydantic Catalog or Event, or event tables
     (`aseis.core.tables.EventTables`, or a mapping of table names to DataFrames,
     e.g. ``{"events": events, "origins": origins, "picks": picks}``;
-    `aseis.hypodd.io.read_inputs()` gives one from HypoDD's files). The reference
+    `aseis.locate.hypodd.io.read_inputs()` gives one from HypoDD's files). The reference
     origins (preferred, else last) are the starting locations; the picks are not
     read.
 
@@ -1007,10 +1007,10 @@ def relocate_tables(
     first channel. Events relocated above the top of ``velocity_model`` are air quakes,
     and stations below it are put on it.
 
-    ``differential_times`` is a table of `aseis.core.relative` (event_id_1,
+    ``differential_times`` is a table of `aseis.core._relative` (event_id_1,
     event_id_2, network, station, phase, dt, weight, and optionally cc and kind):
     `catalog_differential_times()` selects catalog pairs as HypoDD's ph2dt does,
-    `aseis.core.relative.catalog_differential_times()` takes every pair within a
+    `aseis.locate.catalog_differential_times()` takes every pair within a
     distance, and `aseis.waveform.correlation_differential_times()` measures pairs by
     cross-correlation; ``pd.concat`` joins them. ``kind`` tells the rows apart: "ct"
     rows are hypoDD's catalog data (dt.ct), "cc" rows its cross-correlation data
@@ -1078,7 +1078,7 @@ def relocate(
         sea level, or the path of a 1D model file
         (`aseis.io.as_velocity_model()`); its top is HypoDD's surface.
     differential_times : DataFrame
-        The differential times, an `aseis.core.relative` table: catalog rows
+        The differential times, an `aseis.core._relative` table: catalog rows
         (``kind`` "ct", dt.ct; `catalog_differential_times()`), cross-correlation
         rows (``kind`` "cc", dt.cc; `aseis.waveform.correlation_differential_times()`)
         or both (see Notes).
@@ -1143,7 +1143,7 @@ def relocate(
         Invalid parameters or tables (checked before the catalog is read), such as
         ``solver="svd"`` with more than ``LIMITS["max_svd_events"]`` events; a 3D
         ``velocity_model`` (HypoDD supports 1D models only;
-        `aseis.growclust.relocate()` takes travel-time grids of 3D ones).
+        `aseis.locate.growclust.relocate()` takes travel-time grids of 3D ones).
 
     Warns
     -----
@@ -1169,7 +1169,7 @@ def relocate(
     obsplus pydantic Catalog or Event, or event tables
     (`aseis.core.tables.EventTables`, or a mapping of table names to DataFrames,
     e.g. ``{"events": events, "origins": origins, "picks": picks}``;
-    `aseis.hypodd.io.read_inputs()` gives one from HypoDD's files). The reference
+    `aseis.locate.hypodd.io.read_inputs()` gives one from HypoDD's files). The reference
     origins (preferred, else last) are the starting locations; the picks are not
     read.
 
@@ -1179,10 +1179,10 @@ def relocate(
     first channel. Events relocated above the top of ``velocity_model`` are air quakes,
     and stations below it are put on it.
 
-    ``differential_times`` is a table of `aseis.core.relative` (event_id_1,
+    ``differential_times`` is a table of `aseis.core._relative` (event_id_1,
     event_id_2, network, station, phase, dt, weight, and optionally cc and kind):
     `catalog_differential_times()` selects catalog pairs as HypoDD's ph2dt does,
-    `aseis.core.relative.catalog_differential_times()` takes every pair within a
+    `aseis.locate.catalog_differential_times()` takes every pair within a
     distance, and `aseis.waveform.correlation_differential_times()` measures pairs by
     cross-correlation; ``pd.concat`` joins them. ``kind`` tells the rows apart: "ct"
     rows are hypoDD's catalog data (dt.ct), "cc" rows its cross-correlation data
@@ -1220,8 +1220,8 @@ def relocate(
     Examples
     --------
     ```python
-    import aseis.hypodd as hdd
-    import aseis.hypoinverse as hypo
+    import aseis.locate.hypodd as hdd
+    import aseis.locate.hypoinverse as hypo
     from aseis import examples
 
     ex = examples.load()

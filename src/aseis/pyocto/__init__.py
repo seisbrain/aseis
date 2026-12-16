@@ -3,7 +3,7 @@ PyOcto (Münchmeyer, 2024) phase association computed by the Rust port.
 `associate()` groups the P and S picks of a pick table into events,
 returned as event tables (`aseis.core.EventTables`, which
 `aseis.core.to_obspy()` makes an ObsPy catalog), ready to be located
-(`aseis.hypoinverse.locate()`, `aseis.nonlinloc.locate()`) or
+(`aseis.locate.hypoinverse.locate()`, `aseis.locate.nonlinloc.locate()`) or
 relocated; `associate_arrays()` and
 `associate_tables()` work on arrays and on PyOcto's DataFrames, with the
 settings and their defaults in `DEFAULTS`. `OctoAssociator`

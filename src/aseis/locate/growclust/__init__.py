@@ -7,17 +7,16 @@ differential times) and returns a result table; `relocate()` wraps it
 for catalogs (ObsPy, obsplus pydantic, or the shared event tables of
 `aseis.core.tables`); `relocate_arrays()` takes numpy arrays.
 GrowClust3D takes travel-time grids of `aseis.core.grid` (e.g. from
-`aseis.nonlinloc.travel_time_grids()` of a 3D velocity model, in the
+`aseis.locate.nonlinloc.travel_time_grids()` of a 3D velocity model, in the
 frame of their `aseis.core.proj.Projection`).
-`aseis.growclust.io` reads GrowClust's own input files into those
+`aseis.locate.growclust.io` reads GrowClust's own input files into those
 tables. Lengths are in m and velocities in m/s throughout (tables,
 catalogs, arrays and keywords).
 """
 
-from aseis.core.relative import catalog_differential_times
-from aseis.growclust import io
-from aseis.growclust._catalog import events_table, origin_rows, relocate
-from aseis.growclust._warnings import (
+from aseis.locate.growclust import io
+from aseis.locate.growclust._catalog import events_table, origin_rows, relocate
+from aseis.locate.growclust._warnings import (
     DifferentialTimeWarning,
     GridSourceWarning,
     GrowClustWarning,
@@ -28,7 +27,7 @@ from aseis.growclust._warnings import (
     UnknownEventWarning,
     UnusableEventWarning,
 )
-from aseis.growclust.core import (
+from aseis.locate.growclust.core import (
     DEFAULTS,
     LIMITS,
     RESULT_COLUMNS,
@@ -53,7 +52,6 @@ __all__ = [
     "TravelTimeWarning",
     "UnknownEventWarning",
     "UnusableEventWarning",
-    "catalog_differential_times",
     "events_table",
     "io",
     "origin_rows",

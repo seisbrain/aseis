@@ -22,8 +22,8 @@ import xarray as xr
 from aseis._aseis import hypodd as _hypodd
 from aseis.core import warnings as aw
 from aseis.core.velocity import layered_model
-from aseis.hypodd._warnings import DataDroppedWarning, MissingStationWarning
 from aseis.io._ids import integer_ids
+from aseis.locate.hypodd._warnings import DataDroppedWarning, MissingStationWarning
 
 PathLike = str | os.PathLike
 
@@ -398,7 +398,7 @@ def read_ph2dt_inp(path: PathLike) -> dict:
     -------
     dict
         ``station_file``, ``phase_file`` and the parameters of
-        `aseis.hypodd.catalog_differential_times_arrays()`.
+        `aseis.locate.hypodd.catalog_differential_times_arrays()`.
     """
     return dict(_hypodd.parse_ph2dt_inp(_read(path)))
 
@@ -418,8 +418,9 @@ def write_ph2dt_inp(
     phase_file : str
         Name of the phase file.
     **params
-        Parameters of `aseis.hypodd.catalog_differential_times_arrays()`; ``None``
-        or missing for the defaults.
+        Parameters of
+        `aseis.locate.hypodd.catalog_differential_times_arrays()`; ``None`` or
+        missing for the defaults.
     """
     _write(path, _hypodd.format_ph2dt_inp(station_file, phase_file, **params))
 
@@ -439,7 +440,7 @@ def read_hypodd_inp(path: PathLike) -> dict:
         ``files`` (file names by key: dt_cc, dt_ct, events, stations, loc, reloc, sta,
         res, src; None when not given), ``data`` ("cc", "ct" or "both"), ``model_top``
         (m), ``model_vp``, ``model_vs`` (m/s) and the parameters of
-        `aseis.hypodd.relocate_arrays()`. `read_inputs()` reads the files too.
+        `aseis.locate.hypodd.relocate_arrays()`. `read_inputs()` reads the files too.
     """
     return dict(_hypodd.parse_hypodd_inp(_read(path)))
 
@@ -465,7 +466,7 @@ def write_hypodd_inp(
     data : str
         "cc", "ct" or "both" (IDAT).
     **params
-        Parameters of `aseis.hypodd.relocate_arrays()`.
+        Parameters of `aseis.locate.hypodd.relocate_arrays()`.
     """
     if params.get("iterations") is not None:
         params["iterations"] = np.asarray(params["iterations"], dtype=np.float64)
@@ -502,7 +503,7 @@ def velocity_model_of(inp: dict, name: str) -> xr.Dataset:
 
 
 #: The hypoDD.inp parameters that `read_inputs()` passes on, under the
-#: names of `aseis.hypodd.relocate_tables()`.
+#: names of `aseis.locate.hypodd.relocate_tables()`.
 INPUT_PARAMETERS = (
     "phases",
     "max_distance",
@@ -522,7 +523,7 @@ def read_inputs(path: PathLike) -> dict:
     """
     Read hypoDD.inp and its input files as keywords of ``relocate_tables``.
 
-    ``aseis.hypodd.relocate_tables(**read_inputs("hypoDD.inp"))`` relocates
+    ``aseis.locate.hypodd.relocate_tables(**read_inputs("hypoDD.inp"))`` relocates
     what the compiled hypoDD would with that file.
 
     Parameters
@@ -538,7 +539,7 @@ def read_inputs(path: PathLike) -> dict:
         latitude, longitude, depth (m)), ``stations`` (network, empty;
         station, latitude, longitude, elevation (m)),
         ``velocity_model``, ``differential_times`` (a table of
-        `aseis.core.relative` with the data that IDAT selects: dt.ct as rows
+        `aseis.core._relative` with the data that IDAT selects: dt.ct as rows
         of ``kind`` "ct", with their travel_time_1 and travel_time_2, and
         dt.cc as rows of ``kind`` "cc") and the parameters of
         `INPUT_PARAMETERS`.
@@ -573,7 +574,7 @@ def read_inputs(path: PathLike) -> dict:
     ``min_obs_ct`` is the sum of the two, hypoDD's link threshold for both.
     ``cc`` is NaN: dt.cc holds weights, not correlation coefficients, so
     give the cross-correlation rows their ``cc`` before passing the table to
-    `aseis.growclust.relocate()`, which drops rows without one.
+    `aseis.locate.growclust.relocate()`, which drops rows without one.
 
     A cluster selection (CID k) is relocating every cluster and keeping
     those rows of the result whose ``cluster`` is k: clusters are numbered
@@ -581,7 +582,7 @@ def read_inputs(path: PathLike) -> dict:
     its own, so cluster k comes out the same. An event selection (ID
     lines) is relocating only those events: keep their rows of
     ``catalog["events"]`` and the rows of ``differential_times`` whose two
-    events are among them. `aseis.hypodd.relocate_arrays()` takes both
+    events are among them. `aseis.locate.hypodd.relocate_arrays()` takes both
     selections (``cluster``, ``event_ids``).
     """
     path = Path(path)
@@ -669,7 +670,7 @@ def read_inputs(path: PathLike) -> dict:
 
 
 def _relative_table(dt: pd.DataFrame, values: pd.Series, kind: str) -> pd.DataFrame:
-    """A differential time table of `aseis.core.relative` (no
+    """A differential time table of `aseis.core._relative` (no
     network, no correlation) of ``kind`` from a table of `read_dt_ct()`
     or `read_dt_cc()`."""
     return pd.DataFrame(
@@ -813,7 +814,7 @@ def write_reloc(path: PathLike, results: dict, events: dict) -> None:
     results : dict
         ``relocate_arrays(...)["events"]``.
     events : dict
-        The ``events`` given to `aseis.hypodd.relocate_arrays()`.
+        The ``events`` given to `aseis.locate.hypodd.relocate_arrays()`.
     """
     _write(path, _hypodd.format_reloc(results, events))
 
@@ -829,7 +830,7 @@ def write_loc(path: PathLike, results: dict, events: dict) -> None:
     results : dict
         ``relocate_arrays(...)["events"]``.
     events : dict
-        The ``events`` given to `aseis.hypodd.relocate_arrays()`.
+        The ``events`` given to `aseis.locate.hypodd.relocate_arrays()`.
     """
     _write(path, _hypodd.format_loc(results, events))
 
@@ -868,6 +869,6 @@ def write_sta(path: PathLike, residuals: dict, codes, stations: dict) -> None:
     codes : sequence of str
         The station codes of the input rows.
     stations : dict
-        The ``stations`` given to `aseis.hypodd.relocate_arrays()`.
+        The ``stations`` given to `aseis.locate.hypodd.relocate_arrays()`.
     """
     _write(path, _hypodd.format_sta(residuals, [str(c) for c in codes], stations))

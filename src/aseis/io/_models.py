@@ -7,7 +7,7 @@ The velocity model files of the programs, read as velocity models
   file of the S layers; the model's layers are split at the tops of both).
 - ``hypoinverse.crt``: a travel-time table, not a velocity model: refused.
 - ``growclust.vzmodel``: GrowClust's ``depth vp vs`` points, read by
-  ``aseis.growclust.io.velocity_model_of`` (gradients cut into layers of
+  ``aseis.locate.growclust.io.velocity_model_of`` (gradients cut into layers of
   ``gradient_step`` m, depths from ``datum``).
 - ``nonlinloc.layer``: the ``LAYER`` statements of a NonLinLoc control
   file (or of a file of them); velocity gradients need ``gradient_step=``
@@ -18,7 +18,7 @@ The velocity model files of the programs, read as velocity models
   m/s on nodes in m; the source names either grid's file or root, or
   ``<root>``.
 - ``hypodd.inp``: the model section of hypoDD.inp, its first layer top
-  moved to 0 as `aseis.hypodd.io.read_inputs()` moves it; only with
+  moved to 0 as `aseis.locate.hypodd.io.read_inputs()` moves it; only with
   ``format="hypodd.inp"``.
 
 The text formats are recognized by their own parsers on the first 64 KiB
@@ -119,8 +119,8 @@ def _read_crh(src: Source, kind: str, vp_vs=None, s_source=None) -> xr.Dataset:
 def _read_crt(src: Source, kind: str) -> xr.Dataset:
     raise ValueError(
         f"{src.name}: a Hypoinverse CRT file is a travel-time table, not a "
-        "velocity model; aseis.hypoinverse.locate takes it as a CrustModel "
-        "(aseis.hypoinverse.formats.read_crt)"
+        "velocity model; aseis.locate.hypoinverse.locate takes it as a CrustModel "
+        "(aseis.locate.hypoinverse.formats.read_crt)"
     )
 
 
@@ -147,7 +147,7 @@ def _read_vzmodel(
     vpvs_factor: float = 1.732,
     gradient_step: float = 250.0,
 ) -> xr.Dataset:
-    from aseis.growclust.io import velocity_model_of
+    from aseis.locate.growclust.io import velocity_model_of
 
     return velocity_model_of(src.text(), src.name, datum, vpvs_factor, gradient_step)
 
@@ -379,7 +379,7 @@ def _sniff_model(src: Source, kind: str | None) -> bool:
 
 
 def _read_hypodd_inp(src: Source, kind: str) -> xr.Dataset:
-    from aseis.hypodd.io import velocity_model_of
+    from aseis.locate.hypodd.io import velocity_model_of
 
     try:
         inp = _hypodd.parse_hypodd_inp(src.text())
@@ -391,7 +391,7 @@ def _read_hypodd_inp(src: Source, kind: str) -> xr.Dataset:
 FORMATS = (
     Format(
         name="hypoinverse.crh",
-        module="aseis.hypoinverse.formats",
+        module="aseis.locate.hypoinverse.formats",
         description="Hypoinverse CRH layered model (one wave: needs vp_vs= or "
         "s_source=)",
         reads=_KIND,
@@ -403,7 +403,7 @@ FORMATS = (
     ),
     Format(
         name="hypoinverse.crt",
-        module="aseis.hypoinverse.formats",
+        module="aseis.locate.hypoinverse.formats",
         description="Hypoinverse CRT travel-time table (not a velocity model: refused)",
         reads=_KIND,
         writes=(),
@@ -413,7 +413,7 @@ FORMATS = (
     ),
     Format(
         name="growclust.vzmodel",
-        module="aseis.growclust.io",
+        module="aseis.locate.growclust.io",
         description="GrowClust velocity model (depth vp vs points; gradients cut "
         "into layers)",
         reads=_KIND,
@@ -424,7 +424,7 @@ FORMATS = (
     ),
     Format(
         name="nonlinloc.layer",
-        module="aseis.nonlinloc",
+        module="aseis.locate.nonlinloc",
         description="NonLinLoc LAYER statements (a control file or a file of "
         "them; gradients need gradient_step=)",
         reads=_KIND,
@@ -445,7 +445,7 @@ FORMATS = (
     ),
     Format(
         name="hypodd.inp",
-        module="aseis.hypodd.io",
+        module="aseis.locate.hypodd.io",
         description="the model of hypoDD.inp (only with format=)",
         reads=_KIND,
         writes=(),

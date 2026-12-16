@@ -43,12 +43,12 @@ from shared import (
     weighted_picks_catalog,
 )
 
-import aseis.hypodd as hypodd
+import aseis.locate.hypodd as hypodd
+from aseis.core._relative import DT_COLUMNS, catalog_differential_times
 from aseis.core.programs import run_program
-from aseis.core.relative import DT_COLUMNS, catalog_differential_times
 from aseis.core.stations import station_table
 from aseis.core.velocity import layered_model
-from aseis.hypodd import io
+from aseis.locate.hypodd import io
 from aseis.reference import hypodd as reference
 from aseis.testing import make_synthetic_dataset
 
@@ -187,7 +187,7 @@ def _ph2dt_rows(tmp_path, ours, catalog):
     return merged
 
 
-@pytest.mark.filterwarnings("ignore::aseis.hypodd.PickWeightChangeWarning")
+@pytest.mark.filterwarnings("ignore::aseis.locate.hypodd.PickWeightChangeWarning")
 def test_arrival_weights_match_the_reference(noisy, tmp_path):
     """Picks weighted by their arrivals (some flagged negative, some named
     by two arrivals, some without a phase hint, and a later origin with
@@ -212,7 +212,7 @@ def test_arrival_weights_match_the_reference(noisy, tmp_path):
     np.testing.assert_allclose(merged["weight"], merged["weight_oracle"], atol=5.1e-5)
 
 
-@pytest.mark.filterwarnings("ignore::aseis.hypodd.PickWeightChangeWarning")
+@pytest.mark.filterwarnings("ignore::aseis.locate.hypodd.PickWeightChangeWarning")
 def test_tiny_negative_weights_keep_their_flag(tmp_path):
     """All picks of one event weigh -0.00001: ph2dt's flag of picks to use
     always, beyond max_observations. The oracle's phase.dat keeps the sign
@@ -500,7 +500,7 @@ def _oracle_dt_frame(path, catalog, inventory, model):
     """The oracle's dt.ct as a ``catalog_dt`` DataFrame (dt = TT1 - TT2, as
     printed: to 1 ms), mapped back as the reference wrapper numbered the
     events and coded the stations (not by the port's reading)."""
-    from aseis.core.relative import event_numbers, station_codes
+    from aseis.core._relative import event_numbers, station_codes
 
     numbers = event_numbers(catalog)
     stations = station_table(inventory)
@@ -627,7 +627,7 @@ class TestNumbering:
         return event, phase, pairs
 
     def _check(self, cat, inventory, model, path):
-        from aseis.core.relative import catalog_differential_times, event_numbers
+        from aseis.core._relative import catalog_differential_times, event_numbers
 
         dt = catalog_differential_times(cat, max_separation=100000.0)
         out = reference.relocate(

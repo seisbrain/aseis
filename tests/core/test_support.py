@@ -22,7 +22,8 @@ from obspy.core import event as ev
 from shared import PICK_WEIGHTS, env_flag, weighted_picks_catalog
 
 import aseis
-from aseis.core import events, relative, select, traveltime, velocity
+from aseis.core import _relative as relative
+from aseis.core import events, select, traveltime, velocity
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.velocity import (

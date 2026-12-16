@@ -5,11 +5,11 @@ selection of catalog differential times. See
 catalogs (or the shared event tables of `aseis.core.tables`),
 `relocate_tables()` for a table of the new origins, `relocate_arrays()`,
 `catalog_differential_times_arrays()` and `travel_times()` for arrays, and
-`aseis.hypodd.io` for the HypoDD files.
+`aseis.locate.hypodd.io` for the HypoDD files.
 """
 
-from aseis.hypodd import io
-from aseis.hypodd._warnings import (
+from aseis.locate.hypodd import io
+from aseis.locate.hypodd._warnings import (
     DataDroppedWarning,
     EventSkippedWarning,
     HypoddWarning,
@@ -17,7 +17,7 @@ from aseis.hypodd._warnings import (
     NotRelocatedWarning,
     PickWeightChangeWarning,
 )
-from aseis.hypodd.core import (
+from aseis.locate.hypodd.core import (
     CLUSTER_STATUS,
     DEFAULTS,
     EVENT_RESULT_COLUMNS,

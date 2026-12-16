@@ -3,14 +3,14 @@ title: "Hypoinverse"
 tbl-colwidths: [30, 20, 50]
 ---
 
-`aseis.hypoinverse.locate` locates earthquakes from P and S arrival times in a 1D velocity model by damped least squares, the USGS Hypoinverse method [@klein2002].
+`aseis.locate.hypoinverse.locate` locates earthquakes from P and S arrival times in a 1D velocity model by damped least squares, the USGS Hypoinverse method [@klein2002].
 
 Background, validation and licence: [About Hypoinverse](about/hypoinverse.qmd).
 
 ## Locate a catalog
 
 ```{python}
-import aseis.hypoinverse as hypo
+import aseis.locate.hypoinverse as hypo
 from aseis import examples
 
 ex = examples.load()
@@ -25,7 +25,7 @@ print(f"RMS residual {o.quality.standard_error:.4f} s")
 
 ## Choose the main options
 
-`None` takes the value in `aseis.hypoinverse.DEFAULTS` ([Results and inplace](basics.qmd#results-and-inplace)).
+`None` takes the value in `aseis.locate.hypoinverse.DEFAULTS` ([Results and inplace](basics.qmd#results-and-inplace)).
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -37,7 +37,7 @@ print(f"RMS residual {o.quality.standard_error:.4f} s")
 | `weight_thresholds` | (0.05, 0.1, 0.2, 0.4) | Uncertainty limits (s) of weight codes 0-3; larger is code 4 (unused). |
 | `distance_weighting`, `residual_weighting` | see `DEFAULTS` | Down-weighting of far stations and large residuals. |
 
-Every option, with its unit, is in [`aseis.hypoinverse.locate`](../reference/hypoinverse.locate.qmd).
+Every option, with its unit, is in [`aseis.locate.hypoinverse.locate`](../reference/locate.hypoinverse.locate.qmd).
 
 ## Read the results
 

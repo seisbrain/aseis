@@ -1,4 +1,4 @@
-"""The ObsPy-level ``aseis.growclust`` API against synthetic truth."""
+"""The ObsPy-level ``aseis.locate.growclust`` API against synthetic truth."""
 
 from __future__ import annotations
 
@@ -17,13 +17,13 @@ from shared import Unreadable
 from aseis.core import warnings as aw
 from aseis.core.stations import channel_table
 from aseis.core.velocity import layered_model
-from aseis.growclust import (
+from aseis.locate import catalog_differential_times
+from aseis.locate.growclust import (
     GrowClustWarning,
     MissingStationWarning,
     TravelTimeWarning,
     UnknownEventWarning,
     UnusableEventWarning,
-    catalog_differential_times,
     relocate,
     relocate_arrays,
     table_grid,
@@ -408,8 +408,8 @@ def test_vpvs_factor_scales_the_s_ray_parameter_cut(dataset, dts):
     cut (``min_ray_parameter`` x factor) and None means the model's mean
     Vp/Vs, not ``DEFAULTS["vpvs_factor"]`` (as DEFAULTS and the docstring
     say)."""
-    import aseis.growclust.core as core
-    from aseis.growclust import DEFAULTS
+    import aseis.locate.growclust.core as core
+    from aseis.locate.growclust import DEFAULTS
 
     vp = np.array([5000.0, 6000.0, 6600.0, 8000.0])
     model = layered_model([0.0, 4000.0, 15000.0, 30000.0], vp, vp / 2.0)
@@ -448,7 +448,7 @@ def test_model_nodes_are_below_the_datum():
     the datum (m above sea level), the top layer extended up to it or
     the model cut off at it (before: the first depth was discarded, so
     the model's top always sat at the datum)."""
-    from aseis.growclust.core import model_nodes
+    from aseis.locate.growclust.core import model_nodes
 
     model = layered_model(depth=[0.0, 4000.0], vp=[5000.0, 6000.0], vs=[3000.0, 3500.0])
     depth, vp, vs = model_nodes(model, 5000.0, datum=1000.0)
@@ -524,7 +524,7 @@ def test_empty_catalog(dataset, dts):
 
 def test_relocate_tables_matches_the_catalog_api(dataset, dts):
     from aseis.core.stations import station_table
-    from aseis.growclust import RESULT_COLUMNS, events_table, relocate_tables
+    from aseis.locate.growclust import RESULT_COLUMNS, events_table, relocate_tables
 
     events = events_table(dataset.catalog)
     assert list(events.columns) == [
@@ -559,7 +559,7 @@ def test_relocate_tables_matches_the_catalog_api(dataset, dts):
         assert o.time.ns == table["time"][k].value
         assert o.quality.standard_error == table["standard_error"][k]
     # A plain events table goes to relocate_tables, not relocate.
-    with pytest.raises(TypeError, match=r"use aseis\.growclust\.relocate_tables"):
+    with pytest.raises(TypeError, match=r"use aseis\.locate\.growclust\.relocate_tables"):
         relocate(
             events, dataset.inventory, dataset.model, differential_times=dts, **SHIFTS
         )
@@ -581,7 +581,7 @@ def test_relocate_tables_matches_the_catalog_api(dataset, dts):
     ],
 )
 def test_event_times_in_any_form(dataset, dts, convert):
-    from aseis.growclust import events_table, relocate_tables
+    from aseis.locate.growclust import events_table, relocate_tables
 
     events = events_table(dataset.catalog)
     ref = relocate_tables(
@@ -598,7 +598,7 @@ def test_event_times_in_any_form(dataset, dts, convert):
 
 
 def test_table_inputs_are_checked(dataset, dts):
-    from aseis.growclust import events_table, relocate_tables
+    from aseis.locate.growclust import events_table, relocate_tables
 
     events = events_table(dataset.catalog)
     stations = pd.DataFrame(
@@ -758,7 +758,7 @@ def test_defaults_are_the_defaults(dataset, dts):
     from aseis._aseis import growclust as _gc
 
     from aseis.core.params import Defaults
-    from aseis.growclust import DEFAULTS, events_table, relocate_tables
+    from aseis.locate.growclust import DEFAULTS, events_table, relocate_tables
     from aseis.reference.growclust.core import DEFAULTS as REFERENCE_DEFAULTS
 
     assert isinstance(DEFAULTS, Defaults)
@@ -830,7 +830,7 @@ def test_every_keyword_reaches_rust(dataset, dts):
     algorithms; min_ray_parameter (used only to build the tables) changes
     the result instead."""
     from aseis.core.proj import Projection
-    from aseis.growclust import DEFAULTS
+    from aseis.locate.growclust import DEFAULTS
 
     # (legacy_growclust is read in Python: tests/growclust/test_growclust_3d.py)
     # (the grid keywords reach the tables: test_grid_keywords_give_the_grid)
@@ -857,7 +857,7 @@ def test_every_keyword_reaches_rust(dataset, dts):
     assert res["settings"]["vpvs_factor"] == 1.8
     # min_ray_parameter reaches the tables (GrowClust drops turning rays
     # with smaller ray parameters, so far first arrivals change).
-    import aseis.growclust.core as core
+    import aseis.locate.growclust.core as core
 
     built = []
     with pytest.MonkeyPatch.context() as m:
@@ -877,8 +877,8 @@ def test_grid_keywords_give_the_grid(dataset, dts):
     """The grid keywords give the tables exactly that grid; each one given
     replaces the automatic value, which None keeps, and the result table
     reports the grid (attrs), which gives the same tables again."""
-    import aseis.growclust.core as core
-    from aseis.growclust import DEFAULTS, events_table, relocate_tables
+    import aseis.locate.growclust.core as core
+    from aseis.locate.growclust import DEFAULTS, events_table, relocate_tables
 
     assert all(DEFAULTS[k] is None for k in GRID)
     args = (events_table(dataset.catalog), dataset.inventory, dataset.model)
@@ -936,7 +936,7 @@ def test_grid_keywords_give_the_grid(dataset, dts):
     ],
 )
 def test_bad_grids(dataset, dts, grid, match):
-    from aseis.growclust import events_table, relocate_tables
+    from aseis.locate.growclust import events_table, relocate_tables
 
     args = (events_table(dataset.catalog), dataset.inventory, dataset.model)
     with pytest.raises(ValueError, match=match):
@@ -954,8 +954,8 @@ def test_bad_grids(dataset, dts, grid, match):
 
 
 def test_grid_keywords_need_a_1d_model(dataset, dts):
-    import aseis.nonlinloc as nll
-    from aseis.growclust import events_table, relocate_tables
+    import aseis.locate.nonlinloc as nll
+    from aseis.locate.growclust import events_table, relocate_tables
 
     grids = nll.travel_time_grids(dataset.inventory, dataset.model)
     events = events_table(dataset.catalog)
@@ -1033,7 +1033,11 @@ def _recording(core, built):
 
 def test_stations_without_coordinates_are_dropped(dataset, dts):
     from aseis.core.stations import station_table
-    from aseis.growclust import MissingStationWarning, events_table, relocate_tables
+    from aseis.locate.growclust import (
+        MissingStationWarning,
+        events_table,
+        relocate_tables,
+    )
 
     stations = station_table(dataset.inventory)
     first = stations["station"].iloc[0]
@@ -1057,7 +1061,7 @@ def test_stations_without_coordinates_are_dropped(dataset, dts):
 
 
 def test_large_differential_times_are_skipped(dataset, dts, monkeypatch):
-    from aseis.growclust import DifferentialTimeWarning
+    from aseis.locate.growclust import DifferentialTimeWarning
 
     big = dts.copy()
     big.loc[big.index[:3], "dt"] = [40.0, -45.0, np.inf]
@@ -1116,7 +1120,7 @@ def test_large_differential_times_are_skipped(dataset, dts, monkeypatch):
 
 
 def test_size_limits_are_checked_first(dataset, dts, monkeypatch):
-    from aseis.growclust import core
+    from aseis.locate.growclust import core
 
     bad = _Uniterable(events=list(dataset.catalog))
     args = (dataset.inventory, dataset.model)
@@ -1132,7 +1136,7 @@ def test_size_limits_are_checked_first(dataset, dts, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(core, "LIMITS", {**core.LIMITS, "max_stations": 1})
         from aseis.core.stations import station_table
-        from aseis.growclust import events_table, relocate_tables
+        from aseis.locate.growclust import events_table, relocate_tables
 
         with pytest.raises(ValueError, match="stations"):
             relocate_tables(

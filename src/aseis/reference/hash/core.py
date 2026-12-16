@@ -18,6 +18,7 @@ from aseis.core.programs import ProgramError, run_program
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import layer_nodes
 from aseis.core.workdir import working_directory
+from aseis.reference import km_model
 from aseis.source.hash import DEFAULTS
 from aseis.source.hash._catalog import (
     SOLUTION_COLUMNS,
@@ -28,7 +29,6 @@ from aseis.source.hash._catalog import (
     models,
 )
 from aseis.source.hash._warnings import EventSkippedWarning, MechanismFailedWarning
-from aseis.reference import km_model
 
 #: Limits compiled into hash_aseis (see vendor/hash/*.inc).
 MAX_VELOCITY_MODELS = 10

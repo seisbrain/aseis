@@ -21,7 +21,7 @@ import pytest
 from obspy.geodetics import gps2dist_azimuth
 from shared import requires_reference
 
-from aseis.hypoinverse import locate, origin_table
+from aseis.locate.hypoinverse import locate, origin_table
 from aseis.reference.hypoinverse import locate as reference
 from aseis.testing import make_synthetic_dataset
 

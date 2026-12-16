@@ -86,12 +86,12 @@ def check_differential_times(
     dt: pd.DataFrame, *, reads_cc: bool = False
 ) -> pd.DataFrame:
     """
-    Validate a differential time table and normalize it to
-    `DT_ALL_COLUMNS`: ids as text (`aseis.core._keys.id_strings()`,
-    so ObsPy and pydantic resource ids give their id), ``phase`` P or S
-    (`aseis.core.select.phase_kind()`: a first arrival, ``P``, ``Pg``,
-    ``Pn``...; ``pP``, ``PKP`` and other phases are a ``ValueError``),
-    ``cc`` NaN when not given.
+    Validate a differential time table and normalize its columns.
+
+    Ids become text (ObsPy and pydantic resource ids give their id),
+    ``phase`` becomes P or S (a first arrival: ``P``, ``Pg``, ``Pn``...;
+    ``pP``, ``PKP`` and other phases are a ``ValueError``), and ``cc`` is
+    NaN when not given.
 
     ``kind`` must be "ct" or "cc" where given. Where it is not (no column,
     as in tables made before it, or a missing value, as after concatenating
@@ -99,11 +99,33 @@ def check_differential_times(
     ``cc`` is finite, else "ct". A failed correlation without a ``kind``
     therefore reads as a catalog time; give ``kind`` to tell them apart.
 
-    ``reads_cc`` is for callers that read ``cc`` (GrowClust's rxcor,
-    `growclust_rxcor()`): a table without a ``cc`` column then raises
-    one `aseis.core.warnings.MissingCorrelationWarning`, since every
-    rxcor becomes 1.0 and ``min_cc`` selects nothing out (``weight`` is not
-    read as a correlation).
+    Parameters
+    ----------
+    dt : pandas.DataFrame
+        Differential times with the columns ``event_id_1``, ``event_id_2``,
+        ``network``, ``station``, ``phase``, ``dt`` (s, travel time at event
+        1 minus travel time at event 2) and ``weight`` (0 to 1), and
+        optionally ``cc`` (correlation coefficient in [-1, 1]) and ``kind``
+        ("ct" catalog, "cc" cross-correlation).
+    reads_cc : bool, default False
+        For callers that read ``cc`` (GrowClust's rxcor): a table without a
+        ``cc`` column then raises one
+        `aseis.core.warnings.MissingCorrelationWarning`, since every rxcor
+        becomes 1.0 and ``min_cc`` selects nothing out (``weight`` is not
+        read as a correlation).
+
+    Returns
+    -------
+    pandas.DataFrame
+        The table with the columns ``event_id_1``, ``event_id_2``,
+        ``network``, ``station``, ``phase``, ``dt``, ``weight``, ``cc`` and
+        ``kind``.
+
+    Raises
+    ------
+    ValueError
+        If a column is missing, a phase is not a P or S first arrival or a
+        ``kind`` is not "ct" or "cc".
     """
     require_columns(dt, DT_COLUMNS, "differential times")
     if "cc" not in dt.columns:
@@ -381,7 +403,7 @@ def catalog_differential_times(
     For every pair of events whose reference origins
     (`aseis.core.select.preferred_origins()`) are close enough, the
     travel-time differences of the P and S phases picked at the same
-    station by both events (`pick_pairs()`). A travel time is the pick
+    station by both events. A travel time is the pick
     time minus the origin time, exact to the nanosecond before the
     conversion to float; the first pick of a station and phase in an event
     counts. `aseis.waveform.correlation_differential_times()` measures the
@@ -401,15 +423,16 @@ def catalog_differential_times(
     Returns
     -------
     pandas.DataFrame
-        One row per observation with the columns `DT_ALL_COLUMNS`,
-        ordered by the events' order, then network, station and phase.
-        ``weight`` is the mean of the absolute values of the two picks'
-        weights, (|w1| + |w2|) / 2 as in HypoDD's ph2dt (see
-        `dt_table()`), a pick's weight being its arrival's
-        ``time_weight`` where that is set and finite and 1.0 otherwise.
-        Only the averaging was checked against ph2dt (which reads its
-        per-pick weights from its input file); this is aseis's one catalog
-        weight rule. ``cc`` is NaN and ``kind`` is ``"ct"``.
+        One row per observation with the columns ``event_id_1``,
+        ``event_id_2``, ``network``, ``station``, ``phase``, ``dt`` (s),
+        ``weight``, ``cc`` and ``kind``, ordered by the events' order, then
+        network, station and phase. ``weight`` is the mean of the absolute
+        values of the two picks' weights, (|w1| + |w2|) / 2 as in HypoDD's
+        ph2dt, a pick's weight being its arrival's ``time_weight`` where that
+        is set and finite and 1.0 otherwise. Only the averaging was checked
+        against ph2dt (which reads its per-pick weights from its input
+        file); this is aseis's one catalog weight rule. ``cc`` is NaN and
+        ``kind`` is ``"ct"``.
 
     Examples
     --------
@@ -417,13 +440,12 @@ def catalog_differential_times(
     locating: they are relative to its origin times.
 
     ```python
-    import aseis.growclust as grow
-    import aseis.hypoinverse as hypo
-    from aseis import examples
+    import aseis.locate.hypoinverse as hypo
+    from aseis import examples, locate
 
     ex = examples.load()
     located = hypo.locate(ex.catalog, ex.inventory, ex.model)
-    dt = grow.catalog_differential_times(located)
+    dt = locate.catalog_differential_times(located)
     print(len(dt), list(dt.columns))  # 1824 ['event_id_1', 'event_id_2', ...]
     ```
 

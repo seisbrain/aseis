@@ -31,7 +31,7 @@ Python 3.14 or newer. The wheels are self-contained: no compiler or original bin
 ## Example
 
 ```python
-import aseis.hypoinverse as hypo
+import aseis.locate.hypoinverse as hypo
 from aseis import examples
 
 ex = examples.load()  # 12 synthetic events, 16 stations, a 1D model
@@ -48,10 +48,10 @@ print(f"depth {depth:.0f} m (true {ex.truth.depth[0]:.0f} m)")
 | Process | Inventories and instrument responses: `read_inventory` (StationXML), `remove_response`, `remove_sensitivity` and response spectra in Rust | [aseis.inventory](https://seisbrain.github.io/aseis/user-guide/inventory.html) |
 | Pick | STA/LTA triggers, FilterPicker, Baer and AR-AIC | [aseis.pick](https://seisbrain.github.io/aseis/user-guide/pick.html) |
 | Associate | PyOcto: octree search | [aseis.pyocto](https://seisbrain.github.io/aseis/user-guide/pyocto.html) |
-| Locate | Hypoinverse: damped least squares in 1D models | [aseis.hypoinverse](https://seisbrain.github.io/aseis/user-guide/hypoinverse.html) |
-| Locate | NonLinLoc: probabilistic, full uncertainty | [aseis.nonlinloc](https://seisbrain.github.io/aseis/user-guide/nonlinloc.html) |
-| Relocate | GrowClust: hierarchical clustering | [aseis.growclust](https://seisbrain.github.io/aseis/user-guide/growclust.html) |
-| Relocate | HypoDD: double difference | [aseis.hypodd](https://seisbrain.github.io/aseis/user-guide/hypodd.html) |
+| Locate | Hypoinverse: damped least squares in 1D models | [aseis.locate.hypoinverse](https://seisbrain.github.io/aseis/user-guide/hypoinverse.html) |
+| Locate | NonLinLoc: probabilistic, full uncertainty | [aseis.locate.nonlinloc](https://seisbrain.github.io/aseis/user-guide/nonlinloc.html) |
+| Relocate | GrowClust: hierarchical clustering | [aseis.locate.growclust](https://seisbrain.github.io/aseis/user-guide/growclust.html) |
+| Relocate | HypoDD: double difference | [aseis.locate.hypodd](https://seisbrain.github.io/aseis/user-guide/hypodd.html) |
 | Focal mechanisms | HASH: P polarities and S/P ratios | [aseis.source.hash](https://seisbrain.github.io/aseis/user-guide/hash.html) |
 
 ## License

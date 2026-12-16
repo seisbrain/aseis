@@ -3,11 +3,11 @@
 import numpy as np
 import pytest
 
-import aseis.growclust
+import aseis.locate.growclust
+import aseis.locate.hypodd
+import aseis.locate.hypoinverse
+import aseis.locate.nonlinloc
 import aseis.source.hash
-import aseis.hypodd
-import aseis.hypoinverse
-import aseis.nonlinloc
 from aseis import examples
 from aseis.core import grid as G
 from aseis.core.velocity import check_velocity_grid
@@ -42,15 +42,15 @@ def test_loads_are_independent():
 
 def test_every_program_runs_on_the_synthetic_example():
     ex = examples.load()
-    located = aseis.hypoinverse.locate(ex.catalog, ex.inventory, ex.model)
+    located = aseis.locate.hypoinverse.locate(ex.catalog, ex.inventory, ex.model)
     assert all(e.preferred_origin().method_id for e in located)
-    assert aseis.nonlinloc.locate(ex.catalog, ex.inventory, ex.model)
+    assert aseis.locate.nonlinloc.locate(ex.catalog, ex.inventory, ex.model)
     mechanisms = aseis.source.hash.focal_mechanisms(located, ex.inventory, ex.model)
     assert all(e.preferred_focal_mechanism() for e in mechanisms)
-    assert aseis.growclust.relocate(
+    assert aseis.locate.growclust.relocate(
         located, ex.inventory, ex.model, differential_times=ex.differential_times
     )
-    assert aseis.hypodd.relocate(
+    assert aseis.locate.hypodd.relocate(
         located, ex.inventory, ex.model, differential_times=ex.differential_times
     )
 

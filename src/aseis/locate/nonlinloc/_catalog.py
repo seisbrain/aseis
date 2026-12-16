@@ -1,5 +1,5 @@
 """
-The catalog side of `aseis.nonlinloc.locate()`: the picks of event
+The catalog side of `aseis.locate.nonlinloc.locate()`: the picks of event
 tables (`aseis.core.tables`) in, origin and arrival rows of the
 results out. Catalogs are read and results returned through the shared
 event tables, so ObsPy and obsplus pydantic catalogs and event tables are
@@ -21,7 +21,7 @@ from aseis.core.proj import Projection
 from aseis.core.select import NSLC, join_stations, phase_picks, seed_ids
 from aseis.core.stations import StationsLike
 from aseis.core.times import to_datetime64
-from aseis.nonlinloc._warnings import MissingStationWarning, PickSkippedWarning
+from aseis.locate.nonlinloc._warnings import MissingStationWarning, PickSkippedWarning
 
 PROGRAM = "nonlinloc"
 
@@ -111,7 +111,7 @@ def result_rows(
     """
     New ``origins`` and ``arrivals`` rows (`aseis.core.tables.new_rows()`)
     of the ``located`` events of ``res``, the result of
-    `aseis.nonlinloc.locate_arrays()` for rows ``order`` of
+    `aseis.locate.nonlinloc.locate_arrays()` for rows ``order`` of
     ``tables.events`` and the picks of `collect()`.
     """
     ids = tables.events["event_id"].to_numpy(dtype=object)[order]

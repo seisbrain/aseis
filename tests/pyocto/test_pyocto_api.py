@@ -695,8 +695,8 @@ class TestCatalog:
             assert 0 < arr.distance < 1
 
     def test_feeds_the_locators(self, dataset):
-        import aseis.hypoinverse as hi
-        import aseis.nonlinloc as nll
+        import aseis.locate.hypoinverse as hi
+        import aseis.locate.nonlinloc as nll
 
         picks = _unassociated(dataset)
         tables = po.associate(

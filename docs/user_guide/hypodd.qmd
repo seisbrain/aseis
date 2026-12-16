@@ -2,14 +2,14 @@
 title: "HypoDD"
 ---
 
-`aseis.hypodd.relocate` sharpens a cluster by fitting the arrival-time differences of event pairs, which cancel most of the model's error [@waldhauser2000]. Two steps: `aseis.hypodd.catalog_differential_times` selects the pairs (ph2dt), then `aseis.hypodd.relocate` relocates them (hypoDD, SVD or damped LSQR [@paige1982]).
+`aseis.locate.hypodd.relocate` sharpens a cluster by fitting the arrival-time differences of event pairs, which cancel most of the model's error [@waldhauser2000]. Two steps: `aseis.locate.hypodd.catalog_differential_times` selects the pairs (ph2dt), then `aseis.locate.hypodd.relocate` relocates them (hypoDD, SVD or damped LSQR [@paige1982]).
 
 Background, validation and licence: [About HypoDD](about/hypodd.qmd).
 
 ## Relocate a catalog {#example}
 
 ```{python}
-import aseis.hypodd as hdd
+import aseis.locate.hypodd as hdd
 from aseis import examples
 
 ex = examples.load()
@@ -82,18 +82,18 @@ len(dt)
 
 ## Choose the main options
 
-`None` takes `aseis.hypodd.DEFAULTS` (ph2dt's in `DEFAULTS["ph2dt"]`).
+`None` takes `aseis.locate.hypodd.DEFAULTS` (ph2dt's in `DEFAULTS["ph2dt"]`).
 
 | Option | Default | Meaning |
 |---|---|---|
-| `differential_times` | required | Catalog and cross-correlation differential times (`aseis.core.relative` table, dt in s). |
+| `differential_times` | required | Catalog and cross-correlation differential times (`aseis.core._relative` table, dt in s). |
 | `phases` | `"PS"` | `"P"`, `"S"` or `"PS"`. |
 | `max_distance` | 150000 | Largest station distance (m) from the cluster centroid. |
 | `min_obs_ct`, `min_obs_cc` | 8, 0 | Catalog and cross-correlation observations linking a pair into a cluster. |
 | `solver` | SVD up to 50 events, else LSQR | `"svd"` (errors; ≤ 200 events per call) or `"lsqr"`. |
 | `iterations` | for the data given | (n, 10) array ([below](#iteration-sets)). |
 
-All options: [`aseis.hypodd.relocate`](../reference/hypodd.relocate.qmd). Depths are from the model top; stations below it are moved onto it.
+All options: [`aseis.locate.hypodd.relocate`](../reference/locate.hypodd.relocate.qmd). Depths are from the model top; stations below it are moved onto it.
 
 ### Set the iterations {#iteration-sets}
 
@@ -131,7 +131,7 @@ with_cc = hdd.relocate(
 - **Relocated:** a new preferred origin (method `smi:local/aseis/method/hypodd`), commented with its cluster and data counts.
 - **Not relocated:** origins kept, with a comment giving the reason; events without a complete origin are unchanged.
 - **Errors:** with SVD or `lsqr_errors=True`; 95% (1.96 σ), relative to the cluster.
-- **Table:** `relocate_tables` gives cluster, status (`aseis.hypodd.STATUS`), P and S counts and RMS residuals; `attrs["selection"]` counts the data kept and dropped.
+- **Table:** `relocate_tables` gives cluster, status (`aseis.locate.hypodd.STATUS`), P and S counts and RMS residuals; `attrs["selection"]` counts the data kept and dropped.
 - **Warnings:** `EventSkippedWarning`, `MissingStationWarning`, `DataDroppedWarning`, `NotRelocatedWarning`, `PickWeightChangeWarning`; base `HypoddWarning`.
 
 ## Relocate from HypoDD files {#from-hypodd-files}

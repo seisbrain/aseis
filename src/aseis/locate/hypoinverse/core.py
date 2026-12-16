@@ -17,13 +17,13 @@ from aseis.core.checks import as_1d
 from aseis.core.params import Defaults, reject_unknown
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import require_1d
-from aseis.hypoinverse import _catalog
-from aseis.hypoinverse._catalog import (
+from aseis.locate.hypoinverse import _catalog
+from aseis.locate.hypoinverse._catalog import (
     STATUS,
     layered_model,
     weight_codes,
 )
-from aseis.hypoinverse._warnings import (
+from aseis.locate.hypoinverse._warnings import (
     PickSkippedWarning,
 )
 
@@ -109,7 +109,7 @@ _SETTINGS = (
 _REPLACED = {
     "commands": (
         "pass the settings as keywords, e.g. commands=['DIS 4 50 1 3'] (km) is "
-        "distance_weighting=(4, 50000, 1, 3) (m); see aseis.hypoinverse.DEFAULTS"
+        "distance_weighting=(4, 50000, 1, 3) (m); see aseis.locate.hypoinverse.DEFAULTS"
     ),
     "workdir": "the rewrite runs in memory and writes no files",
     "timeout": "the rewrite runs in memory; there is no program to stop",
@@ -424,7 +424,7 @@ def _model_path(velocity_model, s_velocity_model, vp_vs):
         raise ValueError(
             "s_velocity_model is a path (an S CRH file) only with a path "
             "velocity_model (the P CRH file); with a CrustModel, give a "
-            "CrustModel (aseis.hypoinverse.formats.read_crh)"
+            "CrustModel (aseis.locate.hypoinverse.formats.read_crh)"
         )
     if isinstance(velocity_model, tuple) and len(velocity_model) == 2:
         velocity_model = velocity_model[1]  # (name, model) from read_crh
@@ -446,7 +446,8 @@ def _models(velocity_model, s_velocity_model, vp_vs, s_offset):
     if not isinstance(velocity_model, CrustModel):
         raise TypeError(
             "velocity_model must be a 1D velocity model (an xarray.Dataset, "
-            "aseis.core.velocity.layered_model), an aseis.hypoinverse.CrustModel "
+            "aseis.core.velocity.layered_model), an "
+            "aseis.locate.hypoinverse.CrustModel "
             f"or a read_crh result, not "
             f"{type(velocity_model).__name__}"
         )
@@ -522,7 +523,7 @@ def locate(
         CRH file is the P layers, with ``vp_vs``{.gd-no-link} or
         ``s_velocity_model`` (the S CRH file) for S, read into a 1D model.
         Hypoinverse supports 1D models only: a 3D model raises
-        ``ValueError`` (`aseis.nonlinloc.locate()` takes one).
+        ``ValueError`` (`aseis.locate.nonlinloc.locate()` takes one).
     s_velocity_model : CrustModel, str or PathLike, optional
         S model for a `CrustModel` P model [SAL]; or, for the path of
         a P CRH file, the path of the S CRH file.
@@ -675,7 +676,7 @@ def locate(
     Examples
     --------
     ```python
-    import aseis.hypoinverse as hypo
+    import aseis.locate.hypoinverse as hypo
     from aseis import examples
 
     ex = examples.load()

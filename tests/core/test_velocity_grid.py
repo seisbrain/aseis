@@ -16,7 +16,7 @@ from aseis.core.velocity import (
     velocity_at,
     velocity_grid,
 )
-from aseis.nonlinloc.core import _layers
+from aseis.locate.nonlinloc.core import _layers
 
 FRAME = "AZIMUTHAL_EQUIDIST WGS-84 40 -120 0"
 # interfaces off the nodes and on them

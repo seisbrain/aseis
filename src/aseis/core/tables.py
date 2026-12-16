@@ -185,7 +185,7 @@ class EventTables:
     Examples
     --------
     ```python
-    import aseis.hypoinverse as hypo
+    import aseis.locate.hypoinverse as hypo
     from aseis import core, examples
 
     ex = examples.load()

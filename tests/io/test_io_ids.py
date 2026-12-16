@@ -11,8 +11,8 @@ from hypothesis import strategies as st
 
 import aseis.io as aio
 from aseis.core import EventTables, to_tables
-from aseis.hypodd import io as hio
 from aseis.io._ids import event_numbers, integer_ids
+from aseis.locate.hypodd import io as hio
 from aseis.testing import make_synthetic_dataset
 
 

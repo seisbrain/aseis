@@ -14,7 +14,7 @@ from aseis._aseis import common as _common
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import aseis.nonlinloc as nll
+import aseis.locate.nonlinloc as nll
 from aseis.core import grid as G
 from aseis.core.proj import Projection
 from aseis.testing import DEFAULT_MODEL

@@ -14,17 +14,17 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-import aseis.growclust as grow
-import aseis.source.hash as ahash
-import aseis.hypodd as hdd
-import aseis.hypoinverse as hypo
 import aseis.io as aio
-import aseis.nonlinloc as nll
+import aseis.locate.growclust as grow
+import aseis.locate.hypodd as hdd
+import aseis.locate.hypoinverse as hypo
+import aseis.locate.nonlinloc as nll
 import aseis.pyocto as octo
+import aseis.source.hash as ahash
 from aseis.core import to_tables, velocity
-from aseis.core.relative import catalog_differential_times
-from aseis.hypoinverse import formats as hpf
+from aseis.core._relative import catalog_differential_times
 from aseis.io import grid as agrid
+from aseis.locate.hypoinverse import formats as hpf
 from aseis.testing import make_synthetic_dataset
 
 #: A Hypoinverse CRH file of P layers (tops from 0, two decimals).
@@ -149,7 +149,7 @@ def test_hypoinverse_layered_model(files):
 def test_hypoinverse_crh_path_is_the_crust_model(tmp_path):
     """The P layers of a CRH path are the CrustModel Hypoinverse reads from
     it, bit for bit."""
-    from aseis.hypoinverse._catalog import layered_model
+    from aseis.locate.hypoinverse._catalog import layered_model
 
     (tmp_path / "p.crh").write_text(CRH)
     _, crust = hpf.read_crh(CRH)

@@ -6,7 +6,7 @@ list (``fin_stlist``), differential times (``fin_xcordat``, text format) and
 a velocity model (``fin_vzmdl``, read by `aseis.io.read_velocity_model()`
 with ``format="growclust.vzmodel"``). The readers take the format codes the
 control file gives (``evlist_fmt``, ``stlist_fmt``, ``tdif_fmt``) and
-return the tables `aseis.growclust.relocate_tables()` accepts as they
+return the tables `aseis.locate.growclust.relocate_tables()` accepts as they
 are: depths in m below sea level in the events table, elevations in m,
 differential times as travel time 1 minus travel time 2, and event ids as
 text in both tables. `read_catalog()` and `read_clusters()` read
@@ -56,7 +56,7 @@ def read_events(path: PathLike, fmt: int) -> pd.DataFrame:
     -------
     pandas.DataFrame
         One row per event, the events table of
-        `aseis.growclust.relocate_tables()`: ``event_id`` (the file's
+        `aseis.locate.growclust.relocate_tables()`: ``event_id`` (the file's
         id as text), ``time`` (datetime64[us]), ``latitude``,
         ``longitude``, ``depth`` (m below sea level, as in the file) and
         ``magnitude``.
@@ -96,7 +96,7 @@ def read_stations(path: PathLike, fmt: int) -> pd.DataFrame:
     -------
     pandas.DataFrame
         One row per station (the first of a repeated name), a station table
-        for `aseis.growclust.relocate_tables()`: ``network`` (empty, as
+        for `aseis.locate.growclust.relocate_tables()`: ``network`` (empty, as
         GrowClust matches stations by name alone), ``station``,
         ``latitude``, ``longitude`` and ``elevation`` (m; 0 for formats 0
         and 1, which have none).
@@ -136,7 +136,7 @@ def read_differential_times(path: PathLike, tdif_fmt: int) -> pd.DataFrame:
     -------
     pandas.DataFrame
         One row per observation, the differential times of
-        `aseis.growclust.relocate_tables()`: ``event_id_1``,
+        `aseis.locate.growclust.relocate_tables()`: ``event_id_1``,
         ``event_id_2`` (ids as text, as `read_events()` gives them),
         ``network`` (empty, as `read_stations()` gives it),
         ``station``, ``phase`` ("P" or "S"; a phase other than S is P, as in
@@ -199,7 +199,7 @@ def read_catalog(
     -------
     pandas.DataFrame
         One row per event of the run's event list, in file order, with the
-        names of `aseis.growclust.RESULT_COLUMNS` where they mean the
+        names of `aseis.locate.growclust.RESULT_COLUMNS` where they mean the
         same: ``event_id`` (text), ``time`` (relocated origin time,
         datetime64[us]), ``latitude``, ``longitude``, ``depth`` (m below sea
         level), ``magnitude``, ``event_number`` (GrowClust's 1-based serial

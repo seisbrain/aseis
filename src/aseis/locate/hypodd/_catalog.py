@@ -1,5 +1,5 @@
 """
-Catalog reading and result rows of `aseis.hypodd`, on the shared
+Catalog reading and result rows of `aseis.locate.hypodd`, on the shared
 event tables (`aseis.core.tables`): ObsPy and obsplus pydantic
 catalogs and event tables are all accepted.
 
@@ -24,7 +24,7 @@ import xarray as xr
 import aseis.io as aio
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.relative import (
+from aseis.core._relative import (
     check_differential_times,
     dt_events,
     dt_table,
@@ -40,13 +40,13 @@ from aseis.core.select import (
 from aseis.core.stations import StationsLike, channel_table, first_channels
 from aseis.core.times import epoch_seconds
 from aseis.core.velocity import check_layered_model, require_1d
-from aseis.hypodd._warnings import (
+from aseis.locate.hypodd._warnings import (
     DataDroppedWarning,
     EventSkippedWarning,
     MissingStationWarning,
     PickWeightChangeWarning,
 )
-from aseis.hypodd.io import _phase_codes
+from aseis.locate.hypodd.io import _phase_codes
 
 PROGRAM = "hypodd"
 
@@ -99,7 +99,7 @@ def _warn_weight_change(picks: pd.DataFrame, weight: np.ndarray) -> None:
 
 #: What to do instead of giving HypoDD a 3D velocity model.
 THREE_D_ALTERNATIVE = (
-    "relocate with aseis.growclust.relocate and travel-time grids of the 3D "
+    "relocate with aseis.locate.growclust.relocate and travel-time grids of the 3D "
     "model (grids=)"
 )
 
@@ -372,7 +372,7 @@ def _station_rows_of(table: pd.DataFrame, keys: list) -> np.ndarray:
 def checked_differential_times(dt: pd.DataFrame) -> pd.DataFrame:
     """
     A differential time table checked and normalized
-    (`aseis.core.relative.check_differential_times()`: catalog rows of
+    (`aseis.locate.check_differential_times()`: catalog rows of
     ``kind`` "ct", cross-correlation rows "cc"), with ``travel_time_1`` and
     ``travel_time_2`` for HypoDD's catalog data: those of the table where a
     catalog row has both (they must agree with ``dt``: a ValueError
@@ -463,7 +463,7 @@ def differential_time_columns(
 
 
 def dt_frame(dt: dict, picks: pd.DataFrame, travel_times) -> pd.DataFrame:
-    """The differential time table (`aseis.core.relative.dt_table()`)
+    """The differential time table (`aseis.core._relative.dt_table()`)
     of ph2dt's ``dt`` columns, whose ``pick_1`` and ``pick_2`` are rows of
     ``picks`` (`catalog_picks()`) with ``travel_times``, and their
     weights; with pick_id_1, pick_id_2, travel_time_1 and travel_time_2
@@ -494,7 +494,7 @@ def _comment(row) -> str:
 def results(frame: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """
     New rows (`aseis.core.tables.new_rows()`) of a
-    `aseis.hypodd.relocate_tables()` table: an origin (depth in m below
+    `aseis.locate.hypodd.relocate_tables()` table: an origin (depth in m below
     sea level; the errors, 1.96 sigma, as uncertainties at the 95%
     confidence level) that becomes the preferred origin of each relocated
     event, with a comment on its cluster and data, and a comment on each

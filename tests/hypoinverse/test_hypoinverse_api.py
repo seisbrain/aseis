@@ -16,12 +16,12 @@ from obspy.core.event import Pick, WaveformStreamID
 from obspy.geodetics import gps2dist_azimuth
 from shared import doc_sections, parameter_entries
 
-import aseis.hypoinverse as hp
+import aseis.locate.hypoinverse as hp
 from aseis.core import tables as T
 from aseis.core import velocity
 from aseis.core.geo import metres_to_degrees
 from aseis.core.traveltime import first_arrival
-from aseis.hypoinverse import (
+from aseis.locate.hypoinverse import (
     DEFAULTS,
     HYPOINVERSE_DEFAULTS,
     STATUS,
@@ -582,7 +582,9 @@ def test_a_3d_velocity_model_is_refused(dataset, keyword):
         "AZIMUTHAL_EQUIDIST WGS-84 40 -120 0",
     )
     models = {"velocity_model": dataset.model, keyword: grid}
-    match = "Hypoinverse supports 1D velocity models only; .*aseis.nonlinloc.locate"
+    match = (
+        "Hypoinverse supports 1D velocity models only; .*aseis.locate.nonlinloc.locate"
+    )
     with pytest.raises(ValueError, match=match):
         locate(dataset.catalog, dataset.inventory, **models)
 

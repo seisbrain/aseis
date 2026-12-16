@@ -17,7 +17,7 @@ import aseis.io as aio
 from aseis.core.grid import make_grid, station_label
 from aseis.core.proj import Projection
 from aseis.core.velocity import layer_nodes
-from aseis.growclust import TravelTimeTables
+from aseis.locate.growclust import TravelTimeTables
 from aseis.testing import DEFAULT_MODEL
 
 COMMENT = re.compile(
@@ -282,7 +282,7 @@ def with_arrays(call, *args, **kwargs):
     """``call(*args, **kwargs)`` and the arrays of its :func:`relocate_arrays`
     call (None without one), which it does not return."""
     return shared.spy_arrays(
-        "aseis.growclust.core.relocate_arrays", call, *args, **kwargs
+        "aseis.locate.growclust.core.relocate_arrays", call, *args, **kwargs
     )
 
 

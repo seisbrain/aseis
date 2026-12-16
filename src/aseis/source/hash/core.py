@@ -631,7 +631,7 @@ def focal_mechanisms(
         them (`aseis.io.read_velocity_model()`), to compute takeoff
         angles in; without them the arrivals' rays are used. HASH
         supports 1D models only: for a 3D model, locate with
-        `aseis.nonlinloc.locate()` and pass the located catalog without
+        `aseis.locate.nonlinloc.locate()` and pass the located catalog without
         velocity models.
     sp_ratios : DataFrame, optional
         S/P ratio table; when given, only impulsive polarities are used.
@@ -768,7 +768,7 @@ def focal_mechanisms(
     --------
     ```python
     import aseis.source.hash as ahash
-    import aseis.hypoinverse as hypo
+    import aseis.locate.hypoinverse as hypo
     from aseis import examples
 
     ex = examples.load()  # one mechanism: strike 30, dip 60, rake 90

@@ -9,9 +9,9 @@ import pytest
 import xarray as xr
 from nll_helpers import PROJECTION, is_mapped, small_grids
 
-from aseis import nonlinloc as nll
 from aseis.core import grid as G
 from aseis.core.proj import Projection
+from aseis.locate import nonlinloc as nll
 
 
 def test_computed_grids_follow_the_grid_convention():

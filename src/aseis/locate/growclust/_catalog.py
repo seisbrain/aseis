@@ -1,8 +1,8 @@
 """
-Catalogs for `aseis.growclust`, on the shared event tables
+Catalogs for `aseis.locate.growclust`, on the shared event tables
 (`aseis.core.tables`): ObsPy and obsplus pydantic catalogs and event
 tables are read with `aseis.core.tables.to_tables()`, relocated with
-`aseis.growclust.relocate_tables()`, and the results returned as new
+`aseis.locate.growclust.relocate_tables()`, and the results returned as new
 preferred origins with `aseis.core.tables.output_results()`.
 """
 
@@ -18,7 +18,7 @@ from aseis.core import tables as T
 from aseis.core.params import reject_unknown
 from aseis.core.select import reference_origins
 from aseis.core.stations import StationsLike, channel_table
-from aseis.growclust.core import (
+from aseis.locate.growclust.core import (
     _GRID_KEYWORDS,
     _KEYWORDS,
     _PYTHON_KEYWORDS,
@@ -52,7 +52,7 @@ def _events(tables: T.EventTables) -> pd.DataFrame:
 
 def events_table(catalog) -> pd.DataFrame:
     """
-    Build the events table of `aseis.growclust.relocate_tables()` for a catalog.
+    Build the events table of `aseis.locate.growclust.relocate_tables()` for a catalog.
 
     Parameters
     ----------
@@ -97,7 +97,7 @@ def origin_rows(table: pd.DataFrame) -> pd.DataFrame:
     Parameters
     ----------
     table : pandas.DataFrame
-        A result table of `aseis.growclust.relocate_tables()`.
+        A result table of `aseis.locate.growclust.relocate_tables()`.
 
     Returns
     -------
@@ -182,7 +182,7 @@ def relocate(
     The algorithm is GrowClust (Trugman & Shearer, 2017) with a 1D velocity
     model, or GrowClust3D (Trugman et al., 2023) with a projection or
     travel-time grids. For a plain events table use
-    `aseis.growclust.relocate_tables()`.
+    `aseis.locate.growclust.relocate_tables()`.
 
     Parameters
     ----------
@@ -196,12 +196,12 @@ def relocate(
         `aseis.io.as_velocity_model()`; give this or ``grids``. A 3D
         model goes in as its travel-time grids (see Examples).
     differential_times : pandas.DataFrame
-        The differential times of `aseis.growclust.relocate_tables()`
+        The differential times of `aseis.locate.growclust.relocate_tables()`
         (keyword only).
     grids : Mapping or iterable, optional
         Travel-time grids (`aseis.core.grid`) keyed by ``(station
         label, phase)``, labels ``NET_STA_LOC``, as
-        `aseis.nonlinloc.travel_time_grids()` returns them; selects
+        `aseis.locate.nonlinloc.travel_time_grids()` returns them; selects
         GrowClust3D.
     projection : Projection or str, optional
         The GrowClust3D frame; selects GrowClust3D (with grids it defaults
@@ -227,11 +227,11 @@ def relocate(
     tt_dep0, tt_dep1, tt_ddep : float, optional
         Depths of the travel-time tables of a 1D velocity model (m below
         the datum): first, last and spacing, which is also the velocity
-        model's interpolation step. None: `aseis.growclust.table_grid()`'s
+        model's interpolation step. None: `aseis.locate.growclust.table_grid()`'s
         (0, 1.5 x the deepest event + 10000 m, at least 500 m).
     tt_del0, tt_del1, tt_ddel : float, optional
         Distances of the travel-time tables (m): first, last and spacing.
-        None: `aseis.growclust.table_grid()`'s (0, the farthest station
+        None: `aseis.locate.growclust.table_grid()`'s (0, the farthest station
         + 20000 m, at least 1000 m).
     distmax : float, default 8000.0
         Largest distance (m) between two cluster centroids to try a merge.
@@ -269,7 +269,7 @@ def relocate(
         GrowClust3D: travel times above the grid top (see Notes).
     legacy_growclust : bool, default False
         GrowClust3D: read grid projections as GrowClust3D does (see
-        `aseis.growclust.relocate_tables()`).
+        `aseis.locate.growclust.relocate_tables()`).
     inplace : bool, default False
         Add the new origins to the events of ``catalog`` and return it.
 
@@ -290,19 +290,19 @@ def relocate(
         For a former keyword name (``rmin``, ``nboot``, ...), which the
         message replaces, and for a DataFrame as ``catalog``.
     ValueError
-        As `aseis.growclust.relocate_tables()`, and for ``inplace`` with
+        As `aseis.locate.growclust.relocate_tables()`, and for ``inplace`` with
         a mapping of tables.
 
     Warns
     -----
     GrowClustWarning
-        As `aseis.growclust.relocate_tables()`.
+        As `aseis.locate.growclust.relocate_tables()`.
     DuplicateWarning
         Objects that repeat a resource id within an event are used once.
     TimeOutOfRangeWarning
         Times outside ``datetime64[ns]`` of objects GrowClust does not use
         are dropped (the shared warning, not
-        `aseis.growclust.TimeOutOfRangeWarning`, which is for
+        `aseis.locate.growclust.TimeOutOfRangeWarning`, which is for
         relocated times).
     EventSkippedWarning
         Events that the tables leave out are unchanged.
@@ -310,19 +310,19 @@ def relocate(
     Notes
     -----
     Parameters and sizes are checked before the catalog is read. Options
-    given as None take the value in `aseis.growclust.DEFAULTS`; see
-    `aseis.growclust.relocate_tables()` for the inputs and options.
+    given as None take the value in `aseis.locate.growclust.DEFAULTS`; see
+    `aseis.locate.growclust.relocate_tables()` for the inputs and options.
 
     The starting locations are the events' reference origins (the
     preferred one, else the last; depths in m below sea level); events
     without a time, latitude or longitude there are left out with an
-    `aseis.growclust.UnusableEventWarning`. Events are named by the
+    `aseis.locate.growclust.UnusableEventWarning`. Events are named by the
     tables' event ids (``x#2`` for the second event with id ``x``), as
-    `aseis.core.relative.catalog_differential_times()` names them.
+    `aseis.locate.catalog_differential_times()` names them.
 
     Event tables in give event tables (`aseis.core.tables.EventTables`)
     with the new origins, not the result table of
-    `aseis.growclust.relocate_tables()`: the cluster, cluster size, pair
+    `aseis.locate.growclust.relocate_tables()`: the cluster, cluster size, pair
     and differential-time counts and ``rms_p`` and ``rms_s`` of each event
     are in its new origin's comment. For the table call
     ``relocate_tables(events_table(catalog), ...)``, whose
@@ -339,13 +339,13 @@ def relocate(
     them (differential times depend on the origin times they are relative to):
 
     ```python
-    import aseis.growclust as grow
-    import aseis.hypoinverse as hypo
-    from aseis import examples
+    import aseis.locate.growclust as grow
+    import aseis.locate.hypoinverse as hypo
+    from aseis import examples, locate
 
     ex = examples.load()
     located = hypo.locate(ex.catalog, ex.inventory, ex.model)
-    dt = grow.catalog_differential_times(located)
+    dt = locate.catalog_differential_times(located)
     relocated = grow.relocate(located, ex.inventory, ex.model, differential_times=dt)
     print(relocated[0].preferred_origin().comments[0].text)  # GrowClust cluster 1 ...
     ```
@@ -355,7 +355,7 @@ def relocate(
     use), then relocate on them with GrowClust3D:
 
     ```python
-    import aseis.nonlinloc as nll
+    import aseis.locate.nonlinloc as nll
     from aseis.core import channel_table, grid
 
     ex3 = examples.load("synthetic3d")
@@ -377,7 +377,7 @@ def relocate(
         raise TypeError(
             "catalog must be a Catalog, Event or event tables; for an events "
             "table (event_id, time, latitude, longitude, depth) use "
-            "aseis.growclust.relocate_tables"
+            "aseis.locate.growclust.relocate_tables"
         )
     T.check_input(catalog, inplace=inplace)
     options = DEFAULTS.collect(locals(), _KEYWORDS + _GRID_KEYWORDS + _PYTHON_KEYWORDS)

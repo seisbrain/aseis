@@ -22,7 +22,7 @@ from hypothesis import strategies as st
 from nll_helpers import PROJECTION, Draws, pick_arrays, small_grids
 from shared import SAMPLE_SEED
 
-from aseis import nonlinloc as nll
+from aseis.locate import nonlinloc as nll
 
 DATA = Path(__file__).parent / "data"
 HYP = (DATA / "event.hyp").read_text()

@@ -14,9 +14,9 @@ import pandas as pd
 
 from aseis._aseis import xcorr as _xcorr
 from aseis.core import warnings as aw
+from aseis.core._relative import dt_table, pick_pairs
 from aseis.core._traces import array_rows, rates, split_traces
 from aseis.core.params import Defaults
-from aseis.core.relative import dt_table, pick_pairs
 from aseis.waveform._warnings import MissingWaveformWarning
 
 #: The trace components (last letter of the channel code) correlated for
@@ -251,11 +251,11 @@ def correlation_differential_times(
     Differential times of a catalog's picks measured by waveform cross-correlation.
 
     The pairs of picks are those of
-    `aseis.core.relative.catalog_differential_times()` (P and S picks at
+    `aseis.locate.catalog_differential_times()` (P and S picks at
     the same station of events within ``max_separation`` of each other,
     pairs with at least ``min_links`` of them); each is measured on the
     traces of ``stream`` that hold both picks. The table goes to
-    `aseis.growclust.relocate()` and `aseis.hypodd.relocate()` as
+    `aseis.locate.growclust.relocate()` and `aseis.locate.hypodd.relocate()` as
     ``differential_times``, alone or joined with the catalog's
     (``pd.concat``; ``kind`` tells the rows apart).
 
@@ -270,7 +270,7 @@ def correlation_differential_times(
         them first (see Notes).
     max_separation : float, default 10000.0
         Largest distance between the hypocentres of a pair (m), as in
-        `aseis.core.relative.catalog_differential_times()`.
+        `aseis.locate.catalog_differential_times()`.
     min_links : int, default 1
         Pairs of events with fewer picks in common are left out (counted
         before correlation).
@@ -304,7 +304,7 @@ def correlation_differential_times(
     -------
     pandas.DataFrame
         The pairs measured, with the columns
-        `aseis.core.relative.DT_ALL_COLUMNS`: ``event_id_1``,
+        `aseis.core._relative.DT_ALL_COLUMNS`: ``event_id_1``,
         ``event_id_2``, ``network``, ``station``, ``phase``, ``dt``
         (travel time at event 1 minus travel time at event 2, s, from the
         catalog's origin times: the picks' travel-time difference minus
@@ -312,7 +312,7 @@ def correlation_differential_times(
         coefficient) and ``kind`` ("cc"); and ``lag`` (s, the time added
         to the pick of event 2 to align it with that of event 1) and
         ``n_components``. Rows are in the order of
-        `aseis.core.relative.catalog_differential_times()`; pairs not
+        `aseis.locate.catalog_differential_times()`; pairs not
         measured are left out (`correlation_differential_times_arrays()`
         gives the reasons).
 

@@ -1,4 +1,4 @@
-"""The warnings of `aseis.hypoinverse` (Hypoinverse locations).
+"""The warnings of `aseis.locate.hypoinverse` (Hypoinverse locations).
 
 Every class subclasses `HypoinverseWarning`, and the shared kind of
 `aseis.core.warnings` it means, if any.
@@ -10,7 +10,7 @@ from aseis.core import warnings as aw
 
 
 class HypoinverseWarning(aw.AseisWarning):
-    """Base class of the warnings of `aseis.hypoinverse`."""
+    """Base class of the warnings of `aseis.locate.hypoinverse`."""
 
 
 class LocationFailedWarning(HypoinverseWarning, aw.LocationFailedWarning):

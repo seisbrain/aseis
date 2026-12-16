@@ -194,7 +194,7 @@ def write_observations(path, catalog, picks, lookup, default_uncertainty) -> tup
                     (coords.depth or 0.0) / 1000.0,
                 ),
             )
-            # aseis.nonlinloc.locate's rule: the shared derived uncertainty;
+            # aseis.locate.nonlinloc.locate's rule: the shared derived uncertainty;
             # missing (NaN) or 0 takes the default, an infinite or negative
             # value leaves the pick out
             unc = row.uncertainty

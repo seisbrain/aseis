@@ -15,9 +15,9 @@ from obspy.core.event import OriginUncertainty
 from shared import requires_reference
 
 from aseis.core.params import Defaults
-from aseis.source.hash import DEFAULTS, focal_mechanisms, focal_mechanisms_arrays
 from aseis.io import hash as hio
 from aseis.reference.hash import focal_mechanisms as reference
+from aseis.source.hash import DEFAULTS, focal_mechanisms, focal_mechanisms_arrays
 from aseis.testing import make_synthetic_dataset
 
 pytestmark = requires_reference("hash_aseis")

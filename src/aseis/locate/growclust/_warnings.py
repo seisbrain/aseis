@@ -1,4 +1,4 @@
-"""The warnings of `aseis.growclust` (GrowClust relocations).
+"""The warnings of `aseis.locate.growclust` (GrowClust relocations).
 
 Every class subclasses `GrowClustWarning`, and the shared kind of
 `aseis.core.warnings` it means, if any.
@@ -10,7 +10,7 @@ from aseis.core import warnings as aw
 
 
 class GrowClustWarning(aw.AseisWarning):
-    """Base class of the warnings of `aseis.growclust`."""
+    """Base class of the warnings of `aseis.locate.growclust`."""
 
 
 class UnusableEventWarning(GrowClustWarning, aw.EventSkippedWarning):

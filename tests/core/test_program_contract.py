@@ -92,7 +92,7 @@ def _catalog_data(**kw):
 
 @cache
 def _growclust_data():
-    from aseis.growclust import catalog_differential_times
+    from aseis.locate import catalog_differential_times
 
     data = _catalog_data(n_events=12, event_radius=2.0, depth_range=(8.0, 10.0), seed=5)
     data.dts = catalog_differential_times(data.input)
@@ -101,7 +101,7 @@ def _growclust_data():
 
 @cache
 def _hypodd_data():
-    from aseis.hypodd import catalog_differential_times
+    from aseis.locate.hypodd import catalog_differential_times
 
     data = _catalog_data(n_events=12, seed=3)
     data.dts = catalog_differential_times(
@@ -157,7 +157,7 @@ PROGRAMS = {
         summary=mechanisms,
     ),
     "hypoinverse": Program(
-        package="aseis.hypoinverse",
+        package="aseis.locate.hypoinverse",
         verb="locate",
         data=lambda: _catalog_data(n_events=3, seed=5, pick_noise=0.03),
         call=lambda f, x, d, **kw: f(x, d.inventory, d.model, **kw),
@@ -165,7 +165,7 @@ PROGRAMS = {
         summary=origins,
     ),
     "hypodd": Program(
-        package="aseis.hypodd",
+        package="aseis.locate.hypodd",
         verb="relocate",
         data=_hypodd_data,
         call=lambda f, x, d, **kw: f(
@@ -175,7 +175,7 @@ PROGRAMS = {
         summary=origins,
     ),
     "nonlinloc": Program(
-        package="aseis.nonlinloc",
+        package="aseis.locate.nonlinloc",
         verb="locate",
         data=lambda: _catalog_data(n_events=3, seed=5, pick_noise=0.03),
         call=lambda f, x, d, **kw: f(x, d.inventory, d.model, **_NONLINLOC, **kw),
@@ -183,7 +183,7 @@ PROGRAMS = {
         summary=origins,
     ),
     "growclust": Program(
-        package="aseis.growclust",
+        package="aseis.locate.growclust",
         verb="relocate",
         data=_growclust_data,
         call=lambda f, x, d, **kw: f(
@@ -274,7 +274,7 @@ def test_no_keyword_chooses_the_return_type(name):
     ``to_pydantic`` and ``to_tables``, raw arrays from ``<verb>_arrays``,
     take-off angles from their own functions
     (``aseis.core.grid.travel_time_and_angles``,
-    ``aseis.nonlinloc.travel_time_angle_grids``)."""
+    ``aseis.locate.nonlinloc.travel_time_angle_grids``)."""
     takers = []
     for package in [
         *DOC_PACKAGES,

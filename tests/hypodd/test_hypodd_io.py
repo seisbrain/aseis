@@ -1,4 +1,4 @@
-"""Reading and writing the HypoDD files (:mod:`aseis.hypodd.io`)."""
+"""Reading and writing the HypoDD files (:mod:`aseis.locate.hypodd.io`)."""
 
 from __future__ import annotations
 
@@ -17,9 +17,9 @@ from hypodd_helpers import (
 )
 from obspy import UTCDateTime
 
-import aseis.hypodd as hypodd
+import aseis.locate.hypodd as hypodd
 from aseis.core.velocity import layered_model
-from aseis.hypodd import io
+from aseis.locate.hypodd import io
 
 
 @pytest.fixture

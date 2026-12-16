@@ -558,7 +558,7 @@ fn relocation<'py>(
 /// by default the ``iterations_<data>`` of ``DEFAULTS`` for the data
 /// given. The other parameters (``**params``) are those of ``DEFAULTS``
 /// (see :func:`check_params`). Returns a dict of tables (dicts of
-/// columns): ``events`` (one row per input event; see ``aseis.hypodd.STATUS``),
+/// columns): ``events`` (one row per input event; see ``aseis.locate.hypodd.STATUS``),
 /// ``clusters``, ``stations``, ``residuals``, ``iterations``, and the
 /// ``selection`` counts.
 #[pyfunction]
@@ -1281,7 +1281,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         format_sta, parse_reloc, parse_res, parse_sta,
     );
     m.add("DEFAULTS", defaults(m.py())?)?;
-    // The largest inputs of a call (``aseis.hypodd.LIMITS``).
+    // The largest inputs of a call (``aseis.locate.hypodd.LIMITS``).
     let limits = PyDict::new(m.py());
     limits.set_item("max_events", aseis_hypodd::MAX_EVENTS)?;
     limits.set_item("max_stations", aseis_hypodd::MAX_STATIONS)?;

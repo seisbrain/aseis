@@ -18,7 +18,7 @@ import pyarrow as pa
 from aseis._aseis import hypoinverse as _hyp
 
 if TYPE_CHECKING:
-    from aseis.hypoinverse.core import CrustModel
+    from aseis.locate.hypoinverse.core import CrustModel
 
 
 def _text_arrays(columns: dict) -> dict:
@@ -270,7 +270,7 @@ def read_dataset(
     Read Hypoinverse station, archive and delay files for locating.
 
     The picks are matched to the stations as Hypoinverse does. The first
-    dict passes directly to `aseis.hypoinverse.locate_arrays()`, the
+    dict passes directly to `aseis.locate.hypoinverse.locate_arrays()`, the
     second joins the picks back to the archive's lines:
 
     ```python

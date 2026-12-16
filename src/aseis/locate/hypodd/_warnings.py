@@ -1,4 +1,4 @@
-"""The warnings of `aseis.hypodd` (HypoDD relocations).
+"""The warnings of `aseis.locate.hypodd` (HypoDD relocations).
 
 Every class subclasses `HypoddWarning`, and the shared kind of
 `aseis.core.warnings` it means, if any.
@@ -10,7 +10,7 @@ from aseis.core import warnings as aw
 
 
 class HypoddWarning(aw.AseisWarning):
-    """Base class of the warnings of `aseis.hypodd`."""
+    """Base class of the warnings of `aseis.locate.hypodd`."""
 
 
 class EventSkippedWarning(HypoddWarning, aw.EventSkippedWarning):

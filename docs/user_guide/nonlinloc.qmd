@@ -11,7 +11,7 @@ Background, validation and licence: [About NonLinLoc](about/nonlinloc.qmd).
 One call builds the travel-time grids and locates every event:
 
 ```{python}
-import aseis.nonlinloc as nll
+import aseis.locate.nonlinloc as nll
 from aseis import examples
 
 ex = examples.load()
@@ -263,7 +263,7 @@ Every reader and writer: [NonLinLoc files](../reference/index.qmd#nonlinloc-file
 
 ## Choose the main options
 
-`None` takes the value in `aseis.nonlinloc.DEFAULTS`. Distances in m, depths in m below sea level.
+`None` takes the value in `aseis.locate.nonlinloc.DEFAULTS`. Distances in m, depths in m below sea level.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -276,7 +276,7 @@ Every reader and writer: [NonLinLoc files](../reference/index.qmd#nonlinloc-file
 | `solver` | `"plfd"` | `"plfd"` or `"fmm"` for grids computed from `velocity_model`. |
 | `seed` | 0 | Seed of the pdf samples. |
 
-All options: [`locate`](../reference/nonlinloc.locate.qmd), [`travel_time_grids`](../reference/nonlinloc.travel_time_grids.qmd) (`travel_time_angle_grids` takes the same). NonLinLoc control statements and their keywords: [About NonLinLoc](about/nonlinloc.qmd#control-statements-and-keywords).
+All options: [`locate`](../reference/locate.nonlinloc.locate.qmd), [`travel_time_grids`](../reference/locate.nonlinloc.travel_time_grids.qmd) (`travel_time_angle_grids` takes the same). NonLinLoc control statements and their keywords: [About NonLinLoc](about/nonlinloc.qmd#control-statements-and-keywords).
 
 ## Read the results
 
@@ -284,7 +284,7 @@ All options: [`locate`](../reference/nonlinloc.locate.qmd), [`travel_time_grids`
 - **Quality:** phase and station counts, `standard_error` (RMS, s), gaps, station distances (degrees).
 - **Arrivals:** linked to picks, with residual, posterior weight, distance, azimuth, take-off angle.
 - **Comments:** search summary (`prob_max`, Vp/Vs).
-- **Codes** of `locate_arrays`: `status` (`aseis.nonlinloc.STATUS`, 0 located), and the reason codes `reason` (`REASONS`), `dropped_reason` (`DROP_REASONS`) and `arrival_ignored` (`IGNORE_REASONS`).
+- **Codes** of `locate_arrays`: `status` (`aseis.locate.nonlinloc.STATUS`, 0 located), and the reason codes `reason` (`REASONS`), `dropped_reason` (`DROP_REASONS`) and `arrival_ignored` (`IGNORE_REASONS`).
 - **[Warnings](basics.qmd#warnings):** `LocationFailedWarning`, `EventSkippedWarning`, `PickSkippedWarning`, `MissingStationWarning`, `DuplicatePickWarning`, `GridFailedWarning`.
 
 ## Coming from NonLinLoc
@@ -295,7 +295,7 @@ All options: [`locate`](../reference/nonlinloc.locate.qmd), [`travel_time_grids`
 | km in control files | m everywhere in the API; file text keeps km. |
 | Trailing text ignored; nested `INCLUDE` | Trailing text must be a `#` comment; nested `INCLUDE` raises. |
 | Original grid-search node, station counts, ellipsoid rotation, Vp/Vs estimate, `prob_max` | Fixed; `legacy_nonlinloc=True` restores them. |
-| Fixed array limits | Size caps in `aseis.nonlinloc.LIMITS`. |
+| Fixed array limits | Size caps in `aseis.locate.nonlinloc.LIMITS`. |
 
 Details: [Differences from the original](about/nonlinloc.qmd#differences-from-the-original).
 

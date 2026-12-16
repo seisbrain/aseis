@@ -35,7 +35,8 @@ from shared import requires_reference
 
 from aseis.core.programs import run_program
 from aseis.core.velocity import layered_model
-from aseis.growclust import catalog_differential_times, io, relocate, relocate_tables
+from aseis.locate import catalog_differential_times
+from aseis.locate.growclust import io, relocate, relocate_tables
 from aseis.reference.growclust import read_catalog
 from aseis.reference.growclust import relocate as reference
 from aseis.reference.growclust.core import DEFAULTS as CONTROL
@@ -308,7 +309,7 @@ def test_model_depths_are_below_sea_level(dataset, elevation, top):
 def test_reference_files_relocate_as_the_original(tmp_path):
     """
     The files the reference wrapper writes for the original, read back with
-    ``aseis.growclust.io``, relocate as the original does with them. The
+    ``aseis.locate.growclust.io``, relocate as the original does with them. The
     stations stand at 1000 m and the model's top is 1500 m below sea level,
     so the datum (station list format 2) shifts the model's depths and the
     top layer is extended up to it. Both read the same numbers, so the
@@ -465,7 +466,7 @@ SSPRINGS = dict(
 
 def test_example_from_files(tmp_path):
     """
-    GrowClust's EXAMPLE read with ``aseis.growclust.io`` and relocated with
+    GrowClust's EXAMPLE read with ``aseis.locate.growclust.io`` and relocated with
     the keywords of its control file (``ssprings.inp``) matches its
     published output, which the reference build reproduces byte for byte:
     the same cluster of every event and the same counts, and the agreement

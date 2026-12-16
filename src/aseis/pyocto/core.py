@@ -860,8 +860,8 @@ def associate(
         ``smi:local/aseis/method/pyocto``, automatic), the event's picks and
         their arrivals (time residual, epicentral distance in degrees and
         azimuth). Events are ordered by time. It is what
-        `aseis.hypoinverse.locate()`, `aseis.nonlinloc.locate()`,
-        `aseis.growclust.relocate()` and `aseis.hypodd.relocate()` take,
+        `aseis.locate.hypoinverse.locate()`, `aseis.locate.nonlinloc.locate()`,
+        `aseis.locate.growclust.relocate()` and `aseis.locate.hypodd.relocate()` take,
         and `aseis.core.to_obspy()` and `aseis.core.to_pydantic()` convert.
         `associate_arrays()` gives the raw arrays.
 

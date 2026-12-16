@@ -1056,7 +1056,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         parse_station_list, parse_xcor, parse_velocity_model, parse_catalog, parse_clusters,
     );
     m.add("DEFAULTS", defaults(m.py())?)?;
-    // The largest inputs of a call (``aseis.growclust.LIMITS``).
+    // The largest inputs of a call (``aseis.locate.growclust.LIMITS``).
     let limits = PyDict::new(m.py());
     limits.set_item("max_events", aseis_growclust::MAX_EVENTS)?;
     limits.set_item("max_stations", aseis_growclust::MAX_STATIONS)?;

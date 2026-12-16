@@ -28,7 +28,7 @@ from shared import Unreadable
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.select import preferred_origins
-from aseis.hypoinverse import (
+from aseis.locate.hypoinverse import (
     DEFAULTS,
     DuplicatePickWarning,
     HypoinverseWarning,
@@ -40,7 +40,7 @@ from aseis.hypoinverse import (
     locate,
     weight_codes,
 )
-from aseis.hypoinverse._catalog import pick_uncertainty
+from aseis.locate.hypoinverse._catalog import pick_uncertainty
 from aseis.reference import hypoinverse as reference
 from aseis.reference.hypoinverse.formats import PhaseLine
 from aseis.testing import make_synthetic_dataset

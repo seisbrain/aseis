@@ -1,4 +1,4 @@
-"""The warnings of `aseis.nonlinloc` (NonLinLoc location).
+"""The warnings of `aseis.locate.nonlinloc` (NonLinLoc location).
 
 Every class subclasses `NonLinLocWarning`, and the shared kind of
 `aseis.core.warnings` it means, if any.
@@ -10,7 +10,7 @@ from aseis.core import warnings as aw
 
 
 class NonLinLocWarning(aw.AseisWarning):
-    """Base class of the warnings of `aseis.nonlinloc`."""
+    """Base class of the warnings of `aseis.locate.nonlinloc`."""
 
 
 class LocationFailedWarning(NonLinLocWarning, aw.LocationFailedWarning):

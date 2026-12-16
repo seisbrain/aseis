@@ -4,7 +4,7 @@ Example datasets for trying out the programs.
 Every program page of the documentation starts from one of these:
 
 ```python
-import aseis.hypoinverse as hypo
+import aseis.locate.hypoinverse as hypo
 from aseis import examples
 
 ex = examples.load()
@@ -22,9 +22,9 @@ import xarray as xr
 from obspy import Catalog, Inventory
 from obspy.geodetics import gps2dist_azimuth
 
+from aseis.core._relative import catalog_differential_times
 from aseis.core.grid import station_label, travel_time_and_angles
 from aseis.core.proj import Projection
-from aseis.core.relative import catalog_differential_times
 from aseis.core.velocity import layered_to_grid
 from aseis.testing import (
     double_couple_tensor,
@@ -53,7 +53,7 @@ class Example:
         ``"synthetic3d"`` 3D (`aseis.core.velocity.velocity_grid()`).
     differential_times : pandas.DataFrame
         Catalog differential times between event pairs of ``catalog``
-        (`aseis.core.relative.catalog_differential_times()`), relative to
+        (`aseis.locate.catalog_differential_times()`), relative to
         its starting origins. After locating, make new ones from the
         located catalog: they depend on the origin times.
     truth : pandas.DataFrame
@@ -88,7 +88,7 @@ _DEPTH = np.arange(-1000.0, 25500.0, _SPACING)
 
 
 def _synthetic3d() -> Example:
-    import aseis.nonlinloc as nll
+    import aseis.locate.nonlinloc as nll
 
     data = make_synthetic_dataset(n_events=12, n_stations=16, seed=3)
     projection = Projection.from_trans(_FRAME)

@@ -200,7 +200,7 @@ def read_differential_times(
     Returns
     -------
     DataFrame
-        The table of `aseis.core.relative.check_differential_times()`
+        The table of `aseis.locate.check_differential_times()`
         (event ids as text, network, station, phase P or S, dt in s, weight,
         cc, kind).
 
@@ -259,7 +259,7 @@ def read_velocity_model(
       3D; ``source`` names either grid's ``.hdr``, ``.buf`` or root, or
       ``<root>``.
     - ``hypodd.inp``: the model of a hypoDD.inp file, 1D, with its first
-      layer top at 0 as `aseis.hypodd.io.read_inputs()` puts it; only
+      layer top at 0 as `aseis.locate.hypodd.io.read_inputs()` puts it; only
       with ``format="hypodd.inp"``.
 
     Parameters
@@ -559,7 +559,7 @@ def write_differential_times(differential_times, path, format=None, **options) -
     ----------
     differential_times : DataFrame
         Differential times, checked with
-        `aseis.core.relative.check_differential_times()`.
+        `aseis.locate.check_differential_times()`.
     path : str, os.PathLike or file object
         A path, written atomically (compressed by a ``.gz``, ``.bz2``,
         ``.xz`` or ``.zst`` suffix for text formats), or a binary file object

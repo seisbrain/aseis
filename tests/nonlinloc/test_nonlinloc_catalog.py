@@ -18,9 +18,9 @@ from obspy import Catalog
 from obspy.core.event import Event, Pick, QuantityError
 from shared import Unreadable
 
-from aseis import nonlinloc as nll
 from aseis.core import tables as T
 from aseis.core import warnings as aw
+from aseis.locate import nonlinloc as nll
 
 #: Fast location parameters; every test compares runs with equal ones.
 KW = dict(search_spacing=2000.0, grid_spacing=1000.0)

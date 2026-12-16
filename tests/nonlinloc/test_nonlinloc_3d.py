@@ -20,12 +20,12 @@ from nll_helpers import MODEL, PROJECTION, is_mapped, stations, with_arrays
 from shared import run_with_threads
 
 from aseis import examples
-from aseis import nonlinloc as nll
 from aseis.core.grid import geometry, projection_of
 from aseis.core.proj import Projection
 from aseis.core.velocity import layered_to_grid, velocity_grid
-from aseis.nonlinloc import core
-from aseis.nonlinloc.core import _velocity_model
+from aseis.locate import nonlinloc as nll
+from aseis.locate.nonlinloc import core
+from aseis.locate.nonlinloc.core import _velocity_model
 
 
 @pytest.fixture(scope="module")
@@ -246,7 +246,8 @@ SCRIPT = """
 import pickle, sys, warnings
 import numpy as np
 from nll_helpers import with_arrays
-from aseis import examples, nonlinloc as nll
+from aseis import examples
+from aseis.locate import nonlinloc as nll
 warnings.simplefilter("ignore")
 solver = {solver!r}
 ex = examples.load("synthetic3d")

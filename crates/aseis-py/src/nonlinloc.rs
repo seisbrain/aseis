@@ -696,7 +696,7 @@ fn check_params(
 /// (float32 3D or None). The search grid is ``search_shape``,
 /// ``search_origin``, ``search_spacing`` (m). The keyword parameters
 /// (``**params``, see ``DEFAULTS``) left ``None`` take their defaults.
-/// Returns a dict of columns (see ``aseis.nonlinloc.locate_arrays``).
+/// Returns a dict of columns (see ``aseis.locate.nonlinloc.locate_arrays``).
 #[pyfunction]
 #[pyo3(signature = (
     station, phase, time, error, offsets, grid_times, grid_station, grid_phase, grid_mode,
@@ -1536,7 +1536,7 @@ fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(d)
 }
 
-/// The largest inputs of a call (``aseis.nonlinloc.LIMITS``).
+/// The largest inputs of a call (``aseis.locate.nonlinloc.LIMITS``).
 fn limits(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let limits = PyDict::new(py);
     limits.set_item("max_grid_nodes", MAX_GRID_NODES)?;

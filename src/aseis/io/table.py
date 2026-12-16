@@ -25,7 +25,7 @@ The columns of each kind:
   (`aseis.core.stations.channel_table()`).
 - differential times: ``event_id_1``, ``event_id_2``, ``network``,
   ``station``, ``phase``, ``dt`` (s), ``weight``, optionally ``cc`` and
-  ``kind`` (`aseis.core.relative.check_differential_times()`), and
+  ``kind`` (`aseis.locate.check_differential_times()`), and
   kept as given where present, ``travel_time_1``, ``travel_time_2`` and
   ``origin_time_correction`` (s).
 - 1D velocity models: ``depth`` (m, top of each layer), ``vp``, ``vs``
@@ -45,7 +45,7 @@ import pandas as pd
 import pyarrow as pa
 
 from aseis._aseis import common as _common
-from aseis.core.relative import DT_COLUMNS, check_differential_times
+from aseis.core._relative import DT_COLUMNS, check_differential_times
 from aseis.core.stations import channel_table
 from aseis.core.velocity import (
     check_layered_model,

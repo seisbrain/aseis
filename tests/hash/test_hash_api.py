@@ -982,6 +982,6 @@ def test_a_3d_velocity_model_is_refused(dataset, wrap):
         [0.0, 1.0],
         "AZIMUTHAL_EQUIDIST WGS-84 40 -120 0",
     )
-    match = "HASH supports 1D velocity models only; .*aseis.nonlinloc.locate"
+    match = "HASH supports 1D velocity models only; .*aseis.locate.nonlinloc.locate"
     with pytest.raises(ValueError, match=match):
         focal_mechanisms(dataset.catalog, dataset.inventory, wrap(grid))

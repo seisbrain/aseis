@@ -1,6 +1,6 @@
 """
 Event collection, weight codes and result rows shared by
-`aseis.hypoinverse` and the reference wrapper
+`aseis.locate.hypoinverse` and the reference wrapper
 `aseis.reference.hypoinverse`, so that both read a catalog and write
 their results the same way. Both work on the shared event tables
 (`aseis.core.tables`), so ObsPy and obsplus pydantic catalogs and
@@ -36,7 +36,7 @@ from aseis.core.select import (
 from aseis.core.stations import StationsLike
 from aseis.core.times import epoch_seconds, to_datetime64
 from aseis.core.velocity import check_layered_model, require_1d
-from aseis.hypoinverse._warnings import (
+from aseis.locate.hypoinverse._warnings import (
     DuplicatePickWarning,
     LocationFailedWarning,
     MissingStationWarning,
@@ -52,7 +52,7 @@ STATUS = {
     3: "travel time could not be computed",
     4: "invalid pick or trial",
 }
-"""Meaning of the ``status`` codes of `aseis.hypoinverse.locate_arrays()`."""
+"""Meaning of the ``status`` codes of `aseis.locate.hypoinverse.locate_arrays()`."""
 
 REMARKS = {
     " ": "none",
@@ -70,8 +70,9 @@ REMARKS = {
 }
 """
 Meaning of Hypoinverse's remark codes (``remark`` of
-`aseis.hypoinverse.locate_arrays()` and `aseis.hypoinverse.origin_table()`;
-the program remark of the summary record, ``hyloc.for``).
+`aseis.locate.hypoinverse.locate_arrays()` and
+`aseis.locate.hypoinverse.origin_table()`; the program remark of the
+summary record, ``hyloc.for``).
 """
 
 PHASE_CODES = {"P": 0, "S": 1}
@@ -145,7 +146,7 @@ def weight_code(uncertainty: float | None, thresholds: Sequence[float]) -> int:
 
 #: What to do instead of giving Hypoinverse a 3D velocity model.
 THREE_D_ALTERNATIVE = (
-    "locate with aseis.nonlinloc.locate, which takes a 3D velocity_model"
+    "locate with aseis.locate.nonlinloc.locate, which takes a 3D velocity_model"
 )
 
 

@@ -163,7 +163,7 @@ def control_inputs(path=None, *, text: str | None = None, root=None) -> dict:
     from glob import glob
 
     import aseis.io as aio
-    import aseis.nonlinloc as nll
+    import aseis.locate.nonlinloc as nll
 
     control = nll.control_inputs("nlloc.in")
     picks = nll.obs_inputs(

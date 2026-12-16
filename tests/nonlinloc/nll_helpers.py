@@ -13,7 +13,7 @@ from obspy.geodetics import gps2dist_azimuth
 from aseis.core import grid as G
 from aseis.core.proj import Projection
 from aseis.core.velocity import layered_model
-from aseis.nonlinloc import travel_time_angle_grids, travel_time_grids
+from aseis.locate.nonlinloc import travel_time_angle_grids, travel_time_grids
 
 VP = np.array([5000.0, 6000.0, 6800.0])
 MODEL = layered_model([0.0, 5000.0, 20000.0], VP, VP / 1.75)
@@ -111,5 +111,5 @@ def with_arrays(call, *args, **kwargs):
     arrays hold, go to that call."""
     also = {k: kwargs.pop(k) for k in ("keep_scatter", "keep_pdf") if k in kwargs}
     return shared.spy_arrays(
-        "aseis.nonlinloc.core._locate", call, *args, also=also, **kwargs
+        "aseis.locate.nonlinloc.core._locate", call, *args, also=also, **kwargs
     )

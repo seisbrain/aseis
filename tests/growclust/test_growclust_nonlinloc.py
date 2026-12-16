@@ -1,4 +1,4 @@
-"""GrowClust3D on travel-time grids of NonLinLoc (``aseis.nonlinloc``):
+"""GrowClust3D on travel-time grids of NonLinLoc (``aseis.locate.nonlinloc``):
 grids computed in NonLinLoc's frames and of a 3D velocity model, against
 synthetic truth."""
 
@@ -14,13 +14,13 @@ from aseis import examples
 from aseis.core.grid import station_label, travel_time
 from aseis.core.proj import Projection
 from aseis.core.velocity import layered_model, layered_to_grid, velocity_grid
-from aseis.growclust import (
+from aseis.locate.growclust import (
     MissingStationWarning,
     events_table,
     relocate,
     relocate_tables,
 )
-from aseis.nonlinloc import (
+from aseis.locate.nonlinloc import (
     GridFailedWarning,
     travel_time_angle_grids,
     travel_time_grids,

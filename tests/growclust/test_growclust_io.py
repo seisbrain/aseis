@@ -1,4 +1,4 @@
-"""Readers of GrowClust's own input files (``aseis.growclust.io``)."""
+"""Readers of GrowClust's own input files (``aseis.locate.growclust.io``)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from aseis.core.velocity import layer_nodes
-from aseis.growclust import io
+from aseis.locate.growclust import io
 from aseis.testing import make_synthetic_dataset
 
 EVLIST = """\
