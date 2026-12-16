@@ -342,15 +342,6 @@ class Dropped:
     #: Rows of known events and stations with a negative weight.
     negative: int = 0
 
-    def add(self, other: Dropped) -> Dropped:
-        return Dropped(
-            self.events + other.events,
-            self.event_rows + other.event_rows,
-            self.stations + other.stations,
-            self.station_rows + other.station_rows,
-            self.negative + other.negative,
-        )
-
     def warn(self) -> None:
         """At most one warning per cause."""
         aw.warn_events(
