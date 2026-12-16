@@ -125,7 +125,7 @@ def _arrow_strings(values):
     return chunked.combine_chunks() if chunked.num_chunks != 1 else chunked.chunk(0)
 
 
-#: The kinds that :func:`_arrow_phase_codes` codes refer to.
+#: The kinds that `_arrow_phase_codes()` codes refer to.
 _KINDS = np.array(["P", "S", ""], dtype=object)
 
 

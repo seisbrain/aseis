@@ -231,7 +231,7 @@ def _nslc(objs, out: dict, wids=None) -> None:
 
 
 #: The prefix of the key of an event without a resource id, followed by
-#: 16 hex digits of :func:`content_digest`.
+#: 16 hex digits of `content_digest()`.
 CONTENT_KEY_PREFIX = "smi:local/aseis/event/"
 
 
@@ -511,7 +511,7 @@ _PICK_ATTRS = (
     *_PICK_FLOATS,
     *(f"{n}_errors" for n in _PICK_FLOATS),
 )
-#: What :func:`aseis.core.events.pick_table` reads (``brief``).
+#: What `aseis.core.events.pick_table()` reads (``brief``).
 _PICK_BRIEF = ("time", "waveform_id", "time_errors", "phase_hint", "polarity", "onset")
 
 

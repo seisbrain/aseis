@@ -62,7 +62,7 @@ SKIPPED = -1
 DT_TOLERANCE = 2e-6
 
 
-#: Whether :class:`PickWeightChangeWarning` was shown.
+#: Whether `PickWeightChangeWarning` was shown.
 _weight_change_shown = False
 
 
@@ -150,7 +150,7 @@ class Inputs:
     #: depth in m below the datum; errors in m; NaN when unknown).
     events: dict[str, np.ndarray]
     #: Reference origin of each event given to HypoDD, indexed by event id
-    #: (:func:`aseis.core.select.preferred_origins`).
+    #: (`aseis.core.select.preferred_origins()`).
     origins: pd.DataFrame
     #: (network, station) of each station row.
     station_keys: list[tuple[str, str]]

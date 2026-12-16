@@ -28,11 +28,11 @@ from aseis.pick._warnings import (
 #: ``delete_long``) and ``"phases"``, the phase hint by component.
 DEFAULTS = Defaults(_pick.DEFAULTS)
 
-#: Methods of :func:`characteristic` and :func:`trigger`.
+#: Methods of `characteristic()` and `trigger()`.
 METHODS = tuple(_pick.METHODS)
 
 #: Columns of the pick tables after the pick schema of
-#: :mod:`aseis.core.schema` (``event_id`` left out): ``strength`` (the
+#: `aseis.core.schema` (``event_id`` left out): ``strength`` (the
 #: method's measure of the pick, see each function), ``end_time`` (the
 #: trigger's end; NaT for pickers) and ``period`` (s, FilterPicker's trigger
 #: band; NaN otherwise).

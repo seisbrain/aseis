@@ -75,8 +75,8 @@ They differ from `DEFAULTS` in ``trial_depth`` (7000 m) and
 ``reading_error`` (0.15 s).
 """
 
-#: The location settings: the keywords both :func:`locate_arrays` and
-#: :func:`locate` take, with the binding's names.
+#: The location settings: the keywords both `locate_arrays()` and
+#: `locate()` take, with the binding's names.
 _SETTINGS = (
     "trial_depth",
     "fix_depth",

@@ -31,7 +31,7 @@ from aseis.io._source import Source, require_path
 
 __all__ = ["grid_header", "read_grid", "write_grid"]
 
-#: The NonLinLoc header of a grid (:func:`aseis.core.grid.grid_header`).
+#: The NonLinLoc header of a grid (`aseis.core.grid.grid_header()`).
 grid_header = _grid.grid_header
 
 

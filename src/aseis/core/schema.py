@@ -68,10 +68,10 @@ def _errors(prefix: str) -> dict:
 #: One row per event. ``event_id`` is unique: an event that repeats the
 #: resource id of an earlier one (``cat + cat.copy()``) gets ``<id>#2``,
 #: and an event without one ``smi:local/aseis/event/<digest>``, from the
-#: event's content (:func:`aseis.core._objects.content_digest`), never from
+#: event's content (`aseis.core._objects.content_digest()`), never from
 #: its position.
 #: ``source_id`` is the event's own resource id (``""`` without one), which
-#: may repeat; random streams (:func:`aseis.core.tables.stream_ids`) and
+#: may repeat; random streams (`aseis.core.tables.stream_ids()`) and
 #: events built from the tables take it. ``preferred_*_id`` are the source
 #: of truth for the preferred objects; the ``preferred`` flags of the other
 #: tables mirror them.
@@ -340,7 +340,7 @@ UNREPRESENTED = (
     "WaveformStreamID.seed_string",
 )
 
-#: The schema of each table of :class:`~aseis.core.tables.EventTables`.
+#: The schema of each table of `aseis.core.tables.EventTables`.
 SCHEMAS = MappingProxyType(
     {
         "events": EVENT_SCHEMA,
@@ -353,7 +353,7 @@ SCHEMAS = MappingProxyType(
     }
 )
 
-#: Table names, in the order of :data:`SCHEMAS`.
+#: Table names, in the order of `SCHEMAS`.
 TABLES = tuple(SCHEMAS)
 
 
