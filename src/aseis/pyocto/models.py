@@ -429,6 +429,59 @@ class VelocityModel1D:
     _adjust_depth_velocity = staticmethod(_adjust_depth_velocity)
 
 
+def _station_tables_model(
+    path: str | Path,
+    station_ids: Sequence[str] | None,
+    tolerance: float,
+    association_cutoff_distance: float | None = None,
+) -> TravelTimeModel:
+    """
+    The model of a directory of station tables (as
+    `StationSpecificVelocityModel1D.create_model()` writes it) for the
+    given stations, the cutoff in m: the one place the native API and the
+    PyOcto-compatible class (which converts its km) build it.
+
+    Raises
+    ------
+    ValueError
+        If ``station_ids`` is None, ``path`` is not a directory, the
+        ``n_padding`` file is missing or invalid, or a station's table is
+        missing.
+    """
+    if station_ids is None:
+        raise ValueError("a station-specific model needs the station ids")
+    path = Path(path)
+    if not path.is_dir():
+        raise ValueError(
+            f"{path} must be a directory of travel-time tables "
+            "(StationSpecificVelocityModel1D.create_model)"
+        )
+    padding = path / "n_padding"
+    if not padding.is_file():
+        raise ValueError(
+            f'{padding}: the file "n_padding" with the number of padding nodes is '
+            "missing; rebuild the model with create_model()"
+        )
+    data = padding.read_bytes()
+    if len(data) < 4:
+        raise ValueError(f"{padding} does not hold a 4-byte integer")
+    (n_padding,) = struct.unpack("<i", data[:4])
+    if n_padding < 0:
+        raise ValueError(f"{padding} holds a negative padding ({n_padding})")
+    tables = []
+    for sid in station_ids:
+        f = path / f"{sid}.pyocto"
+        if not f.is_file():
+            raise ValueError(f"travel-time table of station {sid!r} not found: {f}")
+        tables.append(TravelTimeTable.read(str(f)))
+    return TravelTimeModel.station_tables(
+        tables,
+        n_padding,
+        float(tolerance),
+        association_cutoff_distance=association_cutoff_distance,
+    )
+
+
 class StationSpecificVelocityModel1D:
     """
     One travel-time table per station (PyOcto's ``StationSpecificVelocityModel1D``),
@@ -480,37 +533,11 @@ class StationSpecificVelocityModel1D:
             ``n_padding`` file is missing or invalid, or a station's table is
             missing.
         """
-        if station_ids is None:
-            raise ValueError("a station-specific model needs the station ids")
-        path = Path(self.path)
-        if not path.is_dir():
-            raise ValueError(
-                f"{path} must be a directory of travel-time tables "
-                "(StationSpecificVelocityModel1D.create_model)"
-            )
-        padding = path / "n_padding"
-        if not padding.is_file():
-            raise ValueError(
-                f'{padding}: the file "n_padding" with the number of padding nodes is '
-                "missing; rebuild the model with create_model()"
-            )
-        data = padding.read_bytes()
-        if len(data) < 4:
-            raise ValueError(f"{padding} does not hold a 4-byte integer")
-        (n_padding,) = struct.unpack("<i", data[:4])
-        if n_padding < 0:
-            raise ValueError(f"{padding} holds a negative padding ({n_padding})")
-        tables = []
-        for sid in station_ids:
-            f = path / f"{sid}.pyocto"
-            if not f.is_file():
-                raise ValueError(f"travel-time table of station {sid!r} not found: {f}")
-            tables.append(TravelTimeTable.read(str(f)))
-        return TravelTimeModel.station_tables(
-            tables,
-            n_padding,
+        return _station_tables_model(
+            self.path,
+            station_ids,
             float(self.tolerance),
-            association_cutoff_distance=_metres(self.association_cutoff_distance),
+            _metres(self.association_cutoff_distance),
         )
 
     @staticmethod

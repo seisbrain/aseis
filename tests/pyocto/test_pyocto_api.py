@@ -337,6 +337,21 @@ class TestResolveModel:
             df, 1.0, 10.0, 10.0, 1.0, stations, tmp_path
         )
         assert po.resolve_model(tmp_path, ["A"]).kind == "station_tables"
+        # the cutoff is converted once: m in the native API (as by an
+        # explicit model of the same tables), km in PyOcto's class
+        native = po.resolve_model(
+            tmp_path, ["A"], association_cutoff_distance=10000.0
+        ).association_cutoff_distance
+        explicit = po.TravelTimeModel.station_tables(
+            [po.TravelTimeTable.read(str(tmp_path / "A.pyocto"))],
+            1,
+            1.0,
+            association_cutoff_distance=10000.0,
+        ).association_cutoff_distance
+        compat = po.StationSpecificVelocityModel1D(tmp_path, 1.0, 10.0)
+        assert native == explicit == compat.to_model(["A"]).association_cutoff_distance
+        assert native == pytest.approx(10000.0)
+        assert po.resolve_model(tmp_path, ["A"]).association_cutoff_distance is None
 
     def test_errors(self):
         with pytest.raises(ValueError, match="xdist"):

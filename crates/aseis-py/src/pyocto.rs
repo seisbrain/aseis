@@ -332,6 +332,17 @@ impl PyModel {
         }
     }
 
+    /// The association cutoff distance (m), None without one.
+    #[getter]
+    fn association_cutoff_distance(&self) -> Option<f64> {
+        let d = match &self.0 {
+            VelocityModel::Homogeneous(h) => h.association_cutoff_distance,
+            VelocityModel::Table(t) => t.association_cutoff_distance,
+            VelocityModel::StationTables(s) => s.association_cutoff_distance,
+        };
+        (d != NO_CUTOFF).then(|| m(d))
+    }
+
     /// The depth (m below sea level) of a table model's top, above which
     /// it has no travel times; None for the other kinds.
     #[getter]

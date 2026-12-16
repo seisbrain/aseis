@@ -30,9 +30,9 @@ from aseis.pyocto._warnings import (
 )
 from aseis.pyocto.models import (
     _THREE_D_ALTERNATIVE,
-    StationSpecificVelocityModel1D,
     TravelTimeModel,
     TravelTimeTable,
+    _station_tables_model,
     table_of,
 )
 
@@ -300,7 +300,7 @@ def resolve_model(
     if isinstance(model, str | Path):
         if Path(model).is_dir():
             cut = cutoffs.get("association_cutoff_distance")
-            return StationSpecificVelocityModel1D(model, tol, cut).to_model(station_ids)
+            return _station_tables_model(model, station_ids, tol, cut)
         model = TravelTimeTable.read(str(model))
     surface = {}
     if isinstance(model, xr.Dataset | pd.DataFrame):
