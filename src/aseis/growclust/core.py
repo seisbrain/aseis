@@ -130,7 +130,7 @@ LIMITS = MappingProxyType(dict(_growclust.LIMITS))
 
 #: Former or original parameter names and the keyword that replaces each.
 _REPLACED = {
-    "params": "use flat keywords (e.g. distmax=5.0)",
+    "params": "use flat keywords (e.g. distmax=5000.0)",
     "irelonorm": "use norm",
     "iseed": "use seed",
     "shallowmode": "use shallow",
