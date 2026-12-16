@@ -200,10 +200,10 @@ def seismic_moment(mw):
 
 def energy_magnitude(energy):
     """
-    Energy magnitude of radiated energies, IASPEI (2013):
-    ``Me = (2/3) (log10 Er - 4.4)``. (Choy & Boatwright, 1995, use
-    ``(2/3) log10 Er - 2.9``, with the constant 2.933 rounded: 0.033
-    lower.)
+    Energy magnitude of radiated energies (Choy & Boatwright, 1995):
+    ``Me = (2/3) (log10 Er - 4.4)``, their regression
+    ``log10 Er = 4.4 + 1.5 Ms`` with Me for Ms. (The NEIC's earlier
+    ``(2/3) log10 Er - 2.9`` rounds the constant 2.933: 0.033 lower.)
 
     Parameters
     ----------
