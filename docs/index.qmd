@@ -2,7 +2,7 @@
 description: "Process waveforms, pick and associate phases, locate and relocate earthquakes and find focal mechanisms in Python, on ObsPy streams and catalogs, pandas tables or numpy arrays."
 ---
 
-Hypoinverse, NonLinLoc, GrowClust, HypoDD, HASH, PyOcto, FilterPicker and ObsPy's waveform processing, rewritten in Rust and called from Python on ObsPy objects, pandas tables or numpy arrays. One `pip install`: no compiler, no Fortran or C binaries.
+Hypoinverse, NonLinLoc, GrowClust, HypoDD, HASH, PyOcto, FilterPicker, source parameters and ObsPy's waveform processing, rewritten in Rust and called from Python on ObsPy objects, pandas tables or numpy arrays. One `pip install`, nothing to compile.
 
 ## Install
 
@@ -26,13 +26,14 @@ depth = located[0].preferred_origin().depth  # m below sea level
 print(f"depth {depth:.0f} m (true {ex.truth.depth[0]:.0f} m)")
 ```
 
-[Run the quick tour →](#quick-tour) · [Explore the workflow →](user-guide/workflow.qmd)
+[Run the quick tour →](#quick-tour) · [Follow the tutorial →](user-guide/workflow.qmd)
 
 ## Where to start
 
 - **I have continuous waveforms:** process them with [Waveforms](user-guide/waveform.qmd) and [Instrument responses](user-guide/inventory.qmd), then [pick phases](user-guide/pick.qmd).
 - **I have picks without event ids:** [associate them](user-guide/workflow.qmd#associate) with PyOcto, then locate.
-- **I have a catalog to locate or relocate:** the [Workflow](user-guide/workflow.qmd), and [Which program?](user-guide/workflow.qmd#which-program) to choose.
+- **I have a catalog to locate or relocate:** the [Tutorial](user-guide/workflow.qmd), and [Which program?](user-guide/workflow.qmd#which-program) to choose.
+- **I want magnitudes or stress drops:** [Source parameters](user-guide/source.qmd).
 - **I have files from an original program:** each program page reads them (for example [From Hypoinverse files](user-guide/hypoinverse.qmd#from-hypoinverse-files)); shared formats are in [Files and formats](user-guide/io.qmd).
 
 ## Programs
@@ -125,4 +126,4 @@ pd.DataFrame(
 )
 ```
 
-Next: the [Workflow](user-guide/workflow.qmd) runs these steps on your own picks.
+Next: the [Tutorial](user-guide/workflow.qmd) runs these steps on your own picks. aseis is experimental: see [Validation and limits](user-guide/about/aseis.qmd#validation-and-limits).
