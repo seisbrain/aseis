@@ -570,7 +570,7 @@ def assert_runs_on_aseis_pool(
         from aseis import testing
 
         testing.assert_runs_on_aseis_pool(
-            "import aseis.hash as ahash\n"
+            "import aseis.source.hash as ahash\n"
             "from aseis import testing\n"
             "d = testing.make_synthetic_dataset()\n"
             "ahash.focal_mechanisms(d.catalog, d.inventory, d.model)\n",

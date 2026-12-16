@@ -19,7 +19,7 @@ from hypothesis import strategies as st
 from pick_helpers import RATE, T0, mechanism_waveforms, trace, wavelet
 from shared import run_with_threads
 
-import aseis.hash as ahash
+import aseis.source.hash as ahash
 import aseis.hypoinverse as hypo
 import aseis.pick as apick
 from aseis.core import tables as T

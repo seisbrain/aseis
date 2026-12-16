@@ -8,7 +8,7 @@ variable ``ASEIS_HASH_KERNEL`` selects the grid-search build and is read
 once per process; see `kernel()`.
 """
 
-from aseis.hash._warnings import (
+from aseis.source.hash._warnings import (
     DepthClampedWarning,
     EventSkippedWarning,
     HashWarning,
@@ -17,7 +17,7 @@ from aseis.hash._warnings import (
     MissingStationWarning,
     RatioSkippedWarning,
 )
-from aseis.hash.core import (
+from aseis.source.hash.core import (
     DEFAULTS,
     LIMITS,
     STATUS,

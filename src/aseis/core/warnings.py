@@ -8,7 +8,7 @@ warning can be filtered either by program or by kind::
     from aseis.core import warnings as aw
 
     class HashWarning(aw.AseisWarning):
-        "Base class of the warnings of aseis.hash."
+        "Base class of the warnings of aseis.source.hash."
 
     class EventSkippedWarning(HashWarning, aw.EventSkippedWarning):
         "Events left out: no usable origin."

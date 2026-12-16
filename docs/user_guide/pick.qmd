@@ -212,7 +212,7 @@ waveforms = aseis.Stream(traces)
 
 ```{python}
 #| warning: false
-import aseis.hash as ahash
+import aseis.source.hash as ahash
 import aseis.hypoinverse as hypo
 from aseis import core
 

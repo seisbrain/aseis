@@ -34,7 +34,7 @@ from aseis.testing import make_synthetic_dataset
 class Program(NamedTuple):
     """One row of the registry."""
 
-    #: The program package, e.g. ``"aseis.hash"``.
+    #: The program package, e.g. ``"aseis.source.hash"``.
     package: str
     #: The public function that takes the catalog (or the pick table).
     verb: str
@@ -149,7 +149,7 @@ _PICK_TABLE = "associate takes a pick table, not a catalog"
 #: One row per catalog-taking program. (pick takes streams.)
 PROGRAMS = {
     "hash": Program(
-        package="aseis.hash",
+        package="aseis.source.hash",
         verb="focal_mechanisms",
         data=lambda: _catalog_data(n_events=3, n_stations=16, seed=5),
         call=lambda f, x, d, **kw: f(x, d.inventory, d.model, n_trials=4, **kw),

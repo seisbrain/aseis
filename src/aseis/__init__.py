@@ -4,7 +4,7 @@ aseis: established seismology programs rewritten in Rust, used from Python.
 HASH, Hypoinverse, NonLinLoc, GrowClust and HypoDD are reimplemented in Rust
 (``crates/aseis-<program>``), compiled into the extension module
 ``aseis._aseis`` with zero-copy numpy (and Arrow) inputs, and wrapped by the
-subpackages ``aseis.hash``, ``aseis.hypoinverse``, ``aseis.nonlinloc``,
+subpackages ``aseis.source.hash``, ``aseis.hypoinverse``, ``aseis.nonlinloc``,
 ``aseis.growclust`` and ``aseis.hypodd``. Each takes an ObsPy or obsplus
 pydantic catalog, or event tables (`aseis.core.tables`), and returns
 the same kind; `aseis.core.to_obspy()`, `aseis.core.to_pydantic()`

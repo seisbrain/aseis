@@ -15,7 +15,7 @@ from obspy.core.event import OriginUncertainty
 from shared import requires_reference
 
 from aseis.core.params import Defaults
-from aseis.hash import DEFAULTS, focal_mechanisms, focal_mechanisms_arrays
+from aseis.source.hash import DEFAULTS, focal_mechanisms, focal_mechanisms_arrays
 from aseis.io import hash as hio
 from aseis.reference.hash import focal_mechanisms as reference
 from aseis.testing import make_synthetic_dataset
@@ -77,7 +77,7 @@ def run_both(ds, **kw):
 
 
 def test_defaults_come_from_the_port(dataset, monkeypatch):
-    """The oracle's defaults are the port's: aseis.hash.DEFAULTS."""
+    """The oracle's defaults are the port's: aseis.source.hash.DEFAULTS."""
     port = inspect.signature(focal_mechanisms).parameters
     ref = inspect.signature(reference).parameters
     shared = set(port) & set(ref)

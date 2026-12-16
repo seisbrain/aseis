@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 import aseis.growclust
-import aseis.hash
+import aseis.source.hash
 import aseis.hypodd
 import aseis.hypoinverse
 import aseis.nonlinloc
@@ -45,7 +45,7 @@ def test_every_program_runs_on_the_synthetic_example():
     located = aseis.hypoinverse.locate(ex.catalog, ex.inventory, ex.model)
     assert all(e.preferred_origin().method_id for e in located)
     assert aseis.nonlinloc.locate(ex.catalog, ex.inventory, ex.model)
-    mechanisms = aseis.hash.focal_mechanisms(located, ex.inventory, ex.model)
+    mechanisms = aseis.source.hash.focal_mechanisms(located, ex.inventory, ex.model)
     assert all(e.preferred_focal_mechanism() for e in mechanisms)
     assert aseis.growclust.relocate(
         located, ex.inventory, ex.model, differential_times=ex.differential_times

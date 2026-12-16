@@ -52,7 +52,7 @@ print(f"depth {depth:.0f} m (true {ex.truth.depth[0]:.0f} m)")
 | Locate | NonLinLoc: probabilistic, full uncertainty | [aseis.nonlinloc](https://seisbrain.github.io/aseis/user-guide/nonlinloc.html) |
 | Relocate | GrowClust: hierarchical clustering | [aseis.growclust](https://seisbrain.github.io/aseis/user-guide/growclust.html) |
 | Relocate | HypoDD: double difference | [aseis.hypodd](https://seisbrain.github.io/aseis/user-guide/hypodd.html) |
-| Focal mechanisms | HASH: P polarities and S/P ratios | [aseis.hash](https://seisbrain.github.io/aseis/user-guide/hash.html) |
+| Focal mechanisms | HASH: P polarities and S/P ratios | [aseis.source.hash](https://seisbrain.github.io/aseis/user-guide/hash.html) |
 
 ## License
 

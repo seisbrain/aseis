@@ -260,11 +260,11 @@ reference:
     - title: HASH
       desc: First-motion and S/P amplitude ratio focal mechanisms.
       contents:
-        - hash.focal_mechanisms
-        - hash.focal_mechanism_inputs
-        - hash.focal_mechanisms_arrays
-        - hash.takeoff_table
-        - hash.TakeoffTable
+        - source.hash.focal_mechanisms
+        - source.hash.focal_mechanism_inputs
+        - source.hash.focal_mechanisms_arrays
+        - source.hash.takeoff_table
+        - source.hash.TakeoffTable
     - title: Source parameters and magnitudes
       desc: Displacement spectra, Brune fits and source parameters as SourceSpec computes them, peak ground motion and local magnitudes.
       contents:

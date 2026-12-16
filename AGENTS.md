@@ -4,7 +4,7 @@ aseis rewrites established seismology programs in Rust, exposes them to Python t
 
 | Program | Rust crate | Python package | Original (reference oracle) |
 |---|---|---|---|
-| HASH v1.2 | `crates/aseis-hash` | `aseis.hash` | `vendor/hash` (Fortran 77, public domain) |
+| HASH v1.2 | `crates/aseis-hash` | `aseis.source.hash` | `vendor/hash` (Fortran 77, public domain) |
 | GrowClust | `crates/aseis-growclust` | `aseis.growclust` | `vendor/growclust` (Fortran 90, GPL-3) |
 | Hypoinverse 1.41 | `crates/aseis-hypoinverse` | `aseis.hypoinverse` | `vendor/hypoinverse` (Fortran, public domain) |
 | NonLinLoc | `crates/aseis-nonlinloc` | `aseis.nonlinloc` | `vendor/nonlinloc` (C, GPL-3) |
@@ -43,7 +43,7 @@ Every program package has the same shape and the same names. A new program copie
 
 | Concept | Rule | Examples |
 |---|---|---|
-| Files | `__init__.py` re-exports only; `_warnings.py` holds the warning classes only; `_catalog.py` (private) collects inputs from event tables and builds result rows; `core.py` holds the public functions, `DEFAULTS`, `STATUS` and `LIMITS`; `io.py` reads and writes the original's files | `aseis.hash._warnings`, `aseis.hypodd.io` |
+| Files | `__init__.py` re-exports only; `_warnings.py` holds the warning classes only; `_catalog.py` (private) collects inputs from event tables and builds result rows; `core.py` holds the public functions, `DEFAULTS`, `STATUS` and `LIMITS`; `io.py` reads and writes the original's files | `aseis.source.hash._warnings`, `aseis.hypodd.io` |
 | Layers | `<verb>` takes anything `aseis.core.tables.to_tables` reads (ObsPy, obsplus pydantic, `EventTables`) and returns the input's kind, with `inplace=` (a non-catalog input, such as PyOcto's pick table, gives `EventTables`); `aseis.core.tables.to_obspy`, `to_pydantic` and `to_tables` convert between kinds; `<verb>_tables` takes and returns DataFrames, only where the natural input is a table that is not a catalog (differential times, a pick table); `<verb>_arrays` takes numpy arrays and returns a dict of arrays, no pandas | `focal_mechanisms` / `focal_mechanisms_arrays`; `relocate` / `relocate_tables` / `relocate_arrays`; `associate` / `associate_tables` / `associate_arrays`; `filterpicker` / `filterpicker_arrays` |
 | Raw results | only `<verb>_arrays` returns raw arrays (diagnostics, pdf or bootstrap samples); no keyword changes a function's return type (no `output=`, no `return_arrays=`): a different result is a different function | `aseis.nonlinloc.locate_arrays(..., keep_scatter=True)` |
 | Keywords | flat, keyword-only, default `None` (the binding fills the Rust default, exported read-only as `DEFAULTS`); the catch-all is `**params`; no `config=` dicts | `n_trials=None`, `DEFAULTS["n_trials"]` |
@@ -53,9 +53,9 @@ Every program package has the same shape and the same names. A new program copie
 | Units | SI base units everywhere in the public API: m, s, m/s, kg/m³, N·m, J, Pa, Hz. This covers keywords and `DEFAULTS`, catalogs and event tables, `*_tables` and `*_arrays` inputs and outputs, velocity models (depth m below sea level, vp/vs m/s), xarray grids and projections (x, y, depth m), the results of every file reader and the inputs of every writer. Angles stay degrees (latitude, longitude, strike/dip/rake, takeoff from the downward vertical, azimuth clockwise from north), as does QuakeML's epicentral `distance`; times are `UTCDateTime`/`datetime64` in catalogs and tables, float seconds in arrays. No unit suffixes: the convention fixes them. Rust crates may keep a program's own units internally; the binding converts at the boundary, in one place per quantity, and file text stays in its format's units. Each docstring states the unit. | `max_station_distance=120000.0` (m), not `max_station_distance_km=120`; `datum`, not `datum_km`; `layered_model([0.0, 4000.0], [5000.0, 6000.0], [2900.0, 3500.0])` |
 | Original names | A keyword with no cross-program concept keeps the original program's name, lower-case | Hypoinverse `dxfix`, GrowClust `distmax` |
 | Legacy switches | `legacy_<original>: bool = None` (default off) reproduces the original where the rewrite fixes a bug | `legacy_hash_v12`, `legacy_hypoinverse141`, `legacy_obspy` |
-| Status codes | `STATUS`: code to meaning of the `status` column of the main per-event result (0 is success); other code columns `<KIND>_STATUS` | `aseis.hash.STATUS`, `aseis.hypodd.CLUSTER_STATUS` |
+| Status codes | `STATUS`: code to meaning of the `status` column of the main per-event result (0 is success); other code columns `<KIND>_STATUS` | `aseis.source.hash.STATUS`, `aseis.hypodd.CLUSTER_STATUS` |
 | Limits | `LIMITS`: a read-only mapping of `max_<thing>` sizes a call refuses beyond, separate from `DEFAULTS` | `aseis.hypodd.LIMITS["max_events"]` |
-| Warnings | `<Prog>Warning(aw.AseisWarning)` is the base; each kind subclasses it and the shared kind it means (`aseis.core.warnings`); one aggregated warning per kind per call, emitted with `aw.warn_events(...)` directly (no per-program wrapper) | `aseis.hash.EventSkippedWarning` |
+| Warnings | `<Prog>Warning(aw.AseisWarning)` is the base; each kind subclasses it and the shared kind it means (`aseis.core.warnings`); one aggregated warning per kind per call, emitted with `aw.warn_events(...)` directly (no per-program wrapper) | `aseis.source.hash.EventSkippedWarning` |
 | Bad parameters | unknown keyword: `TypeError` (`aseis.core.params.reject_unknown`, which names the replacement of a keyword of the original program); bad value: `ValueError("<name>: ...")`; checked before any catalog work through the binding's `check_params(**params)` | |
 | Binding | `crates/aseis-py/src/<prog>.rs`: one `common::settings!` list (gives `apply`, `dump` and `DEFAULTS`), `check_params`, inputs read through `common::Table` or views, outputs through `common::Columns`/`columns!`, work in `common::detach` | `hash.rs` |
 | I/O (Wave 3, R13) | `aseis.<prog>.io.read_<file>(path=None, *, text=None)` and `write_<file>`; until then the readers keep their present forms | |
@@ -86,7 +86,7 @@ Setup that a reader needs to run the next visible block (example data, files) go
 | `aseis.nonlinloc` | `import aseis.nonlinloc as nll` |
 | `aseis.growclust` | `import aseis.growclust as grow` |
 | `aseis.hypodd` | `import aseis.hypodd as hdd` |
-| `aseis.hash` | `import aseis.hash as ahash` |
+| `aseis.source.hash` | `import aseis.source.hash as ahash` |
 | `aseis.pyocto` | `import aseis.pyocto as octo` |
 | `aseis.pick` | `import aseis.pick as apick` |
 | `aseis.waveform` | `import aseis.waveform as wf` |

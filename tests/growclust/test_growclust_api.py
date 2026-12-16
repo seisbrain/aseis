@@ -703,7 +703,7 @@ def test_input_kinds_and_inplace(dataset, dts):
     assert all(a is not b for a, b in zip(out, cat, strict=True))
     assert all(len(e.origins) == 2 for e in out)
     assert out[0].origins[0] is cat[0].origins[0]
-    # A later inplace=True step (as aseis.hash.relocate adds focal
+    # A later inplace=True step (as aseis.source.hash.relocate adds focal
     # mechanisms and amplitudes) and appends to every list of the result
     # leave the input as it was.
     for e in out:

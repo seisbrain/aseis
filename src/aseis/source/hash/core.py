@@ -18,7 +18,7 @@ from aseis.core.checks import as_1d
 from aseis.core.params import Defaults
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import layer_nodes
-from aseis.hash._catalog import (
+from aseis.source.hash._catalog import (
     Inputs,
     check_sp_ratios,
     collect,
@@ -26,7 +26,7 @@ from aseis.hash._catalog import (
     models,
     velocity_model,
 )
-from aseis.hash._warnings import (
+from aseis.source.hash._warnings import (
     DepthClampedWarning,
     EventSkippedWarning,
     MechanismFailedWarning,
@@ -450,7 +450,7 @@ def focal_mechanism_inputs(
 
     Examples
     --------
-    >>> import aseis.hash as ahash
+    >>> import aseis.source.hash as ahash
     >>> from aseis import testing
     >>> ds = testing.make_synthetic_dataset(n_events=2, seed=1)
     >>> inputs = ahash.focal_mechanism_inputs(ds.catalog, ds.inventory, ds.model)
@@ -767,7 +767,7 @@ def focal_mechanisms(
     Examples
     --------
     ```python
-    import aseis.hash as ahash
+    import aseis.source.hash as ahash
     import aseis.hypoinverse as hypo
     from aseis import examples
 

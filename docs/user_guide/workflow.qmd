@@ -182,7 +182,7 @@ Events that no cluster takes keep their Hypoinverse origin. HypoDD instead selec
 ## 4. Focal mechanisms
 
 ```{python}
-import aseis.hash as ahash
+import aseis.source.hash as ahash
 
 result = ahash.focal_mechanisms(relocated, stations, model)
 mechanisms = result.focal_mechanisms.query("preferred")

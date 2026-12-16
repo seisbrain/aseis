@@ -18,8 +18,8 @@ from aseis.core.programs import ProgramError, run_program
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import layer_nodes
 from aseis.core.workdir import working_directory
-from aseis.hash import DEFAULTS
-from aseis.hash._catalog import (
+from aseis.source.hash import DEFAULTS
+from aseis.source.hash._catalog import (
     SOLUTION_COLUMNS,
     Inputs,
     check_sp_ratios,
@@ -27,7 +27,7 @@ from aseis.hash._catalog import (
     mechanism_rows,
     models,
 )
-from aseis.hash._warnings import EventSkippedWarning, MechanismFailedWarning
+from aseis.source.hash._warnings import EventSkippedWarning, MechanismFailedWarning
 from aseis.reference import km_model
 
 #: Limits compiled into hash_aseis (see vendor/hash/*.inc).
@@ -188,11 +188,11 @@ def focal_mechanisms(
     """
     Compute focal mechanisms of a catalog with the original HASH v1.2.
 
-    The catalog is read as `aseis.hash.focal_mechanisms()` reads it (the
+    The catalog is read as `aseis.source.hash.focal_mechanisms()` reads it (the
     same events, observations and warnings; any input kind, returned as
     the input's kind). The parameters it shares with
-    `aseis.hash.focal_mechanisms()` have the same names, meanings and
-    defaults (`aseis.hash.DEFAULTS`); it has no ``max_mechanisms``,
+    `aseis.source.hash.focal_mechanisms()` have the same names, meanings and
+    defaults (`aseis.source.hash.DEFAULTS`); it has no ``max_mechanisms``,
     ``max_depth``, ``seed``, ``legacy_hash_v12`` or ``inplace``, and works
     within the limits compiled into HASH: up to 10 velocity models, which
     must share their surface depth; tables to 100000 m below the models'

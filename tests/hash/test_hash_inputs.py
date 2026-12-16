@@ -10,7 +10,7 @@ from hash_helpers import add_arrivals, sp_ratios, true_origins
 
 import aseis.io as aio
 from aseis.core.tables import to_tables
-from aseis.hash import (
+from aseis.source.hash import (
     EventSkippedWarning,
     focal_mechanism_inputs,
     focal_mechanisms,

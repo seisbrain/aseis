@@ -18,7 +18,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from shared import SAMPLE_SEED, Draws, run_with_threads, slow
 
-from aseis.hash import LIMITS, TakeoffTable, focal_mechanisms_arrays
+from aseis.source.hash import LIMITS, TakeoffTable, focal_mechanisms_arrays
 from aseis.testing import (
     assert_runs_on_aseis_pool,
     double_couple_tensor,
@@ -538,7 +538,7 @@ POOL_CODE = {
         "import warnings\n"
         "warnings.simplefilter('ignore')\n"
         "from aseis.testing import make_synthetic_dataset\n"
-        "import aseis.hash as h\n"
+        "import aseis.source.hash as h\n"
         "d = make_synthetic_dataset(n_events=3, n_stations=16)\n"
         "h.focal_mechanisms(d.catalog, d.inventory, d.model, n_trials=4)\n"
     ),
@@ -615,9 +615,9 @@ def kernel_run(setting):
 
 
 def test_kernel_override():
-    import aseis.hash
+    import aseis.source.hash
 
-    assert aseis.hash.kernel() in ("baseline", "avx2")
+    assert aseis.source.hash.kernel() in ("baseline", "avx2")
     baseline = kernel_run("baseline")
     auto = kernel_run(None)
     assert baseline[0] == "baseline"

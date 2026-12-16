@@ -472,7 +472,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         parse_reversals, parse_stations, parse_stations_5char, parse_velocity,
     );
     m.add("DEFAULTS", defaults(m.py())?)?;
-    // The largest inputs of a call (``aseis.hash.LIMITS``).
+    // The largest inputs of a call (``aseis.source.hash.LIMITS``).
     let limits = PyDict::new(m.py());
     limits.set_item("max_events", aseis_hash::MAX_EVENTS)?;
     limits.set_item("max_output_rows", aseis_hash::MAX_OUTPUT_ROWS)?;

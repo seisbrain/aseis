@@ -2,7 +2,7 @@
 title: "About HASH"
 ---
 
-Background on `aseis.hash`; to use it, see [HASH](../hash.qmd).
+Background on `aseis.source.hash`; to use it, see [HASH](../hash.qmd).
 
 ## Based on
 
@@ -10,7 +10,7 @@ HASH v1.2 by Jeanne Hardebeck and Peter Shearer (U.S. Geological Survey and Scri
 
 ## How it was made
 
-`aseis.hash` is a Rust rewrite of the HASH Fortran 77 subroutines: the grid searches FOCALMC and FOCALAMP_MC, the misfits and gaps (GET_MISF, GET_MISF_AMP, GET_GAP), the preferred mechanism and its uncertainty (MECH_PROB, MECH_AVG, MECH_ROT), the takeoff tables (MK_TABLE, GET_TTS, LAYERTRACE) and the per-event procedure of the sample drivers (rays given as in hash_driver1, takeoff tables and grading as in hash_driver2, S/P ratios as in hash_driver3). Events run in parallel. The Python layer reads catalogs, inventories and S/P tables and writes `FocalMechanism` objects; `aseis.io.hash` reads the drivers' input files.
+`aseis.source.hash` is a Rust rewrite of the HASH Fortran 77 subroutines: the grid searches FOCALMC and FOCALAMP_MC, the misfits and gaps (GET_MISF, GET_MISF_AMP, GET_GAP), the preferred mechanism and its uncertainty (MECH_PROB, MECH_AVG, MECH_ROT), the takeoff tables (MK_TABLE, GET_TTS, LAYERTRACE) and the per-event procedure of the sample drivers (rays given as in hash_driver1, takeoff tables and grading as in hash_driver2, S/P ratios as in hash_driver3). Events run in parallel. The Python layer reads catalogs, inventories and S/P tables and writes `FocalMechanism` objects; `aseis.io.hash` reads the drivers' input files.
 
 ## Validation
 
@@ -36,7 +36,7 @@ from pathlib import Path
 import numpy as np
 from obspy.imaging.beachball import aux_plane
 
-import aseis.hash as ahash
+import aseis.source.hash as ahash
 import aseis.io as aio
 
 os.chdir("../data/hash")

@@ -270,8 +270,8 @@ def read_amplitudes(source=None, *, text=None) -> pd.DataFrame:
     ``s_amplitude`` are at least its ``ratmin`` times their noise and the
     station has a correction (`read_corrections()`): ``log10(
     s_amplitude / |p_amplitude|) - correction``, which is
-    `aseis.hash.focal_mechanisms_arrays()`' ``log_sp_ratio``;
-    `aseis.hash.focal_mechanisms()` takes the linear ratio ``10 **
+    `aseis.source.hash.focal_mechanisms_arrays()`' ``log_sp_ratio``;
+    `aseis.source.hash.focal_mechanisms()` takes the linear ratio ``10 **
     log_sp_ratio`` in its ``sp_ratios`` table.
 
     Raises
@@ -449,7 +449,7 @@ def read_velocity(source=None, *, text=None) -> pd.DataFrame:
     pandas.DataFrame
         ``depth`` and ``vp``: the points of a profile between which HASH
         interpolates (an interface is two points at one depth).
-        ``aseis.hash.TakeoffTable(df.depth.values, df.vp.values)``
+        ``aseis.source.hash.TakeoffTable(df.depth.values, df.vp.values)``
         tabulates the takeoff angles HASH computes from it;
         `aseis.io.read_velocity_model()` (``vp_vs=``) gives a 1D model
         of constant layers.

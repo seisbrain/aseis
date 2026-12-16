@@ -15,7 +15,7 @@ import pytest
 import xarray as xr
 
 import aseis.growclust as grow
-import aseis.hash as ahash
+import aseis.source.hash as ahash
 import aseis.hypodd as hdd
 import aseis.hypoinverse as hypo
 import aseis.io as aio

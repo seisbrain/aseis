@@ -1,5 +1,5 @@
 """
-Event collection and focal mechanism rows shared by `aseis.hash` and
+Event collection and focal mechanism rows shared by `aseis.source.hash` and
 the reference wrapper `aseis.reference.hash`, so both read a catalog
 the same way. Both work on the shared event tables
 (`aseis.core.tables`), so ObsPy and obsplus pydantic catalogs and
@@ -31,7 +31,7 @@ from aseis.core.select import (
 )
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import check_layered_model, require_1d
-from aseis.hash._warnings import (
+from aseis.source.hash._warnings import (
     MissingRayWarning,
     MissingStationWarning,
     RatioSkippedWarning,

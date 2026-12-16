@@ -1,4 +1,4 @@
-"""The warnings of `aseis.hash` (HASH focal mechanisms).
+"""The warnings of `aseis.source.hash` (HASH focal mechanisms).
 
 Every class subclasses `HashWarning`, and the shared kind of
 `aseis.core.warnings` it means, if any.
@@ -10,7 +10,7 @@ from aseis.core import warnings as aw
 
 
 class HashWarning(aw.AseisWarning):
-    """Base class of the warnings of `aseis.hash`."""
+    """Base class of the warnings of `aseis.source.hash`."""
 
 
 class EventSkippedWarning(HashWarning, aw.EventSkippedWarning):

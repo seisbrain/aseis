@@ -29,7 +29,7 @@ from aseis.core.stations import channel_table
 from aseis.core.tables import EventTables, stream_id, to_tables
 from aseis.core.traveltime import first_arrival
 from aseis.core.velocity import layered_model, layered_to_grid
-from aseis.hash import (
+from aseis.source.hash import (
     DEFAULTS,
     STATUS,
     DepthClampedWarning,
@@ -44,7 +44,7 @@ from aseis.hash import (
     focal_mechanisms_arrays,
     takeoff_table,
 )
-from aseis.hash._catalog import collect
+from aseis.source.hash._catalog import collect
 from aseis.testing import double_couple_tensor, make_synthetic_dataset, radiation
 
 MECHANISM = (30.0, 60.0, 90.0)
@@ -955,7 +955,7 @@ def test_sp_ratios_without_a_ray_or_an_event_warn(with_arrivals):
 def test_catalog_api_asks_for_no_acceptable_mechanisms(dataset, monkeypatch):
     """The catalog keeps only the solutions, so it requests no rows of
     acceptable mechanisms."""
-    import aseis.hash.core as core
+    import aseis.source.hash.core as core
 
     seen = []
 

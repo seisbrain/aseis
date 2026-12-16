@@ -15,7 +15,7 @@ from aseis._aseis import hash as _hash
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-import aseis.hash as ahash
+import aseis.source.hash as ahash
 import aseis.io as aio
 from aseis.core.geo import metres_to_degrees
 from aseis.io import hash as hio
