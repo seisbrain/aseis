@@ -87,7 +87,7 @@ Keyword arguments, no control files. Each program page maps every option to the 
 ```python
 import aseis.hypoinverse as hypo
 
-located = hypo.locate(ex.catalog, ex.inventory, model, trial_depth=8.0, min_stations=6)
+located = hypo.locate(ex.catalog, ex.inventory, model, trial_depth=8000.0, min_stations=6)
 ```
 
 `None` takes the program's default from its `DEFAULTS` (e.g. `aseis.hash.DEFAULTS["n_trials"]` is 30). Invalid values raise `ValueError`, unknown keywords `TypeError`, both before the catalog is read.

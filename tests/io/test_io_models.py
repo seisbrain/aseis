@@ -38,13 +38,13 @@ S_CRH = "socal S\n 2.90 0.00\n 3.50 5.00\n"
 
 def _crt() -> str:
     """A small valid CRT travel-time table."""
-    dd1, nd1, dd2, nd2, dz1, nz1, dz2, nz2 = 1.0, 4, 2.0, 2, 1.0, 3, 2.0, 2
+    dd1, nd1, dd2, nd2, dz1, nz1, dz2, nz2 = 1000.0, 4, 2000.0, 2, 1000.0, 3, 2000.0, 2
     nd, nz = 1 + nd1 + nd2, 1 + nz1 + nz2
     table = _hyp.CrustModel.table(
         "TABLE",
-        0.125,
-        np.array([0.0, 30.0]),
-        np.array([5.0, 6.0]),
+        0.000125,  # s/m
+        np.array([0.0, 30000.0]),
+        np.array([5000.0, 6000.0]),
         (dd1, nd1, dd2, nd2, dz1, nz1, dz2, nz2),
         np.arange(nz, dtype=np.int64),
         np.zeros((nz, nd), dtype=np.int64),
@@ -84,7 +84,9 @@ def test_crh_with_a_vp_vs_ratio(tmp_path):
     (tmp_path / "p.crh").write_text(CRH)
     got = aio.read_velocity_model(tmp_path / "p.crh", vp_vs=1.75)
     want = velocity.layered_model(
-        [0.0, 4.0, 15.0], [5.0, 6.0, 6.6], np.array([5.0, 6.0, 6.6]) / 1.75
+        [0.0, 4000.0, 15000.0],
+        [5000.0, 6000.0, 6600.0],
+        np.array([5000.0, 6000.0, 6600.0]) / 1.75,
     )
     xr.testing.assert_identical(got, want)
     # the same by content alone (no extension), from bytes and text
@@ -115,7 +117,9 @@ def test_crh_with_an_s_file(tmp_path):
     (tmp_path / "s.crh").write_text(S_CRH)
     got = aio.read_velocity_model(tmp_path / "p.crh", s_source=tmp_path / "s.crh")
     want = velocity.layered_model(
-        [0.0, 4.0, 5.0, 15.0], [5.0, 6.0, 6.0, 6.6], [2.9, 2.9, 3.5, 3.5]
+        [0.0, 4000.0, 5000.0, 15000.0],
+        [5000.0, 6000.0, 6000.0, 6600.0],
+        [2900.0, 2900.0, 3500.0, 3500.0],
     )
     xr.testing.assert_identical(got, want)
     # the S file as bytes or a file object
@@ -435,7 +439,7 @@ def test_detection_lists_the_candidates():
     with pytest.raises(aio.FormatError, match=r"hypoinverse\.crh.*growclust\.vzmodel"):
         aio.read_velocity_model(text=text)
     got = aio.read_velocity_model(text=text, format="hypoinverse.crh", vp_vs=2.0)
-    assert list(got["depth"].values) == [0.0, 4.0]
+    assert list(got["depth"].values) == [0.0, 4000.0]
     with pytest.raises(aio.FormatError, match="no format of velocity_model"):
         aio.read_velocity_model(b"\x00\x01")
 
