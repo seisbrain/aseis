@@ -837,8 +837,8 @@ def _rxcor(dts: pd.DataFrame, inferred: np.ndarray) -> tuple[np.ndarray, np.ndar
     counts them. Rows without a ``kind`` (``inferred``) and with ``cc`` NaN
     read as catalog times; next to cross-correlation rows they warn too.
     """
-    rxcor = growclust_rxcor(dts)
     cc = dts["cc"].to_numpy(np.float64)
+    rxcor = growclust_rxcor(pd.DataFrame({"cc": cc}, copy=False))
     catalog = dts["kind"].to_numpy(dtype=object) == "ct"
     missing = np.isnan(cc)
     failed = missing & ~catalog
