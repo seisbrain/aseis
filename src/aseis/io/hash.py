@@ -174,7 +174,7 @@ def read_fpfit_phase(source=None, *, text=None) -> tuple[pd.DataFrame, pd.DataFr
         blank, and 0 means unknown, as in HASH).
     picks : pandas.DataFrame
         One row per card, in file order, in the columns of the aseis picks
-        table (`aseis.core.schema`): ``event_id``, ``resource_id``
+        table (`aseis.core._schema`): ``event_id``, ``resource_id``
         (``smi:local/hash/pick/<event_id>/<row>``), ``network``, ``station``,
         ``location`` and ``channel`` (empty but the station: the cards do
         not say), ``phase_hint`` (``P``), ``polarity`` (``positive`` for

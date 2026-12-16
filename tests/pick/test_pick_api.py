@@ -12,7 +12,7 @@ from pick_helpers import RATE, T0, onset_signal, station_stream, trace
 
 import aseis.pick as ap
 from aseis.core import tables as T
-from aseis.core.schema import PICK_SCHEMA
+from aseis.core._schema import PICK_SCHEMA
 
 PICK_COLUMNS = [c for c in PICK_SCHEMA if c != "event_id"] + list(ap.EXTRA_COLUMNS)
 

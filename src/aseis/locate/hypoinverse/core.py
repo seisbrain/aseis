@@ -13,8 +13,8 @@ import aseis.io as aio
 from aseis._aseis import hypoinverse as _hyp
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.checks import as_1d
-from aseis.core.params import Defaults, reject_unknown
+from aseis.core._checks import as_1d
+from aseis.core._params import Defaults, reject_unknown
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import require_1d
 from aseis.locate.hypoinverse import _catalog

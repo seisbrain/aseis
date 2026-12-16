@@ -26,7 +26,7 @@ from obspy import UTCDateTime
 from obspy.core import event as ev
 from obspy.core.event import Catalog
 
-from aseis.core.programs import PROGRAMS, available_programs
+from aseis.reference._programs import PROGRAMS, available_programs
 from aseis.reference.pyocto import VERSION as PYOCTO_VERSION
 
 # --------------------------------------------------------------------------
@@ -84,7 +84,7 @@ SEISDVV = "seisdvv"
 
 def requires_reference(*names: str):
     """Mark a test that compares with the named oracles: reference programs
-    (:data:`aseis.core.programs.PROGRAMS`, built by
+    (:data:`aseis.reference._programs.PROGRAMS`, built by
     ``scripts/build_reference.sh`` and found through ``ASEIS_BIN_DIR``),
     :data:`ORACLE_PACKAGES`, :data:`HYPODD_EXAMPLES` or :data:`SEISDVV`.
 

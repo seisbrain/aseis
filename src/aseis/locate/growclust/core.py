@@ -15,15 +15,15 @@ import aseis.io as aio
 from aseis._aseis import growclust as _growclust
 from aseis.core import grid as G
 from aseis.core import warnings as aw
+from aseis.core._checks import require_columns
 from aseis.core._keys import id_strings
+from aseis.core._params import Defaults, reject_unknown
 from aseis.core._relative import (
     DT_COLUMNS,
     check_differential_times,
     dt_events,
     growclust_rxcor,
 )
-from aseis.core.checks import require_columns
-from aseis.core.params import Defaults, reject_unknown
 from aseis.core.proj import Projection, as_projection
 from aseis.core.stations import StationsLike, channel_table, first_channels
 from aseis.core.times import checked_ns, epoch_seconds

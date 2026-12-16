@@ -9,7 +9,7 @@ from typing import overload
 import pandas as pd
 import xarray as xr
 
-from aseis.core.params import reject_unknown
+from aseis.core._params import reject_unknown
 from aseis.core.tables import EventTables
 from aseis.core.velocity import check_velocity_model, require_1d
 from aseis.io import _obspy, _registry

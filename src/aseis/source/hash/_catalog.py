@@ -19,7 +19,7 @@ import aseis.io as aio
 from aseis._aseis import common
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.checks import require_columns
+from aseis.core._checks import require_columns
 from aseis.core.geo import degrees_to_metres, gps2dist_azimuth
 from aseis.core.select import (
     _reference_arrivals,

@@ -23,9 +23,9 @@ from aseis.associate.octo.models import (
 )
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.checks import as_1d, require_columns
+from aseis.core._checks import as_1d, require_columns
+from aseis.core._params import Defaults, reject_unknown
 from aseis.core.geo import gps2dist_azimuth, metres_to_degrees, wrap_longitude
-from aseis.core.params import Defaults, reject_unknown
 from aseis.core.proj import Projection, as_projection
 from aseis.core.select import join_stations, phase_kind
 from aseis.core.stations import StationsLike

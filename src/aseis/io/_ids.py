@@ -14,7 +14,7 @@ from collections.abc import Iterable
 import numpy as np
 import pandas as pd
 
-from aseis.core.schema import TABLES
+from aseis.core._schema import TABLES
 from aseis.core.tables import EventTables, to_tables
 
 _DECIMAL = re.compile(r"0|[1-9][0-9]*")

@@ -26,6 +26,7 @@ import aseis.io as aio
 from aseis._aseis import nonlinloc as _nll
 from aseis.core import tables as T
 from aseis.core import warnings as aw
+from aseis.core._params import Defaults, reject_unknown
 from aseis.core.grid import (
     check_grid,
     geometry,
@@ -35,7 +36,6 @@ from aseis.core.grid import (
     station_label,
     time_dataset,
 )
-from aseis.core.params import Defaults, reject_unknown
 from aseis.core.proj import Projection, as_projection
 from aseis.core.stations import StationsLike, channel_table
 from aseis.core.times import epoch_seconds

@@ -42,7 +42,7 @@ obsplus cannot hold (see below); a tables input they build from the
 tables. A single input Event gives an Event, of either object kind.
 
 The tables hold every field of the obsplus pydantic schema except those in
-`aseis.core.schema.UNREPRESENTED` (the catalog's own attributes, the
+`aseis.core._schema.UNREPRESENTED` (the catalog's own attributes, the
 ids and creation info of comments, and the derived ``seed_string``); those
 are lost only when objects are built from tables. ObsPy fields that
 obsplus cannot hold (e.g. nodal-plane and principal-axis errors) are lost
@@ -93,7 +93,7 @@ import aseis
 from aseis.core import _objects
 from aseis.core import warnings as aw
 from aseis.core._keys import id_string, id_strings, is_pydantic, isin, keys
-from aseis.core.schema import ENUMS, OBJECT_CLASSES, SCHEMAS, TABLES, empty_table
+from aseis.core._schema import ENUMS, OBJECT_CLASSES, SCHEMAS, TABLES, empty_table
 from aseis.core.times import checked_ns, to_datetime64
 
 #: Preferred-object columns of the events table, by table name.
@@ -145,7 +145,7 @@ class EventTables:
     distances in degrees, as in QuakeML (uncertainties of a position, such
     as ``horizontal_uncertainty``, in m); missing text is ``""``, a missing number NaN.
     Names follow obsplus (``picks_to_df``, ``arrivals_to_df``,
-    ``events_to_df``), and ``aseis.core.schema.SCHEMAS`` lists every column
+    ``events_to_df``), and ``aseis.core._schema.SCHEMAS`` lists every column
     of every table.
 
     ``unread`` names the tables that were not read (``to_tables(...,
@@ -828,7 +828,7 @@ def to_tables(obj, *, need_origin: bool = True, read_picks: bool = True) -> Even
     Event tables of an ObsPy or pydantic catalog, or of a mapping of tables.
 
     Events that repeat an event id get unique ids in the tables (``x#2``,
-    see `aseis.core.schema.EVENT_SCHEMA`); other ids may repeat across
+    see `aseis.core._schema.EVENT_SCHEMA`); other ids may repeat across
     events. Objects without an id get one. Objects (and, rarely, events)
     that cannot be used are left out, and times out of range stored as NaT,
     with warnings (see the module docstring).

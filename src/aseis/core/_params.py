@@ -7,7 +7,7 @@ Rust crate only. The binding exports them as ``DEFAULTS`` and the Python
 module re-exports them read-only::
 
     from aseis._aseis import hash as _hash
-    from aseis.core.params import Defaults
+    from aseis.core._params import Defaults
 
     DEFAULTS = Defaults(_hash.DEFAULTS)
 

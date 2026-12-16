@@ -14,8 +14,8 @@ import xarray as xr
 from aseis._aseis import hash as _hash
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.checks import as_1d
-from aseis.core.params import Defaults
+from aseis.core._checks import as_1d
+from aseis.core._params import Defaults
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import layer_nodes
 from aseis.source.hash._catalog import (

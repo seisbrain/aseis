@@ -13,7 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from aseis.core import fortran, programs, workdir
+from aseis.reference import _programs as programs
+from aseis.reference import _workdir as workdir
+from aseis.reference.hypoinverse import _fortran as fortran
 
 
 class TestPrograms:

@@ -14,11 +14,11 @@ import xarray as xr
 
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.programs import ProgramError, run_program
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import layer_nodes
-from aseis.core.workdir import working_directory
 from aseis.reference import km_model
+from aseis.reference._programs import ProgramError, run_program
+from aseis.reference._workdir import working_directory
 from aseis.source.hash import DEFAULTS
 from aseis.source.hash._catalog import (
     SOLUTION_COLUMNS,

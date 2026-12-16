@@ -759,7 +759,7 @@ def test_parameters_fail_fast(dataset, dts):
 def test_defaults_are_the_defaults(dataset, dts):
     from aseis._aseis import growclust as _gc
 
-    from aseis.core.params import Defaults
+    from aseis.core._params import Defaults
     from aseis.locate.growclust import DEFAULTS, events_table, relocate_tables
     from aseis.reference.growclust.core import DEFAULTS as REFERENCE_DEFAULTS
 

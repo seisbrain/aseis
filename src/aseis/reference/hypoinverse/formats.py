@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 import xarray as xr
 from obspy import UTCDateTime
 
-from aseis.core.fortran import implied, read_field, read_text
 from aseis.reference import km_model
+from aseis.reference.hypoinverse._fortran import implied, read_field, read_text
 
 
 def _check_code(value: str, width: int, what: str) -> str:

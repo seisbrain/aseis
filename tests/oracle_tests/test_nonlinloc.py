@@ -618,10 +618,10 @@ def test_nlloc_on_3d_grids(tmp_path):
     ``locate_arrays`` on its control and observation files, and against
     ``locate`` with the 3D model and the same search: the grid search is
     deterministic, so the maximum-likelihood nodes coincide."""
-    from aseis.core.events import pick_table
-    from aseis.core.programs import run_program
+    from aseis.core._events import pick_table
     from aseis.core.stations import StationLookup
     from aseis.examples import load
+    from aseis.reference._programs import run_program
     from aseis.reference.nonlinloc.core import write_observations
 
     ex = load("synthetic3d")
@@ -713,7 +713,7 @@ def test_vp_vs_ratio_matches_nlloc(run, tmp_path, phases):
     grids too, an S pick with a used P pick of its station still takes the
     P grid times the ratio, and S000's S picks (no P pick) take their S
     grids."""
-    from aseis.core.programs import run_program
+    from aseis.reference._programs import run_program
 
     _, _, wd = run
     ratio = 1.70

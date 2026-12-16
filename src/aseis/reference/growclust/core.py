@@ -14,16 +14,16 @@ import xarray as xr
 from obspy import Catalog, Inventory, UTCDateTime
 from obspy.core.event import Event, Origin, OriginUncertainty, QuantityError
 
+from aseis.core._events import attach_origin, make_origin
 from aseis.core._relative import (
     check_differential_times,
     event_numbers,
     station_codes,
 )
-from aseis.core.events import attach_origin, make_origin
-from aseis.core.programs import ProgramError, run_program
 from aseis.core.velocity import check_layered_model, layer_nodes, layered_model
-from aseis.core.workdir import working_directory
 from aseis.reference import km_model
+from aseis.reference._programs import ProgramError, run_program
+from aseis.reference._workdir import working_directory
 
 PROGRAM = "growclust"
 

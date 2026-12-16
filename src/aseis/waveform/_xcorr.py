@@ -14,9 +14,9 @@ import pandas as pd
 
 from aseis._aseis import xcorr as _xcorr
 from aseis.core import warnings as aw
+from aseis.core._params import Defaults
 from aseis.core._relative import dt_table, pick_pairs
 from aseis.core._traces import array_rows, rates, split_traces
-from aseis.core.params import Defaults
 from aseis.waveform._warnings import MissingWaveformWarning
 
 #: The trace components (last letter of the channel code) correlated for

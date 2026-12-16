@@ -29,7 +29,7 @@ from shared import Unreadable
 from aseis.core import grid as G
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.params import Defaults
+from aseis.core._params import Defaults
 from aseis.core.proj import Projection, as_projection
 from aseis.core.velocity import layered_model
 from aseis.locate import nonlinloc as nll

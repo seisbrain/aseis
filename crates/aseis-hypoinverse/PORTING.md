@@ -362,7 +362,7 @@ Behaviour that changed:
   - `LocationFailedWarning`, `MissingStationWarning`, `PickSkippedWarning` and `DuplicatePickWarning` also subclass the shared kinds of the same name, so filters on the shared kinds catch them. As in the core, `DuplicatePickWarning` subclasses `PickSkippedWarning`. The messages are unchanged.
   - Core's `EventSkippedWarning` and `DuplicateWarning` from `to_tables` are not `HypoinverseWarning`s.
   - Tests: `test_warning_kinds`, `test_shared_filters_catch_hypoinverse_warnings`.
-- **Defaults.** `DEFAULTS` and `HYPOINVERSE_DEFAULTS` are core's `aseis.core.params.Defaults`, read-only dicts (`DEFAULTS.copy()` gives an editable one).
+- **Defaults.** `DEFAULTS` and `HYPOINVERSE_DEFAULTS` are core's `aseis.core._params.Defaults`, read-only dicts (`DEFAULTS.copy()` gives an editable one).
   - `DEFAULTS` now also holds `vp_vs` (1.73) and `s_offset` (0), and `weight_thresholds` is a tuple.
   - The reference wrapper's `trial_depth`, `fix_depth`, `use_catalog_trial`, `min_stations`, `reading_error` and `weight_thresholds` default to `None`, which takes `DEFAULTS`.
   - Tests: `test_defaults_are_read_only`, `test_reference_takes_the_ports_defaults`, `tests/hypoinverse/test_hypoinverse_api.py::test_keywords`.

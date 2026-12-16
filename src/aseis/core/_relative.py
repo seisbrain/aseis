@@ -11,8 +11,8 @@ from scipy.spatial import KDTree
 
 from aseis.core import _objects, geo, select, tables
 from aseis.core import warnings as aw
+from aseis.core._checks import require_columns
 from aseis.core._keys import id_strings, isin
-from aseis.core.checks import require_columns
 
 #: Required columns of a differential time table. dt is the travel time at
 #: event 1 minus the travel time at event 2 (the HypoDD dt.cc convention);

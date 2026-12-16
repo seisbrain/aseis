@@ -21,8 +21,8 @@ from obspy.core.util import AttribDict
 
 from aseis._aseis import xcorr as _xcorr
 from aseis.core import warnings as aw
-from aseis.core.checks import require_columns
-from aseis.core.params import Defaults
+from aseis.core._checks import require_columns
+from aseis.core._params import Defaults
 from aseis.core.select import phase_kind, phase_picks
 from aseis.core.tables import conform, to_tables
 from aseis.waveform._core import Stream, _derive

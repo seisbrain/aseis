@@ -14,7 +14,7 @@ import pandas as pd
 
 from aseis._aseis import dvv as _dvv
 from aseis.core import warnings as aw
-from aseis.core.params import Defaults
+from aseis.core._params import Defaults
 from aseis.waveform._warnings import DvvWarning
 
 #: Defaults of the keywords of each method (``"stretching"``, ``"mwcs"``,

@@ -16,7 +16,7 @@ from numpy.lib.array_utils import byte_bounds
 from aseis._aseis import hypodd as _hypodd
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.params import Defaults
+from aseis.core._params import Defaults
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import check_layered_model, layered_model, require_1d
 from aseis.locate.hypodd import io

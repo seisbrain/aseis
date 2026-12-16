@@ -419,7 +419,7 @@ def test_errors_reach_the_catalog(dataset):
 
 
 def test_svd_limits(dataset, monkeypatch):
-    from aseis.core.params import Defaults
+    from aseis.core._params import Defaults
     from aseis.locate.hypodd import core
 
     def defaults(**kw):

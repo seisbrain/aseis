@@ -18,7 +18,7 @@ import aseis.associate.octo as octo
 import aseis.pick.seisbench as asb
 from aseis import core, examples
 from aseis.core import tables as T
-from aseis.core.schema import PICK_SCHEMA
+from aseis.core._schema import PICK_SCHEMA
 
 COLUMNS = [c for c in PICK_SCHEMA if c != "event_id"] + list(asb.EXTRA_COLUMNS)
 T0 = UTCDateTime(2024, 1, 1)

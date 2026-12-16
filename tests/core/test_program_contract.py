@@ -26,7 +26,7 @@ import pytest
 from shared import Unreadable, as_kind, doc_sections, parameter_entries
 
 from aseis.core import tables as T
-from aseis.core.params import Defaults
+from aseis.core._params import Defaults
 from aseis.core.select import preferred_origins
 from aseis.testing import make_synthetic_dataset
 

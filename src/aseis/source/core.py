@@ -21,8 +21,8 @@ from obspy import Stream, Trace
 from aseis._aseis import source as _src
 from aseis.core import tables as T
 from aseis.core import warnings as aw
+from aseis.core._params import Defaults, reject_unknown
 from aseis.core._traces import split_traces
-from aseis.core.params import Defaults, reject_unknown
 from aseis.core.velocity import velocity_at
 from aseis.source import _catalog as C
 from aseis.source._warnings import (

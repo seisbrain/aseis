@@ -36,7 +36,7 @@ from obspy.core import event as _ev
 
 from aseis.core import warnings as aw
 from aseis.core._keys import isin, obsplus_schema
-from aseis.core.schema import (
+from aseis.core._schema import (
     _ELLIPSOID,
     _QUALITY_COUNTS,
     _QUALITY_OTHER,
@@ -386,7 +386,7 @@ def read_events(
     ``OUT_OF_RANGE`` entry, when present, maps time columns to the rows
     whose times lie outside the ``datetime64[ns]`` range (stored as NaT);
     the arrivals' ``ORIGIN_ROW`` entry is the origins row of each arrival.
-    With ``brief``, pick columns that `aseis.core.events.pick_table()`
+    With ``brief``, pick columns that `aseis.core._events.pick_table()`
     does not use are left blank (an internal shortcut: the ids, and so the
     checks of `aseis.core.tables.to_tables()`, are complete). Without
     ``read_picks``, the picks, arrivals and amplitudes are left unread
@@ -511,7 +511,7 @@ _PICK_ATTRS = (
     *_PICK_FLOATS,
     *(f"{n}_errors" for n in _PICK_FLOATS),
 )
-#: What `aseis.core.events.pick_table()` reads (``brief``).
+#: What `aseis.core._events.pick_table()` reads (``brief``).
 _PICK_BRIEF = ("time", "waveform_id", "time_errors", "phase_hint", "polarity", "onset")
 
 

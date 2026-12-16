@@ -16,7 +16,7 @@ from obspy import UTCDateTime
 from obspy.core import event as ev
 from shared import SAMPLE_SEED, as_kind
 
-from aseis.core import schema
+from aseis.core import _schema as schema
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 
@@ -263,7 +263,7 @@ def test_pick_table_speed():
     the bound is about 3 times that, so it catches a regression to
     per-value work, not noise.
     """
-    from aseis.core.events import pick_table
+    from aseis.core._events import pick_table
 
     cat = T.to_obspy(_bench_tables(200, 32))
     assert len(pick_table(cat)) == 6400

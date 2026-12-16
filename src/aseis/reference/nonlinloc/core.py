@@ -16,17 +16,17 @@ from obspy import Catalog
 from obspy.core.event import ResourceIdentifier
 from obspy.io.nlloc.core import read_nlloc_hyp
 
-from aseis.core.events import (
+from aseis.core._events import (
     attach_origin,
     creation_info,
     new_id,
     pick_table,
     reference_origin,
 )
-from aseis.core.programs import ProgramError, run_program
 from aseis.core.stations import StationLookup, StationsLike
-from aseis.core.workdir import working_directory
 from aseis.reference import km_model
+from aseis.reference._programs import ProgramError, run_program
+from aseis.reference._workdir import working_directory
 
 PROGRAM = "nonlinloc"
 KM_PER_DEG = 111.19492664455873

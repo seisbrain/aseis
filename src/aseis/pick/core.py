@@ -13,9 +13,9 @@ from obspy import Stream, Trace
 from aseis._aseis import pick as _pick
 from aseis.core import tables as T
 from aseis.core import warnings as aw
+from aseis.core._params import Defaults, reject_unknown
 from aseis.core._traces import array_rows, split_traces
 from aseis.core._traces import rates as _rates
-from aseis.core.params import Defaults, reject_unknown
 from aseis.pick import _catalog as C
 from aseis.pick._warnings import (
     PickSkippedWarning,
@@ -47,7 +47,7 @@ POLARITY_STATUS = MappingProxyType(dict(_pick.POLARITY_STATUS))
 POLARITY_COMMENT = C.COMMENT_PREFIX
 
 #: Columns of the pick tables after the pick schema of
-#: `aseis.core.schema` (``event_id`` left out): ``strength`` (the
+#: `aseis.core._schema` (``event_id`` left out): ``strength`` (the
 #: method's measure of the pick, see each function), ``end_time`` (the
 #: trigger's end; NaT for pickers) and ``period`` (s, FilterPicker's trigger
 #: band; NaN otherwise).

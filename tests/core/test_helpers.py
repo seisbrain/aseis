@@ -16,10 +16,11 @@ from obspy import UTCDateTime
 from obspy.core import event as ev
 from obspy.core.inventory import Inventory, Network, Station
 
-from aseis.core import checks, geo, select, times
+from aseis.core import _checks as checks
+from aseis.core import geo, select, times
 from aseis.core import tables as T
 from aseis.core import warnings as aw
-from aseis.core.params import Defaults, reject_unknown
+from aseis.core._params import Defaults, reject_unknown
 
 
 class TestSelect:

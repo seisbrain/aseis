@@ -12,11 +12,11 @@ import xarray as xr
 from obspy import UTCDateTime
 
 from aseis.core import tables as T
-from aseis.core.programs import ProgramError, run_program
 from aseis.core.stations import StationLookup, StationsLike
 from aseis.core.times import to_datetime64, to_utcdatetimes
-from aseis.core.workdir import working_directory
 from aseis.locate.hypoinverse import DEFAULTS, _catalog
+from aseis.reference._programs import ProgramError, run_program
+from aseis.reference._workdir import working_directory
 from aseis.reference.hypoinverse.formats import (
     PhaseLine,
     read_archive,

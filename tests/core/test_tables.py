@@ -22,7 +22,8 @@ from obspy.core import event as ev
 from shared import as_kind
 
 import aseis
-from aseis.core import _objects, schema
+from aseis.core import _objects
+from aseis.core import _schema as schema
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 

@@ -33,10 +33,10 @@ from growclust_helpers import COMMENT, read_vzmodel, with_arrays
 from obspy import UTCDateTime
 from shared import requires_reference
 
-from aseis.core.programs import run_program
 from aseis.core.velocity import layered_model
 from aseis.locate import catalog_differential_times
 from aseis.locate.growclust import io, relocate, relocate_tables
+from aseis.reference._programs import run_program
 from aseis.reference.growclust import read_catalog
 from aseis.reference.growclust import relocate as reference
 from aseis.reference.growclust.core import DEFAULTS as CONTROL

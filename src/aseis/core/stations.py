@@ -8,7 +8,7 @@ from typing import Any, TypeGuard, cast
 import pandas as pd
 from obspy import Inventory
 
-from aseis.core.checks import require_columns
+from aseis.core._checks import require_columns
 
 #: Columns of a channel table. Elevation and depth are in meters; depth is
 #: the burial depth of the sensor below the surface, as in StationXML.

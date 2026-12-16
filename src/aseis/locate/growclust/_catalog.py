@@ -15,7 +15,7 @@ import pandas as pd
 import xarray as xr
 
 from aseis.core import tables as T
-from aseis.core.params import reject_unknown
+from aseis.core._params import reject_unknown
 from aseis.core.select import reference_origins
 from aseis.core.stations import StationsLike, channel_table
 from aseis.locate.growclust.core import (

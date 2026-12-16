@@ -45,11 +45,11 @@ from shared import (
 
 import aseis.locate.hypodd as hypodd
 from aseis.core._relative import DT_COLUMNS, catalog_differential_times
-from aseis.core.programs import run_program
 from aseis.core.stations import station_table
 from aseis.core.velocity import layered_model
 from aseis.locate.hypodd import io
 from aseis.reference import hypodd as reference
+from aseis.reference._programs import run_program
 from aseis.testing import make_synthetic_dataset
 
 pytestmark = requires_reference("ph2dt", "hypoDD")
@@ -472,7 +472,7 @@ def test_borehole_stations_under_a_velocity_inversion(tmp_path):
 def test_reference_argument_errors(noisy, monkeypatch, tmp_path):
     from types import SimpleNamespace
 
-    from aseis.core.programs import ProgramError
+    from aseis.reference._programs import ProgramError
     from aseis.reference.hypodd import core as reference_core
 
     args = (noisy.catalog, noisy.inventory, noisy.model)
@@ -681,7 +681,7 @@ def test_read_inputs_matches_the_compiled_hypodd(tmp_path, data, top_shift):
     data counts within 3: reweighting in single precision moves a few
     observations across the residual cutoffs.
     """
-    from aseis.core.programs import run_program
+    from aseis.reference._programs import run_program
 
     kinds = {"both": ("cc", "ct"), "ct": ("ct",), "cc": ("cc",)}[data]
     write_hypodd_files(

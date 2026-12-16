@@ -14,7 +14,7 @@ from aseis.core.times import to_datetime64
 from aseis.waveform import Stream, from_obspy, to_obspy
 
 #: Columns of `picks_table()` and `detections_table()` after the pick
-#: schema of `aseis.core.schema` (``event_id`` left out): ``strength``
+#: schema of `aseis.core._schema` (``event_id`` left out): ``strength``
 #: (SeisBench's ``peak_value``, the model's probability), ``start_time``
 #: and ``end_time`` (where the probability rose above and fell below the
 #: trigger thresholds; NaT where SeisBench gives none). ``strength`` and
@@ -145,7 +145,7 @@ def picks_table(picks) -> pd.DataFrame:
     -------
     pandas.DataFrame
         One row per pick, sorted by time: the columns of the pick schema
-        (`aseis.core.schema`) without ``event_id``, as in the tables of
+        (`aseis.core._schema`) without ``event_id``, as in the tables of
         `aseis.pick`, plus `EXTRA_COLUMNS`. ``time`` is the
         ``peak_time`` (the ``start_time`` of a pick without one);
         ``network``, ``station`` and ``location`` come from the
