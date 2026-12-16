@@ -214,6 +214,7 @@ def test_explicit_pair_selection_is_the_implicit_one(dataset):
         np.testing.assert_array_equal(explicit[name], implicit[name])
     np.testing.assert_array_equal(explicit["depth"], implicit["depth"] + inputs.datum)
     assert explicit.attrs["selection"]["ct_read"] == len(dt["event_1"])
+    assert explicit.attrs["selection"]["station_distance"] == 0
 
 
 @pytest.mark.parametrize(
@@ -1287,6 +1288,21 @@ def test_cluster_status_of_a_relocation(dataset):
     r = hypodd.relocate_arrays(*args, catalog_dt=two, iterations=PLAIN, cluster=1)
     status = [hypodd.CLUSTER_STATUS[int(c)] for c in r["clusters"]["status"]]
     assert status == ["relocated", "not selected (cluster)"]
+    # A selected cluster is relocated as without the selection (the
+    # alternative read_inputs gives to CID), the selection counts too.
+    every = hypodd.relocate_arrays(*args, catalog_dt=two, iterations=PLAIN)
+    for k in (1, 2):
+        one = hypodd.relocate_arrays(*args, catalog_dt=two, iterations=PLAIN, cluster=k)
+        rows = every["events"]["cluster"] == k
+        assert (
+            rows.any()
+            and (one["events"]["cluster"] == every["events"]["cluster"]).all()
+        )
+        for name in ("latitude", "longitude", "depth", "time"):
+            np.testing.assert_array_equal(
+                one["events"][name][rows], every["events"][name][rows]
+            )
+    assert one["selection"] == every["selection"]
 
 
 def test_max_distance_signs(dataset):
@@ -1302,6 +1318,9 @@ def test_max_distance_signs(dataset):
     with pytest.warns(hypodd.NotRelocatedWarning):
         none = hypodd.relocate_tables(*args, max_distance=0.0, **kw)
     assert not none["relocated"].any()
+    # Every observation is dropped by DIST alone, and counted.
+    assert none.attrs["selection"]["station_distance"] == len(dt)
+    assert none.attrs["selection"]["ct_kept"] == 0
 
 
 @pytest.mark.parametrize("name", ["relocate", "relocate_tables"])

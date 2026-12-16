@@ -22,7 +22,7 @@ import xarray as xr
 from aseis._aseis import hypodd as _hypodd
 from aseis.core import warnings as aw
 from aseis.core.velocity import layered_model
-from aseis.hypodd._warnings import DataDroppedWarning
+from aseis.hypodd._warnings import DataDroppedWarning, MissingStationWarning
 from aseis.io._ids import integer_ids
 
 PathLike = str | os.PathLike
@@ -195,9 +195,22 @@ def read_phase(
     tuple of pandas.DataFrame
         The events (as `read_events()`) and the picks: columns event_id, station
         (code), time (travel time, s), weight and phase.
+
+    Warns
+    -----
+    MissingStationWarning
+        Picks at stations not in ``stations``, dropped: one warning with
+        their number and the stations' codes.
     """
     codes = [str(c) for c in stations["code"]]
     d = _hypodd.parse_phase(_read(path), codes)
+    aw.warn_events(
+        MissingStationWarning,
+        "without coordinates, dropped",
+        d["unknown_stations"],
+        noun=f"pick(s) at {len(d['unknown_stations'])} station(s)",
+        count=d["unknown_station_picks"],
+    )
     e, p = d["events"], d["picks"]
     events = pd.DataFrame({k: e[k] for k in ("id", *EVENT_FLOATS)})
     picks = pd.DataFrame(
@@ -534,9 +547,8 @@ def read_inputs(path: PathLike) -> dict:
     ------
     ValueError
         A cluster (CID) or event (ID) selection, which ``relocate_tables`` does
-        not take (`aseis.hypodd.relocate_arrays()` does), a missing file
-        name for the data selected, or a layer top other than the first at
-        or above depth 0.
+        not take (see Notes), a missing file name for the data selected, or a
+        layer top other than the first at or above depth 0.
 
     Warns
     -----
@@ -556,14 +568,33 @@ def read_inputs(path: PathLike) -> dict:
     cross-correlation time becomes DT - OTC, as hypoDD uses it. Rows of
     events or stations not in event.dat or station.dat are dropped, as
     `read_dt_ct()` does.
+
+    A cluster selection (CID k) is relocating every cluster and keeping
+    those rows of the result whose ``cluster`` is k: clusters are numbered
+    from the same data either way (largest first) and each is relocated on
+    its own, so cluster k comes out the same. An event selection (ID
+    lines) is relocating only those events: keep their rows of
+    ``catalog["events"]`` and the rows of ``differential_times`` whose two
+    events are among them. `aseis.hypodd.relocate_arrays()` takes both
+    selections (``cluster``, ``event_ids``).
     """
     path = Path(path)
     inp = read_hypodd_inp(path)
-    if inp["cluster"] != 0 or len(inp["event_ids"]):
+    if inp["cluster"] != 0:
+        k = inp["cluster"]
         raise ValueError(
-            f"{path} selects a cluster (CID) or events (ID), which relocate_tables "
-            "does not take: use relocate_arrays (cluster, event_ids), or CID 0 "
-            "and no ID lines"
+            f"{path} selects cluster {k} (CID), which relocate_tables does not "
+            "take: relocate every cluster (CID 0; each is relocated on its own, "
+            f"so cluster {k} is relocated the same) and keep the result's rows "
+            f"of cluster == {k}, or use relocate_arrays(..., cluster={k})"
+        )
+    if len(inp["event_ids"]):
+        raise ValueError(
+            f"{path} selects {len(inp['event_ids'])} event(s) (ID lines), which "
+            "relocate_tables does not take: without the ID lines, keep only "
+            "those events in catalog['events'] and their rows (event_id_1 and "
+            "event_id_2) in differential_times, or use "
+            "relocate_arrays(..., event_ids=...)"
         )
 
     def file(key: str) -> Path:

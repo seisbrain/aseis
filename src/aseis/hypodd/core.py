@@ -315,8 +315,14 @@ def relocate_arrays(
         selected (empty if relocated)), ``stations`` (residuals per station),
         ``residuals`` (per differential time of the last iteration, with ``input_row``
         the row of its input table and ``kind`` 1 to 4 for cc P, cc S, ct P and ct S),
-        ``iterations`` (the iteration log) and ``selection`` (counts of the data kept
-        and dropped).
+        ``iterations`` (the iteration log) and ``selection``, counts of the data
+        selection: ``stations_used`` (stations within ``max_distance`` of the
+        centroid), ``ct_read``, ``cc_read`` (rows given), ``ct_kept``, ``cc_kept``
+        (observations used), and the observations dropped: ``station_distance``
+        (only for a station beyond ``max_distance``), ``bad_station`` (a station
+        without valid coordinates), ``cc_unknown_otc`` (an unknown origin time
+        correction), ``pair_station_distance`` (MINDS, MAXDS) and ``gap``
+        (MAXGAP).
 
     Notes
     -----
@@ -591,6 +597,19 @@ def catalog_differential_times(
     origin where that is finite, else 1 (the rule of `aseis.core.relative`). As in
     ph2dt (OFR 01-113), a negative weight flags a pick to use always, with the weight
     |w|.
+
+    Order and orientation (the rule of aseis's own implementation): each event, in
+    catalog order, scans its neighbours nearest first, equal separations in
+    catalog order, until it has ``max_neighbors`` strong ones. A pair belongs to
+    the first event, in catalog order, whose scan reaches it, and that event is
+    ``event_id_1``, so ``event_id_1`` may come after ``event_id_2`` in the
+    catalog. Rows come by ``event_id_1`` in catalog order, then its pairs in scan
+    order, then each pair's observations: flagged picks first, then stations
+    nearest the pair's midpoint (equal distances in station order, S before P at
+    one station). Swapping ``event_id_1`` and ``event_id_2`` of a row negates
+    ``dt`` and swaps ``pick_id_1`` with ``pick_id_2`` and ``travel_time_1`` with
+    ``travel_time_2``; it is the same observation (its double-difference equation
+    is negated), so normalize the orientation before comparing two tables.
 
     Examples
     --------
@@ -957,7 +976,10 @@ def relocate_tables(
         numbers of P and S differential times used, all data (``n_dt_p``, ``n_dt_s``, as
         in `aseis.growclust`) and by kind (``n_cc_p``, ``n_cc_s``
         cross-correlation, ``n_ct_p``, ``n_ct_s`` catalog); and their rms residuals by
-        kind (s; ``rms_cc``, ``rms_ct``). `relocate_arrays()` gives the raw arrays.
+        kind (s; ``rms_cc``, ``rms_ct``). ``attrs["selection"]`` holds the counts
+        of the data selection (the ``selection`` of `relocate_arrays()`, as ints:
+        rows read, observations kept, and those dropped by ``max_distance`` and the
+        other limits). `relocate_arrays()` gives the raw arrays.
 
     Raises
     ------

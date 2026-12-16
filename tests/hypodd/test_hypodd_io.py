@@ -95,7 +95,12 @@ def test_read_files_of_the_published_formats(formats):
     np.testing.assert_array_equal(events["magnitude"], [1.5, 0.0, 2.0])
     # (the file's km in m: within a rounding of the product)
     np.testing.assert_allclose(events["depth_error"], [50.0, 0.0, 200.0], rtol=1e-15)
-    phase_events, picks = io.read_phase(formats / "phase.dat", stations)
+    # The pick at XYZ, which station.dat does not list, is dropped and named.
+    with pytest.warns(
+        hypodd.MissingStationWarning,
+        match=r"^1 pick\(s\) at 1 station\(s\) without coordinates, dropped: XYZ$",
+    ):
+        phase_events, picks = io.read_phase(formats / "phase.dat", stations)
     _frames_equal(phase_events, events.iloc[:2])
     expected = pd.DataFrame(
         {
@@ -362,10 +367,10 @@ def test_read_inputs_errors(tmp_path):
     """A cluster or event selection, which relocate_tables does not take, and a
     data file hypoDD.inp does not name are ValueErrors."""
     write_hypodd_files(tmp_path, data="ct", cluster=1, **INP)
-    with pytest.raises(ValueError, match=r"cluster \(CID\) or events \(ID\)"):
+    with pytest.raises(ValueError, match=r"cluster 1 \(CID\).*cluster == 1"):
         io.read_inputs(tmp_path / "hypoDD.inp")
     write_hypodd_files(tmp_path, data="ct", event_ids=[1, 2], **INP)
-    with pytest.raises(ValueError, match="relocate_arrays"):
+    with pytest.raises(ValueError, match=r"2 event\(s\) \(ID lines\).*event_ids"):
         io.read_inputs(tmp_path / "hypoDD.inp")
     io.write_hypodd_inp(
         tmp_path / "hypoDD.inp",
@@ -377,6 +382,28 @@ def test_read_inputs_errors(tmp_path):
     )
     with pytest.raises(ValueError, match="names no dt_cc file"):
         io.read_inputs(tmp_path / "hypoDD.inp")
+
+
+def test_the_alternative_to_an_event_selection(tmp_path):
+    """The documented alternative to ID lines (only those events and their
+    differential times, through read_inputs and relocate_tables) relocates
+    them as relocate_arrays does with the selection."""
+    write_hypodd_files(tmp_path, data="ct", **INP)
+    arrays = file_arrays(tmp_path)
+    del arrays["cross_dt"]  # (IDAT: catalog data)
+    ids = arrays["events"]["id"][::2]
+    expected = hypodd.relocate_arrays(**arrays, event_ids=ids)["events"]
+    inputs = io.read_inputs(tmp_path / "hypoDD.inp")
+    events, dt = inputs["catalog"]["events"], inputs["differential_times"]
+    keep = events["event_id"].isin(ids)
+    inputs["catalog"] = {"events": events[keep]}
+    inputs["differential_times"] = dt[
+        dt["event_id_1"].isin(ids) & dt["event_id_2"].isin(ids)
+    ]
+    out = hypodd.relocate_tables(**inputs)
+    assert out["relocated"].all() and len(out) == len(ids)
+    for name in ("latitude", "longitude"):
+        np.testing.assert_array_equal(out[name], expected[name][keep.to_numpy()])
 
 
 @pytest.mark.parametrize("top_shift", [-1500.0, 1500.0])

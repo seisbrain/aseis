@@ -119,7 +119,9 @@ os.chdir("../..")
 ```
 
 - The compiled hypoDD gives 40.0041 -120.0019, 8705 m on the same files.
-- Unknown origin-time corrections (OTC -999) in `dt.cc` are dropped, as hypoDD does; a CID or ID selection in `hypoDD.inp` raises `ValueError` (use `relocate_arrays`).
+- Unknown origin-time corrections (OTC -999) in `dt.cc` are dropped, as hypoDD does.
+- A cluster selection (CID k) or event selection (ID lines) in `hypoDD.inp` raises `ValueError`, since `relocate_tables` takes neither. For CID k, set CID to 0 and keep the result's rows of `cluster == k`: clusters are numbered the same way and each is relocated on its own, so cluster k comes out the same. For ID lines, remove them and keep only those events in `inputs["catalog"]["events"]` and their rows (both events) in `inputs["differential_times"]`. `relocate_arrays` takes both selections (`cluster`, `event_ids`).
+- `phase.dat` picks at stations missing from `station.dat` are dropped with one `MissingStationWarning` that counts them and names the stations.
 - All readers and writers: [reference](../reference/index.qmd#hypodd-files).
 
 ## Configuration
@@ -188,12 +190,23 @@ One row per set, as hypoDD.inp's iteration lines but with the separation limits 
 
 Defaults: `DEFAULTS["iterations_ct"]`, or `"iterations_cc"` / `"iterations_both"` with cross-correlation data.
 
+The default therefore changes with the data: a run with catalog times alone and one with cross-correlation times added differ in their iteration schedule as well as their data. To compare the data alone, give both runs the same `iterations` (the cross-correlation columns are not used without cross-correlation data):
+
+```python
+schedule = hdd.DEFAULTS["iterations_both"]
+catalog_only = hdd.relocate(located, stations, model, differential_times=dt, iterations=schedule)
+with_cc = hdd.relocate(
+    located, stations, model, differential_times=pd.concat([dt, cc]), iterations=schedule
+)
+```
+
 ## Results
 
 - Relocated: a new preferred origin (method `smi:local/aseis/method/hypodd`), commented with its cluster and data counts.
 - Not relocated: origins kept, with a comment giving the reason; events without a complete origin are unchanged.
 - Errors: SVD or `lsqr_errors=True`; 95% (1.96 σ), relative to the cluster.
-- `relocate_tables` adds cluster, status (`aseis.hypodd.STATUS`), P and S counts and RMS residuals.
+- `relocate_tables` adds cluster, status (`aseis.hypodd.STATUS`), P and S counts and RMS residuals; its `attrs["selection"]` counts the data read, kept and dropped (by `max_distance` from the centroid, stations without coordinates, unknown OTC, MINDS/MAXDS, MAXGAP).
+- Pairs and their order: `catalog_differential_times` lists each pair once, oriented from the event that selected it, so a row may name a later event first; swapping the two events negates `dt` (its docstring gives the rule).
 - Warnings: `EventSkippedWarning`, `MissingStationWarning`, `DataDroppedWarning`, `NotRelocatedWarning`, `PickWeightChangeWarning` (pair selection); base `HypoddWarning` (also -9 weights).
 
 ## Differences from the original
