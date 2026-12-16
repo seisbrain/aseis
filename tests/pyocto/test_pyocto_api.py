@@ -356,6 +356,12 @@ class TestResolveModel:
         compat = po.StationSpecificVelocityModel1D(tmp_path, 1.0, 10.0)
         cut = po.resolve_model(compat, ["A"]).association_cutoff_distance
         assert cut == explicit == pytest.approx(10000.0)
+        # a model that carries its own cutoffs refuses the native ones (m)
+        own = po.resolve_model(compat, ["A"])
+        for model in (compat, own, po.VelocityModel0D(6, 3.5, 1)):
+            for key in ("association_cutoff_distance", "location_cutoff_distance"):
+                with pytest.raises(ValueError, match=f"^{key}: a .* carries its own"):
+                    po.resolve_model(model, ["A"], **{key: 10000.0})
 
     def test_errors(self):
         with pytest.raises(ValueError, match="xdist"):

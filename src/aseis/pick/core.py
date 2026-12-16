@@ -188,44 +188,45 @@ def empty_picks() -> pd.DataFrame:
 # --------------------------------------------------------- characteristic
 
 
-def _segments(tr: Trace) -> list[tuple[int, int]]:
-    """The ``(start, stop)`` sample ranges of a trace between its gaps
-    (masked samples), as ``Trace.split()`` cuts it."""
+def _parts(tr: Trace) -> list[np.ndarray]:
+    """
+    The samples of a trace between its gaps (masked samples) as float64,
+    as ``Trace.split()`` cuts it; only those samples are converted, and a
+    fully masked trace gives one empty part (so that its parameters are
+    checked as those of an empty trace).
+    """
     if not np.ma.is_masked(tr.data):
-        return [(0, len(tr.data))]
-    runs = np.ma.flatnotmasked_contiguous(tr.data) or []
-    return [(r.start, r.stop) for r in runs]
+        return [_data(tr)]
+    runs = np.ma.flatnotmasked_contiguous(tr.data) or [slice(0, 0)]
+    raw = np.ma.getdata(tr.data)
+    return [np.ascontiguousarray(raw[r], dtype=np.float64) for r in runs]
 
 
 def _functions(traces: list[Trace], method: str, kw: dict) -> list[np.ndarray]:
     """
     The characteristic function of each trace, computed in parallel on
     the samples between its gaps (each part on its own, as on the traces of
-    ``Trace.split()``); a trace with gaps gives a masked array with the
-    same mask (masked samples hold 0).
+    ``Trace.split()``, at the trace's sampling rate); a trace with gaps
+    gives a masked array with the same mask, whose masked samples hold NaN
+    (below every trigger threshold).
     """
-    segments = [_segments(tr) for tr in traces]
-    parts = [
-        (_data(tr), tr.stats.sampling_rate, runs)
-        for tr, runs in zip(traces, segments, strict=True)
+    parts = [_parts(tr) for tr in traces]
+    rates = [
+        tr.stats.sampling_rate for tr, p in zip(traces, parts, strict=True) for _ in p
     ]
+    flat = [x for p in parts for x in p]
     cfs = iter(
-        _pick.characteristic(
-            [x[a:b] for x, _, runs in parts for a, b in runs],
-            np.array([rate for _, rate, runs in parts for _ in runs], dtype=float),
-            method,
-            **kw,
-        )
+        _pick.characteristic(flat, np.array(rates, dtype=np.float64), method, **kw)
     )
     out = []
-    for tr, runs in zip(traces, segments, strict=True):
+    for tr, p in zip(traces, parts, strict=True):
         if not np.ma.is_masked(tr.data):
             out.append(next(cfs))
             continue
-        full = np.zeros(len(tr.data))
-        for a, b in runs:
-            full[a:b] = next(cfs)
-        out.append(np.ma.masked_array(full, mask=np.ma.getmaskarray(tr.data).copy()))
+        mask = np.ma.getmaskarray(tr.data).copy()
+        full = np.full(len(mask), np.nan)
+        full[~mask] = np.concatenate([next(cfs) for _ in p])
+        out.append(np.ma.masked_array(full, mask=mask))
     return out
 
 
@@ -253,7 +254,11 @@ def characteristic(stream, method: str = "recursive", **params):
     obspy.Stream or obspy.Trace
         Of the kind of ``stream``: a copy of each trace whose data are its
         function (float64), with the gaps of a trace with gaps kept as
-        masked samples (a fully masked trace gives a fully masked trace).
+        masked samples, which hold NaN, so that `trigger_onset_arrays()`
+        of the data ends triggers there (a fully masked trace gives a fully
+        masked trace). The parts are computed at the trace's sampling rate,
+        which the traces of ``Trace.split()`` can carry rounded in the last
+        digit (93 Hz as 92.99999999999999).
         `characteristic_arrays()` takes and returns numpy arrays.
 
     Examples
@@ -267,12 +272,12 @@ def characteristic(stream, method: str = "recursive", **params):
     cf_z = apick.characteristic(st.select(component="Z")[0], "classic")
     ```
     """
-    kw = _method_params(method, params, "characteristic")
     if not isinstance(stream, Stream | Trace):
         raise TypeError(
             "characteristic takes an obspy Stream or Trace, not "
             f"{type(stream).__name__}; use characteristic_arrays for numpy arrays"
         )
+    kw = _method_params(method, params, "characteristic")
     traces = [stream] if isinstance(stream, Trace) else list(stream)
     out = [
         Trace(data=cf, header=tr.stats.copy())

@@ -229,10 +229,12 @@ def resolve_model(
         Tolerance of the arrival windows (s), see `DEFAULTS`.
     association_cutoff_distance : float, optional
         Cutoff distance (m) of the association, for models given as
-        velocities, velocity models or tables; see `DEFAULTS`.
+        velocities, velocity models or tables (a `TravelTimeModel` or a
+        PyOcto model object carries its own and refuses this); see
+        `DEFAULTS`.
     location_cutoff_distance : float, optional
-        Cutoff distance (m) of the location, for models given as
-        velocities, velocity models or tables; see `DEFAULTS`.
+        Cutoff distance (m) of the location, as ``association_cutoff_distance``;
+        see `DEFAULTS`.
     table_spacing : float, optional
         Node spacing (m) of a table built from a velocity model, see
         `DEFAULTS`.
@@ -257,19 +259,28 @@ def resolve_model(
         If ``model`` is of none of these kinds.
     ValueError
         If a table is to be built from a velocity model without ``xdist``
-        and ``zdist``, or the velocity model is not 1D.
+        and ``zdist``, the velocity model is not 1D, or cutoffs come with a
+        `TravelTimeModel` or a PyOcto model object.
     """
     model = model_file(model)
-    if isinstance(model, TravelTimeModel):
-        return model
-    if not isinstance(model, xr.Dataset) and hasattr(model, "to_model"):
-        return model.to_model(station_ids)
-    tol = float(DEFAULTS.value("tolerance", tolerance))
     cutoffs = {
         "association_cutoff_distance": association_cutoff_distance,
         "location_cutoff_distance": location_cutoff_distance,
     }
     cutoffs = {k: float(v) for k, v in cutoffs.items() if v is not None}
+    own = isinstance(model, TravelTimeModel) or (
+        not isinstance(model, xr.Dataset) and hasattr(model, "to_model")
+    )
+    if own and cutoffs:
+        raise ValueError(
+            f"{' and '.join(cutoffs)}: a {type(model).__name__} carries its own "
+            "cutoffs; give them to it (PyOcto's model classes take km)"
+        )
+    if isinstance(model, TravelTimeModel):
+        return model
+    if not isinstance(model, xr.Dataset) and hasattr(model, "to_model"):
+        return model.to_model(station_ids)
+    tol = float(DEFAULTS.value("tolerance", tolerance))
     if isinstance(model, tuple | list) and len(model) == 2:
         vp, vs = (float(v) for v in model)
         return TravelTimeModel.homogeneous(vp, vs, tol, **cutoffs)
@@ -823,13 +834,14 @@ def associate(
         this one is still added to the default ``time_before``.
     association_cutoff_distance : float, optional
         Only picks at stations within this distance (m) of a search node
-        take part in the octree search; default None, no cutoff. Not used
-        for a PyOcto model object.
+        take part in the octree search; default None, no cutoff. A
+        `TravelTimeModel` or a PyOcto model object (whose classes take km)
+        carries its own, and giving this one with it raises ``ValueError``.
     location_cutoff_distance : float, optional
         Stations farther than this (m) from a trial source have no travel
         time, so they do not take part in locating an event; default None,
-        no cutoff. Used for velocities, velocity models and tables, not
-        for a PyOcto model object.
+        no cutoff. As ``association_cutoff_distance``, not with a
+        `TravelTimeModel` or a PyOcto model object.
     table_spacing : float, optional
         Node spacing (m) of a travel-time table built from a 1D velocity
         model; default 1000.0.

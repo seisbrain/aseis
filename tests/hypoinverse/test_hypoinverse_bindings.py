@@ -610,6 +610,34 @@ def test_dataset_locates_testone():
     assert len(lines["skipped_event"]) == len(lines["skipped_line"])
     out = locate_arrays(**data, p_model=crh, vp_vs=1.78)
     assert out["status"].tolist() == [0]
+    # the two dicts split the binding's columns, values unchanged
+    flat = _hyp.read_dataset(
+        (TESTONE / "allseed.sta").read_text(),
+        (TESTONE / "testone.phs").read_text(),
+        delays=(TESTONE / "gey4.del").read_text(),
+    )
+    assert set(flat) == set(data) | set(lines)
+    for key, value in flat.items():
+        np.testing.assert_array_equal((lines if key in lines else data)[key], value)
+    # with stations missing, lines are skipped; pick_line and skipped_line
+    # index the archive's station lines of each event
+    arc_text = (TESTONE / "testone.arc").read_text()
+    some, some_lines = hp.read_dataset("\n".join(STA_LINES), arc_text)
+    arc = hp.read_archive(arc_text)
+    known = set(hp.read_stations("\n".join(STA_LINES))["station"])
+    first = np.searchsorted(arc["phase_event"], np.arange(len(arc["header_minute"])))
+    n = np.diff(some["event_offsets"])
+    event = np.repeat(np.arange(len(n)), n)
+    picked = arc["phase_station"][first[event] + some_lines["pick_line"]]
+    skipped = arc["phase_station"][
+        first[some_lines["skipped_event"]] + some_lines["skipped_line"]
+    ]
+    assert (
+        len(picked)
+        and len(skipped)
+        and len(picked) + len(skipped) == len(arc["phase_station"])
+    )
+    assert set(picked) <= known and not set(skipped) & known
     for key in lines:
         with pytest.raises(TypeError, match=key):
             locate_arrays(**data, **{key: lines[key]}, p_model=crh)

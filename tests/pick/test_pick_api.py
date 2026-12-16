@@ -260,6 +260,13 @@ def test_characteristic_errors():
     for data in (x, [trace("HHZ", x)], None):
         with pytest.raises(TypeError, match="characteristic_arrays"):
             ap.characteristic(data)
+    # the former array call names its replacement
+    with pytest.raises(TypeError, match="use characteristic_arrays"):
+        ap.characteristic(x, "classic", sampling_rate=RATE)
+    # a fully masked trace checks its parameters as an empty trace does
+    for data in (np.zeros(0), np.ma.masked_all(10)):
+        with pytest.raises(ValueError, match="sta"):
+            ap.characteristic(trace("HHZ", data), "classic", sta=-2.0)
     with pytest.raises(TypeError, match="sampling_rate"):
         ap.characteristic(Stream(), sampling_rate=1.0)
     with pytest.raises(ValueError, match="1-D or 2-D"):
@@ -316,6 +323,23 @@ def test_characteristic_keeps_gaps(kind):
     assert np.ma.getmaskarray(empty.data).all()
     plain = ap.characteristic(trace("HHZ", np.ma.masked_array(x)))
     assert not np.ma.isMaskedArray(plain.data)
+    # masked samples hold NaN: a trigger on the data ends at a gap, as
+    # trigger() on the split traces does, even with a threshold below 0
+    assert np.isnan(got.data.data[got.data.mask]).all()
+    on = ap.trigger_onset_arrays(got.data, RATE, on=2.0, off=-1.0)
+    whole = ap.trigger_onset_arrays(got.data.filled(0.0), RATE, on=2.0, off=-1.0)
+    assert np.all((on["end_index"] < 1000) | (on["index"] >= 1100))
+    assert np.any((whole["index"] < 1000) & (whole["end_index"] >= 1000))
+    assert not len(ap.trigger_onset_arrays(empty.data, RATE, on=0.0, off=0.0)["index"])
+    # only the samples between the gaps are converted: masked storage may
+    # hold anything
+    odd = np.ma.masked_array(x.astype(np.float32), mask=masked.mask.copy())
+    signaling_nan = np.array([0x7FA00000], dtype=np.uint32).view(np.float32)[0]
+    odd.data[1000:1100] = signaling_nan  # its cast to float64 would raise
+    want = ap.characteristic(trace("HHZ", masked.astype(np.float32)), sta=0.1, lta=1.0)
+    with np.errstate(all="raise"):
+        cf = ap.characteristic(trace("HHZ", odd), sta=0.1, lta=1.0)
+    np.testing.assert_array_equal(cf.data, want.data)
     mixed = ap.characteristic(Stream([tr, blank, trace("HHE", x)]), sta=0.1, lta=1.0)
     np.testing.assert_array_equal(mixed[0].data, got.data)
     assert mixed[1].data.mask.all() and not np.ma.isMaskedArray(mixed[2].data)
