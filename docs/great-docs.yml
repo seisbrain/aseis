@@ -104,7 +104,7 @@ reference:
   package: aseis
   sections:
     - title: Waveforms
-      desc: ObsPy's Trace and Stream with their processing methods in Rust, cross-correlation differential times, and velocity changes (dv/v).
+      desc: ObsPy's Trace and Stream with their processing methods in Rust, cross-correlation differential times, trace alignment, and velocity changes (dv/v).
       contents:
         - waveform.Trace
         - waveform.Stream
@@ -113,6 +113,9 @@ reference:
         - waveform.to_obspy
         - waveform.correlation_differential_times
         - waveform.correlation_differential_times_arrays
+        - waveform.align_picks
+        - waveform.align_similarity
+        - waveform.align_similarity_arrays
         - waveform.stretching
         - waveform.stretching_arrays
         - waveform.mwcs
@@ -123,6 +126,7 @@ reference:
         - waveform.dtw_arrays
         - waveform.DvvWarning
         - waveform.MissingWaveformWarning
+        - waveform.UnalignedTraceWarning
         - waveform.WaveformWarning
     - title: Inventories and instrument responses
       desc: StationXML read in Rust into a lazy ObsPy Inventory, and ObsPy responses evaluated in Rust; remove_response is on Trace and Stream.
@@ -268,7 +272,7 @@ reference:
         - source.moment_magnitude
         - source.seismic_moment
         - source.energy_magnitude
-        - source.brune_spectrum
+        - source.source_spectrum
         - source.radiation_pattern
         - source.SourceWarning
     - title: Files and formats

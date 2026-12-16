@@ -17,12 +17,24 @@ catalog's pick pairs by waveform cross-correlation (HypoDD's dt.cc,
 GrowClust's xcordata), in Rust; `correlation_differential_times_arrays()`
 is its form for numpy arrays.
 
+`align_picks()` and `align_similarity()` align a stream's traces on
+their picks or by waveform similarity (`align_similarity_arrays()` for
+arrays).
+
 `stretching()`, `mwcs()`, `wcc()` and `dtw()` measure the relative
 velocity change (dv/v) of current waveforms against a reference (coda
 wave interferometry on repeating-event codas or noise correlation
 functions), in Rust; each has an ``*_arrays`` form for numpy arrays.
 """
 
+from aseis.waveform._align import (
+    ALIGNMENT_DEFAULTS,
+    ALIGNMENT_LIMITS,
+    ALIGNMENT_STATUS,
+    align_picks,
+    align_similarity,
+    align_similarity_arrays,
+)
 from aseis.waveform._core import Stream, Trace, from_obspy, read, to_obspy
 from aseis.waveform._dvv import (
     DVV_DEFAULTS,
@@ -40,6 +52,7 @@ from aseis.waveform._dvv import (
 from aseis.waveform._warnings import (
     DvvWarning,
     MissingWaveformWarning,
+    UnalignedTraceWarning,
     WaveformWarning,
 )
 from aseis.waveform._xcorr import (
@@ -52,6 +65,9 @@ from aseis.waveform._xcorr import (
 )
 
 __all__ = [
+    "ALIGNMENT_DEFAULTS",
+    "ALIGNMENT_LIMITS",
+    "ALIGNMENT_STATUS",
     "CHANNELS",
     "CORRELATION_LIMITS",
     "CORRELATION_STATUS",
@@ -63,7 +79,11 @@ __all__ = [
     "MissingWaveformWarning",
     "Stream",
     "Trace",
+    "UnalignedTraceWarning",
     "WaveformWarning",
+    "align_picks",
+    "align_similarity",
+    "align_similarity_arrays",
     "correlation_differential_times",
     "correlation_differential_times_arrays",
     "dtw",
