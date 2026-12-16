@@ -388,7 +388,9 @@ def _station_rows_of(table: pd.DataFrame, keys: list) -> np.ndarray:
     pairs = table["network"].astype("str") + _SEP + table["station"].astype("str")
     codes, uniques = pd.factorize(pairs)
     known = pd.Index([f"{n}{_SEP}{c}" for n, c in keys], dtype=object)
-    return known.get_indexer(np.asarray(uniques, dtype=object))[codes].astype(np.int64)
+    rows = known.get_indexer(np.asarray(uniques, dtype=object))
+    # (a missing code, -1, is no station rather than the last one)
+    return np.where(codes < 0, -1, rows[codes] if len(rows) else -1).astype(np.int64)
 
 
 def checked_differential_times(dt: pd.DataFrame) -> pd.DataFrame:
@@ -406,7 +408,8 @@ def checked_differential_times(dt: pd.DataFrame) -> pd.DataFrame:
     if {"travel_time_1", "travel_time_2"} <= set(dt.columns):
         tt1 = pd.to_numeric(dt["travel_time_1"]).to_numpy(np.float64)
         tt2 = pd.to_numeric(dt["travel_time_2"]).to_numpy(np.float64)
-        given = (table["kind"] == "ct").to_numpy() & np.isfinite(tt1 + tt2)
+        # (missing travel times are not given; infinite ones are checked)
+        given = (table["kind"] == "ct").to_numpy() & ~np.isnan(tt1) & ~np.isnan(tt2)
         bad = np.flatnonzero(given & ~(np.abs(tt1 - tt2 - values) <= DT_TOLERANCE))
         if len(bad):
             raise ValueError(

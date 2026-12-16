@@ -484,6 +484,22 @@ def test_dt_is_the_data(dataset):
     # aseis.core.relative): rows without them use dt.
     mixed = pd.concat([halves[0], halves[1].drop(columns=times)])
     pd.testing.assert_frame_equal(relocate(mixed), base)
+    # An infinite travel time is checked, not taken as missing.
+    infinite = dt.assign(travel_time_1=dt["travel_time_1"].where(dt.index > 0, np.inf))
+    with pytest.raises(ValueError, match="dt differs from travel_time_1"):
+        relocate(infinite)
+
+
+def test_a_missing_station_code_is_no_station():
+    """A row without a station code matches no station (pandas factorizes
+    a missing value as -1, which must not index the last station)."""
+    from aseis.hypodd._catalog import _station_rows_of
+
+    table = pd.DataFrame({"network": ["XX", "XX", "XX"], "station": ["B", None, "A"]})
+    rows = _station_rows_of(table, [("XX", "A"), ("XX", "B")])
+    np.testing.assert_array_equal(rows, [1, -1, 0])
+    none = _station_rows_of(table.iloc[1:2], [("XX", "A")])
+    np.testing.assert_array_equal(none, [-1])
 
 
 def test_unknown_differential_time_rows_are_dropped(dataset):

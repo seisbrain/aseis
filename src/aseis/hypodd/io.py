@@ -567,7 +567,13 @@ def read_inputs(path: PathLike) -> dict:
     elevations are those of the files (in m). A
     cross-correlation time becomes DT - OTC, as hypoDD uses it. Rows of
     events or stations not in event.dat or station.dat are dropped, as
-    `read_dt_ct()` does.
+    `read_dt_ct()` does. The kinds of rows in ``differential_times`` are the
+    data used; when IDAT selects both and one file gives no rows (dt.cc with
+    only unknown OTCs, say), the other kind's ``min_obs_cc`` or
+    ``min_obs_ct`` is the sum of the two, hypoDD's link threshold for both.
+    ``cc`` is NaN: dt.cc holds weights, not correlation coefficients, so
+    give the cross-correlation rows their ``cc`` before passing the table to
+    `aseis.growclust.relocate()`, which drops rows without one.
 
     A cluster selection (CID k) is relocating every cluster and keeping
     those rows of the result whose ``cluster`` is k: clusters are numbered
@@ -654,6 +660,11 @@ def read_inputs(path: PathLike) -> dict:
             cc, otc = cc[~unknown], otc[~unknown]
         tables.append(_relative_table(cc, cc["dt"] - otc, "cc"))
     out["differential_times"] = pd.concat(tables, ignore_index=True)
+    if len(tables) == 2 and not all(len(t) for t in tables):
+        # The kinds in the table are the data used; with one kind left, its
+        # link threshold is hypoDD's for both kinds, their sum.
+        left = "min_obs_cc" if len(tables[1]) else "min_obs_ct"
+        out[left] = inp["min_obs_cc"] + inp["min_obs_ct"]
     return out
 
 

@@ -120,6 +120,7 @@ os.chdir("../..")
 
 - The compiled hypoDD gives 40.0041 -120.0019, 8705 m on the same files.
 - Unknown origin-time corrections (OTC -999) in `dt.cc` are dropped, as hypoDD does.
+- The `differential_times` read from `dt.cc` have `cc` NaN (the file holds weights, not correlation coefficients): give them their coefficients before passing the table to GrowClust, which drops cross-correlation rows without one.
 - A cluster selection (CID k) or event selection (ID lines) in `hypoDD.inp` raises `ValueError`, since `relocate_tables` takes neither. For CID k, set CID to 0 and keep the result's rows of `cluster == k`: clusters are numbered the same way and each is relocated on its own, so cluster k comes out the same. For ID lines, remove them and keep only those events in `inputs["catalog"]["events"]` and their rows (both events) in `inputs["differential_times"]`. `relocate_arrays` takes both selections (`cluster`, `event_ids`).
 - `phase.dat` picks at stations missing from `station.dat` are dropped with one `MissingStationWarning` that counts them and names the stations.
 - All readers and writers: [reference](../reference/index.qmd#hypodd-files).
@@ -193,10 +194,15 @@ Defaults: `DEFAULTS["iterations_ct"]`, or `"iterations_cc"` / `"iterations_both"
 The default therefore changes with the data: a run with catalog times alone and one with cross-correlation times added differ in their iteration schedule as well as their data. To compare the data alone, give both runs the same `iterations` (the cross-correlation columns are not used without cross-correlation data):
 
 ```python
+import pandas as pd
+
+# dt from catalog_differential_times (above), cc from
+# aseis.waveform.correlation_differential_times (waveform guide)
 schedule = hdd.DEFAULTS["iterations_both"]
-catalog_only = hdd.relocate(located, stations, model, differential_times=dt, iterations=schedule)
+args = (ex.catalog, ex.inventory, ex.model)
+catalog_only = hdd.relocate(*args, differential_times=dt, iterations=schedule)
 with_cc = hdd.relocate(
-    located, stations, model, differential_times=pd.concat([dt, cc]), iterations=schedule
+    *args, differential_times=pd.concat([dt, cc]), iterations=schedule
 )
 ```
 

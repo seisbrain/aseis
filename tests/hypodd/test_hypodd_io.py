@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import warnings
 
 import numpy as np
@@ -382,6 +383,24 @@ def test_read_inputs_errors(tmp_path):
     )
     with pytest.raises(ValueError, match="names no dt_cc file"):
         io.read_inputs(tmp_path / "hypoDD.inp")
+
+
+def test_both_kinds_selected_one_without_rows(tmp_path):
+    """IDAT selects both kinds, and every dt.cc time has an unknown OTC: the
+    table holds catalog rows only, so read_inputs gives min_obs_ct hypoDD's
+    threshold for both kinds, the sum, and relocates as relocate_arrays
+    with both."""
+    write_hypodd_files(tmp_path, min_obs_ct=4, min_obs_cc=3, solver="svd")
+    cc = tmp_path / "dt.cc"
+    cc.write_text(re.sub(r"(?m)^(#\s+\S+\s+\S+)\s+\S+", r"\1 -999", cc.read_text()))
+    with pytest.warns(hypodd.DataDroppedWarning, match="OTC -999"):
+        inputs = io.read_inputs(tmp_path / "hypoDD.inp")
+    assert set(inputs["differential_times"]["kind"]) == {"ct"}
+    assert (inputs["min_obs_ct"], inputs["min_obs_cc"]) == (7, 3)
+    out = hypodd.relocate_tables(**inputs)
+    expected = hypodd.relocate_arrays(**file_arrays(tmp_path))["events"]
+    np.testing.assert_array_equal(out["status"], expected["status"])
+    np.testing.assert_allclose(out["latitude"], expected["latitude"], atol=1e-9)
 
 
 def test_the_alternative_to_an_event_selection(tmp_path):

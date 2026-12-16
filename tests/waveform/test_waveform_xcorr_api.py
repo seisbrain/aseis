@@ -381,18 +381,27 @@ def test_growclust_and_hypodd_take_the_table(measured):
     from aseis.testing import DEFAULT_MODEL
 
     catalog, inv, dt = measured
+    events = grow.events_table(catalog)
+    both = pd.concat([catalog_differential_times(catalog), dt], ignore_index=True)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         out = grow.relocate(
             catalog, inv, DEFAULT_MODEL, differential_times=dt, n_bootstrap=0
         )
-        assert len(out) == len(catalog)
-        both = pd.concat([catalog_differential_times(catalog), dt], ignore_index=True)
-        grow.relocate(
-            catalog, inv, DEFAULT_MODEL, differential_times=both, n_bootstrap=0
+        alone, mixed = (
+            grow.relocate_tables(events, inv, DEFAULT_MODEL, differential_times=d)
+            for d in (dt, both)
         )
         relocated = hdd.relocate(catalog, inv, DEFAULT_MODEL, differential_times=dt)
-    assert len(relocated) == len(catalog)
+        table = hdd.relocate_tables(
+            catalog, inv, DEFAULT_MODEL, differential_times=both
+        )
+    assert len(out) == len(catalog) and len(relocated) == len(catalog)
+    # The measured times are used, alone and next to the catalog's.
+    assert alone["relocated"].any() and alone["n_dt_p"].sum() > 0
+    assert (mixed["n_dt_p"] > alone["n_dt_p"]).any()
+    assert table["relocated"].any()
+    assert table["n_cc_p"].sum() > 0 and table["n_ct_p"].sum() > 0
 
 
 def _dt_cc_table(dt, third, otc=0.0, dt_values=None):
