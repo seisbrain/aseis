@@ -50,7 +50,7 @@ from aseis.pyocto.core import (
 )
 from aseis.pyocto.models import _M_PER_KM
 
-#: Constructor arguments of :class:`OctoAssociator` that set association
+#: Constructor arguments of `OctoAssociator` that set association
 #: settings, with PyOcto 0.2.2's defaults.
 _ARGUMENTS = {
     "min_node_size": 10.0,
@@ -294,7 +294,7 @@ def get_crs(stations: pd.DataFrame, warning_limit_deg: float = 15.0) -> LocalCRS
 
 class OctoAssociator:
     """
-    PyOcto's associator, computed by the port.
+    PyOcto's associator, with PyOcto's interface and units (km, km/s).
 
     Takes PyOcto 0.2.2's arguments (see its documentation for their
     meanings) plus ``legacy_pyocto``.
