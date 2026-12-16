@@ -614,13 +614,14 @@ def check_header(case, outcomes: Counter) -> None:
     if kind is None:
         assert out is not None
     if out is not None:
-        # numbers are written with 6 decimals (as by the original): the
-        # text is a fixed point after one round
+        # numbers are written in km with 6 decimals (as by the original):
+        # the text is a fixed point after one round, and the origin (m)
+        # moves by at most half the last decimal, 5e-7 km = 5e-4 m
         again = fmt_header(out)
         back = nll.parse_grid_header(text=again)
         assert fmt_header(back) == again
         assert back["shape"] == out["shape"] and back["source"] is not None
-        np.testing.assert_allclose(back["origin"], out["origin"], atol=5e-7)
+        np.testing.assert_allclose(back["origin"], out["origin"], atol=5.001e-4)
 
 
 def check_scatter(junk: bytes, n: int, perturb, outcomes: Counter) -> None:
