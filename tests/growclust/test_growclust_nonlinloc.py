@@ -101,7 +101,7 @@ def test_nonlinloc_grids_in_its_frames(case, frame):
             relocate,
             data["catalog"],
             data["stations"],
-            dts,
+            differential_times=dts,
             grids=grids,
             vpvs_factor=VPVS,
         )
@@ -124,7 +124,7 @@ def test_nonlinloc_grids_in_its_frames(case, frame):
         vp=5500.0 + 0.05 * DEPTH[2:],
         vs=(5500.0 + 0.05 * DEPTH[2:]) / VPVS,
     )
-    cat1 = relocate(data["catalog"], data["stations"], dts, one_d)
+    cat1 = relocate(data["catalog"], data["stations"], one_d, differential_times=dts)
     o = [e.preferred_origin() for e in cat1]
     x1, y1 = projection.to_xy(
         np.array([v.latitude for v in o]), np.array([v.longitude for v in o])
@@ -170,11 +170,11 @@ def test_a_three_d_velocity_model():
     ex = examples.load("synthetic3d")
     one_d = examples.load("synthetic").model
     projection = Projection.from_string(ex.model.attrs["projection"])
-    args = (ex.catalog, ex.inventory, ex.differential_times)
+    args, dts = (ex.catalog, ex.inventory), ex.differential_times
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        cat3, res3 = with_arrays(relocate, *args, ex.model)
-    cat1, res1 = with_arrays(relocate, *args, one_d)
+        cat3, res3 = with_arrays(relocate, *args, ex.model, differential_times=dts)
+    cat1, res1 = with_arrays(relocate, *args, one_d, differential_times=dts)
     m = ex.model
     sampled = layered_to_grid(
         one_d,
@@ -184,7 +184,7 @@ def test_a_three_d_velocity_model():
         projection,
         spacing=1000.0,
     )
-    cats, ress = with_arrays(relocate, *args, sampled)
+    cats, ress = with_arrays(relocate, *args, sampled, differential_times=dts)
     assert res3["settings"]["datum"] == "zero"
     np.testing.assert_array_equal(
         res3["events"]["cluster_size"], res1["events"]["cluster_size"]
@@ -201,18 +201,18 @@ def test_a_three_d_velocity_model():
     # angles, whose times are used).
     grids = travel_time_angle_grids(ex.inventory, ex.model)
     assert all(isinstance(g, xr.Dataset) for g in grids.values())
-    _, again = with_arrays(relocate, *args, grids=grids)
+    _, again = with_arrays(relocate, *args, differential_times=dts, grids=grids)
     for name in ("latitude", "longitude", "depth"):
         np.testing.assert_array_equal(again["events"][name], res3["events"][name])
     # A P-only model gives P grids alone (S from vpvs_factor).
     p_only = ex.model.drop_vars("vs")
-    relocate(*args, p_only)
+    relocate(*args, p_only, differential_times=dts)
     # The model fixes the frame; another projection is refused.
     other = Projection.from_trans("AZIMUTHAL_EQUIDIST WGS-84 40 -120 10")
     with pytest.raises(ValueError, match="differs from the relocation projection"):
-        relocate(*args, ex.model, projection=other)
+        relocate(*args, ex.model, differential_times=dts, projection=other)
     with pytest.raises(ValueError, match="min_ray_parameter"):
-        relocate(*args, ex.model, min_ray_parameter=0.1e-3)
+        relocate(*args, ex.model, differential_times=dts, min_ray_parameter=0.1e-3)
     # A station outside the model: NonLinLoc's warning, then this module's.
     moved = ex.inventory.copy()
     north(moved[0][0], 1.0)
@@ -221,7 +221,7 @@ def test_a_three_d_velocity_model():
         pytest.warns(GridFailedWarning, match=station_label(*name.split("."))),
         pytest.warns(MissingStationWarning, match=f": {name}$"),
     ):
-        relocate(ex.catalog, moved, ex.differential_times, ex.model)
+        relocate(ex.catalog, moved, ex.model, differential_times=ex.differential_times)
 
 
 def test_no_station_inside_a_three_d_model():
@@ -235,10 +235,18 @@ def test_no_station_inside_a_three_d_model():
         pytest.warns(GridFailedWarning),
         pytest.warns(MissingStationWarning, match="16 station"),
     ):
-        _, res = with_arrays(relocate, ex.catalog, far, ex.differential_times, ex.model)
+        _, res = with_arrays(
+            relocate,
+            ex.catalog,
+            far,
+            ex.model,
+            differential_times=ex.differential_times,
+        )
     assert (res["events"]["cluster_size"] == 1).all()
     empty = ex.differential_times.iloc[:0]
-    _, res = with_arrays(relocate, ex.catalog, ex.inventory, empty, ex.model)
+    _, res = with_arrays(
+        relocate, ex.catalog, ex.inventory, ex.model, differential_times=empty
+    )
     assert (res["events"]["cluster_size"] == 1).all()
 
 
@@ -247,10 +255,10 @@ def test_three_d_model_checks():
     differential times; stations the differential times do not use are not
     computed (one far outside the model does not warn)."""
     ex = examples.load("synthetic3d")
-    args = (ex.catalog, ex.inventory, ex.differential_times.iloc[:0])
+    args, dts = (ex.catalog, ex.inventory), ex.differential_times.iloc[:0]
     other = Projection.from_trans("AZIMUTHAL_EQUIDIST WGS-84 40 -120 10")
     with pytest.raises(ValueError, match="differs from the relocation projection"):
-        relocate(*args, ex.model, projection=other)
+        relocate(*args, ex.model, differential_times=dts, projection=other)
     for bad, match in (
         (xr.Dataset(), "vp"),
         (
@@ -259,10 +267,16 @@ def test_three_d_model_checks():
         ),
     ):
         with pytest.raises(ValueError, match=match):
-            relocate(*args, bad)
+            relocate(*args, bad, differential_times=dts)
     # GrowClust3D's reading of the model's frame, given as the projection.
     legacy = Projection.from_string(ex.model.attrs["projection"]).with_proj_ellipsoid()
-    relocate(*args, ex.model, projection=legacy, legacy_growclust=True)
+    relocate(
+        *args,
+        ex.model,
+        differential_times=dts,
+        projection=legacy,
+        legacy_growclust=True,
+    )
     far = ex.inventory.copy()
     extra = far[0][0].copy()
     extra.code = "FAR"
@@ -271,4 +285,4 @@ def test_three_d_model_checks():
     far[0].stations.append(extra)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        relocate(ex.catalog, far, ex.differential_times, ex.model)
+        relocate(ex.catalog, far, ex.model, differential_times=ex.differential_times)

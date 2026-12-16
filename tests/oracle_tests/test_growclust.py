@@ -141,7 +141,13 @@ def run_both(dataset, dts, kw):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         ref = reference(dataset.catalog, dataset.inventory, dts, dataset.model, **kw)
-        new = relocate(dataset.catalog, dataset.inventory, dts, dataset.model, **kw)
+        new = relocate(
+            dataset.catalog,
+            dataset.inventory,
+            dataset.model,
+            differential_times=dts,
+            **kw,
+        )
     return ref, new
 
 
@@ -249,8 +255,8 @@ def test_correlation_cuts_match_reference(dataset):
             other = relocate(
                 dataset.catalog,
                 dataset.inventory,
-                dts,
                 dataset.model,
+                differential_times=dts,
                 **{**kw, **relaxed},
             )
         assert [summary(e) for e in other] != mine, relaxed
@@ -291,7 +297,7 @@ def test_model_depths_are_below_sea_level(dataset, elevation, top):
     dts = noisy_dts(dataset, 0.0)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        new = relocate(dataset.catalog, inventory, dts, model)
+        new = relocate(dataset.catalog, inventory, model, differential_times=dts)
         ref = reference(dataset.catalog, inventory, dts, model)
         old = reference(dataset.catalog, inventory, dts, former)
     assert assert_same(ref, new, LOOSE) >= 8
@@ -337,12 +343,12 @@ def test_reference_files_relocate_as_the_original(tmp_path):
         relocate_tables,
         io.read_events(tmp_path / "evlist.txt", 1),
         stations,
-        io.read_differential_times(tmp_path / "xcordata.txt", 12),
         io.read_velocity_model(
             tmp_path / "vzmodel.txt",
             datum=datum,
             vpvs_factor=float((model.vp / model.vs).mean()),
         ),
+        differential_times=io.read_differential_times(tmp_path / "xcordata.txt", 12),
     )
     assert results["datum"] == pytest.approx(datum)
     assert list(table["event_id"]) == [str(n) for n in original["evid"]]
@@ -414,10 +420,10 @@ def test_grid_keywords_give_the_original_grid(tmp_path):
     args = (
         io.read_events(tmp_path / "evlist.txt", 1),
         io.read_stations(tmp_path / "stlist.txt", 2),
-        io.read_differential_times(tmp_path / "xcordata.txt", 12),
         io.read_velocity_model(tmp_path / "vzmodel.txt", vpvs_factor=vpvs),
     )
-    table = relocate_tables(*args, **grid)
+    dts = io.read_differential_times(tmp_path / "xcordata.txt", 12)
+    table = relocate_tables(*args, differential_times=dts, **grid)
     assert table.attrs["travel_time_grid"] == grid
     relocated = original["relocated"].to_numpy()
     assert relocated.sum() >= 8
@@ -429,7 +435,7 @@ def test_grid_keywords_give_the_original_grid(tmp_path):
         np.testing.assert_allclose(rows[name], ref[name], atol=atol, rtol=0.0)
     lag = (rows["time"] - ref["time"]).dt.total_seconds()
     assert lag.abs().max() <= 0.002
-    automatic = relocate_tables(*args)
+    automatic = relocate_tables(*args, differential_times=dts)
     assert automatic.attrs["travel_time_grid"]["tt_ddep"] == 500.0
     assert np.abs(automatic["depth"] - table["depth"]).max() > 2.0
 
@@ -473,8 +479,8 @@ def test_example_from_files(tmp_path):
     table = relocate_tables(
         io.read_events(EXAMPLE / "IN/evlist.txt", 1),
         io.read_stations(EXAMPLE / "IN/stlist.txt", 1),
-        io.read_differential_times(xcor, 12),
         io.read_velocity_model(EXAMPLE / "IN/vzmodel.txt", vpvs_factor=1.732),
+        differential_times=io.read_differential_times(xcor, 12),
         **SSPRINGS,
     )
     original = io.read_catalog(EXAMPLE / "OUT/out.growclust_cat")

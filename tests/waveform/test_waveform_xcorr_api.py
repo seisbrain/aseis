@@ -383,10 +383,14 @@ def test_growclust_and_hypodd_take_the_table(measured):
     catalog, inv, dt = measured
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        out = grow.relocate(catalog, inv, dt, DEFAULT_MODEL, n_bootstrap=0)
+        out = grow.relocate(
+            catalog, inv, DEFAULT_MODEL, differential_times=dt, n_bootstrap=0
+        )
         assert len(out) == len(catalog)
         both = pd.concat([catalog_differential_times(catalog), dt], ignore_index=True)
-        grow.relocate(catalog, inv, both, DEFAULT_MODEL, n_bootstrap=0)
+        grow.relocate(
+            catalog, inv, DEFAULT_MODEL, differential_times=both, n_bootstrap=0
+        )
         relocated = hdd.relocate(catalog, inv, DEFAULT_MODEL, differential_times=dt)
     assert len(relocated) == len(catalog)
 

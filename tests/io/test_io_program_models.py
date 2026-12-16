@@ -233,14 +233,19 @@ def test_growclust(files, tmp_path):
     dts = catalog_differential_times(ds.catalog)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        want = grow.relocate(tables, ds.inventory, dts, ds.model)
-        same_tables(grow.relocate(tables, ds.inventory, dts, files["csv"]), want)
+        want = grow.relocate(tables, ds.inventory, ds.model, differential_times=dts)
+        same_tables(
+            grow.relocate(tables, ds.inventory, files["csv"], differential_times=dts),
+            want,
+        )
         # GrowClust's own model file, read as its reader reads it
         (tmp_path / "vz.txt").write_text("0.0 5.0 2.9\n10.0 6.0 3.5\n10.0 6.6 3.8\n")
         model = gio.read_velocity_model(tmp_path / "vz.txt")
         same_tables(
-            grow.relocate(tables, ds.inventory, dts, tmp_path / "vz.txt"),
-            grow.relocate(tables, ds.inventory, dts, model),
+            grow.relocate(
+                tables, ds.inventory, tmp_path / "vz.txt", differential_times=dts
+            ),
+            grow.relocate(tables, ds.inventory, model, differential_times=dts),
         )
     a = grow.travel_time_tables(files["csv"], 20.0, 100.0)
     b = grow.travel_time_tables(ds.model, 20.0, 100.0)

@@ -8,7 +8,7 @@ The location, relocation and focal-mechanism programs take events, then stations
 |---|---|
 | Associate | `octo.associate(picks, stations, model)`: a pick table, not a catalog |
 | Locate | `hypo.locate(catalog, stations, model)`, `nll.locate(catalog, stations, model)` |
-| Relocate | `grow.relocate(catalog, stations, dt, model)`: differential times third; `hdd.relocate(catalog, stations, model, differential_times=dt)`, with `dt` from `hdd.catalog_differential_times` |
+| Relocate | `grow.relocate(catalog, stations, model, differential_times=dt)` and `hdd.relocate(catalog, stations, model, differential_times=dt)`: the differential times by keyword, from `grow.catalog_differential_times` or `hdd.catalog_differential_times` (pair selection) |
 | Mechanisms | `ahash.focal_mechanisms(catalog, stations, velocity_models)`: one model or several |
 | Pick | `apick.filterpicker(st)` and the other pickers: a stream only |
 
@@ -77,7 +77,7 @@ from aseis import examples
 ex3 = examples.load("synthetic3d")
 print(dict(ex3.model.sizes), ex3.model.attrs["projection"])
 relocated = grow.relocate(
-    ex3.catalog, ex3.inventory, ex3.differential_times, ex3.model
+    ex3.catalog, ex3.inventory, ex3.model, differential_times=ex3.differential_times
 )
 ```
 

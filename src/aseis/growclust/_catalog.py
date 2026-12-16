@@ -138,9 +138,9 @@ def origin_rows(table: pd.DataFrame) -> pd.DataFrame:
 def relocate(
     catalog,
     stations: StationsLike,
-    differential_times: pd.DataFrame,
     velocity_model: xr.Dataset | str | os.PathLike | None = None,
     *,
+    differential_times: pd.DataFrame,
     grids=None,
     projection=None,
     min_cc: float | None = None,
@@ -193,14 +193,15 @@ def relocate(
         An ObsPy or obsplus pydantic catalog or event, or event tables.
     stations : Inventory or pandas.DataFrame
         An ObsPy Inventory, or a station or channel table (elevations in m).
-    differential_times : pandas.DataFrame
-        The differential times of `aseis.growclust.relocate_tables()`.
     velocity_model : xarray.Dataset, str or PathLike, optional
         1D model (`aseis.core.velocity.layered_model()`, depths in m
         below sea level), or a 3D model
         (`aseis.core.velocity.velocity_grid()`; selects GrowClust3D),
         or the path of a model file, read with
         `aseis.io.as_velocity_model()`; give this or ``grids``.
+    differential_times : pandas.DataFrame
+        The differential times of `aseis.growclust.relocate_tables()`
+        (keyword only).
     grids : Mapping or iterable, optional
         Travel-time grids (`aseis.core.grid`) keyed by ``(station
         label, phase)``, labels ``NET_STA_LOC``, as
@@ -349,7 +350,7 @@ def relocate(
     ex = examples.load()
     located = hypo.locate(ex.catalog, ex.inventory, ex.model)
     dt = grow.catalog_differential_times(located)
-    relocated = grow.relocate(located, ex.inventory, dt, ex.model)
+    relocated = grow.relocate(located, ex.inventory, ex.model, differential_times=dt)
     print(relocated[0].preferred_origin().comments[0].text)  # GrowClust cluster 1 ...
     ```
 
@@ -380,8 +381,8 @@ def relocate(
     table = relocate_tables(
         _events(tables),
         channel_table(stations),
-        differential_times,
         velocity_model,
+        differential_times=differential_times,
         grids=grids,
         projection=projection,
         **options,

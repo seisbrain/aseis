@@ -1169,9 +1169,9 @@ def _model_grids(model: xr.Dataset, stas: pd.DataFrame, arrays: dict):
 def relocate_tables(
     events: pd.DataFrame,
     stations: StationsLike,
-    differential_times: pd.DataFrame,
     velocity_model: xr.Dataset | str | os.PathLike | None = None,
     *,
+    differential_times: pd.DataFrame,
     grids=None,
     projection=None,
     min_cc: float | None = None,
@@ -1225,10 +1225,6 @@ def relocate_tables(
     stations : Inventory or pandas.DataFrame
         An ObsPy Inventory, or a station or channel table with ``network``,
         ``station``, ``latitude``, ``longitude`` and ``elevation`` (m).
-    differential_times : pandas.DataFrame
-        One row per event pair, station and phase: ``event_id_1``,
-        ``event_id_2``, ``network``, ``station``, ``phase``, ``dt`` (travel
-        time 1 minus travel time 2, s), ``cc`` and optionally ``kind``.
     velocity_model : xarray.Dataset, str or PathLike, optional
         1D model (`aseis.core.velocity.layered_model()`, depths in m
         below sea level) for the travel-time tables, or a 3D model
@@ -1236,6 +1232,11 @@ def relocate_tables(
         grids `aseis.nonlinloc.travel_time_grids()` computes (selects
         GrowClust3D); or the path of a model file, read with
         `aseis.io.as_velocity_model()`; give this or ``grids``.
+    differential_times : pandas.DataFrame
+        One row per event pair, station and phase: ``event_id_1``,
+        ``event_id_2``, ``network``, ``station``, ``phase``, ``dt`` (travel
+        time 1 minus travel time 2, s), ``cc`` and optionally ``kind``
+        (keyword only).
     grids : Mapping or iterable, optional
         Travel-time grids (``TIME`` or ``TIME2D`` DataArrays of
         `aseis.core.grid`, or Datasets with a ``time`` variable, as

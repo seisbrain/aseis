@@ -17,7 +17,7 @@ from aseis import examples
 ex = examples.load()
 located = hypo.locate(ex.catalog, ex.inventory, ex.model)
 dt = grow.catalog_differential_times(located)
-relocated = grow.relocate(located, ex.inventory, dt, ex.model)
+relocated = grow.relocate(located, ex.inventory, ex.model, differential_times=dt)
 o, t = relocated[0].preferred_origin(), ex.truth.iloc[0]
 print(f"depth {o.depth:.0f} m (true {t.depth:.0f} m)")
 print(o.comments[0].text)
@@ -69,9 +69,9 @@ def spread(table):
 
 
 # One row per event, with its cluster size (relocate_tables).
-args = (grow.events_table(ex3.catalog), ex3.inventory, ex3.differential_times)
-three_d = grow.relocate_tables(*args, ex3.model)
-one_d = grow.relocate_tables(*args, ex.model)
+events, dt3 = grow.events_table(ex3.catalog), ex3.differential_times
+three_d = grow.relocate_tables(events, ex3.inventory, ex3.model, differential_times=dt3)
+one_d = grow.relocate_tables(events, ex3.inventory, ex.model, differential_times=dt3)
 print(f"3D model: {spread(three_d):.0f} m, layered model: {spread(one_d):.0f} m")
 ```
 
@@ -82,7 +82,7 @@ import aseis.nonlinloc as nll
 
 grids = nll.travel_time_grids(ex3.inventory, ex3.model)
 print(next(iter(grids)))
-same = grow.relocate_tables(*args, grids=grids)
+same = grow.relocate_tables(events, ex3.inventory, differential_times=dt3, grids=grids)
 print(same[["latitude", "depth"]].equals(three_d[["latitude", "depth"]]))
 ```
 
@@ -107,10 +107,10 @@ stations = grow.io.read_stations("stlist.txt", 2)  # generated: stlist_fmt 2, el
 table = grow.relocate_tables(
     grow.io.read_events("evlist.txt", 1),  # evlist_fmt 1
     stations,
-    grow.io.read_differential_times("xcordata.txt", 12),  # tdif_fmt 12: t1 - t2
     grow.io.read_velocity_model(
         "vzmodel.txt", datum=stations["elevation"].mean(), vpvs_factor=1.732
     ),
+    differential_times=grow.io.read_differential_times("xcordata.txt", 12),  # tdif_fmt 12: t1 - t2
     vpvs_factor=1.732,
     min_ray_parameter=0.0,
     tt_dep0=0.0, tt_dep1=26000.0, tt_ddep=1000.0,  # the file's km in m

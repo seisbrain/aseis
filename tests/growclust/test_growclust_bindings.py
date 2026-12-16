@@ -554,7 +554,8 @@ for samp in (1, 2):
     out.append((r["events"], r["merges"], r["bootstrap"]))
 d = heterogeneous_dataset(n_events=8, n_stations=6)
 _, r = with_arrays(
-    relocate, d["catalog"], d["stations"], d["dts"], grids=d["grids"],
+    relocate, d["catalog"], d["stations"], differential_times=d["dts"],
+    grids=d["grids"],
     n_bootstrap=5, seed=4,
 )
 out.append((r["events"], r["merges"], r["bootstrap"]))
@@ -676,7 +677,8 @@ POOL_CALLS = {
     ),
     "relocate_3d": (
         "d = heterogeneous_dataset(n_events=6, n_stations=5)\n"
-        "relocate(d['catalog'], d['stations'], d['dts'], grids=d['grids'], "
+        "relocate(d['catalog'], d['stations'], differential_times=d['dts'], "
+        "grids=d['grids'], "
         "n_bootstrap=3)"
     ),
 }
