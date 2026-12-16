@@ -14,20 +14,27 @@ use std::sync::Arc;
 
 use aseis_hash::files::{self, PhaseFile, Stations};
 use aseis_hash::{
-    Events, FocalMechanisms, HashParams, Lookup, Observations, RaySource, TableGrid, TakeoffTable,
+    Events, FocalMechanisms, HashParams, Lookup, MAX_EVENTS, Observations, RaySource, TableGrid,
+    TakeoffTable,
 };
-use numpy::ndarray::Array2;
+use numpy::ndarray::{Array1, Array2, ArrayView1};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rayon::prelude::*;
 
 use crate::common::settings::{Settings, apply, dump};
-use crate::common::units::{Metres, km, km_array, m, to_m};
+use crate::common::units::{Metres, km, km_array, km_bounded, m, to_m};
 use crate::common::{
     Addresses, Columns, MAX_ROWS, columns, count, detach, functions, rows_checked, settings,
     value_error, view,
 };
+
+/// A per-event column (m) in km, its length checked first.
+fn per_event(v: Option<ArrayView1<'_, f64>>, name: &str) -> PyResult<Option<Array1<f64>>> {
+    v.map(|v| km_bounded(&format!("the length of {name}"), v, MAX_EVENTS))
+        .transpose()
+}
 
 /// HASH's takeoff angle (from the upward vertical) as QuakeML's (from the
 /// downward vertical), and back: the conversion is its own inverse.
@@ -93,8 +100,11 @@ impl PyTakeoffTable {
             distance_step: distance_step.map_or(d.distance_step, km),
             n_rays: n_rays.map_or(Ok(d.n_rays), |n| count("n_rays", n))?,
         };
-        let depth = km_array(view(&depth, "depth")?);
-        let velocity = km_array(view(&velocity, "velocity")?);
+        // checked before the km copies: broadcast inputs claim any length
+        // without memory of their own
+        let (depth, velocity) = (view(&depth, "depth")?, view(&velocity, "velocity")?);
+        rows_checked(&[("depth", &depth), ("velocity", &velocity)], MAX_ROWS)?;
+        let (depth, velocity) = (km_array(depth), km_array(velocity));
         let table = detach(py, || {
             TakeoffTable::new(depth.view(), velocity.view(), &grid)
         })?
@@ -243,9 +253,14 @@ fn focal_mechanisms<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let params = self::params(params, "focal_mechanisms")?;
     let mut a = Addresses::new(_debug_input_addresses);
-    let distance = km_array(a.view(&distance, "distance")?);
+    // checked before the km copy: broadcast inputs claim any length
+    // without memory of their own
+    let azimuth = a.view(&azimuth, "azimuth")?;
+    let distance = a.view(&distance, "distance")?;
+    rows_checked(&[("azimuth", &azimuth), ("distance", &distance)], MAX_ROWS)?;
+    let distance = km_array(distance);
     let obs = Observations {
-        azimuth: a.view(&azimuth, "azimuth")?,
+        azimuth,
         distance: distance.view(),
         polarity: a.view(&polarity, "polarity")?,
         impulsive: a.view(&impulsive, "impulsive")?,
@@ -261,8 +276,8 @@ fn focal_mechanisms<'py>(
         a.view_opt(&takeoff_sigma, "takeoff_sigma")?,
     );
     let at_depth = (
-        a.view_opt(&depth, "depth")?.map(km_array),
-        a.view_opt(&depth_sigma, "depth_sigma")?.map(km_array),
+        per_event(a.view_opt(&depth, "depth")?, "depth")?,
+        per_event(a.view_opt(&depth_sigma, "depth_sigma")?, "depth_sigma")?,
     );
     let result = match (given, &tables, at_depth) {
         ((Some(takeoff), Some(azimuth_sigma), Some(takeoff_sigma)), None, (None, None)) => {
