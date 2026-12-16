@@ -68,12 +68,15 @@ def test_picks_match_known_arrivals(phasenet, data):
     picks = asb.pick(phasenet, data.stream, **THRESHOLDS)
     known = core.to_tables(data.catalog).picks
     pairs = picks.merge(
-        known[["station", "phase_hint", "time"]],
+        known[["resource_id", "station", "phase_hint", "time"]],
         on=["station", "phase_hint"],
         suffixes=("", "_known"),
     )
     error = (pairs["time"] - pairs["time_known"]).dt.total_seconds()
     matched = pairs[error.abs() < 0.2]
+    # one pick per known arrival and one known arrival per pick
+    assert matched["resource_id"].is_unique
+    assert matched["resource_id_known"].is_unique
     counts = matched["phase_hint"].value_counts().to_dict()
     print(f"PhaseNet picks: {len(picks)}, matching known arrivals: {counts} of 40 each")
     assert len(matched) == len(picks)
@@ -119,6 +122,16 @@ def test_detections():
         n_events=1, n_stations=3, noise=0.03, fc=3.0, t_star=0.08
     ).stream
     output = eqt.classify(st, detection_threshold=0.1)
+    assert len(output.detections) > 0
     detections = asb.detections_table(output.detections)
-    assert len(detections) == len(output.detections)
-    assert (detections["end_time"] > detections["time"]).all()
+    expected = sorted(output.detections, key=lambda d: d.start_time)
+    assert [
+        f"{r.network}.{r.station}.{r.location}" for r in detections.itertuples()
+    ] == [d.trace_id for d in expected]
+    for column, attribute in (("time", "start_time"), ("end_time", "end_time")):
+        assert detections[column].tolist() == [
+            pd.Timestamp(getattr(d, attribute).ns) for d in expected
+        ]
+    np.testing.assert_array_equal(
+        detections["strength"], [float(d.peak_value) for d in expected]
+    )

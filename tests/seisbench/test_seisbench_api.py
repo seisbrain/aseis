@@ -140,6 +140,26 @@ def test_picks_without_optional_values():
     assert picks["polarity"].tolist() == ["", ""]
 
 
+def test_mixed_missing_values():
+    """EQTransformer-Polarity gives a polarity to P picks only; pandas
+    must not turn the missing ones into NaN. Missing times may be NaT."""
+    picks = asb.picks_table(
+        [
+            Pick("XX.A.", peak_time=T0, phase="P", polarity="U"),
+            Pick("XX.A.", peak_time=T0 + 1, phase="S"),
+            Pick("XX.B.", start_time=pd.NaT, peak_time=T0 + 2, polarity="D"),
+        ]
+    )
+    assert picks["polarity"].tolist() == ["positive", "", "negative"]
+    assert picks["phase_hint"].tolist() == ["P", "S", ""]
+    assert picks["start_time"].isna().all()
+
+
+def test_time_out_of_range():
+    with pytest.raises(ValueError):
+        asb.picks_table([Pick("XX.A.", peak_time=UTCDateTime(3000, 1, 1))])
+
+
 @pytest.mark.parametrize("trace_id", ["XX", "XX.A", "XX.A.00.HHZ.x", ""])
 def test_bad_trace_id(trace_id):
     with pytest.raises(ValueError, match=r"NET\.STA\.LOC"):

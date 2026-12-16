@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import importlib
 import re
-from collections.abc import Iterable
 
 import numpy as np
 import obspy
 import pandas as pd
 
 from aseis.core import tables as T
+from aseis.core.times import to_datetime64
 from aseis.waveform import Stream, from_obspy, to_obspy
 
 #: Columns of `picks_table()` and `detections_table()` after the pick
@@ -29,8 +29,6 @@ _INSTALL = "pip install 'aseis[seisbench]'"
 #: Neither) as QuakeML polarities.
 _POLARITY = {"U": "positive", "D": "negative", "N": "undecidable"}
 
-_NAT = np.iinfo(np.int64).min  # datetime64's NaT, as int64
-
 
 def _require_seisbench() -> None:
     """Import SeisBench (which does not import torch) and check its
@@ -47,16 +45,10 @@ def _require_seisbench() -> None:
         )
 
 
-def _ns(times: Iterable) -> np.ndarray:
-    """``UTCDateTime`` values (None for none) as ``datetime64[ns]``."""
-    ns = [_NAT if t is None else t.ns for t in times]
-    return np.array(ns, dtype=np.int64).view("datetime64[ns]")
-
-
 def _pick_frame(picks) -> pd.DataFrame:
     """
     SeisBench picks (or detections) as one row each: ``trace_id``,
-    ``time`` (``peak_time``, else ``start_time``), ``start_time``,
+    ``time`` (``peak_time``, else ``start_time``; NaT for neither), ``start_time``,
     ``end_time``, ``peak_value`` (NaN for none), ``phase`` and
     ``polarity`` (None for none), in their order. A detection has no
     ``peak_time``, ``phase`` or ``polarity``.
@@ -66,22 +58,21 @@ def _pick_frame(picks) -> pd.DataFrame:
     def values(name: str) -> list:
         return [getattr(p, name, None) for p in picks]
 
-    start = values("start_time")
-    time = [
-        s if t is None else t for t, s in zip(values("peak_time"), start, strict=True)
-    ]
+    peak = to_datetime64(values("peak_time"))
+    start = to_datetime64(values("start_time"))
     value = values("peak_value")
     return pd.DataFrame(
         {
             "trace_id": [str(p.trace_id) for p in picks],
-            "time": _ns(time),
-            "start_time": _ns(start),
-            "end_time": _ns(values("end_time")),
+            "time": np.where(np.isnat(peak), start, peak),
+            "start_time": start,
+            "end_time": to_datetime64(values("end_time")),
             "peak_value": np.array(
                 [np.nan if v is None else float(v) for v in value], dtype=float
             ),
-            "phase": values("phase"),
-            "polarity": values("polarity"),
+            # (object columns: pandas would make None NaN in a str column)
+            "phase": pd.Series(values("phase"), dtype=object),
+            "polarity": pd.Series(values("polarity"), dtype=object),
         }
     )
 
@@ -153,8 +144,8 @@ def picks_table(picks) -> pd.DataFrame:
     -------
     pandas.DataFrame
         One row per pick, sorted by time: the columns of the pick schema
-        (`aseis.core.schema`) without ``event_id``, plus `EXTRA_COLUMNS`,
-        as the pickers of `aseis.pick` return them. ``time`` is the
+        (`aseis.core.schema`) without ``event_id``, as in the tables of
+        `aseis.pick`, plus `EXTRA_COLUMNS`. ``time`` is the
         ``peak_time`` (the ``start_time`` of a pick without one);
         ``network``, ``station`` and ``location`` come from the
         ``trace_id`` (``NET.STA.LOC``); ``channel`` is empty, as SeisBench
@@ -307,7 +298,7 @@ def characteristic(model, stream, **params) -> Stream:
     SeisBench preprocesses in place with ObsPy's methods, whose aseis
     versions return a new stream instead; an aseis Stream is therefore
     given to SeisBench as a plain ObsPy Stream sharing its data (the
-    model works on a copy).
+    model works on a copy, unless given ``copy=False``).
 
     Examples
     --------
