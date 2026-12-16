@@ -85,7 +85,9 @@ def test_zero_lag_after_the_start():
         freqmin=0.5,
         freqmax=2.0,
     )
-    np.testing.assert_allclose(shifted["dvv"], at_origin["dvv"], atol=1e-12)
+    # The lags round differently, and a maximum is located only to about
+    # the square root of the rounding (3e-10 apart on macOS x86_64).
+    np.testing.assert_allclose(shifted["dvv"], at_origin["dvv"], atol=1e-8)
     assert shifted["starttime"].iloc[0] == at_origin["starttime"].iloc[
         0
     ] - pd.Timedelta("5s")
