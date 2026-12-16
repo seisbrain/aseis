@@ -172,8 +172,8 @@ def test_missing_grids_and_projection_checks(data):
         relocate(*args, differential_times=dts, grids=mixed)
     with pytest.raises(ValueError, match="need a projection"):
         relocate_arrays(*([np.zeros(0)] * 13), grids=[])
-    # the parameters of travel-time tables do not apply to grids
-    with pytest.raises(ValueError, match=r"\['tt_ddep'\] apply only to travel-time"):
+    # the parameters of travel-time tables belong to the tables
+    with pytest.raises(TypeError, match="'tt_ddep': a setting of the travel-time"):
         relocate_arrays(
             *([np.zeros(0)] * 13),
             grids=[],

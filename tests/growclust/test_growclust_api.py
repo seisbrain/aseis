@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
+from aseis._aseis import growclust as _growclust
 from growclust_helpers import COMMENT, cluster_arrays, small_tables, with_arrays
 from obspy import Catalog, UTCDateTime
 from obspy.core.event import Comment, Event, FocalMechanism, Origin
@@ -387,8 +389,12 @@ def test_lower_level_functions():
     assert table_grid(10001.0, 50001.0)["tt_dep1"] == 26000.0
     # The former weight= names its replacement, also next to rxcor.
     rxcor = arrays.pop("rxcor")
-    for kw in ({"weight": rxcor}, {"weight": rxcor, "rxcor": rxcor}, {}):
-        with pytest.raises(TypeError, match="weight= is replaced by rxcor="):
+    for kw, match in (
+        ({"weight": rxcor}, "'weight': use rxcor"),
+        ({"weight": rxcor, "rxcor": rxcor}, "'weight': use rxcor"),
+        ({}, "weight= is replaced by rxcor="),
+    ):
+        with pytest.raises(TypeError, match=match):
             relocate_arrays(**arrays, tables=small_tables(), **kw)
     from aseis.testing import DEFAULT_MODEL
 
@@ -788,34 +794,34 @@ def test_defaults_are_the_defaults(dataset, dts):
     assert not per_pair.equals(implicit)
 
 
-#: A non-default value of every keyword of DEFAULTS and the binding
-#: setting it becomes (GrowClust3D options with a projection).
+#: A non-default value of every keyword of DEFAULTS (GrowClust3D options
+#: with a projection), which the binding's settings report by its name.
 NON_DEFAULT = {
-    "min_cc": ("rmin", 0.55),
-    "max_station_distance": ("delmax", 90000.0),
-    "max_rms": ("rmsmax", 0.25),
-    "min_pair_cc": ("rpsavgmin", 0.05),
-    "min_cc_keep": ("rmincut", 0.05),
-    "min_good": ("ngoodmin", 2),
-    "p_only": ("p_only", True),
-    "n_bootstrap": ("nboot", 3),
-    "distmax": ("distmax", 9000.0),
-    "distmax2": ("distmax2", 5500.0),
-    "nclustshiftmin": ("nclustshiftmin", 3),
-    "hshiftmax": ("hshiftmax", 9000.0),
-    "vshiftmax": ("vshiftmax", 8000.0),
-    "rmedmax": ("rmedmax", 0.15),
-    "boxwid": ("boxwid", 2500.0),
-    "nit": ("nit", 12),
-    "norm": ("norm", 3),
-    "tdifmax": ("tdifmax", 20.0),
-    "seed": ("seed", 7),
-    "samp_type": ("samp_type", 1),
-    "vpvs_factor": ("vpvs_factor", 1.8),
-    "maxlink": ("maxlink", 5),
-    "nbeststa": ("nbeststa", 7),
-    "torgdifmax": ("torgdifmax", 4.0),
-    "shallow": ("shallow", "reflect"),
+    "min_cc": 0.55,
+    "max_station_distance": 90000.0,
+    "max_rms": 0.25,
+    "min_pair_cc": 0.05,
+    "min_cc_keep": 0.05,
+    "min_good": 2,
+    "p_only": True,
+    "n_bootstrap": 3,
+    "distmax": 9000.0,
+    "distmax2": 5500.0,
+    "nclustshiftmin": 3,
+    "hshiftmax": 9000.0,
+    "vshiftmax": 8000.0,
+    "rmedmax": 0.15,
+    "boxwid": 2500.0,
+    "nit": 12,
+    "norm": 3,
+    "tdifmax": 20.0,
+    "seed": 7,
+    "samp_type": 1,
+    "vpvs_factor": 1.8,
+    "maxlink": 5,
+    "nbeststa": 7,
+    "torgdifmax": 4.0,
+    "shallow": "reflect",
 }
 
 
@@ -836,14 +842,14 @@ def test_every_keyword_reaches_rust(dataset, dts):
     _, base = with_arrays(relocate, *args, differential_times=dts)
     # The datum is the stations' mean elevation (m).
     assert base["settings"]["datum"] == base["datum"] == 0.0
-    for key, (rust, value) in NON_DEFAULT.items():
+    for key, value in NON_DEFAULT.items():
         kw = {key: value, "projection": proj} if key in three_d else {key: value}
         _, res = with_arrays(relocate, *args, differential_times=dts, **kw)
-        assert res["settings"][rust] == value, key
+        assert res["settings"][key] == value, key
         if key in three_d:
             assert res["settings"]["datum"] == "zero"
         else:
-            assert base["settings"][rust] != value, key
+            assert base["settings"][key] != value, key
     # vpvs_factor reaches the GrowClust3D binding too.
     _, res = with_arrays(
         relocate, *args, differential_times=dts, projection=proj, vpvs_factor=1.8
@@ -968,9 +974,10 @@ def test_grid_keywords_need_a_1d_model(dataset, dts):
 
 
 def test_relocate_arrays_reports_the_tables_grid():
-    """The settings of relocate_arrays report the grid of the tables used,
-    and a grid parameter that differs from it is refused (the tables fix
-    the grid); the original's iponly names p_only."""
+    """The settings of relocate_arrays report the grid and ray-parameter
+    cut of the tables used, which only the tables take; the original's
+    names, the binding's model arrays and nbranch_min name their
+    replacement."""
     data, _ = cluster_arrays()
     tables = small_tables(tt_ddep=500.0)
     assert tables.grid == {
@@ -983,19 +990,33 @@ def test_relocate_arrays_reports_the_tables_grid():
     }
     out = relocate_arrays(**data, tables=tables)
     assert {k: out["settings"][k] for k in GRID} == tables.grid
-    same = relocate_arrays(**data, tables=tables, tt_ddep=500.0, tt_dep1=None)
-    np.testing.assert_array_equal(same["events"]["depth"], out["events"]["depth"])
-    with pytest.raises(
-        ValueError, match=r"tt_ddep: 1000\.0 differs from the tables' 500\.0"
+    assert out["settings"]["min_ray_parameter"] == 0.0
+    # The settings by the keywords' names, without the original's output
+    # and input formats.
+    assert {"min_cc", "n_bootstrap", "max_rms", "datum"} <= set(out["settings"])
+    assert not {"rmin", "nboot", "nbranch_min", "tdif_fmt"} & set(out["settings"])
+    for kw, match in (
+        ({"tt_ddep": 500.0}, "'tt_ddep': a setting of the travel-time tables"),
+        ({"min_ray_parameter": 0.0}, r"travel_time_tables\(model, ..., min_ray"),
+        ({"rayparam_min": 0.0}, r"TravelTimeTables\(depth, vp, vs, rayparam_min"),
+        ({"model_depth": np.zeros(2)}, "'model_depth': build tables="),
+        ({"nbranch_min": 2}, "clusters of size >= nbranch_min"),
+        ({"tdif_fmt": 21}, "travel time 1 minus travel time 2"),
+        ({"iponly": 1}, "'iponly': use p_only"),
+        ({"rmin": 0.5}, "'rmin': use min_cc"),
+        ({"nboot": 2}, "'nboot': use n_bootstrap"),
     ):
-        relocate_arrays(**data, tables=tables, tt_ddep=1000.0)
-    with pytest.raises(TypeError, match="'iponly': use p_only"):
-        relocate_arrays(**data, tables=tables, iponly=1)
-    # a grid parameter given alone is checked with the tables' others, not
-    # the defaults (whose 0 to 26000 m cannot have a 27000 m spacing)
-    coarse = small_tables(tt_dep1=54000.0, tt_ddep=27000.0)
-    out = relocate_arrays(**data, tables=coarse, tt_ddep=27000.0)
-    assert {k: out["settings"][k] for k in GRID} == coarse.grid
+        with pytest.raises(TypeError, match=match):
+            relocate_arrays(**data, tables=tables, **kw)
+    # The keywords of relocate_tables, by their names.
+    renamed = relocate_arrays(**data, tables=tables, min_cc=0.95, n_bootstrap=2)
+    order = inspect.signature(relocate_arrays).parameters
+    raw = _growclust.relocate(
+        *(data[k] for k in list(order)[:13]), tables=tables, rmin=0.95, nboot=2
+    )
+    for key, values in raw["bootstrap"].items():
+        np.testing.assert_array_equal(renamed["bootstrap"][key], values)
+    assert renamed["settings"]["min_cc"] == 0.95
 
 
 def _recording(core, built):

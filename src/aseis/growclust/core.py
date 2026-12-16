@@ -137,14 +137,45 @@ _REPLACED = {
     "iponly": "use p_only",
     **{rust: f"use {flat}" for flat, rust in _RUST_NAMES.items()},
 }
-#: The original's names that the binding (`relocate_arrays()`) spells
-#: differently, and the replacement of each.
+#: The keywords of `relocate_arrays()` that are options of the relocation:
+#: those of `relocate_tables()` but the travel-time tables' own, and the
+#: datum of the tables.
+_ARRAY_KEYWORDS = (*(k for k in _KEYWORDS if k != "min_ray_parameter"), "datum")
+#: What a table setting, the binding's model arrays or a name of the
+#: original given to `relocate_arrays()` is replaced by.
+_TABLE_SETTING = (
+    "a setting of the travel-time tables, given when they are built: "
+    "travel_time_tables(model, ..., {}=...) or TravelTimeTables(depth, vp, vs, "
+    "{}=...)"
+)
 _ARRAY_REPLACED = {
-    "iponly": "use p_only",
-    "irelonorm": "use norm",
-    "iseed": "use seed",
-    "shallowmode": "use shallow",
+    **_REPLACED,
+    **{
+        k: _TABLE_SETTING.format(k, _RUST_NAMES.get(k, k))
+        for k in ("min_ray_parameter", "rayparam_min", "vzmodel_type", *_GRID_KEYWORDS)
+    },
+    **{
+        k: "build tables=travel_time_tables(model, ...) or TravelTimeTables(depth, "
+        "vp, vs, ...) from the model"
+        for k in ("model_depth", "model_vp", "model_vs")
+    },
+    "nbranch_min": (
+        "it selects the clusters of the original's cluster file only; keep the "
+        "result's clusters of size >= nbranch_min instead"
+    ),
+    "tdif_fmt": "dt is travel time 1 minus travel time 2 (the original's tdif_fmt 12)",
+    "weight": "use rxcor, the cross-correlation coefficient of each differential time",
 }
+#: The binding's names of the results' ``settings``, as `relocate_arrays()`
+#: returns them (the keywords' names).
+_SETTING_NAMES = {rust: flat for flat, rust in _RUST_NAMES.items()}
+
+
+def _rust(params: Mapping) -> dict:
+    """The binding's (Rust) names of `relocate_arrays()` keywords."""
+    return {_RUST_NAMES.get(k, k): v for k, v in params.items()}
+
+
 #: Keywords that only GrowClust3D uses, and the keywords that only the
 #: travel-time tables of a 1D velocity model use.
 _THREE_D_ONLY = ("maxlink", "nbeststa", "torgdifmax", "shallow")
@@ -416,7 +447,34 @@ def relocate_arrays(
     p_grid=None,
     s_grid=None,
     projection=None,
-    **params,
+    min_cc: float | None = None,
+    max_station_distance: float | None = None,
+    max_rms: float | None = None,
+    min_pair_cc: float | None = None,
+    min_cc_keep: float | None = None,
+    min_good: int | None = None,
+    p_only: bool | None = None,
+    n_bootstrap: int | None = None,
+    distmax: float | None = None,
+    distmax2: float | None = None,
+    nclustshiftmin: int | None = None,
+    hshiftmax: float | None = None,
+    vshiftmax: float | None = None,
+    rmedmax: float | None = None,
+    boxwid: float | None = None,
+    nit: int | None = None,
+    norm: int | None = None,
+    tdifmax: float | None = None,
+    seed: int | None = None,
+    samp_type: int | None = None,
+    vpvs_factor: float | None = None,
+    maxlink: int | None = None,
+    nbeststa: int | None = None,
+    torgdifmax: float | None = None,
+    shallow: str | None = None,
+    datum: float | str | None = None,
+    _debug_input_addresses: bool = False,
+    **extra,
 ) -> dict:
     """
     Relocate events given as arrays (the Rust binding with array checks).
@@ -462,67 +520,79 @@ def relocate_arrays(
     projection : Projection or str, optional
         The GrowClust3D frame (`aseis.core.proj.Projection` or its
         text); selects GrowClust3D.
-    **params
-        Parameters of the binding, named as the fields of the Rust
-        ``Config``, mostly the control file's names (see Notes).
+    min_cc, max_station_distance, max_rms, min_pair_cc : optional
+        As in `relocate_tables()`.
+    min_cc_keep, min_good, p_only, n_bootstrap, tdifmax : optional
+        As in `relocate_tables()`.
+    distmax, distmax2, nclustshiftmin, hshiftmax, vshiftmax : optional
+        As in `relocate_tables()`.
+    rmedmax, boxwid, nit, norm, seed, samp_type, vpvs_factor : optional
+        As in `relocate_tables()`.
+    maxlink, nbeststa, torgdifmax, shallow : optional
+        As in `relocate_tables()`; GrowClust3D only.
+    datum : float or str, optional
+        Elevation (m above sea level) of the top of the tables, or
+        ``"zero"`` (the default, sea level) or ``"stations"`` (the mean
+        elevation of the stations that the differential times use).
 
     Returns
     -------
     dict
         The binding's results: ``events``, ``clusters`` and ``merges``
         column dicts (lengths in m), ``summary``, ``bootstrap`` (None or
-        resampled locations of shape ``(nboot, n_events)``), ``datum``,
-        ``warnings`` and ``settings`` (every parameter as the relocation
-        resolved it, named as the binding's keywords; ``tt_dep0`` ...
-        ``tt_ddel`` are the grid of the tables used, None with
-        ``grids``). Missing values are NaN.
+        resampled locations of shape ``(n_bootstrap, n_events)``),
+        ``datum``, ``warnings`` and ``settings`` (every parameter as the
+        relocation resolved it, by the keywords' names; ``tt_dep0`` ...
+        ``tt_ddel`` and ``min_ray_parameter`` are those of the tables
+        used, the grid None with ``grids``). Missing values are NaN.
 
     Raises
     ------
     TypeError
-        Without ``rxcor``, with the former ``weight``, or with an original
-        name that the binding spells differently (``iponly``: use
-        ``p_only``; ``irelonorm``: ``norm``; ``iseed``: ``seed``).
+        Without ``rxcor``, and for a setting of the travel-time tables
+        (``min_ray_parameter``, ``tt_dep0`` ... ``tt_ddel``), the
+        binding's model arrays (``model_depth``, ``model_vp``,
+        ``model_vs``), ``nbranch_min``, ``tdif_fmt``, the former
+        ``weight``, or a name of the original (``rmin``, ``nboot``, ...):
+        the message names the replacement.
     ValueError
         For grids without a projection, grids that are not travel-time
-        grids, ``rayparam_min`` or a grid parameter with grids, and for
-        arrays or parameters the binding refuses.
+        grids, and for arrays or parameters the binding refuses.
 
     Notes
     -----
     ``tables`` runs the Fortran GrowClust algorithm unless a ``projection``
     is given, which selects the GrowClust3D algorithm in projected
-    coordinates. ``params`` are the parameters of
-    ``aseis._aseis.growclust.relocate`` and, for GrowClust3D, ``maxlink``,
-    ``nbeststa``, ``torgdifmax`` and ``shallow``; None means the default
-    (``aseis._aseis.growclust.DEFAULTS``). They keep the control file's
-    names: ``rmin``, ``delmax``, ``rmsmax``, ``rpsavgmin``, ``rmincut``,
-    ``ngoodmin``, ``p_only`` (the control file's ``iponly``, a bool),
-    ``nboot``, ``nbranch_min``, ``vpvs_factor``, ``rayparam_min``,
-    ``tdif_fmt``, the ``grow_params`` names (``distmax`` ... ``samp_type``,
-    ``norm`` for ``irelonorm``, ``seed`` for ``iseed``) and ``datum`` (m
-    above sea level, ``"zero"`` or ``"stations"``).
+    coordinates. The options have the names of `relocate_tables()`, None
+    meaning the default (`DEFAULTS`), and are passed to
+    ``aseis._aseis.growclust.relocate`` (or ``relocate_3d``) by the
+    original's names (``min_cc`` as ``rmin``, ``n_bootstrap`` as
+    ``nboot``, ...). ``dt`` is travel time 1 minus travel time 2, the
+    original's ``tdif_fmt`` 12. The original's ``nbranch_min`` only
+    selects the clusters it writes to its cluster file: keep
+    ``out["clusters"]`` rows whose ``size`` is at least that instead.
 
-    The travel-time grid is the ``tables``' own (``tables.grid``; build
-    them with `travel_time_tables()` and the grid keywords ``tt_dep0`` to
-    ``tt_ddel``); a grid parameter given here must equal it. The
-    tables must reach the deepest event (below the datum) and the
-    farthest station of a used differential time.
+    The travel-time tables carry their own grid and ray-parameter cut
+    (``tables.grid``; build them with `travel_time_tables()` or
+    `TravelTimeTables` and the keywords ``tt_dep0`` to ``tt_ddel`` and
+    ``min_ray_parameter`` or ``rayparam_min``). The tables must reach the
+    deepest event (below the datum) and the farthest station of a used
+    differential time.
 
     A ``datum`` (m above sea level) places the top of the tables, whose
     depths are counted from it, never the depths given or returned: build
     the tables with the same ``datum`` (`travel_time_tables()`).
 
-    ``rxcor`` is what ``rmin``, ``rpsavgmin`` and ``rmincut`` select on; it
-    was ``weight`` before the migration onto the shared core. Arrays of the
-    right dtype are read in place.
+    ``rxcor`` is what ``min_cc``, ``min_pair_cc`` and ``min_cc_keep``
+    select on; it was ``weight`` before the migration onto the shared core.
+    Arrays of the right dtype are read in place.
     """
-    reject_unknown(
-        "relocate_arrays",
-        {k: v for k, v in params.items() if k in _ARRAY_REPLACED},
-        _ARRAY_REPLACED,
-    )
-    if "weight" in params or rxcor is None:
+    scope = locals()
+    params = _rust({k: scope[k] for k in _ARRAY_KEYWORDS if scope[k] is not None})
+    if _debug_input_addresses:
+        params["_debug_input_addresses"] = True
+    reject_unknown("relocate_arrays", extra, _ARRAY_REPLACED)
+    if rxcor is None:
         raise TypeError(
             "relocate_arrays() needs rxcor, the cross-correlation coefficient of "
             "each differential time (weight= is replaced by rxcor=)"
@@ -553,15 +623,8 @@ def relocate_arrays(
     if projection is None:
         if grids is not None:
             raise ValueError("travel-time grids need a projection")
-        return _growclust.relocate(*args, tables=tables, **params)
+        return _named_settings(_growclust.relocate(*args, tables=tables, **params))
     if grids is not None:
-        table_only = [
-            k for k in ("rayparam_min", *_GRID_KEYWORDS) if params.get(k) is not None
-        ]
-        if table_only:
-            raise ValueError(
-                f"{table_only} apply only to travel-time tables, not to grids"
-            )
         grids = [_time_grid(g) for g in grids]
         for g in grids:
             frame = G.projection_of(g)
@@ -584,12 +647,25 @@ def relocate_arrays(
     )
     if grids is not None:  # (the grids, not the table grid, give the times)
         results["settings"].update(dict.fromkeys(_GRID_KEYWORDS))
+    return _named_settings(results)
+
+
+def _named_settings(results: dict) -> dict:
+    """``results`` with its ``settings`` named as the keywords of
+    `relocate_arrays()` (and the tables' grid and ray-parameter cut), without
+    the original's output and input-format settings."""
+    results["settings"] = {
+        _SETTING_NAMES.get(k, k): v
+        for k, v in results["settings"].items()
+        if k not in ("nbranch_min", "tdif_fmt", "vzmodel_type")
+    }
     return results
 
 
 def _config(options: Mapping, three_d: bool, grids: bool = False) -> dict:
-    """Rust parameters of the keyword arguments (None skipped), checked by
-    the binding's ``check_params`` so that a bad value fails before any work.
+    """The `relocate_arrays()` keywords of the keyword arguments (None
+    skipped), checked by the binding's ``check_params`` so that a bad value
+    fails before any work.
     ``three_d``: GrowClust3D (a projection or grids); ``grids``:
     travel-time grids, which the table-only keywords cannot apply to and
     ``legacy_growclust`` needs."""
@@ -613,12 +689,11 @@ def _config(options: Mapping, three_d: bool, grids: bool = False) -> dict:
     if not grids and legacy:
         raise ValueError("legacy_growclust applies only to travel-time grids (grids=)")
     config = {
-        _RUST_NAMES.get(k, k): v
+        k: v
         for k, v in given.items()
         if k not in _TABLE_ONLY and k not in _PYTHON_KEYWORDS
     }
-    config["tdif_fmt"] = 12
-    _growclust.check_params(three_d=three_d, **config)
+    _growclust.check_params(three_d=three_d, **_rust(config))
     return config
 
 
@@ -666,7 +741,7 @@ def _check_sizes(
     ):
         if n is not None and n > limit:
             raise ValueError(f"{what}: {n} rows exceed the limit of {limit}")
-    nboot = config.get("nboot") or 0
+    nboot = config.get("n_bootstrap") or 0
     if nboot * n_events > LIMITS["max_boot_values"]:
         raise ValueError(
             f"n_bootstrap x number of events ({nboot} x {n_events}) exceeds the "

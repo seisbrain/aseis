@@ -160,7 +160,7 @@ os.chdir("../..")
 - **Gradients:** GrowClust interpolates between model points; aseis uses thin constant layers (`gradient_step`).
 - **Ids:** event ids are the file's numbers, as text.
 - **Output files:** `grow.io.read_catalog("out.growclust_cat")` gives the original's catalog with the result table's columns (cluster, `cluster_size` = `nbranch`, pair and phase counts, RMS, MADs) to compare; `grow.io.read_clusters` its cluster file.
-- **Arrays:** `relocate_arrays` takes the control file's own names (`rmin`, `delmax`, `rmsmax`, `rpsavgmin`, `rmincut`, `ngoodmin`, `nboot`, `nbranch_min`) except `p_only` for `iponly`, `norm` for `irelonorm` and `seed` for `iseed`.
+- **Arrays:** `relocate_arrays` takes the keywords of `relocate_tables` by the same names, plus the tables' `datum`. The travel-time tables carry their own grid and `min_ray_parameter`: build them with `grow.travel_time_tables(model, max_depth, max_distance, tt_ddep=..., min_ray_parameter=...)` or `grow.TravelTimeTables(depth, vp, vs, ...)` and pass `tables=`.
 - NonLinLoc's travel-time grid files are read with `aseis.io.read_grid` (memory-mapped) for `grids=`. All readers: [reference](../reference/index.qmd#growclust-files).
 
 ## Configuration
