@@ -101,7 +101,7 @@ def median_error(catalog):
     east = (o.longitude - t.longitude) * np.cos(np.radians(t.latitude))
     east *= m_per_degree
     north = (o.latitude - t.latitude) * m_per_degree
-    down = o.depth - t.depth_km * 1000
+    down = o.depth - t.depth
     return np.hypot(np.hypot(east, north), down).median()
 
 
