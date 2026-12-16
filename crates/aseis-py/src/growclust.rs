@@ -37,16 +37,8 @@ use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 use crate::common::grid::Grid3;
 use crate::common::proj::PyProjection;
 use crate::common::settings::{Setting, Settings, apply_with, choice_name, dump, skip_none};
-use crate::common::units::{Metres, km, km_array, m, to_m};
+use crate::common::units::{Metres, km, km_bounded, m, to_m};
 use crate::common::{Addresses, Columns, columns, detach, functions, settings, value_error, view};
-
-/// `values` (m or m/s) in km or km/s, as a Rust-owned copy for the crate's
-/// views; ``ValueError`` before anything is allocated when there are more
-/// than `max` (`what`, e.g. a broadcast array of 10^10 elements).
-fn km_bounded(what: &str, values: ArrayView1<'_, f64>, max: usize) -> PyResult<Array1<f64>> {
-    crate::common::limit(what, values.len(), max)?;
-    Ok(km_array(values))
-}
 
 /// ``ValueError("<name>: <why>")``.
 fn bad(name: &str, why: impl std::fmt::Display) -> PyErr {

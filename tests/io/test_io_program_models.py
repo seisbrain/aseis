@@ -205,7 +205,7 @@ def test_nonlinloc_model_grids(files, tmp_path):
 def test_hypodd(files):
     ds = dataset()
     tables = to_tables(ds.catalog)
-    kw = dict(min_links=2, min_observations=4, max_distance=200.0, solver="svd")
+    kw = dict(min_links=2, min_observations=4, max_distance=200000.0, solver="svd")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         want = hdd.relocate(tables, ds.inventory, ds.model, **kw)
@@ -214,7 +214,7 @@ def test_hypodd(files):
         pd.testing.assert_frame_equal(
             dt, hdd.catalog_differential_times(tables, ds.inventory, ds.model)
         )
-    args = ("P", [0.0], [0.0], [5.0], [10.0], [0.0], [0.0])
+    args = ("P", [0.0], [0.0], [5000.0], [10000.0], [0.0], [0.0])
     got = hdd.travel_times(files["csv"], *args)
     for key, value in hdd.travel_times(ds.model, *args).items():
         np.testing.assert_array_equal(got[key], value)

@@ -67,3 +67,16 @@ pub(crate) fn km_array<D: ndarray::Dimension>(
 ) -> ndarray::Array<f64, D> {
     values.mapv(km)
 }
+
+/// `values` (m or m/s) in km or km/s, as a Rust-owned copy for a crate that
+/// takes array views; ``ValueError`` before anything is allocated when
+/// there are more than `max` (`what`, e.g. a broadcast array of 10^10
+/// elements).
+pub(crate) fn km_bounded(
+    what: &str,
+    values: ndarray::ArrayView1<'_, f64>,
+    max: usize,
+) -> PyResult<ndarray::Array1<f64>> {
+    super::limit(what, values.len(), max)?;
+    Ok(km_array(values))
+}
