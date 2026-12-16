@@ -87,7 +87,7 @@ print(same[["latitude", "depth"]].equals(three_d[["latitude", "depth"]]))
 ```
 
 - A station takes the grids of its network and station: the one location there is, or its first channel's; a grid whose source is more than 1 m from its station warns (`GridSourceWarning`).
-- Projections compare exactly (`==`), and the grids' projections are read as NonLinLoc wrote them. `legacy_growclust=True` reads them as GrowClust3D does (PROJ's ellipsoids, PROJ's `aeqd` for NonLinLoc's spherical `AZIMUTHAL_EQUIDIST`; `SIMPLE` and `SDC` refused): 4 mm per 100 km apart with `WGS-84`, 4.1 m with `International`, up to 0.33% of the distance with `AZIMUTHAL_EQUIDIST` at 36°N (0.67% at the equator).
+- Projections compare exactly (`==`), and the grids' projections are read as NonLinLoc wrote them. `legacy_growclust=True` reads them as GrowClust3D does (PROJ's ellipsoids, PROJ's `aeqd` for NonLinLoc's spherical `AZIMUTHAL_EQUIDIST`; `SIMPLE` and `SDC` refused): positions differ by 4 mm in 100 000 m with `WGS-84` and 4.1 m with `International`, up to 0.33% of the distance with `AZIMUTHAL_EQUIDIST` at 36°N (0.67% at the equator).
 
 ## From GrowClust files
 
