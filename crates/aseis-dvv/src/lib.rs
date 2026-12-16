@@ -43,10 +43,12 @@
 pub mod error;
 pub mod fit;
 pub mod input;
+pub mod mwcs;
 pub mod stretching;
 
 pub use error::{DvvError, Result};
 pub use input::{Input, MAX_SPECTRUM_VALUES, STATUS, Segment, Side, Status};
+pub use mwcs::mwcs;
 pub use stretching::{MAX_STRETCH, stretching};
 
 #[cfg(test)]
