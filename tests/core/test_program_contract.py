@@ -141,7 +141,7 @@ PROGRAMS = {
         verb="focal_mechanisms",
         data=lambda: _catalog_data(n_events=3, n_stations=16, seed=5),
         call=lambda f, x, d, **kw: f(x, d.inventory, d.model, n_trials=4, **kw),
-        bad=(dict(grid_spacing=500.0), "grid_spacing"),
+        bad=(dict(grid_spacing=0.5), "grid_spacing"),
         summary=mechanisms,
     ),
     "hypoinverse": Program(
