@@ -204,29 +204,28 @@ def _functions(traces: list[Trace], method: str, kw: dict) -> list[np.ndarray]:
     ``Trace.split()``); a trace with gaps gives a masked array with the
     same mask (masked samples hold 0).
     """
-    data = [_data(tr) for tr in traces]
-    parts = [(t, a, b) for t, tr in enumerate(traces) for a, b in _segments(tr)]
-    cfs = _pick.characteristic(
-        [data[t][a:b] for t, a, b in parts],
-        np.array([traces[t].stats.sampling_rate for t, _, _ in parts]),
-        method,
-        **kw,
+    segments = [_segments(tr) for tr in traces]
+    parts = [
+        (_data(tr), tr.stats.sampling_rate, runs)
+        for tr, runs in zip(traces, segments, strict=True)
+    ]
+    cfs = iter(
+        _pick.characteristic(
+            [x[a:b] for x, _, runs in parts for a, b in runs],
+            np.array([rate for _, rate, runs in parts for _ in runs], dtype=float),
+            method,
+            **kw,
+        )
     )
     out = []
-    for tr in traces:
+    for tr, runs in zip(traces, segments, strict=True):
         if not np.ma.is_masked(tr.data):
-            out.append(None)
+            out.append(next(cfs))
             continue
-        out.append(
-            np.ma.masked_array(
-                np.zeros(len(tr.data)), mask=np.ma.getmaskarray(tr.data).copy()
-            )
-        )
-    for (t, a, b), cf in zip(parts, cfs, strict=True):
-        if out[t] is None:
-            out[t] = cf
-        else:
-            out[t].data[a:b] = cf
+        full = np.zeros(len(tr.data))
+        for a, b in runs:
+            full[a:b] = next(cfs)
+        out.append(np.ma.masked_array(full, mask=np.ma.getmaskarray(tr.data).copy()))
     return out
 
 
