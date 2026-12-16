@@ -123,7 +123,7 @@ def header_path(path: Path) -> Path:
 
 
 def _sniff(src: Source, kind: str | None) -> bool:
-    if src.path is None:
+    if src.path is None or not src.path.name:  # (no grid is named "." or "/")
         return False
     hdr = header_path(src.path)
     try:

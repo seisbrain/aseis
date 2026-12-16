@@ -295,11 +295,8 @@ def model_roots(path: Path) -> dict[str, Path]:
     """
     The NonLinLoc model grid roots a path names: ``{"P": ..., "S": ...}``
     for ``<root>.P.mod`` and ``<root>.S.mod`` (either one's ``.hdr`` or
-    ``.buf``, its root, or ``<root>``), those with a header only; none
-    for a path without a name (``.``, ``/``).
+    ``.buf``, its root, or ``<root>``), those with a header only.
     """
-    if not path.name:
-        return {}
     if path.suffix in (".hdr", ".buf"):
         path = path.with_suffix("")
     match = _MODEL_NAME.fullmatch(path.name)
@@ -364,7 +361,9 @@ def _read_model(src: Source, kind: str) -> xr.Dataset:
 def _sniff_model(src: Source, kind: str | None) -> bool:
     """Model grids named by ``src``; for any kind (None), not a grid's own
     file or root, which is ``nonlinloc.grid``."""
-    if src.path is None or (kind is None and header_path(src.path).exists()):
+    if src.path is None or not src.path.name:  # (".", "/": no model root)
+        return False
+    if kind is None and header_path(src.path).exists():
         return False
     roots = model_roots(src.path)
     if "P" not in roots:
