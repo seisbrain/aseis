@@ -42,6 +42,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 
 from aseis._aseis import common as _common
 from aseis.core.relative import DT_COLUMNS, check_differential_times
@@ -153,9 +154,16 @@ def write_csv(table: pd.DataFrame, path) -> None:
 def _parquet(src: Source) -> pd.DataFrame:
     data = src.path if src.path is not None else io.BytesIO(src.data())
     try:
-        return pd.read_parquet(data)
+        table = pd.read_parquet(data)
+        # Arrow-backed text is checked lazily: invalid UTF-8 would raise
+        # pyarrow's ArrowException at the first use of the column
+        for name in table.columns:
+            values = table[name].array
+            if hasattr(values, "__arrow_array__"):
+                pa.array(values).validate(full=True)
     except Exception as e:  # (pyarrow, and pandas on bad metadata, raise many kinds)
         raise ValueError(f"{src.name}: not a Parquet table: {e}") from e
+    return table
 
 
 def read_parquet(source=None) -> pd.DataFrame:
