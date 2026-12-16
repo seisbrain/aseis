@@ -302,7 +302,7 @@ def _sp_rows(
     keys = keys[keys["key"] != ""].drop_duplicates()
     # An inner merge keeps the order of the left keys.
     out = sp.merge(keys, on="key", how="inner").drop(columns="key")
-    return out.assign(location="", channel="", polarity=0, impulsive=True, pick_id="")
+    return out.assign(location="", channel="", polarity=0, impulsive=True)
 
 
 def collect(
@@ -347,7 +347,6 @@ def collect(
         polarity=polarity,
         impulsive=(picks["onset"] == "impulsive").to_numpy(),
         log_sp=0.0,
-        pick_id=picks["resource_id"].to_numpy(dtype=object),
     )
     sp = None if sp_ratios is None else _sp_rows(events, sp_ratios, tables.events)
     if use_tables:
@@ -390,7 +389,7 @@ def collect(
     parts = [pol.assign(_kind=0)]
     if sp is not None:
         parts.append(sp.assign(_kind=1))
-    columns = ["event", "_kind", *OBSERVATION_COLUMNS, "pick_id"]
+    columns = ["event", "_kind", *OBSERVATION_COLUMNS]
     obs = pd.concat([p[columns] for p in parts], ignore_index=True)
     order = np.lexsort((obs["_kind"].to_numpy(), obs["event"].to_numpy()))
     obs = obs.iloc[order].reset_index(drop=True)
@@ -404,7 +403,6 @@ def collect(
             "polarity": obs["polarity"].to_numpy(dtype=np.int64),
             "impulsive": obs["impulsive"].to_numpy(dtype=bool),
             "log_sp": obs["log_sp"].to_numpy(dtype=np.float64),
-            "pick_id": obs["pick_id"].to_numpy(dtype=object),
         }
     )
     return Inputs(tables, events, observations, event_offsets, skipped)
