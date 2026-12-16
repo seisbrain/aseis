@@ -295,8 +295,11 @@ def model_roots(path: Path) -> dict[str, Path]:
     """
     The NonLinLoc model grid roots a path names: ``{"P": ..., "S": ...}``
     for ``<root>.P.mod`` and ``<root>.S.mod`` (either one's ``.hdr`` or
-    ``.buf``, its root, or ``<root>``), those with a header only.
+    ``.buf``, its root, or ``<root>``), those with a header only; none
+    for a path without a name (``.``, ``/``).
     """
+    if not path.name:
+        return {}
     if path.suffix in (".hdr", ".buf"):
         path = path.with_suffix("")
     match = _MODEL_NAME.fullmatch(path.name)
