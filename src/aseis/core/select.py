@@ -35,16 +35,26 @@ def preferred_origins(tables) -> pd.DataFrame:
     origins = tables.origins
     if not len(origins):
         return origins.set_index("event_id", drop=False)
-    rank = np.where(origins["preferred"].to_numpy(), 1, 0)
-    order = pd.DataFrame({"rank": rank, "pos": np.arange(len(origins))})
-    keys = order.assign(event_id=origins["event_id"].to_numpy())
-    best = keys.sort_values(["event_id", "rank", "pos"]).drop_duplicates(
-        "event_id", keep="last"
-    )
-    out = origins.iloc[best["pos"].to_numpy()]
+    out = origins.iloc[_preferred_rows(origins)]
     events = pd.Index(tables.events["event_id"])
     out = out.iloc[np.argsort(events.get_indexer(out["event_id"]), kind="stable")]
     return out.set_index("event_id", drop=False)
+
+
+def _preferred_rows(rows: pd.DataFrame) -> np.ndarray:
+    """
+    The position in ``rows`` (``event_id`` and ``preferred`` columns) of
+    one row per event id, in event-id order: its preferred row, else the
+    last one listed.
+    """
+    order = pd.DataFrame(
+        {
+            "event_id": rows["event_id"].to_numpy(),
+            "rank": np.where(rows["preferred"].to_numpy(), 1, 0),
+            "pos": np.arange(len(rows)),
+        }
+    ).sort_values(["event_id", "rank", "pos"])
+    return order.drop_duplicates("event_id", keep="last")["pos"].to_numpy()
 
 
 def reference_origins(tables) -> pd.DataFrame:

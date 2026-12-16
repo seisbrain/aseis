@@ -27,6 +27,7 @@ from aseis.core.select import (
     phase_picks,
     polarity_codes,
     preferred_origins,
+    reference_origins,
 )
 from aseis.core.stations import StationsLike
 from aseis.core.velocity import check_layered_model, require_1d
@@ -124,23 +125,16 @@ def _known(values) -> np.ndarray:
 def _events(tables: T.EventTables, bottom: float | None):
     """The events with a usable reference origin, and the skipped ones."""
     ev = tables.events
-    origins = preferred_origins(tables)
-    pos = pd.Index(origins.index).get_indexer(ev["event_id"])
+    ref = reference_origins(tables)
     ids = ev["event_id"].to_numpy(dtype=object)
-    rows = origins.iloc[np.maximum(pos, 0)] if len(origins) else None
-    coords = np.full((len(ev), 3), np.nan)
-    if rows is not None:
-        coords = np.column_stack(
-            [rows[c].to_numpy(dtype=np.float64) for c in ("latitude", "longitude")]
-            + [rows["depth"].to_numpy(dtype=np.float64)]
-        )
-        coords[pos < 0] = np.nan
-    complete = (pos >= 0) & np.isfinite(coords).all(axis=1)
+    coords = ref[["latitude", "longitude", "depth"]].to_numpy(dtype=np.float64)
+    found = ref["found"].to_numpy()
+    complete = found & np.isfinite(coords).all(axis=1)
     skipped = [
-        f"{eid} (no origin)"
-        if p < 0
-        else f"{eid} (origin without latitude, longitude or depth)"
-        for eid, p, ok in zip(ids, pos, complete, strict=True)
+        f"{eid} (origin without latitude, longitude or depth)"
+        if has
+        else f"{eid} (no origin)"
+        for eid, has, ok in zip(ids, found, complete, strict=True)
         if not ok
     ]
     if bottom is not None:
@@ -148,7 +142,7 @@ def _events(tables: T.EventTables, bottom: float | None):
         skipped += [f"{eid} (below the takeoff tables)" for eid in ids[deep]]
         complete &= ~deep
     keep = np.flatnonzero(complete)
-    o = origins.iloc[pos[keep]] if len(keep) else origins.iloc[:0]
+    o = ref.iloc[keep]
     h_err = o["horizontal_uncertainty"].to_numpy(dtype=np.float64)
     d_err = o["depth_uncertainty"].to_numpy(dtype=np.float64)
     events = pd.DataFrame(
