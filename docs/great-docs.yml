@@ -161,11 +161,11 @@ reference:
     - title: SeisBench
       desc: Picks, detections and characteristic functions of SeisBench's deep-learning models as aseis tables and streams.
       contents:
-        - seisbench.pick
-        - seisbench.characteristic
-        - seisbench.picks_table
-        - seisbench.detections_table
-        - seisbench.annotations
+        - pick.seisbench.pick
+        - pick.seisbench.characteristic
+        - pick.seisbench.picks_table
+        - pick.seisbench.detections_table
+        - pick.seisbench.annotations
     - title: Octo
       desc: Phase association by octree space-time partitioning.
       contents:

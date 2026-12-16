@@ -2,7 +2,7 @@
 title: "About SeisBench"
 ---
 
-Background on `aseis.seisbench`; to use it, see [Deep-learning pickers](../seisbench.qmd).
+Background on `aseis.pick.seisbench`; to use it, see [Deep-learning pickers](../seisbench.qmd).
 
 ## Based on
 
@@ -10,7 +10,7 @@ SeisBench [@woollam2022seisbench], the PyPI package `seisbench` (tested with 0.1
 
 ## What aseis does
 
-aseis does not port or run the models: SeisBench and PyTorch do. `aseis.seisbench` converts SeisBench's output to aseis's tables and streams, and `pick()` and `characteristic()` call `classify()` and `annotate()` with the keywords given. SeisBench is optional and imported only by those two calls; `import aseis` never imports SeisBench or PyTorch. The conversions read the objects' attributes and need no SeisBench.
+aseis does not port or run the models: SeisBench and PyTorch do. `aseis.pick.seisbench` converts SeisBench's output to aseis's tables and streams, and `pick()` and `characteristic()` call `classify()` and `annotate()` with the keywords given. SeisBench is optional and imported only by those two calls; `import aseis` never imports SeisBench or PyTorch. The conversions read the objects' attributes and need no SeisBench.
 
 `aseis.associate.octo.OctoAssociator.associate_seisbench()` keeps its own conversion to PyOcto's table, as PyOcto 0.2.2 makes it.
 

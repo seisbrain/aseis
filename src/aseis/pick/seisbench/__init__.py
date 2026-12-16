@@ -13,11 +13,11 @@ imported only when `pick()` or `characteristic()` is called; the
 conversions need no SeisBench.
 
 ```python
-import aseis.seisbench as asb
+import aseis.pick.seisbench as asb
 ```
 """
 
-from aseis.seisbench.core import (
+from aseis.pick.seisbench.core import (
     EXTRA_COLUMNS,
     annotations,
     characteristic,

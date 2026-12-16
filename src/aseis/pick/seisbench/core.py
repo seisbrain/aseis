@@ -36,12 +36,13 @@ def _require_seisbench() -> None:
     try:
         seisbench = importlib.import_module("seisbench")
     except ImportError as e:
-        raise ImportError(f"aseis.seisbench needs SeisBench: {_INSTALL}") from e
+        raise ImportError(f"aseis.pick.seisbench needs SeisBench: {_INSTALL}") from e
     version = str(getattr(seisbench, "__version__", "0"))
     found = tuple(int(x) for x in re.findall(r"\d+", version)[:2])
     if found < _MIN_VERSION:
         raise ImportError(
-            f"aseis.seisbench needs SeisBench 0.5 or newer, not {version}: {_INSTALL}"
+            "aseis.pick.seisbench needs SeisBench 0.5 or newer, not "
+            f"{version}: {_INSTALL}"
         )
 
 
@@ -166,7 +167,7 @@ def picks_table(picks) -> pd.DataFrame:
     Examples
     --------
     ```python
-    import aseis.seisbench as asb
+    import aseis.pick.seisbench as asb
 
     output = model.classify(st)  # a SeisBench model
     picks = asb.picks_table(output.picks)
@@ -204,7 +205,7 @@ def detections_table(detections) -> pd.DataFrame:
     Examples
     --------
     ```python
-    import aseis.seisbench as asb
+    import aseis.pick.seisbench as asb
 
     output = model.classify(st)  # EQTransformer
     detections = asb.detections_table(output.detections)
@@ -239,7 +240,7 @@ def annotations(stream) -> Stream:
     Examples
     --------
     ```python
-    import aseis.seisbench as asb
+    import aseis.pick.seisbench as asb
 
     cf = asb.annotations(model.annotate(st))
     cf.select(channel="PhaseNet_P")
@@ -305,7 +306,7 @@ def characteristic(model, stream, **params) -> Stream:
     ```python
     import seisbench.models as sbm
 
-    import aseis.seisbench as asb
+    import aseis.pick.seisbench as asb
 
     model = sbm.PhaseNet.from_pretrained("original")
     cf = asb.characteristic(model, st)
@@ -360,7 +361,7 @@ def pick(model, stream, **params) -> pd.DataFrame:
     ```python
     import seisbench.models as sbm
 
-    import aseis.seisbench as asb
+    import aseis.pick.seisbench as asb
 
     model = sbm.PhaseNet.from_pretrained("original")
     picks = asb.pick(model, st, P_threshold=0.3)

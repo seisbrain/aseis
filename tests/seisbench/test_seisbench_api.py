@@ -1,4 +1,4 @@
-"""aseis.seisbench with stand-ins shaped like SeisBench's objects (CI has no
+"""aseis.pick.seisbench with stand-ins shaped like SeisBench's objects (CI has no
 SeisBench or torch; tests/oracle_tests/test_seisbench.py runs a real model)."""
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from obspy import UTCDateTime
 
 import aseis
 import aseis.associate.octo as octo
-import aseis.seisbench as asb
+import aseis.pick.seisbench as asb
 from aseis import core, examples
 from aseis.core import tables as T
 from aseis.core.schema import PICK_SCHEMA
@@ -244,7 +244,7 @@ def test_missing_seisbench(monkeypatch, stream, module):
 
 def test_no_torch_on_import():
     code = (
-        "import sys, aseis.seisbench, aseis.associate.octo; "
+        "import sys, aseis.pick.seisbench, aseis.associate.octo; "
         "print('torch' in sys.modules, 'seisbench' in sys.modules)"
     )
     out = subprocess.run(

@@ -1,5 +1,5 @@
 """
-aseis.seisbench with SeisBench 0.13.0 (PyPI ``seisbench``, CPU torch) and
+aseis.pick.seisbench with SeisBench 0.13.0 (PyPI ``seisbench``, CPU torch) and
 its pretrained PhaseNet (``original`` weights) and EQTransformer, which
 SeisBench downloads once into its cache. Run with ``pytest
 tests/oracle_tests/test_seisbench.py --oracle`` after
@@ -21,7 +21,7 @@ import pytest
 from shared import requires_reference
 
 import aseis.associate.octo as octo
-import aseis.seisbench as asb
+import aseis.pick.seisbench as asb
 import aseis.waveform as wf
 from aseis import core, testing
 
