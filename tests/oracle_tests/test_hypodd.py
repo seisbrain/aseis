@@ -751,9 +751,12 @@ def test_read_the_example_files(tmp_path):
         **inp,
     )
     again = io.read_hypodd_inp(tmp_path / "h.inp")
-    np.testing.assert_allclose(
-        again["iterations"], io.read_hypodd_inp(ex / "hypoDD.inp")["iterations"]
-    )
+    # (the example's off distance cutoffs, -999 km, are written as -9)
+    expected = io.read_hypodd_inp(ex / "hypoDD.inp")["iterations"]
+    off = expected[:, [4, 8]] <= 0
+    assert off.any()
+    expected[:, [4, 8]] = np.where(off, -9000.0, expected[:, [4, 8]])
+    np.testing.assert_allclose(again["iterations"], expected)
     io.write_ph2dt_inp(
         tmp_path / "p.inp",
         "station.dat",

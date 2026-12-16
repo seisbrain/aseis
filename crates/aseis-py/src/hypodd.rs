@@ -334,6 +334,12 @@ const MAX_ITERATIONS: f64 = 1e5;
 
 /// Iteration sets of an (n, 10) array (NITER WTCCP WTCCS WRCC WDCC WTCTP
 /// WTCTS WRCT WDCT DAMP; the distance cutoffs WDCC and WDCT in m).
+/// A WDCC/WDCT distance cutoff (m) in km; one that is not positive is off,
+/// hypoDD's -9 (which reads other negative values, e.g. -0.009, as cutoffs).
+fn cutoff_km(x: f64) -> f64 {
+    if x > 0.0 { km(x) } else { -9.0 }
+}
+
 fn iteration_sets(a: ArrayView2<'_, f64>) -> PyResult<Vec<IterationSet>> {
     if a.ncols() != 10 || a.nrows() == 0 {
         return Err(value_error(format!(
@@ -364,11 +370,11 @@ fn iteration_sets(a: ArrayView2<'_, f64>) -> PyResult<Vec<IterationSet>> {
             wt_ccp: r[1],
             wt_ccs: r[2],
             wr_cc: r[3],
-            wd_cc: km(r[4]),
+            wd_cc: cutoff_km(r[4]),
             wt_ctp: r[5],
             wt_cts: r[6],
             wr_ct: r[7],
-            wd_ct: km(r[8]),
+            wd_ct: cutoff_km(r[8]),
             damp: r[9],
         });
     }

@@ -631,7 +631,7 @@ def catalog_differential_times(
     }
     model = model_path(velocity_model)
     if model is None:
-        model = layered_model([0.0], [6.0], [3.5])
+        model = layered_model([0.0], [6000.0], [3500.0])
     model_columns(model)
     _hypodd.check_ph2dt_params(**options)
     inputs = collect(catalog, stations, model)
