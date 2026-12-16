@@ -23,7 +23,6 @@ import aseis.nonlinloc as nll
 import aseis.pyocto as octo
 from aseis.core import to_tables, velocity
 from aseis.core.relative import catalog_differential_times
-from aseis.growclust import io as gio
 from aseis.hypoinverse import formats as hpf
 from aseis.io import grid as agrid
 from aseis.testing import make_synthetic_dataset
@@ -240,7 +239,7 @@ def test_growclust(files, tmp_path):
         )
         # GrowClust's own model file, read as its reader reads it
         (tmp_path / "vz.txt").write_text("0.0 5.0 2.9\n10.0 6.0 3.5\n10.0 6.6 3.8\n")
-        model = gio.read_velocity_model(tmp_path / "vz.txt")
+        model = aio.read_velocity_model(tmp_path / "vz.txt", format="growclust.vzmodel")
         same_tables(
             grow.relocate(
                 tables, ds.inventory, tmp_path / "vz.txt", differential_times=dts
