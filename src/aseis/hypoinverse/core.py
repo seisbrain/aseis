@@ -699,7 +699,7 @@ def locate(
     )
     p_model, s_kw = _models(velocity_model, s_velocity_model, vp_vs, s_offset, False)
     # Bad settings and models fail before the catalog is read.
-    _check(p_model, s_kw, _binding(settings))
+    _hyp.check_params(p_model=p_model, **s_kw, **_binding(settings))
     inputs = _catalog.collect(
         catalog,
         stations,
@@ -721,24 +721,6 @@ def locate(
     fixed = bool(DEFAULTS.value("fix_depth", fix_depth))
     return T.output_results(
         catalog, inputs.tables, _results(inputs, out, fixed), inplace=inplace
-    )
-
-
-def _check(p_model, s_kw: dict, settings: dict) -> None:
-    """Raise ValueError for invalid settings or models (no events located)."""
-    empty_f, empty_i = np.zeros(0), np.zeros(0, dtype=np.int64)
-    _hyp.locate(
-        empty_f,
-        empty_f,
-        empty_f,
-        np.zeros(1, dtype=np.int64),
-        empty_i,
-        empty_i,
-        empty_f,
-        empty_i,
-        p_model=p_model,
-        **s_kw,
-        **settings,
     )
 
 

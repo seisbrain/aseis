@@ -498,18 +498,6 @@ def travel_times(
     )
 
 
-def _empty_events() -> dict[str, np.ndarray]:
-    empty = np.zeros(0)
-    return {
-        "id": np.zeros(0, np.int64),
-        **dict.fromkeys(("time", "latitude", "longitude", "depth"), empty),
-    }
-
-
-def _empty_stations() -> dict[str, np.ndarray]:
-    return dict.fromkeys(("latitude", "longitude", "elevation"), np.zeros(0))
-
-
 def catalog_differential_times(
     catalog,
     stations: StationsLike,
@@ -705,9 +693,9 @@ _KEYWORDS = ("differential_times", *_HYPODD_KEYWORDS)
 
 def _check(opt: dict, velocity_model: xr.Dataset) -> pd.DataFrame:
     """
-    Raise TypeError or ValueError for invalid parameters (a call of
-    hypoDD without data, and the check of the table given), before the
-    catalog is read. Returns the checked table
+    Raise TypeError or ValueError for invalid parameters (the bindings'
+    ``check_params`` with the model, and the check of the table given),
+    before the catalog is read. Returns the checked table
     (`checked_differential_times()`).
     """
     if not isinstance(opt["differential_times"], pd.DataFrame):
@@ -716,25 +704,15 @@ def _check(opt: dict, velocity_model: xr.Dataset) -> pd.DataFrame:
             "(aseis.hypodd.catalog_differential_times), cross-correlation ones "
             "(aseis.waveform.correlation_differential_times) or both in one table"
         )
-    model_columns(velocity_model)
+    model = model_columns(velocity_model)
     table = checked_differential_times(opt["differential_times"])
     if opt["solver"] is not None and opt["solver"] not in ("svd", "lsqr"):
         raise ValueError(f"solver must be 'svd' or 'lsqr', not {opt['solver']!r}")
-    empty = np.zeros(0)
-    no_dt = {
-        "event_1": np.zeros(0, np.int64),
-        "event_2": np.zeros(0, np.int64),
-        "station": np.zeros(0, np.int64),
-        "phase": np.zeros(0, np.int64),
-        "dt": empty,
-        "weight": empty,
-    }
-    relocate_arrays(
-        _empty_events(),
-        _empty_stations(),
-        velocity_model,
-        cross_dt=no_dt,
-        **{k: opt[k] for k in _HYPODD_KEYWORDS},
+    _hypodd.check_params(
+        data="cc",
+        model=model,
+        iterations=_iterations(opt["iterations"]),
+        **{k: opt[k] for k in _HYPODD_KEYWORDS if k != "iterations"},
     )
     _warn_type_weights(opt["iterations"], data_kinds(table))
     return table
