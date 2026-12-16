@@ -22,8 +22,10 @@ location PDFs) is a DataArray that follows one convention, checked by
 - **Values** are float32 or float64 numpy arrays (no dask), used without a
   copy; any strides are accepted, in the units of the grid type
   (NonLinLoc's: ``TIME`` s, ``VELOCITY_METERS`` m/s, the 3D velocity models
-  of `aseis.core.velocity`; a ``VELOCITY`` file is km/s). Angle grids hold
-  NonLinLoc's packed float32 angle words.
+  of `aseis.core.velocity`; a ``VELOCITY`` file is km/s), named by
+  ``attrs["units"]``: the one exception to aseis's SI units, so that file
+  values are mapped without a copy (`aseis.io.read_velocity_model()`
+  returns m/s). Angle grids hold NonLinLoc's packed float32 angle words.
 - **attrs**: ``grid_type`` (one of `GRID_TYPES`), ``spacing``,
   ``projection`` (the lossless text of `~~aseis.core.proj.Projection`,
   see `projection_of()`), ``nll_transform`` (NonLinLoc's ``TRANSFORM``

@@ -143,7 +143,7 @@ with aio.read_velocity_model(folder / "model.nc") as lazy:
 
 NetCDF and zarr files are opened lazily with `xarray.open_dataset` (no dask): values are read when first used. Load them (`.load()`) before passing a grid to a function that checks it, and close them (or use a `with` block) to release the file, which Windows does not let anyone replace or delete while it is open. Grid attrs such as `spacing` come back as the tuples the grid convention needs, and values are written without a fill value, so every bit reads back unchanged.
 
-NonLinLoc grid files are `aseis.io.grid` (memory-mapped, travel-time grids paired with their take-off angles):
+NonLinLoc grid files are `aseis.io.grid` (memory-mapped, travel-time grids paired with their take-off angles). Their coordinates are metres, but their values are the one exception to SI units: they stay as the file holds them, in the units of the grid type (`attrs["units"]`: `TIME` s, `VELOCITY_METERS` m/s, `VELOCITY` km/s), so that they are mapped without a copy. Read a velocity model with `read_velocity_model`, which returns m/s whatever the grid type:
 
 ```{python}
 vp = model_3d["vp"].astype("float32")

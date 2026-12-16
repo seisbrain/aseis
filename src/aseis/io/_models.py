@@ -277,15 +277,16 @@ def _read_layer(src: Source, kind: str, gradient_step=None) -> xr.Dataset:
 
 
 #: NonLinLoc model grid types (``VELOCITY`` km/s, ``SLOWNESS`` s/km, ...)
-#: and their conversion to m/s (``d``: the cell size, m).
+#: and their conversion to m/s in place, on a float64 array the reader
+#: owns (``d``: the cell size, m): the one place grid values become m/s.
 _MODEL_TYPES = {
-    "VELOCITY": lambda v, d: v * 1000.0,
+    "VELOCITY": lambda v, d: np.multiply(v, 1000.0, out=v),
     "VELOCITY_METERS": lambda v, d: v,
-    "SLOWNESS": lambda v, d: 1000.0 / v,
-    "SLOW_LEN": lambda v, d: d / v,
-    "VEL2": lambda v, d: np.sqrt(v) * 1000.0,
-    "SLOW2": lambda v, d: 1000.0 / np.sqrt(v),
-    "SLOW2_METERS": lambda v, d: 1.0 / np.sqrt(v),
+    "SLOWNESS": lambda v, d: np.divide(1000.0, v, out=v),
+    "SLOW_LEN": lambda v, d: np.divide(d, v, out=v),
+    "VEL2": lambda v, d: np.multiply(np.sqrt(v, out=v), 1000.0, out=v),
+    "SLOW2": lambda v, d: np.divide(1000.0, np.sqrt(v, out=v), out=v),
+    "SLOW2_METERS": lambda v, d: np.divide(1.0, np.sqrt(v, out=v), out=v),
 }
 _MODEL_NAME = re.compile(r"(.*)\.([PS])\.mod")
 
@@ -322,6 +323,8 @@ def _model_grid(root: Path) -> tuple[np.ndarray, xr.DataArray]:
         raise ValueError(f"{root}: a SLOW_LEN grid needs equal spacings, not {spacing}")
     values = grid.values
     if grid_type != "VELOCITY_METERS":
+        # one float64 copy (the file's values are float32 or kept with the
+        # grid), converted in place
         values = convert(values.astype(np.float64), spacing[0])
     return values, grid
 

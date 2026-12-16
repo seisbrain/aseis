@@ -8,7 +8,12 @@ NonLinLoc grid files: ``<root>.hdr`` (text header) and ``<root>.buf``
 ``time`` and ``angles`` for a paired travel-time grid); `write_grid()`
 replaces each file atomically, one after the other (a reader between them
 can see a new header with an old buffer, or new times with old angles).
-Coordinates are metres (the headers' km converted). The usual route is
+Coordinates are metres (the headers' km converted). The values are the
+one exception to aseis's SI units: they stay as the file holds them, in
+the units of the grid type (``attrs["units"]``: ``TIME`` s, ``VELOCITY``
+km/s, ``SLOWNESS`` s/km, ...), so that they can be memory-mapped without
+a copy; read a velocity model with `aseis.io.read_velocity_model()`,
+which returns m/s. The usual route is
 `aseis.io.read_grid()` and `aseis.io.write_grid()`, which detect this
 format.
 """
@@ -36,7 +41,10 @@ def read_grid(path, *, mmap: bool = True, phase: str | None = None):
 
     A travel-time grid ``<root>.time`` with an angle grid ``<root>.angle``
     next to it is returned as a Dataset with ``time`` and (packed)
-    ``angles``. Coordinates, spacings and the source are in metres.
+    ``angles``. Coordinates, spacings and the source are in metres; the
+    values are the file's, in the units of the grid type
+    (``attrs["units"]``; e.g. km/s for ``VELOCITY``), as they are mapped
+    without a copy.
 
     Parameters
     ----------
@@ -77,7 +85,9 @@ def write_grid(grid: xr.DataArray | xr.Dataset, path) -> None:
     Write a grid to ``<root>.hdr`` and ``<root>.buf``, each atomically.
 
     Values are written as they are stored (float32 as ``FLOAT``, float64 as
-    ``DOUBLE``), streamed without a copy; the header holds the files' km.
+    ``DOUBLE``), streamed without a copy, so they must be in the units of
+    the grid type (``attrs["units"]``; e.g. km/s for ``VELOCITY``);
+    coordinates are metres, the header holds the files' km.
     Each file is written to a temporary file and renamed over the old one,
     so a grid read from ``path`` (memory-mapped) can be written back to it
     (on Windows this needs POSIX rename semantics: NTFS, Windows 10 1607 or
