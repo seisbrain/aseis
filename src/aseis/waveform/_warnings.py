@@ -17,4 +17,14 @@ class MissingWaveformWarning(WaveformWarning, aw.PickSkippedWarning):
     """
 
 
-__all__ = ["MissingWaveformWarning", "WaveformWarning"]
+class DvvWarning(WaveformWarning):
+    """
+    Current traces without a dv/v measurement (see
+    `aseis.waveform.DVV_STATUS`): non-finite samples, a trace constant in
+    the lag window or not matching the reference, too few usable windows,
+    a best stretch at the edge of the search or no positive correlation.
+    Their rows stay in the table, NaN, with their ``status``.
+    """
+
+
+__all__ = ["DvvWarning", "MissingWaveformWarning", "WaveformWarning"]

@@ -16,10 +16,32 @@ else (reading, writing, plotting, ...) is ObsPy's.
 catalog's pick pairs by waveform cross-correlation (HypoDD's dt.cc,
 GrowClust's xcordata), in Rust; `correlation_differential_times_arrays()`
 is its form for numpy arrays.
+
+`stretching()`, `mwcs()`, `wcc()` and `dtw()` measure the relative
+velocity change (dv/v) of current waveforms against a reference (coda
+wave interferometry on repeating-event codas or noise correlation
+functions), in Rust; each has an ``*_arrays`` form for numpy arrays.
 """
 
 from aseis.waveform._core import Stream, Trace, from_obspy, read, to_obspy
-from aseis.waveform._warnings import MissingWaveformWarning, WaveformWarning
+from aseis.waveform._dvv import (
+    DVV_DEFAULTS,
+    DVV_LIMITS,
+    DVV_STATUS,
+    dtw,
+    dtw_arrays,
+    mwcs,
+    mwcs_arrays,
+    stretching,
+    stretching_arrays,
+    wcc,
+    wcc_arrays,
+)
+from aseis.waveform._warnings import (
+    DvvWarning,
+    MissingWaveformWarning,
+    WaveformWarning,
+)
 from aseis.waveform._xcorr import (
     CHANNELS,
     CORRELATION_LIMITS,
@@ -34,13 +56,25 @@ __all__ = [
     "CORRELATION_LIMITS",
     "CORRELATION_STATUS",
     "DEFAULTS",
+    "DVV_DEFAULTS",
+    "DVV_LIMITS",
+    "DVV_STATUS",
+    "DvvWarning",
     "MissingWaveformWarning",
     "Stream",
     "Trace",
     "WaveformWarning",
     "correlation_differential_times",
     "correlation_differential_times_arrays",
+    "dtw",
+    "dtw_arrays",
     "from_obspy",
+    "mwcs",
+    "mwcs_arrays",
     "read",
+    "stretching",
+    "stretching_arrays",
     "to_obspy",
+    "wcc",
+    "wcc_arrays",
 ]
