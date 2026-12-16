@@ -2,7 +2,7 @@
 title: "About waveform processing"
 ---
 
-Background on `aseis.Trace`, `aseis.Stream` and `aseis.waveform`; to use them, see [Waveforms](../user-guide/waveform.qmd).
+Background on `seis.Trace`, `seis.Stream` and `seis.waveform`; to use them, see [Waveforms](../user-guide/waveform.qmd).
 
 ## Based on
 
@@ -12,7 +12,7 @@ The velocity-change (dv/v) measurements are coda wave interferometry [@snieder20
 
 ## How it was made
 
-The methods were rewritten in Rust from ObsPy's and SciPy's code and called from Python. `aseis.Trace` and `aseis.Stream` subclass ObsPy's classes; the methods below are overridden and every other method is ObsPy's, unchanged. Each overridden method takes ObsPy's arguments plus `inplace=False` and `legacy_obspy=False`, and writes ObsPy's `stats.processing` entry.
+The methods were rewritten in Rust from ObsPy's and SciPy's code and called from Python. `seis.Trace` and `seis.Stream` subclass ObsPy's classes; the methods below are overridden and every other method is ObsPy's, unchanged. Each overridden method takes ObsPy's arguments plus `inplace=False` and `legacy_obspy=False`, and writes ObsPy's `stats.processing` entry.
 
 | Method | In Rust | Runs ObsPy's code |
 |---|---|---|
@@ -44,10 +44,10 @@ On the synthetic example of the guide (picks off by 30 ms), the cross-correlatio
 ```{python}
 #| code-fold: true
 #| code-summary: "Setup: synthetic waveforms and noisy picks (as in the guide)"
-import aseis
-import aseis.waveform as wf
+import seis
+import seis.waveform as wf
 import numpy as np
-from aseis import examples, locate
+from seis import examples, locate
 
 ex = examples.load()
 rng = np.random.default_rng(0)
@@ -57,7 +57,7 @@ def wavelet(t, freq):
     return np.exp(-((t * freq / 0.6) ** 2)) * np.cos(2 * np.pi * freq * t)
 
 
-st = aseis.Stream()
+st = seis.Stream()
 for event in ex.catalog:
     start = event.preferred_origin().time - 5.0
     t = np.arange(4000) / 100.0
@@ -75,7 +75,7 @@ for event in ex.catalog:
                 network="XX", station=sta, channel=f"HH{comp}",
                 sampling_rate=100.0, starttime=start,
             )
-            st += aseis.Trace(x, header=header)
+            st += seis.Trace(x, header=header)
 catalog = ex.catalog.copy()
 for event in catalog:
     for p in event.picks:
@@ -108,7 +108,7 @@ print(f"median error: catalog {(both.dt_ct - both.dt).abs().median() * 1e3:.1f} 
 | `stack_cc` | each trace's correlation with the mean of the other traces of its cluster, lined up, each demeaned, at unit root mean square and at its nearest whole sample |
 | Windows | `trim_to` cuts from the sample nearest the reference time less `pre` (a tie to the later; `stats.window.offset` is the difference, within half a sample), `floor((pre + post) * rate + 0.5) + 1` samples, keeping the true times; times are exact to the nanosecond |
 
-Detex rounds its lags to whole samples, breaks ties between equal coefficients at random, pads whole traces with zeros, aligns a station's channels together and trims the aligned waveforms to a common length; the full list of differences, with tests, is in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-xcorr/PORTING.md). Detex itself was read, not run (it is Python 2-era code); the dendrogram is checked against SciPy and the pair lags against ObsPy (see Validation).
+Detex rounds its lags to whole samples, breaks ties between equal coefficients at random, pads whole traces with zeros, aligns a station's channels together and trims the aligned waveforms to a common length; the full list of differences, with tests, is in [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-xcorr/PORTING.md). Detex itself was read, not run (it is Python 2-era code); the dendrogram is checked against SciPy and the pair lags against ObsPy (see Validation).
 
 On the synthetic example of the guide (P picks off by 40 ms), the picks miss the true arrivals by tens of milliseconds, and the clustering's reference times line them up to under one:
 
@@ -118,8 +118,8 @@ On the synthetic example of the guide (P picks off by 40 ms), the picks miss the
 # Synthetic traces stand in for your own: two families of events (eight
 # and four), each P arrival 4 to 8 s into its trace, and P picks off by
 # 40 ms (standard deviation).
-import aseis
-import aseis.waveform as wf
+import seis
+import seis.waveform as wf
 import numpy as np
 import obspy
 import pandas as pd
@@ -134,7 +134,7 @@ def event(x, freq, sign):
     return pulse + 0.4 * coda
 
 
-st = aseis.Stream()
+st = seis.Stream()
 rows, arrival_times = [], []
 for k in range(12):
     start = obspy.UTCDateTime(2024, 1, 1) + 3600 * k
@@ -143,7 +143,7 @@ for k in range(12):
     data = event(t - arrival, freq, sign) + 0.05 * rng.standard_normal(t.size)
     header = dict(network="XX", station="A", channel="HHZ", sampling_rate=100.0,
                   starttime=start)
-    st += aseis.Trace(data, header=header)
+    st += seis.Trace(data, header=header)
     arrival_times.append(start + arrival)
     rows.append(dict(event_id=f"ev{k}", network="XX", station="A", channel="HHZ",
                      phase_hint="P",
@@ -205,7 +205,7 @@ The dv/v methods are compared with SeisDvv.jl, run through Julia, on synthetic c
 | Method | Agreement with SeisDvv.jl |
 |---|---|
 | DTW | the same warping path; dv/v, error and intercept to 1e-12 |
-| MWCS | per-window delays to 1e-5 s and dv/v to 1e-6, except windows where SeisDvv's phase, unwrapped from 0 Hz, takes up a whole cycle below the band (aseis's delay is then the closer to the truth); errors to 1e-3 after GLM.jl's degrees of freedom |
+| MWCS | per-window delays to 1e-5 s and dv/v to 1e-6, except windows where SeisDvv's phase, unwrapped from 0 Hz, takes up a whole cycle below the band (seis's delay is then the closer to the truth); errors to 1e-3 after GLM.jl's degrees of freedom |
 | WCC | per-window delays within half a sample (SeisDvv's are whole samples) |
 | Stretching | within half a grid step, with a correlation at least as high (SeisDvv refines a spline of the grid); errors to 1e-9 after the coefficient |
 
@@ -223,7 +223,7 @@ All four recover the dv/v put in to 2e-4 to 1e-3 on these data.
 - A stream method checks all traces before changing any.
 - `detrend("polynomial")` is numerically more accurate than `np.polyfit`; float32 data is processed in float64 and rounded once.
 
-`legacy_obspy=True` runs ObsPy's own code and reproduces it exactly. The full list, with tests and tolerances, is in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-waveform/PORTING.md).
+`legacy_obspy=True` runs ObsPy's own code and reproduces it exactly. The full list, with tests and tolerances, is in [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-waveform/PORTING.md).
 
 ### Differences from SeisDvv.jl
 
@@ -234,13 +234,13 @@ All four recover the dv/v put in to 2e-4 to 1e-3 on these data.
 - DTW's largest shift comes from `max_dvv`; only its forward-backward direction and L2 norm are ported.
 - Bad current traces get a status instead of NaN or a Julia error.
 
-The full list, with the original routines and tests, is in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-dvv/PORTING.md).
+The full list, with the original routines and tests, is in [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-dvv/PORTING.md).
 
 ## Performance
 
-Best of 5 runs, wall clock, seconds, on 16 CPUs (`crates/aseis-waveform/benches/bench_vs_obspy.py`, ObsPy 1.5.2, numpy 2.5.5). Compare **aseis default** with **ObsPy copy+op** (both leave the input unchanged: ObsPy's `st.copy().method(...)`, the copy timed) and **aseis in place** with **ObsPy in place** (on a fresh copy, not timed).
+Best of 5 runs, wall clock, seconds, on 16 CPUs (`crates/seis-waveform/benches/bench_vs_obspy.py`, ObsPy 1.5.2, numpy 2.5.5). Compare **seis default** with **ObsPy copy+op** (both leave the input unchanged: ObsPy's `st.copy().method(...)`, the copy timed) and **seis in place** with **ObsPy in place** (on a fresh copy, not timed).
 
-| shape | method | ObsPy in place | ObsPy copy+op | aseis default, 1 thread | aseis default, all threads | aseis in place, 1 thread | aseis in place, all threads |
+| shape | method | ObsPy in place | ObsPy copy+op | seis default, 1 thread | seis default, all threads | seis in place, 1 thread | seis in place, all threads |
 |---|---|---:|---:|---:|---:|---:|---:|
 | 1 x 1e6 | detrend linear | 0.0430 | 0.0447 | 0.0021 | 0.0021 | 0.0018 | 0.0018 |
 | 1 x 1e6 | detrend demean | 0.0014 | 0.0019 | 0.0009 | 0.0009 | 0.0006 | 0.0006 |
@@ -261,19 +261,19 @@ Best of 5 runs, wall clock, seconds, on 16 CPUs (`crates/aseis-waveform/benches/
 | 500 x 1e5 | trim with padding | 0.0731 | 0.2270 | 0.1611 | 0.0544 | 0.1448 | 0.0569 |
 | 500 x 1e5 | merge (gaps, overlaps) | 0.2455 | 0.2877 | 0.1497 | 0.0583 | 0.1330 | 0.0446 |
 
-Where aseis is not faster:
+Where seis is not faster:
 
 - `normalize` of one trace in place, on one thread, ties with ObsPy: both are bound by the division of every sample.
 - `trim` with padding of one trace in place ties with ObsPy: both make one copy.
-- `trim` with padding of 500 traces in place is slower on one thread (0.14 s against 0.07 s) and faster with all threads: aseis builds every padded trace before any input is released, so the output is fresh memory and costs page faults. A trim without padding makes no copy: the data are views, as in ObsPy.
+- `trim` with padding of 500 traces in place is slower on one thread (0.14 s against 0.07 s) and faster with all threads: seis builds every padded trace before any input is released, so the output is fresh memory and costs page faults. A trim without padding makes no copy: the data are views, as in ObsPy.
 
-Cross-correlation: 20,000 pairs on 64 traces take 0.46 s on one thread and 0.05 s on 16 (16 CPUs), 46 and 448 times faster than an ObsPy loop over the same windows. How the work is scheduled across threads is in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-waveform/PORTING.md#speed).
+Cross-correlation: 20,000 pairs on 64 traces take 0.46 s on one thread and 0.05 s on 16 (16 CPUs), 46 and 448 times faster than an ObsPy loop over the same windows. How the work is scheduled across threads is in [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-waveform/PORTING.md#speed).
 
 Clustering by similarity: 500 traces of 2000 samples (124,750 pairs, `max_lag` 1 s at 100 Hz) take 0.63 s on 16 threads and 4.9 s on one, against 24 s for a Python loop of ObsPy's `correlate` and `xcorr_max` over the pairs and SciPy's `linkage`, which finds whole-sample lags only.
 
-dv/v on 1000 current traces of 4000 samples (200 s at 20 Hz, lags 20 to 180 s), wall clock in seconds on 16 CPUs (`crates/aseis-dvv/benches/bench_vs_seisdvv.py`). SeisDvv.jl runs on one Julia thread, after a run on one trace that compiles it, so compilation is excluded; aseis is the best of 3.
+dv/v on 1000 current traces of 4000 samples (200 s at 20 Hz, lags 20 to 180 s), wall clock in seconds on 16 CPUs (`crates/seis-dvv/benches/bench_vs_seisdvv.py`). SeisDvv.jl runs on one Julia thread, after a run on one trace that compiles it, so compilation is excluded; seis is the best of 3.
 
-| Method | Settings | SeisDvv.jl | aseis, 1 thread | aseis, 16 threads |
+| Method | Settings | SeisDvv.jl | seis, 1 thread | seis, 16 threads |
 |---|---|---:|---:|---:|
 | stretching | 101 trials, ±0.02 | 33.5 | 1.84 | 0.25 |
 | MWCS | 10 s windows, 5 s apart, 0.5-2 Hz | 4.78 | 0.16 | 0.03 |
@@ -282,14 +282,14 @@ dv/v on 1000 current traces of 4000 samples (200 s at 20 Hz, lags 20 to 180 s), 
 
 ## Licence and attribution
 
-ObsPy is © The ObsPy Development Team, LGPL-3.0; SciPy and NumPy are © their developers, BSD-3-Clause. The Rust crate `aseis-waveform` names them in its `lib.rs` header and is distributed under aseis's GPL-3.0-only licence. Detex is © Derrick Chambers, BSD-3-Clause; the crate `aseis-xcorr` credits it in its documentation and `PORTING.md`.
+ObsPy is © The ObsPy Development Team, LGPL-3.0; SciPy and NumPy are © their developers, BSD-3-Clause. The Rust crate `seis-waveform` names them in its `lib.rs` header and is distributed under seis's GPL-3.0-only licence. Detex is © Derrick Chambers, BSD-3-Clause; the crate `seis-xcorr` credits it in its documentation and `PORTING.md`.
 
-SeisDvv.jl and SeisNoise.jl are © 2020 Tim Clements, MIT. They are used as the oracle of the tests, not shipped; the crate `aseis-dvv`, written from the papers, names them in its `lib.rs` header and is distributed under aseis's GPL-3.0-only licence.
+SeisDvv.jl and SeisNoise.jl are © 2020 Tim Clements, MIT. They are used as the oracle of the tests, not shipped; the crate `seis-dvv`, written from the papers, names them in its `lib.rs` header and is distributed under seis's GPL-3.0-only licence.
 
 ## Limits
 
 - Only the methods in the table above are in Rust; `simulate`, `resample`, `decimate`, `interpolate`, `split`, `rotate`, `trigger`, `spectrogram`, `plot`, `write` and the rest are ObsPy's, unchanged.
-- `aseis.read` is `obspy.read`: file reading is ObsPy's.
-- dv/v is measured only: noise preprocessing, correlation and stacking are not part of aseis. SeisDvv.jl's wavelet methods (wavelet cross-spectrum, wavelet stretching and DTW) are not ported.
+- `seis.read` is `obspy.read`: file reading is ObsPy's.
+- dv/v is measured only: noise preprocessing, correlation and stacking are not part of seis. SeisDvv.jl's wavelet methods (wavelet cross-spectrum, wavelet stretching and DTW) are not ported.
 
 ## References

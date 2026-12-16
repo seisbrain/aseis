@@ -6,7 +6,7 @@ mod common;
 
 use std::sync::Arc;
 
-use aseis_octo::{
+use seis_octo::{
     Phase, Solver, Station, TableModel, TravelTimeTable, VelocityModel, Volume,
 };
 use common::Bytes;

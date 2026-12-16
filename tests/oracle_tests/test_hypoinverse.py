@@ -1,5 +1,5 @@
 """The rewrite against the original Hypoinverse
-(``aseis.test.reference.hypoinverse``).
+(``seis.test.reference.hypoinverse``).
 
 Both run on the same catalogs through their ObsPy-level APIs. The
 reference wrapper writes picks rounded to 0.01 s and reads results from
@@ -22,9 +22,9 @@ import pytest
 from obspy.geodetics import gps2dist_azimuth
 from shared import requires_reference
 
-from aseis.examples import make_synthetic
-from aseis.locate.hypoinverse import locate, origin_table
-from aseis.test.reference.hypoinverse import locate as reference
+from seis.examples import make_synthetic
+from seis.locate.hypoinverse import locate, origin_table
+from seis.test.reference.hypoinverse import locate as reference
 
 pytestmark = requires_reference("hyp2000")
 
@@ -272,7 +272,7 @@ def test_remark_and_quality_match_the_printed_ones(dataset, case, legacy, tmp_pa
             **both,
             **port,
         )
-    printed = printed_letters(tmp_path / "aseis.sum")
+    printed = printed_letters(tmp_path / "seis.sum")
     number = {str(e.resource_id): i + 1 for i, e in enumerate(dataset.catalog)}
 
     def letters(table, column):
@@ -493,8 +493,8 @@ def test_crh_files_match_the_original_run_on_them(dataset, tmp_path):
         ours = locate(
             dataset.catalog,
             dataset.inventory,
-            tmp_path / "aseis_p.crh",
-            s_velocity_model=tmp_path / "aseis_s.crh",
+            tmp_path / "seis_p.crh",
+            s_velocity_model=tmp_path / "seis_s.crh",
         )
     worst, flips, compared = compare(ours, theirs, TOLERANCE)
     assert compared == 12 * 40

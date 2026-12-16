@@ -6,7 +6,7 @@ mod common;
 
 use std::sync::Arc;
 
-use aseis_octo::{
+use seis_octo::{
     Config, Homogeneous, Picks, Solver, Station, StationTables, TableModel, TravelTimeTable,
     VelocityModel, associate,
 };

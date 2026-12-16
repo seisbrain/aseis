@@ -1,9 +1,9 @@
-# Great Docs configuration for aseis.
+# Great Docs configuration for seis.
 # Options and their defaults: https://posit-dev.github.io/great-docs/user-guide/configuration.html
 # Build with `great-docs build` from the repository root; the site goes to docs/_site/.
 
-display_name: aseis
-site_url: https://seisbrain.github.io/aseis/
+display_name: seis
+site_url: https://seisbrain.github.io/seis/
 parser: numpy
 dynamic: true
 
@@ -50,14 +50,14 @@ repo_style: icon
 
 announcement:
   content: "**Warning: Highly experimental software.** Validate before serious use."
-  url: https://seisbrain.github.io/aseis/about/aseis.html#validation-and-limits
+  url: https://seisbrain.github.io/seis/about/seis.html#validation-and-limits
   type: warning
   dismissable: true
 
 quarto:
   format:
     html:
-      css: [assets/aseis.css]
+      css: [assets/seis.css]
       include-after-body: [assets/mobile-toc.html]
       toc-depth: 3
 
@@ -103,9 +103,9 @@ sections:
     dir: about
     navbar_after: API Reference
     sidebar_groups:
-      - section: About aseis
+      - section: About seis
         contents:
-          - aseis.qmd
+          - seis.qmd
       - section: Waveforms
         contents:
           - waveform.qmd
@@ -138,7 +138,7 @@ members_on_same_page: true
 reference:
   title: API Reference
   desc: The public functions and classes of each program, and the shared helpers they use.
-  package: aseis
+  package: seis
   sections:
     - title: Waveforms
       desc: ObsPy's Trace and Stream with their processing methods in Rust, cross-correlation differential times, windows cut at picks or lined up by clustering similar waveforms, and velocity changes (dv/v).
@@ -174,7 +174,7 @@ reference:
         - inventory.fft_frequencies
         - inventory.ResponseWarning
     - title: Files
-      desc: One reader and writer per kind of data (aseis.io), whatever the file format.
+      desc: One reader and writer per kind of data (seis.io), whatever the file format.
       contents:
         - io.read_stations
         - io.read_events
@@ -233,7 +233,7 @@ reference:
         - pick.polarity_arrays
         - pick.empty_picks
     - subtitle: SeisBench
-      desc: Picks, detections and characteristic functions of SeisBench's deep-learning models as aseis tables and streams.
+      desc: Picks, detections and characteristic functions of SeisBench's deep-learning models as seis tables and streams.
       contents:
         - pick.seisbench.pick
         - pick.seisbench.characteristic

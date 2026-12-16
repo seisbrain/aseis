@@ -3,7 +3,7 @@ title: "About Hypoinverse"
 tbl-colwidths: [30, 25, 45]
 ---
 
-Background on `aseis.locate.hypoinverse`; to use it, see [Hypoinverse](../user-guide/hypoinverse.qmd).
+Background on `seis.locate.hypoinverse`; to use it, see [Hypoinverse](../user-guide/hypoinverse.qmd).
 
 ## Based on
 
@@ -15,10 +15,10 @@ The location engine is a Rust rewrite of the original Fortran (`hyloc.for` for t
 
 ## Validation
 
-The compiled original (`hyp2000`, built from the distributed source) is the reference. `aseis.test.reference.hypoinverse.locate` runs it on the same catalog with the same settings. The tests compare:
+The compiled original (`hyp2000`, built from the distributed source) is the reference. `seis.test.reference.hypoinverse.locate` runs it on the same catalog with the same settings. The tests compare:
 
 - Hypoinverse's test event `testone`, with the archive shipped with the original;
-- synthetic cases of 30 events (layered models with P/S ratios or S models, delays and weighting, fixed depths and hypocenters, header trials, CRL, CRV and CRT models) written with aseis's file writers so both programs see identical inputs, in both default and legacy mode, and two cases of 10,000 events;
+- synthetic cases of 30 events (layered models with P/S ratios or S models, delays and weighting, fixed depths and hypocenters, header trials, CRL, CRV and CRT models) written with seis's file writers so both programs see identical inputs, in both default and legacy mode, and two cases of 10,000 events;
 - every synthetic event against the known truth.
 
 Main tolerances, set by the original's file precision and single-precision arithmetic:
@@ -31,7 +31,7 @@ Main tolerances, set by the original's file precision and single-precision arith
 | RMS | 0.006 s | 0.006 s |
 | Residual | 0.025 s | 0.03 s |
 
-A few events per case take another branch of a discrete decision (a ray branch at a crossover distance, a singular value at the `eigtol` cutoff, a depth trapped at a layer top) and are accepted only under stated rules. The full tolerance table, the rules and the last run's counts are in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-hypoinverse/PORTING.md).
+A few events per case take another branch of a discrete decision (a ray branch at a crossover distance, a singular value at the `eigtol` cutoff, a depth trapped at a layer top) and are accepted only under stated rules. The full tolerance table, the rules and the last run's counts are in [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-hypoinverse/PORTING.md).
 
 ### The test event
 
@@ -45,7 +45,7 @@ from pathlib import Path
 
 import numpy as np
 
-import aseis.locate.hypoinverse as hypo
+import seis.locate.hypoinverse as hypo
 
 os.chdir("../user-guide/data/hypoinverse")
 read = lambda name: Path(name).read_text()
@@ -91,10 +91,10 @@ print(f"{out['rms'][0]:.6f} {np.sqrt(np.sum((w * r) ** 2) / np.sum(w**2)):.6f}")
 - **Bugs fixed:** CRL models shifted by the reference elevation, CRT depth interpolation testing the distance grid, the layered direct-ray search stopping at the midpoint of a wide bracket, an azimuth of 0 for a station due north or south.
 - **Robustness:** no array limits; bad data or an uncomputable travel time fails one event, not the run; iterations always end (a guard 100 iterations after `max_iterations`).
 - **Added:** several trial depths per call; networks across the antimeridian; both the depth below sea level and the model depth are reported (no `GEO` switch).
-- **Defaults:** `aseis.locate.hypoinverse.DEFAULTS` differs from Hypoinverse's (`hypo.HYPOINVERSE_DEFAULTS`) in `trial_depth` (5000 m, not 7 km) and `reading_error` (0.10 s, not 0.15 s).
+- **Defaults:** `seis.locate.hypoinverse.DEFAULTS` differs from Hypoinverse's (`hypo.HYPOINVERSE_DEFAULTS`) in `trial_depth` (5000 m, not 7 km) and `reading_error` (0.10 s, not 0.15 s).
 - `legacy_hypoinverse141=True` restores the truncation, rounding and three travel-time bugs.
 
-Each difference, with the original routine and the test that shows it: [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-hypoinverse/PORTING.md).
+Each difference, with the original routine and the test that shows it: [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-hypoinverse/PORTING.md).
 
 ## Controls of the original
 
@@ -120,11 +120,11 @@ Hypoinverse's commands and the keywords that replace them (lengths in m, not km)
 | `dxfix`, `dzmax`, `dzair`, `damp`, `eigtol`, `rback`, `bacfac`, `dxmax`, `d2far` | `DAM` | |
 | `weight_thresholds`, `legacy_hypoinverse141` | none | |
 
-The reference wrapper's `commands`, `workdir` and `timeout` raise `TypeError` in `aseis.locate.hypoinverse.locate`.
+The reference wrapper's `commands`, `workdir` and `timeout` raise `TypeError` in `seis.locate.hypoinverse.locate`.
 
 ## Licence and attribution
 
-Hypoinverse is a work of the U.S. Government and in the public domain. aseis is GPL-3.0-only.
+Hypoinverse is a work of the U.S. Government and in the public domain. seis is GPL-3.0-only.
 
 ## Limits
 

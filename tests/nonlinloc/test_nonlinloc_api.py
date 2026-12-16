@@ -1,4 +1,4 @@
-"""The ObsPy-level API of :mod:`aseis.locate.nonlinloc` against synthetic truth."""
+"""The ObsPy-level API of :mod:`seis.locate.nonlinloc` against synthetic truth."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
-from aseis._aseis import nonlinloc as _nll
 from nll_helpers import (
     MODEL,
     PROJECTION,
@@ -24,17 +23,18 @@ from nll_helpers import (
 from obspy import Catalog, UTCDateTime
 from obspy.core.event import Event, Pick, QuantityError, WaveformStreamID
 from obspy.geodetics import gps2dist_azimuth
+from seis._seis import nonlinloc as _nll
 from shared import Unreadable
 
-from aseis.core import grid as G
-from aseis.core import tables as T
-from aseis.core import warnings as aw
-from aseis.core._params import Defaults
-from aseis.core.proj import Projection, as_projection
-from aseis.core.velocity import layered_model
-from aseis.examples import make_synthetic
-from aseis.locate import nonlinloc as nll
-from aseis.locate.nonlinloc.core import _search_grid
+from seis.core import grid as G
+from seis.core import tables as T
+from seis.core import warnings as aw
+from seis.core._params import Defaults
+from seis.core.proj import Projection, as_projection
+from seis.core.velocity import layered_model
+from seis.examples import make_synthetic
+from seis.locate import nonlinloc as nll
+from seis.locate.nonlinloc.core import _search_grid
 
 
 @pytest.fixture(scope="module")
@@ -47,7 +47,7 @@ def located(synthetic):
 
 
 def test_locations_recover_the_truth(synthetic, located):
-    """Exact picks of a 1D model (ray-traced in ``aseis.test``): the
+    """Exact picks of a 1D model (ray-traced in ``seis.test``): the
     maximum-likelihood point is within 100 m of the truth horizontally,
     200 m in depth and 0.03 s in time (500 m grid nodes, oct-tree cells
     down to 10 m)."""
@@ -111,7 +111,7 @@ def test_arrival_takeoff_angles_and_azimuths(synthetic, located):
     tracing in the 1D model at the located hypocenter: median within 1
     degree, 90% within 5 (rays near the head-wave crossover differ more:
     the grid angles come from travel-time gradients)."""
-    from aseis.core.traveltime import first_arrival
+    from seis.core.traveltime import first_arrival
 
     cat, _ = located
     inv = {s.code: s for s in synthetic.inventory[0]}
@@ -279,12 +279,12 @@ def test_warnings_and_skipped_data(synthetic):
     assert issubclass(nll.EventSkippedWarning, aw.EventSkippedWarning)
     assert issubclass(nll.LocationFailedWarning, aw.LocationFailedWarning)
     assert issubclass(nll.DuplicatePickWarning, aw.DuplicatePickWarning)
-    assert issubclass(nll.NonLinLocWarning, aw.AseisWarning)
+    assert issubclass(nll.NonLinLocWarning, aw.SeisWarning)
     assert issubclass(nll.PickSkippedWarning, aw.PickSkippedWarning)
     # grid failures have no shared kind
     assert nll.GridFailedWarning.__mro__[1:] == (
         nll.NonLinLocWarning,
-        *aw.AseisWarning.__mro__,
+        *aw.SeisWarning.__mro__,
     )
     assert out[1].preferred_origin() is not cat[1].preferred_origin()
     assert "smi:x/empty" in kinds[nll.EventSkippedWarning]
@@ -812,8 +812,8 @@ def test_travel_time_grids_to_a_directory(tmp_path):
         )
     assert len(files) == len(mem) - 2
     names = sorted(p.name for p in (tmp_path / "grids").iterdir())
-    assert "aseis.P.XX_S00_--.time.buf" in names
-    assert "aseis.S.XX_S06_--.angle.hdr" in names and len(names) == 4 * len(files)
+    assert "seis.P.XX_S00_--.time.buf" in names
+    assert "seis.S.XX_S06_--.angle.hdr" in names and len(names) == 4 * len(files)
     for k, g in files.items():
         t, a = g["time"], g["angles"]
         assert is_mapped(t.values) and is_mapped(a.values)
@@ -951,7 +951,7 @@ def test_invalid_arguments(synthetic):
         nll.locate(ds.catalog, ds.inventory, ds.model, solver="podvin")
     with pytest.raises(TypeError):
         nll.locate(ds.catalog, ds.inventory, ds.model, nonsense=1)
-    # keywords of aseis.test.reference.nonlinloc.locate, some former, name their
+    # keywords of seis.test.reference.nonlinloc.locate, some former, name their
     # replacement
     for old, new in [
         ("margin_km", "margin"),

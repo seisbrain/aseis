@@ -9,10 +9,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
-name = "aseis-dvv"
+name = "seis-dvv"
 version = "0.1.0"
 dependencies = [
- "aseis-xcorr",
+ "seis-xcorr",
  "ndarray",
  "rayon",
  "realfft",
@@ -20,16 +20,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "aseis-dvv-fuzz"
+name = "seis-dvv-fuzz"
 version = "0.0.0"
 dependencies = [
- "aseis-dvv",
+ "seis-dvv",
  "libfuzzer-sys",
  "ndarray",
 ]
 
 [[package]]
-name = "aseis-xcorr"
+name = "seis-xcorr"
 version = "0.1.0"
 dependencies = [
  "ndarray",

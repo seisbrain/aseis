@@ -1,13 +1,13 @@
 """
 Differential tests against the original PyOcto (``pyocto==0.2.2`` from
-PyPI, see :mod:`aseis.test.reference.pyocto`); they run with ``pytest
+PyPI, see :mod:`seis.test.reference.pyocto`); they run with ``pytest
 --oracle``. Legacy mode (``legacy_pyocto=True``) must reproduce the
 original bit for bit; the default mode differs only where the cache of
 tried pick groups mattered (PORTING.md, deviation 1), which these inputs
 do not reach.
 
 The original's own test data (``tests/data`` of its sdist) is read from
-the unpacked sdist named by ``ASEIS_PYOCTO_SDIST``, when set.
+the unpacked sdist named by ``SEIS_PYOCTO_SDIST``, when set.
 """
 
 from __future__ import annotations
@@ -33,12 +33,12 @@ from octo_helpers import (
 )
 from shared import requires_reference
 
-import aseis.associate.octo as po
-from aseis.test.reference import pyocto as ref
+import seis.associate.octo as po
+from seis.test.reference import pyocto as ref
 
 pytestmark = requires_reference("pyocto")
 
-SDIST = os.environ.get("ASEIS_PYOCTO_SDIST", "")
+SDIST = os.environ.get("SEIS_PYOCTO_SDIST", "")
 DATA = Path(SDIST) / "tests" / "data"
 
 
@@ -206,7 +206,7 @@ def test_search_above_station_tables(tmp_path):
         po.associate_tables(picks, in_metres(stations), model, **native)
 
 
-@pytest.mark.skipif(not (DATA / "picks").exists(), reason="ASEIS_PYOCTO_SDIST not set")
+@pytest.mark.skipif(not (DATA / "picks").exists(), reason="SEIS_PYOCTO_SDIST not set")
 @pytest.mark.parametrize("legacy", [True, False])
 @pytest.mark.parametrize("kind", ["0d", "1d"])
 def test_original_test_data(kind, legacy, tmp_path):
@@ -278,9 +278,9 @@ def test_projection_matches_pyproj():
 @pytest.mark.parametrize("solver", ["plfd", "fmm"])
 def test_tables_against_pyrocko(tmp_path, solver):
     """pyrocko's first-order fast marching is slow on oblique paths (up to
-    2.4% in a half-space, PORTING.md, deviation 8), where aseis's tables
+    2.4% in a half-space, PORTING.md, deviation 8), where seis's tables
     are exact: on a gradient model the two differ by at most 0.25 s plus
-    0.5% of the time, and aseis's times are the shorter on average."""
+    0.5% of the time, and seis's times are the shorter on average."""
     pyocto = ref.load()
     df = pd.DataFrame(
         {

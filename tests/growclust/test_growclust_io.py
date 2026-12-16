@@ -1,4 +1,4 @@
-"""Readers of GrowClust's own input files (``aseis.locate.growclust.io``)."""
+"""Readers of GrowClust's own input files (``seis.locate.growclust.io``)."""
 
 from __future__ import annotations
 
@@ -7,14 +7,14 @@ import contextlib
 import numpy as np
 import pandas as pd
 import pytest
-from aseis._aseis import growclust as _growclust
 from growclust_helpers import read_vzmodel
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from seis._seis import growclust as _growclust
 
-from aseis.core.velocity import layer_nodes
-from aseis.examples import make_synthetic
-from aseis.locate.growclust import io
+from seis.core.velocity import layer_nodes
+from seis.examples import make_synthetic
+from seis.locate.growclust import io
 
 EVLIST = """\
 2012 10 13 5 53 3.920 39.66333 -119.68800 7.500 0.01 0.000 0.000 0.000 956586

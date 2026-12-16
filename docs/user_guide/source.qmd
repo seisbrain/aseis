@@ -2,7 +2,7 @@
 title: "Source parameters and magnitudes"
 ---
 
-`aseis.source` measures earthquake sources from response-removed records: displacement spectra, source-spectrum fits (Brune's by default; Mw, corner frequency, t*, moment, radius, stress drop, radiated energy, Me, apparent stress) and their event averages, peak ground motion, and local magnitudes. Everything is in SI units: m, s, Hz, m/s, kg/m³, N·m, J, Pa.
+`seis.source` measures earthquake sources from response-removed records: displacement spectra, source-spectrum fits (Brune's by default; Mw, corner frequency, t*, moment, radius, stress drop, radiated energy, Me, apparent stress) and their event averages, peak ground motion, and local magnitudes. Everything is in SI units: m, s, Hz, m/s, kg/m³, N·m, J, Pa.
 
 Background, method, validation and licence: [About source parameters](../about/source.qmd).
 
@@ -32,8 +32,8 @@ A synthetic dataset: two events, Mw 2.5 with fc = 8 Hz and Mw 3.5 with fc = 3 Hz
 import numpy as np
 import pandas as pd
 
-import aseis.source as asrc
-from aseis import examples
+import seis.source as asrc
+from seis import examples
 
 data = examples.make_source(
     n_events=2, n_stations=8, mw=[2.5, 3.5], fc=[8.0, 3.0], t_star=0.02
@@ -204,14 +204,14 @@ Amplitudes are simulated at a static magnification of 2080, not the nominal 2800
 
 ## Real data
 
-The 2007 Crandall Canyon, Utah, sequence (obsplus's `crandall_test` dataset, downloaded on first use; not run in this build). Remove the response first and keep the stream it returns: aseis's `Stream` methods return a new stream and leave the input as it was.
+The 2007 Crandall Canyon, Utah, sequence (obsplus's `crandall_test` dataset, downloaded on first use; not run in this build). Remove the response first and keep the stream it returns: seis's `Stream` methods return a new stream and leave the input as it was.
 
 ```python
 import obsplus
 import obspy
 
-import aseis.source as asrc
-import aseis.waveform as wf
+import seis.source as asrc
+import seis.waveform as wf
 
 ds = obsplus.load_dataset("crandall_test")
 inv = ds.station_client.get_stations()
@@ -243,7 +243,7 @@ def catalog_ml(event, agency):
     ]
 
 
-ours = [m for m in out.magnitudes if m.method_id == "smi:local/aseis/method/source/ML"]
+ours = [m for m in out.magnitudes if m.method_id == "smi:local/seis/method/source/ML"]
 print(catalog_ml(out, "UUSS"), [(m.mag, m.station_count) for m in ours])
 ```
 
@@ -263,7 +263,7 @@ For PGA, convert first, e.g. `st.remove_response(inventory, output="ACC")` or `s
 
 ## Coming from SourceSpec
 
-| SourceSpec | aseis |
+| SourceSpec | seis |
 |---|---|
 | stress drop and apparent stress in MPa | Pa |
 | fc bounds widened to the starting fc | `fc_min` and `fc_max` hold |

@@ -2,7 +2,7 @@
 title: "About GrowClust"
 ---
 
-Background on `aseis.locate.growclust`: where it comes from, how it was made and checked, and its licence. To use it, see [GrowClust](../user-guide/growclust.qmd).
+Background on `seis.locate.growclust`: where it comes from, how it was made and checked, and its licence. To use it, see [GrowClust](../user-guide/growclust.qmd).
 
 ## Based on
 
@@ -11,7 +11,7 @@ Background on `aseis.locate.growclust`: where it comes from, how it was made and
 
 ## How it was made
 
-`aseis.locate.growclust` is a rewrite in Rust of the Fortran source of GrowClust, routine by routine, and of GrowClust3D.jl for the 3D path, called from Python. The compiled Fortran program and GrowClust3D.jl serve as reference oracles in the tests; they are not shipped. The core keeps the original's km internally; the Python API converts to metres, m/s and s/m at its boundary.
+`seis.locate.growclust` is a rewrite in Rust of the Fortran source of GrowClust, routine by routine, and of GrowClust3D.jl for the 3D path, called from Python. The compiled Fortran program and GrowClust3D.jl serve as reference oracles in the tests; they are not shipped. The core keeps the original's km internally; the Python API converts to metres, m/s and s/m at its boundary.
 
 ## Validation
 
@@ -19,10 +19,10 @@ GrowClust's EXAMPLE (Spanish Springs, 1616 events), read from its files with the
 
 - **Clusters:** the same cluster and counts for every event.
 - **Locations:** the 90th percentiles of the differences, rounded to the metre, are 16 m horizontally and 33 m vertically over all 1616 events (the 882 events no cluster takes keep their input location in both), and 20 m and 94 m over the 734 relocated events; a cutoff at a rounded figure can keep slightly fewer than 90 %.
-- **Automatic grid:** with aseis's automatic grid instead of the control file's, 84.5 % are within 33 m and the main cluster takes 721 events instead of 717.
-- **Largest difference:** 1780 m in depth (event 1043388). It does not come from precision: the original rounds its interpolated velocity model to four decimals before tracing rays (`vzfine.txt`), aseis does not. Traced from the rounded model, aseis matches a double-precision build of the original to the printed digit.
+- **Automatic grid:** with seis's automatic grid instead of the control file's, 84.5 % are within 33 m and the main cluster takes 721 events instead of 717.
+- **Largest difference:** 1780 m in depth (event 1043388). It does not come from precision: the original rounds its interpolated velocity model to four decimals before tracing rays (`vzfine.txt`), seis does not. Traced from the rounded model, seis matches a double-precision build of the original to the printed digit.
 
-The test `tests/oracle_tests/test_growclust.py::test_example_from_files` reproduces these figures. GrowClust3D is compared with GrowClust3D.jl on synthetic data with 3D and distance grids, within metres and milliseconds; the tolerances and their reasons are in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-growclust/PORTING.md).
+The test `tests/oracle_tests/test_growclust.py::test_example_from_files` reproduces these figures. GrowClust3D is compared with GrowClust3D.jl on synthetic data with 3D and distance grids, within metres and milliseconds; the tolerances and their reasons are in [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-growclust/PORTING.md).
 
 ### 3D versus a layered model
 
@@ -31,10 +31,10 @@ The `synthetic3d` example's differential times come from a laterally varying mod
 ```{python}
 #| code-fold: true
 #| code-summary: "Setup: both relocations"
-import aseis.locate.growclust as grow
-import aseis.locate.nonlinloc as nll
-from aseis import examples
-from aseis.core import channel_table, grid
+import seis.locate.growclust as grow
+import seis.locate.nonlinloc as nll
+from seis import examples
+from seis.core import channel_table, grid
 
 ex, ex3 = examples.load(), examples.load("synthetic3d")
 dt3 = ex3.differential_times
@@ -49,7 +49,7 @@ one_d = grow.relocate_tables(events, ex3.inventory, ex.model, differential_times
 ```{python}
 import numpy as np
 
-from aseis.core import proj
+from seis.core import proj
 
 frame = proj.Projection.from_string(ex3.model.attrs["projection"])
 
@@ -70,15 +70,15 @@ print(f"3D model: {spread(three_d):.0f} m, layered model: {spread(one_d):.0f} m"
 ## Differences from the original
 
 - **Precision:** double precision, so grid-search near-ties can differ and results agree statistically ([Validation](#validation)).
-- **Velocity model:** GrowClust interpolates between model points; aseis uses thin constant layers (`gradient_step`) and does not round the fine model.
+- **Velocity model:** GrowClust interpolates between model points; seis uses thin constant layers (`gradient_step`) and does not round the fine model.
 - **Bootstrap:** one random stream per resample (independent of the thread count); fixes the original's broken nonzero `iseed` (gfortran), non-uniform resampling and skipped first pair.
 - **Limits and errors:** no array limits; where the original stops (e.g. an origin-time correction above 50 s), `ValueError`.
 - **`tdifmax`** also drops large negative times, with a warning.
 - **Datum:** the mean elevation of the stations used, not all listed; depths are below sea level, not the datum.
 - **GrowClust3D grids:** NonLinLoc's `AZIMUTHAL_EQUIDIST`, `SIMPLE` and `SDC` grids work, with NonLinLoc's ellipsoids, and projections compare exactly (`==`). `legacy_growclust=True` reads grid projections as GrowClust3D does (PROJ's ellipsoids, PROJ's `aeqd` for NonLinLoc's spherical `AZIMUTHAL_EQUIDIST`; `SIMPLE` and `SDC` refused): positions differ by 4 mm in 100 000 m with `WGS-84` and 4.1 m with `International`, up to 0.33% of the distance with `AZIMUTHAL_EQUIDIST` at 36°N (0.67% at the equator).
-- **3D models:** `aseis.locate.nonlinloc.travel_time_grids` computes a 3D velocity model's grids, by an explicit call.
+- **3D models:** `seis.locate.nonlinloc.travel_time_grids` computes a 3D velocity model's grids, by an explicit call.
 
-Every deviation, with the original routine, the reason and its test: [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-growclust/PORTING.md).
+Every deviation, with the original routine, the reason and its test: [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-growclust/PORTING.md).
 
 ## Controls of the original
 
@@ -101,7 +101,7 @@ The keyword for each control-file, `grow_params.f90` or GrowClust3D.jl name. A k
 
 ## Licence and attribution
 
-GrowClust is Copyright 2016-2024 Daniel T. Trugman (with Peter M. Shearer), and GrowClust3D.jl Copyright Daniel T. Trugman, both under the GNU General Public License v3. `aseis.locate.growclust` is a derivative work of both and is licensed GPL-3.0-only, as is aseis.
+GrowClust is Copyright 2016-2024 Daniel T. Trugman (with Peter M. Shearer), and GrowClust3D.jl Copyright Daniel T. Trugman, both under the GNU General Public License v3. `seis.locate.growclust` is a derivative work of both and is licensed GPL-3.0-only, as is seis.
 
 ## Limits
 

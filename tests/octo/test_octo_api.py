@@ -1,4 +1,4 @@
-"""The Python API of :mod:`aseis.associate.octo` against synthetic truth."""
+"""The Python API of :mod:`seis.associate.octo` against synthetic truth."""
 
 from __future__ import annotations
 
@@ -25,20 +25,20 @@ from octo_helpers import (
     synthetic_picks,
 )
 
-import aseis.associate.octo as po
-import aseis.io as aio
-from aseis.associate.octo import compat
-from aseis.associate.octo import core as core_module
-from aseis.associate.octo.models import (
+import seis.associate.octo as po
+import seis.io as aio
+from seis.associate.octo import compat
+from seis.associate.octo import core as core_module
+from seis.associate.octo.models import (
     _adjust_depth_velocity,
     _node_velocities,
     table_of,
 )
-from aseis.core import tables as T
-from aseis.core import velocity
-from aseis.core.proj import Projection
-from aseis.core.velocity import layered_model
-from aseis.examples import make_synthetic
+from seis.core import tables as T
+from seis.core import velocity
+from seis.core.proj import Projection
+from seis.core.velocity import layered_model
+from seis.examples import make_synthetic
 
 
 @pytest.fixture(scope="module")
@@ -211,7 +211,7 @@ class TestModelClasses:
         model = (
             pd.DataFrame({"depth": [0.0, 20.0], "vp": [6.0, 7.0], "vs": [3.5, 4.0]})
             if velocity == "frame"  # PyOcto's km and km/s
-            else layered_model(  # aseis's m and m/s
+            else layered_model(  # seis's m and m/s
                 depth=[0.0, 20000.0], vp=[6000.0, 7000.0], vs=[3500.0, 4000.0]
             )
         )
@@ -699,8 +699,8 @@ class TestCatalog:
             assert 0 < arr.distance < 1
 
     def test_feeds_the_locators(self, dataset):
-        import aseis.locate.hypoinverse as hi
-        import aseis.locate.nonlinloc as nll
+        import seis.locate.hypoinverse as hi
+        import seis.locate.nonlinloc as nll
 
         picks = _unassociated(dataset)
         tables = po.associate(
@@ -1061,7 +1061,7 @@ class TestOctoAssociator:
 
     @pytest.mark.parametrize("form", ["dataset", "frame", "file"])
     def test_velocity_models_build_tables(self, case, form, tmp_path):
-        """A 1D Dataset, a velocity DataFrame or a model file (aseis's
+        """A 1D Dataset, a velocity DataFrame or a model file (seis's
         forms, in m and m/s) gives a table covering the search volumes of
         all passes (PyOcto's km)."""
         stations, picks, truth = case

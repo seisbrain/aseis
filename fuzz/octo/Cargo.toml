@@ -1,5 +1,5 @@
 [package]
-name = "aseis-octo-fuzz"
+name = "seis-octo-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -10,7 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 ndarray = "0.17"
-aseis-octo = { path = "../../crates/aseis-octo" }
+seis-octo = { path = "../../crates/seis-octo" }
 
 # Not part of the main workspace.
 [workspace]

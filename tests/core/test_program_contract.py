@@ -25,16 +25,16 @@ import numpy as np
 import pytest
 from shared import Unreadable, as_kind, doc_sections, parameter_entries
 
-from aseis.core import tables as T
-from aseis.core._params import Defaults
-from aseis.core.select import preferred_origins
-from aseis.examples import make_synthetic
+from seis.core import tables as T
+from seis.core._params import Defaults
+from seis.core.select import preferred_origins
+from seis.examples import make_synthetic
 
 
 class Program(NamedTuple):
     """One row of the registry."""
 
-    #: The program package, e.g. ``"aseis.source.hash"``.
+    #: The program package, e.g. ``"seis.source.hash"``.
     package: str
     #: The public function that takes the catalog (or the pick table).
     verb: str
@@ -92,7 +92,7 @@ def _catalog_data(**kw):
 
 @cache
 def _growclust_data():
-    from aseis.locate import catalog_differential_times
+    from seis.locate import catalog_differential_times
 
     data = _catalog_data(n_events=12, event_radius=2.0, depth_range=(8.0, 10.0), seed=5)
     data.dts = catalog_differential_times(data.input)
@@ -101,7 +101,7 @@ def _growclust_data():
 
 @cache
 def _hypodd_data():
-    from aseis.locate.hypodd import catalog_differential_times
+    from seis.locate.hypodd import catalog_differential_times
 
     data = _catalog_data(n_events=12, seed=3)
     data.dts = catalog_differential_times(
@@ -112,8 +112,8 @@ def _hypodd_data():
 
 @cache
 def _source_data():
-    import aseis.source as asrc
-    from aseis.examples import make_source
+    import seis.source as asrc
+    from seis.examples import make_source
 
     ds = make_source(n_events=2, n_stations=6)
     return SimpleNamespace(
@@ -149,7 +149,7 @@ _PICK_TABLE = "associate takes a pick table, not a catalog"
 #: One row per catalog-taking program. (pick takes streams.)
 PROGRAMS = {
     "hash": Program(
-        package="aseis.source.hash",
+        package="seis.source.hash",
         verb="focal_mechanisms",
         data=lambda: _catalog_data(n_events=3, n_stations=16, seed=5),
         call=lambda f, x, d, **kw: f(x, d.inventory, d.model, n_trials=4, **kw),
@@ -157,7 +157,7 @@ PROGRAMS = {
         summary=mechanisms,
     ),
     "hypoinverse": Program(
-        package="aseis.locate.hypoinverse",
+        package="seis.locate.hypoinverse",
         verb="locate",
         data=lambda: _catalog_data(n_events=3, seed=5, pick_noise=0.03),
         call=lambda f, x, d, **kw: f(x, d.inventory, d.model, **kw),
@@ -165,7 +165,7 @@ PROGRAMS = {
         summary=origins,
     ),
     "hypodd": Program(
-        package="aseis.locate.hypodd",
+        package="seis.locate.hypodd",
         verb="relocate",
         data=_hypodd_data,
         call=lambda f, x, d, **kw: f(
@@ -175,7 +175,7 @@ PROGRAMS = {
         summary=origins,
     ),
     "nonlinloc": Program(
-        package="aseis.locate.nonlinloc",
+        package="seis.locate.nonlinloc",
         verb="locate",
         data=lambda: _catalog_data(n_events=3, seed=5, pick_noise=0.03),
         call=lambda f, x, d, **kw: f(x, d.inventory, d.model, **_NONLINLOC, **kw),
@@ -183,7 +183,7 @@ PROGRAMS = {
         summary=origins,
     ),
     "growclust": Program(
-        package="aseis.locate.growclust",
+        package="seis.locate.growclust",
         verb="relocate",
         data=_growclust_data,
         call=lambda f, x, d, **kw: f(
@@ -193,7 +193,7 @@ PROGRAMS = {
         summary=origins,
     ),
     "octo": Program(
-        package="aseis.associate.octo",
+        package="seis.associate.octo",
         verb="associate",
         data=_octo_data,
         call=lambda f, x, d, **kw: f(x, d.inventory, d.model, zlim=(0, 30000.0), **kw),
@@ -206,7 +206,7 @@ PROGRAMS = {
         },
     ),
     "source": Program(
-        package="aseis.source",
+        package="seis.source",
         verb="local_magnitudes",
         data=_source_data,
         call=lambda f, x, d, **kw: f(x, d.inventory, d.wa, **kw),
@@ -217,7 +217,7 @@ PROGRAMS = {
 
 #: The program packages whose docstrings are checked: the registry's and
 #: those without a catalog.
-DOC_PACKAGES = sorted({p.package for p in PROGRAMS.values()} | {"aseis.pick"})
+DOC_PACKAGES = sorted({p.package for p in PROGRAMS.values()} | {"seis.pick"})
 
 
 def skip_unless_applies(p: Program, item: str) -> None:
@@ -270,17 +270,17 @@ def test_result_kind_is_fixed(prog):
 @pytest.mark.parametrize("name", ["output", "return_arrays", "with_angles"])
 def test_no_keyword_chooses_the_return_type(name):
     """No public program or core function takes a keyword that chooses its
-    return type: other kinds come from ``aseis.core.to_obspy``,
+    return type: other kinds come from ``seis.core.to_obspy``,
     ``to_pydantic`` and ``to_tables``, raw arrays from ``<verb>_arrays``,
     take-off angles from their own functions
-    (``aseis.core.grid.travel_time_and_angles``,
-    ``aseis.locate.nonlinloc.travel_time_angle_grids``)."""
+    (``seis.core.grid.travel_time_and_angles``,
+    ``seis.locate.nonlinloc.travel_time_angle_grids``)."""
     takers = []
     for package in [
         *DOC_PACKAGES,
-        "aseis.core",
-        "aseis.core.grid",
-        "aseis.core.tables",
+        "seis.core",
+        "seis.core.grid",
+        "seis.core.tables",
     ]:
         module = importlib.import_module(package)
         for attr in module.__all__:

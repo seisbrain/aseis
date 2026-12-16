@@ -3,7 +3,7 @@ title: "About NonLinLoc"
 tbl-colwidths: [40, 60]
 ---
 
-Background on `aseis.locate.nonlinloc`: where it comes from, how it was made and checked, and its licence. To use it, see [NonLinLoc](../user-guide/nonlinloc.qmd).
+Background on `seis.locate.nonlinloc`: where it comes from, how it was made and checked, and its licence. To use it, see [NonLinLoc](../user-guide/nonlinloc.qmd).
 
 ## Based on
 
@@ -11,7 +11,7 @@ NonLinLoc 7.1.07 by Anthony Lomax and contributors [@lomax2000; @lomax2009]: Vel
 
 ## How it was made
 
-`aseis.locate.nonlinloc` is a Rust port of NonLinLoc's C source, computed in double precision, with a Python API on catalogs, tables and arrays. It has two travel-time solvers:
+`seis.locate.nonlinloc` is a Rust port of NonLinLoc's C source, computed in double precision, with a Python API on catalogs, tables and arrays. It has two travel-time solvers:
 
 - `"plfd"` (the default) implements the Podvin-Lecomte method of Time_3d, Grid2Time's solver, written from the paper and from reading Time_3d without translating it.
 - `"fmm"` is an independent fast-marching solver [@sethian1996] with the source singularity factored out [@fomel2009; @treister2016].
@@ -29,7 +29,7 @@ The compiled Vel2Grid, Grid2Time and NLLoc are the reference: the same models, s
 | NLLoc locations on Grid2Time's own grids | grid-search and oct-tree maximum-likelihood hypocenters identical |
 | Catalog `locate` on its own grids, against NLLoc on Grid2Time's | epicenters within 0.03 km, depths within 16 m (`"plfd"`) or 32 m (`"fmm"`) |
 
-`"plfd"` is the default because it is closer to Grid2Time and 6-8 times as fast as `"fmm"` in 3D (2.5-3 times in 2D). For NLLoc's exact numbers, compute the grids with Grid2Time and read them with `aseis.io.read_grid`. Every tolerance, with its measured value and reason: [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-nonlinloc/PORTING.md#differential-tests).
+`"plfd"` is the default because it is closer to Grid2Time and 6-8 times as fast as `"fmm"` in 3D (2.5-3 times in 2D). For NLLoc's exact numbers, compute the grids with Grid2Time and read them with `seis.io.read_grid`. Every tolerance, with its measured value and reason: [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-nonlinloc/PORTING.md#differential-tests).
 
 ## Differences from the original
 
@@ -37,11 +37,11 @@ The compiled Vel2Grid, Grid2Time and NLLoc are the reference: the same models, s
 - **Random draws:** one stream per event (from `seed` and its resource id), independent of threads and other events.
 - **NaN** for missing values; failures reported per event and station, not fatal.
 - **Control files:** text after a statement's values must be a `#` comment (NLLoc ignores any); an `INCLUDE` inside an included file raises (NLLoc loses the rest of the outer control file).
-- **No fixed array limits**; sizes are capped in `aseis.locate.nonlinloc.LIMITS` (`max_grid_nodes`, `max_search_nodes`, `max_octree_nodes`, `max_scatter`, `max_phases`, `max_events`), and several undefined or looping cases are fixed.
+- **No fixed array limits**; sizes are capped in `seis.locate.nonlinloc.LIMITS` (`max_grid_nodes`, `max_search_nodes`, `max_octree_nodes`, `max_scatter`, `max_phases`, `max_events`), and several undefined or looping cases are fixed.
 - **Projections:** `TRANS_MERC` uses Krüger's series, exact where the original's series drifts (3 mm at 500 000 m, 0.4 m at 1 000 000 m) and has a domain; degenerate `LAMBERT` cones are refused.
 - **`legacy_nonlinloc=True`** restores five original behaviors: the minimum-misfit grid-search node, station counts and distances, the QuakeML ellipsoid rotation, the Vp/Vs estimate, and the original `prob_max` (unnormalized for the oct-tree, re-evaluated at the hypocenter for the grid search).
 
-Each difference, with the original routine and the test that shows it: [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-nonlinloc/PORTING.md#deliberate-differences).
+Each difference, with the original routine and the test that shows it: [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-nonlinloc/PORTING.md#deliberate-differences).
 
 ### S picks with a Vp/Vs ratio
 
@@ -88,10 +88,10 @@ The keywords of `locate` and `travel_time_grids` and the NonLinLoc statements th
 
 ## Licence and attribution
 
-NonLinLoc is copyright Anthony Lomax (ALomax Scientific) and contributors and distributed under the GNU General Public License, version 3; its map projections were adapted by A. Lomax from GMT (P. Wessel and W. H. F. Smith). `aseis.locate.nonlinloc` is a derivative work, distributed under aseis's GPL-3.0-only licence with this attribution. The `"plfd"` solver implements the method of P. Podvin's Time_3d, which NonLinLoc distributes under the GPL-3; Time_3d's header asks users to contact P. Podvin for use outside NonLinLoc, which can no longer be done since his death in 2024, and the GPL-3 allows no further restrictions.
+NonLinLoc is copyright Anthony Lomax (ALomax Scientific) and contributors and distributed under the GNU General Public License, version 3; its map projections were adapted by A. Lomax from GMT (P. Wessel and W. H. F. Smith). `seis.locate.nonlinloc` is a derivative work, distributed under seis's GPL-3.0-only licence with this attribution. The `"plfd"` solver implements the method of P. Podvin's Time_3d, which NonLinLoc distributes under the GPL-3; Time_3d's header asks users to contact P. Podvin for use outside NonLinLoc, which can no longer be done since his death in 2024, and the GPL-3 allows no further restrictions.
 
 ## Limits
 
-Not included: NonLinLoc's other programs (Grid2GMT, Vel2Grid3D (3D models come as model grids instead), PhsAssoc, SSST, NLDiffLoc, format converters and grid utilities); `LOCSEARCH MET` and the `LOCMETH` methods other than `EDT`, `EDT_OT_WT`, `EDT_OT_WT_ML` and `GAU_ANALYTIC`; priors, station weighting, elevation corrections, topography, magnitudes; the `GLOBAL` projection; observation formats other than `NLLOC_OBS`; velocity formats other than `LAYER` and model grids. Full list: [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-nonlinloc/PORTING.md#scope).
+Not included: NonLinLoc's other programs (Grid2GMT, Vel2Grid3D (3D models come as model grids instead), PhsAssoc, SSST, NLDiffLoc, format converters and grid utilities); `LOCSEARCH MET` and the `LOCMETH` methods other than `EDT`, `EDT_OT_WT`, `EDT_OT_WT_ML` and `GAU_ANALYTIC`; priors, station weighting, elevation corrections, topography, magnitudes; the `GLOBAL` projection; observation formats other than `NLLOC_OBS`; velocity formats other than `LAYER` and model grids. Full list: [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-nonlinloc/PORTING.md#scope).
 
 ## References

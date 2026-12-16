@@ -1,4 +1,4 @@
-"""Event numbers for integer-id formats (aseis.io._ids, number_events) and
+"""Event numbers for integer-id formats (seis.io._ids, number_events) and
 the writers of those formats refusing other ids."""
 
 from __future__ import annotations
@@ -9,11 +9,11 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-import aseis.io as aio
-from aseis.core import EventTables, to_tables
-from aseis.examples import make_synthetic
-from aseis.io._ids import event_numbers, integer_ids
-from aseis.locate.hypodd import io as hio
+import seis.io as aio
+from seis.core import EventTables, to_tables
+from seis.examples import make_synthetic
+from seis.io._ids import event_numbers, integer_ids
+from seis.locate.hypodd import io as hio
 
 
 def test_integer_ids_keep_their_number():
@@ -98,7 +98,7 @@ def test_integer_ids():
         integer_ids(np.array([2**63], dtype="uint64"), "id")
     assert integer_ids(np.array([7], dtype="uint8"), "id").tolist() == [7]
     for bad in ("smi:a", "007", "+1", " 1", 1.5, float("nan"), True, None, 2**64):
-        with pytest.raises(ValueError, match=r"aseis\.io\.number_events"):
+        with pytest.raises(ValueError, match=r"seis\.io\.number_events"):
             integer_ids(["1", bad], "id")
 
 

@@ -2,7 +2,7 @@
 title: "About source parameters and magnitudes"
 ---
 
-Background on `aseis.source`: its method, validation and licences. To use it, see [Source parameters and magnitudes](../user-guide/source.qmd).
+Background on `seis.source`: its method, validation and licences. To use it, see [Source parameters and magnitudes](../user-guide/source.qmd).
 
 ## Based on
 
@@ -12,7 +12,7 @@ Background on `aseis.source`: its method, validation and licences. To use it, se
 
 ## How it was made
 
-The Rust crate `aseis-source` is written from the published method and the papers SourceSpec cites, following SourceSpec's choices; it is not a transliteration. Each formula is listed with its reference and code location in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-source/PORTING.md). Every quantity is in SI base units. Nothing is random, and each row of a batch depends only on its own inputs, so results do not depend on the number of threads.
+The Rust crate `seis-source` is written from the published method and the papers SourceSpec cites, following SourceSpec's choices; it is not a transliteration. Each formula is listed with its reference and code location in [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-source/PORTING.md). Every quantity is in SI base units. Nothing is random, and each row of a batch depends only on its own inputs, so results do not depend on the number of threads.
 
 ## Method
 
@@ -39,8 +39,8 @@ The Rust crate `aseis-source` is written from the published method and the paper
 Otherwise, ML differs between agencies because of:
 
 - the distance correction (all three curves here are Californian);
-- station corrections, which aseis does not apply;
-- the amplitude: aseis takes zero-to-peak, IASPEI half of peak-to-adjacent-trough;
+- station corrections, which seis does not apply;
+- the amplitude: seis takes zero-to-peak, IASPEI half of peak-to-adjacent-trough;
 - the response's damping: 0.8 in ObsPy's poles, 0.7 in IASPEI's Table 1;
 - the processing before the simulation (pre-filter, band-pass, picks).
 
@@ -52,7 +52,7 @@ Otherwise, ML differs between agencies because of:
 
 ### Comparing with SourceSpec
 
-- **Different grids.** When each program builds its own spectra from the same records, the frequency grids differ. aseis starts one grid at `freq_min` for every spectrum; SourceSpec starts each spectrum's grid at that spectrum's first frequency, which depends on the window length. The weights then differ near the band edges, and so do the fits. On the Crandall Canyon main shock (four stations, same records and settings), the median differences were 0.007 in Mw, 0.004 s in t* and 5% in fc. Stress drop (fc cubed) and energy (attenuation undone exponentially) amplify the differences in fc and t*.
+- **Different grids.** When each program builds its own spectra from the same records, the frequency grids differ. seis starts one grid at `freq_min` for every spectrum; SourceSpec starts each spectrum's grid at that spectrum's first frequency, which depends on the window length. The weights then differ near the band edges, and so do the fits. On the Crandall Canyon main shock (four stations, same records and settings), the median differences were 0.007 in Mw, 0.004 s in t* and 5% in fc. Stress drop (fc cubed) and energy (attenuation undone exponentially) amplify the differences in fc and t*.
 - **Running the oracle tests.** `pytest tests/oracle_tests/test_source.py --oracle`, after `pip install sourcespec==1.8 six` (SourceSpec 1.8 imports `six` without requiring it). (`pytest tests --oracle` also needs the other programs' oracles.)
 - **Current SciPy.** SourceSpec 1.8's `ssp_build_spectra` imports `scipy.integrate.cumtrapz`, which SciPy 1.14 removed. The tests supply `cumulative_trapezoid` under that name for the import only; a full SourceSpec run needs the same around its first import of `ssp_build_spectra` (for example `unittest.mock.patch.object(scipy.integrate, "cumtrapz", scipy.integrate.cumulative_trapezoid, create=True)`).
 - **Current Matplotlib.** Its `ssp_setup.configure` exits on Matplotlib 3.9 or newer. The tests build SourceSpec's configurations directly and never call it. For a full SourceSpec run with plotting off, wrap `configure` in `unittest.mock.patch.object(ssp_setup, "_check_library_versions")`.
@@ -76,14 +76,14 @@ The shape changes what fc means: at fc the Brune spectrum is at half its plateau
 - The ML window starts `signal_pre_time` before the S pick (else P) for `ml_window_length`, with Hutton & Boore by default; SourceSpec takes it from an envelope trigger after P, with Bakun & Joyner by default.
 - Spectral shapes other than Brune's (`n=`, `gamma=`); SourceSpec fits Brune's only.
 - Average radiation patterns only; no station-specific patterns from focal mechanisms yet.
-- More, with the original routine and the test of each, in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-source/PORTING.md).
+- More, with the original routine and the test of each, in [PORTING.md](https://github.com/seisbrain/seis/blob/main/crates/seis-source/PORTING.md).
 
 ## Licence and attribution
 
 - SourceSpec is Copyright 2012–2025 Claudio Satriano, with Emanuela Matrullo and Agnes Chounet (2013–2014), under the CeCILL Free Software License Agreement v2.1, which is GPL-compatible (its Article 5.3.4).
 - The Wood-Anderson poles and zeros and the seismometer simulation are those of ObsPy 1.5.2, Copyright The ObsPy Development Team, LGPL-3.0.
 - The horizontal combinations follow the definitions of gmprocess (USGS, public domain).
-- `aseis-source` is distributed under the repository's GPL-3.0-only licence.
+- `seis-source` is distributed under the repository's GPL-3.0-only licence.
 
 ## Limits
 

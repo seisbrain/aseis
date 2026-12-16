@@ -16,11 +16,11 @@ from obspy import UTCDateTime
 from obspy.core import event as ev
 from obspy.core.inventory import Inventory, Network, Station
 
-from aseis.core import _checks as checks
-from aseis.core import geo, select, times
-from aseis.core import tables as T
-from aseis.core import warnings as aw
-from aseis.core._params import Defaults, reject_unknown
+from seis.core import _checks as checks
+from seis.core import geo, select, times
+from seis.core import tables as T
+from seis.core import warnings as aw
+from seis.core._params import Defaults, reject_unknown
 
 
 class TestSelect:
@@ -112,7 +112,7 @@ class TestSelect:
             select.join_stations(t.picks, inv, how="outer")
 
     def test_join_prebuilt_channel_table(self, small_synthetic, monkeypatch):
-        from aseis.core import stations
+        from seis.core import stations
 
         t = T.to_tables(small_synthetic.catalog)
         chan = stations.channel_table(small_synthetic.inventory)
@@ -180,7 +180,7 @@ class TestSelect:
 
 class TestStations:
     def test_station_level_inventory(self):
-        from aseis.core.stations import StationLookup, channel_table, station_table
+        from seis.core.stations import StationLookup, channel_table, station_table
 
         inv = Inventory(
             networks=[Network("XX", stations=[Station("A", 1.0, 2.0, 3.0)])], source="t"
@@ -197,7 +197,7 @@ class TestStations:
         assert lookup.get("XX", "B") is None
 
     def test_dataframe_input(self):
-        from aseis.core.stations import channel_table
+        from seis.core.stations import channel_table
 
         df = pd.DataFrame(
             {
@@ -385,7 +385,7 @@ class TestTimes:
         with pytest.raises(ValueError, match="2262-04-11"):
             times.to_datetime64(np.array([10**8], dtype="datetime64[D]"))
         with warnings.catch_warnings():
-            # numpy deprecates the generic unit; aseis reads it as all NaT.
+            # numpy deprecates the generic unit; seis reads it as all NaT.
             warnings.simplefilter("ignore", DeprecationWarning)
             generic = np.array([np.datetime64("NaT")])
             assert np.isnat(times.to_datetime64(np.datetime64("NaT")))
@@ -445,7 +445,7 @@ class TestWarnings:
         with pytest.warns(Mine, match="2 event") as record:
             assert api()
         assert record[0].filename == __file__
-        assert issubclass(Mine, aw.AseisWarning) and issubclass(Mine, UserWarning)
+        assert issubclass(Mine, aw.SeisWarning) and issubclass(Mine, UserWarning)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             assert not aw.warn_events(Mine, "x", [])
@@ -471,7 +471,7 @@ class TestWarnings:
             aw.PickSkippedWarning,
             aw.DuplicateWarning,
         ):
-            assert issubclass(kind, aw.AseisWarning)
+            assert issubclass(kind, aw.SeisWarning)
         # A filter on skipped picks catches the duplicate ones too.
         assert issubclass(aw.DuplicatePickWarning, aw.PickSkippedWarning)
         assert not issubclass(aw.DuplicateWarning, aw.PickSkippedWarning)
@@ -616,7 +616,7 @@ class TestGeo:
         )
 
     def test_synthetic_datasets_have_their_own_models(self):
-        from aseis import examples
+        from seis import examples
 
         first = examples.make_synthetic(n_events=1, n_stations=2)
         second = examples.make_synthetic(n_events=1, n_stations=2)
@@ -640,7 +640,7 @@ class TestGeo:
     def test_epicentral_distance(self):
         from obspy.geodetics import gps2dist_azimuth
 
-        from aseis import test
+        from seis import test
 
         metres = test.epicentral_distance(35.0, -120.0, 35.5, -119.0)
         assert metres == pytest.approx(gps2dist_azimuth(35.0, -120.0, 35.5, -119.0)[0])
@@ -649,10 +649,10 @@ class TestGeo:
         # A stand-in for /proc/self/task, so this runs on every platform:
         # the main thread, a pool worker, an unnamed and a named thread, and
         # one that ended while it was read (no comm).
-        from aseis import test
+        from seis import test
 
         tasks = tmp_path / "task"
-        for tid, name in [(os.getpid(), "python"), (1, "aseis-0"), (2, "python")]:
+        for tid, name in [(os.getpid(), "python"), (1, "seis-0"), (2, "python")]:
             (tasks / str(tid)).mkdir(parents=True)
             (tasks / str(tid) / "comm").write_text(name + "\n")
         (tasks / "3").mkdir()
@@ -662,13 +662,13 @@ class TestGeo:
         monkeypatch.setattr(
             test, "Path", lambda p: tasks if p == "/proc/self/task" else real(p)
         )
-        assert test.thread_census() == {"aseis": 1, "unnamed": 1, "named": 1}
+        assert test.thread_census() == {"seis": 1, "unnamed": 1, "named": 1}
         tasks = tmp_path / "missing"  # (no /proc: not Linux; read late)
         with pytest.raises(RuntimeError, match="needs Linux"):
             test.thread_census()
 
     def test_synthetic_dataset_across_antimeridian(self):
-        from aseis.examples import make_synthetic
+        from seis.examples import make_synthetic
 
         data = make_synthetic(n_events=2, n_stations=6, center=(35.0, 179.95))
         lons = [s.longitude for s in data.inventory[0]]
@@ -807,7 +807,7 @@ def test_preferred_origin_is_per_event():
 
 
 def test_station_rules_agree():
-    from aseis.core.stations import StationLookup
+    from seis.core.stations import StationLookup
 
     chans = pd.DataFrame(
         {

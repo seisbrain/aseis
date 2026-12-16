@@ -7,9 +7,9 @@ Octo groups the P and S picks of a continuous pick stream into events. It is bas
 ## Associate a pick table
 
 ```{python}
-import aseis.locate.hypoinverse as hypo
-import aseis.associate.octo as octo
-from aseis import core, examples
+import seis.locate.hypoinverse as hypo
+import seis.associate.octo as octo
+from seis import core, examples
 
 ds = examples.make_synthetic()
 picks = core.to_tables(ds.catalog).picks.drop(columns="event_id")  # unassociated
@@ -21,7 +21,7 @@ cat = core.to_obspy(located)  # an ObsPy catalog, e.g. to write QuakeML
 ```
 
 - **Picks:** a pick table (network, station, location, channel, phase_hint and time columns, as `EventTables.picks` or `obsplus.picks_to_df`). P and S first arrivals count (`Pg`, `Sn`, ...); other picks are left out with a warning.
-- **Result:** always event tables (`aseis.core.EventTables`), one event per association, with a preferred origin (method `octo`), its picks and arrivals, ready for any locator or relocator. `core.to_obspy` and `core.to_pydantic` convert them. Each pick keeps its `resource_id`, to join back to the input rows.
+- **Result:** always event tables (`seis.core.EventTables`), one event per association, with a preferred origin (method `octo`), its picks and arrivals, ready for any locator or relocator. `core.to_obspy` and `core.to_pydantic` convert them. Each pick keeps its `resource_id`, to join back to the input rows.
 - **Search volume:** the stations' extent plus `padding` m, `zlim` m below sea level, in a transverse Mercator projection centred on the stations (`projection` to change it).
 - **Other layers:** `associate_tables` and `associate_arrays` work on DataFrames and arrays.
 
@@ -29,7 +29,7 @@ cat = core.to_obspy(located)  # an ObsPy catalog, e.g. to write QuakeML
 
 | `model` | Travel times |
 |---|---|
-| 1D model `xarray.Dataset` (`aseis.core.velocity.layered_model`) or its file path | a table computed by aseis's 2D eikonal solver |
+| 1D model `xarray.Dataset` (`seis.core.velocity.layered_model`) or its file path | a table computed by seis's 2D eikonal solver |
 | `(vp, vs)` pair (m/s) | homogeneous |
 | `octo.TravelTimeTable.read(path)` | a PyOcto table file |
 | `octo.StationSpecificVelocityModel1D(path, tolerance, association_cutoff_distance)` | one table per station ([below](#one-table-per-station)) |
@@ -57,7 +57,7 @@ A negative `zlim[0]` searches above sea level. A table built from a 1D model sta
 
 ## Use one table per station {#one-table-per-station}
 
-`StationSpecificVelocityModel1D.create_model` writes one table per station into a directory, with the station `z_padding_thickness` below its table's top. Its arguments are in km, as in PyOcto (the velocity model is an aseis model in m and m/s). Every station needs padding up to `zlim[0]`. Tables are named `NET.STA.LOC` (an empty location gives `NET.STA.`):
+`StationSpecificVelocityModel1D.create_model` writes one table per station into a directory, with the station `z_padding_thickness` below its table's top. Its arguments are in km, as in PyOcto (the velocity model is an seis model in m and m/s). Every station needs padding up to `zlim[0]`. Tables are named `NET.STA.LOC` (an empty location gives `NET.STA.`):
 
 ```{python}
 import tempfile
@@ -93,7 +93,7 @@ print(len(events.events), len(events.picks))  # 6 192
 
 ## Set the main options
 
-Options left `None` take `aseis.associate.octo.DEFAULTS`; lengths in m, times in s.
+Options left `None` take `seis.associate.octo.DEFAULTS`; lengths in m, times in s.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -110,14 +110,14 @@ Set `tolerance` and `pick_match_tolerance` from how well the model and the locat
 
 ## Run PyOcto scripts
 
-Scripts written for PyOcto run with `import aseis.associate.octo as pyocto` in place of `import pyocto`: `OctoAssociator`, `VelocityModel0D`, `VelocityModel1D` and `StationSpecificVelocityModel1D` take PyOcto's arguments in its units (km, km/s) and return its DataFrames. pyproj CRS objects and PROJ strings of transverse Mercator and UTM projections are converted to aseis projections.
+Scripts written for PyOcto run with `import seis.associate.octo as pyocto` in place of `import pyocto`: `OctoAssociator`, `VelocityModel0D`, `VelocityModel1D` and `StationSpecificVelocityModel1D` take PyOcto's arguments in its units (km, km/s) and return its DataFrames. pyproj CRS objects and PROJ strings of transverse Mercator and UTM projections are converted to seis projections.
 
 ## Coming from PyOcto
 
 | PyOcto 0.2.2 | Octo |
 |---|---|
 | km and km/s | `associate`, `associate_tables`, `associate_arrays`: m, m/s and s; the PyOcto classes keep km |
-| tables by pyrocko | tables by aseis's eikonal solvers: travel times differ slightly ([details](../about/octo.qmd#differences-from-the-original)) |
+| tables by pyrocko | tables by seis's eikonal solvers: travel times differ slightly ([details](../about/octo.qmd#differences-from-the-original)) |
 | a search above a station's table runs with no travel times there | `associate` raises; `OctoAssociator` keeps PyOcto's behaviour |
 | a rare cache bug regroups a few events | fixed; `legacy_pyocto=True` reproduces PyOcto exactly |
 

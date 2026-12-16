@@ -3,11 +3,11 @@
 //! allocation.
 #![no_main]
 
-use aseis_octo::TravelTimeTable;
+use seis_octo::TravelTimeTable;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let dir = std::env::temp_dir().join(format!("aseis-octo-fuzz-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("seis-octo-fuzz-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("table");
     if std::fs::write(&path, data).is_err() {
@@ -16,6 +16,6 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(t) = TravelTimeTable::read(&path) {
         assert_eq!(t.p_times().len(), t.nx() * t.nz());
         assert!(t.p_times().iter().chain(t.s_times()).all(|v| v.is_finite()));
-        let _ = t.interpolate(1.5, 0.5, aseis_octo::Phase::S);
+        let _ = t.interpolate(1.5, 0.5, seis_octo::Phase::S);
     }
 });

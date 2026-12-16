@@ -7,7 +7,7 @@ import warnings
 import pytest
 from obspy import read_events
 
-from aseis.examples import make_synthetic
+from seis.examples import make_synthetic
 
 
 @pytest.fixture(scope="session")

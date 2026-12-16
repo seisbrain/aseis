@@ -1,12 +1,12 @@
-"""Shared data of the aseis.source tests."""
+"""Shared data of the seis.source tests."""
 
 from __future__ import annotations
 
 import warnings
 from functools import cache
 
-import aseis.source as asrc
-from aseis.examples import make_source
+import seis.source as asrc
+from seis.examples import make_source
 
 #: True parameters of the default dataset's two events.
 MW = (2.5, 3.5)

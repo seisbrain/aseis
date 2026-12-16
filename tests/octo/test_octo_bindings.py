@@ -1,4 +1,4 @@
-"""The Rust bindings ``aseis._aseis.octo``: tables, models, validation,
+"""The Rust bindings ``seis._seis.octo``: tables, models, validation,
 zero copy, fuzzing and thread-count determinism."""
 
 from __future__ import annotations
@@ -8,7 +8,6 @@ import sys
 
 import numpy as np
 import pytest
-from aseis._aseis import octo as R
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
@@ -21,9 +20,10 @@ from octo_helpers import (
     limits_m,
     synthetic_picks,
 )
+from seis._seis import octo as R
 from shared import run_with_threads
 
-from aseis.test import assert_runs_on_aseis_pool
+from seis.test import assert_runs_on_seis_pool
 
 F, INT = np.float64, np.int64
 
@@ -435,7 +435,7 @@ import pickle, sys
 import numpy as np
 from octo_helpers import (SMALL, VP_M, VS_M, grid_stations, in_metres, limits_m,
     synthetic_picks)
-from aseis._aseis import octo as R
+from seis._seis import octo as R
 stations = grid_stations(6)
 picks, _ = synthetic_picks(stations, 40, gap=20.0, false_per_event=20)
 stations = in_metres(stations)
@@ -464,14 +464,14 @@ def test_same_results_for_any_thread_count():
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc")
-def test_runs_on_aseis_pool():
+def test_runs_on_seis_pool():
     here = os.path.dirname(__file__)
-    assert_runs_on_aseis_pool(
+    assert_runs_on_seis_pool(
         f"import sys; sys.path.insert(0, {here!r})\n"
         "import numpy as np\n"
         "from octo_helpers import SMALL, VP_M, VS_M, grid_stations, in_metres, "
         "limits_m, synthetic_picks\n"
-        "from aseis._aseis import octo as R\n"
+        "from seis._seis import octo as R\n"
         "s = grid_stations()\n"
         "p, _ = synthetic_picks(s, 30, gap=20.0)\n"
         "s = in_metres(s)\n"

@@ -16,13 +16,13 @@ from obspy.core.event import Pick, WaveformStreamID
 from obspy.geodetics import gps2dist_azimuth
 from shared import doc_sections, parameter_entries
 
-import aseis.locate.hypoinverse as hp
-from aseis.core import tables as T
-from aseis.core import velocity
-from aseis.core.geo import metres_to_degrees
-from aseis.core.traveltime import first_arrival
-from aseis.examples import make_synthetic
-from aseis.locate.hypoinverse import (
+import seis.locate.hypoinverse as hp
+from seis.core import tables as T
+from seis.core import velocity
+from seis.core.geo import metres_to_degrees
+from seis.core.traveltime import first_arrival
+from seis.examples import make_synthetic
+from seis.locate.hypoinverse import (
     DEFAULTS,
     HYPOINVERSE_DEFAULTS,
     STATUS,
@@ -583,7 +583,7 @@ def test_a_3d_velocity_model_is_refused(dataset, keyword):
     )
     models = {"velocity_model": dataset.model, keyword: grid}
     match = (
-        "Hypoinverse supports 1D velocity models only; .*aseis.locate.nonlinloc.locate"
+        "Hypoinverse supports 1D velocity models only; .*seis.locate.nonlinloc.locate"
     )
     with pytest.raises(ValueError, match=match):
         locate(dataset.catalog, dataset.inventory, **models)
@@ -641,7 +641,7 @@ def test_origin_table_reads_older_and_missing_comments(dataset):
     tables = T.to_tables(cat)
     origins = tables.origins.copy()
     rows = np.flatnonzero(origins["method_id"].str.endswith("/hypoinverse"))
-    # aseis 0.1.0 wrote the model depth in km to 0.01 km and the datum to 1 m;
+    # seis 0.1.0 wrote the model depth in km to 0.01 km and the datum to 1 m;
     # without comments the columns are missing.
     origins.at[rows[0], "comments"] = (
         "Hypoinverse model depth 2.45 km, depth datum 710 m",

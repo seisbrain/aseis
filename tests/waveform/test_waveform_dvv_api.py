@@ -1,4 +1,4 @@
-"""The dv/v functions of `aseis.waveform` on traces: synthetic truth, lag
+"""The dv/v functions of `seis.waveform` on traces: synthetic truth, lag
 conventions, statuses and warnings."""
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ import obspy
 import pandas as pd
 import pytest
 
-import aseis.waveform as wf
-from aseis import examples
+import seis.waveform as wf
+from seis import examples
 
 TRUTH = [0.004, -0.002, 0.0]
 
