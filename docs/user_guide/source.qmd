@@ -2,7 +2,7 @@
 title: "Source parameters and magnitudes"
 ---
 
-`aseis.source` measures earthquake sources from response-removed records: displacement spectra of P or S windows, Brune fits with whole-path attenuation and the source parameters that follow from them (Mw, corner frequency, t*, seismic moment, source radius, static stress drop, radiated energy, Me, apparent stress), their event averages, peak ground motion, and local magnitudes from Wood-Anderson amplitudes.
+`aseis.source` measures earthquake sources from response-removed records: displacement spectra of P or S windows, fits of a source spectrum (Brune's by default, see [Spectral shape](#spectral-shape)) with whole-path attenuation and the source parameters that follow from them (Mw, corner frequency, t*, seismic moment, source radius, static stress drop, radiated energy, Me, apparent stress), their event averages, peak ground motion, and local magnitudes from Wood-Anderson amplitudes.
 
 Every quantity is in SI base units: m, s, Hz, m/s, kg/m³, N·m, J and Pa; angles in degrees.
 
@@ -87,7 +87,7 @@ print(station_mag.waveform_id.get_seed_string(), f"Mw {station_mag.mag:.2f}, wei
 | two horizontal components | larger, geometric mean, vector sum, RotD50, RotD100 | `asrc.horizontal_peaks` |
 | velocity records | Wood-Anderson records | `asrc.wood_anderson` |
 | Wood-Anderson records, catalog with picks, stations | `ML` magnitudes, station magnitudes and `AML` amplitudes in the catalog | `asrc.local_magnitudes` |
-| numbers | conversions | `asrc.moment_magnitude`, `asrc.seismic_moment`, `asrc.energy_magnitude`, `asrc.local_magnitude`, `asrc.brune_spectrum`, `asrc.radiation_pattern` |
+| numbers | conversions | `asrc.moment_magnitude`, `asrc.seismic_moment`, `asrc.energy_magnitude`, `asrc.local_magnitude`, `asrc.source_spectrum`, `asrc.radiation_pattern` |
 
 Each step is one call; none removes the instrument response, filters or reads files. With real data, remove the response first and keep the result: aseis's `Stream` methods return a new stream and leave the input as it was, so `vel = st.remove_response(inventory, output="VEL")`, not `st.remove_response(...)` alone (see [Real data](#real-data)).
 
@@ -214,7 +214,39 @@ The event table counts the contributors to each average: `<name>_count` (fits) a
 params.filter(regex=r"^event_id$|^n_stations$|_count$|_stations$")
 ```
 
-**Missing energy.** A fit with status 0 can still have no radiated energy: its `energy`, `me` and `apparent_stress` are then NaN and its `energy_status` says why. Status 3 means the noise window's energy integral is at least the signal's (noisy records, or a noise window with other arrivals). Status 2 means fewer than two fitted frequencies with a finite noise spectrum fall in the energy band, and status 4 that the integrals overflow. `fit_spectra` names these fits in one `EnergyFailedWarning`. Their Mw, fc and stress drop still count, and the energy averages leave them out, so `energy_count` can be lower than `mw_count` (each parameter rejects its own outliers, so the counts can also differ for other reasons). Lowering `energy_freq_max` to where the signal clearly exceeds the noise often gives an energy, but the finite-bandwidth correction then restores more of it.
+**Missing energy.** A fit with status 0 can still have no radiated energy: its `energy`, `me` and `apparent_stress` are then NaN and its `energy_status` says why. Status 3 means the noise window's energy integral is at least the signal's (noisy records, or a noise window with other arrivals). Status 2 means fewer than two fitted frequencies with a finite noise spectrum fall in the energy band, status 4 that the integrals overflow, and status 5 that the fitted [shape](#spectral-shape) has no finite energy to correct the band's to (n at or near 1.5 or below), or a corner too gradual to evaluate. `fit_spectra` names these fits in one `EnergyFailedWarning`. Their Mw, fc and stress drop still count, and the energy averages leave them out, so `energy_count` can be lower than `mw_count` (each parameter rejects its own outliers, so the counts can also differ for other reasons). Lowering `energy_freq_max` to where the signal clearly exceeds the noise often gives an energy, but the finite-bandwidth correction then restores more of it.
+
+## Spectral shape
+
+`fit_spectra` fits Brune's spectrum by default. Two keywords change its shape, `Ω(f) = Ω0 / (1 + (f/fc)^(γn))^(1/γ)`, and stay fixed during the fit: `n=` is the fall-off above the corner (default 2) and `gamma=` the sharpness of the corner (default 1). `asrc.source_spectrum` evaluates a shape:
+
+```{python}
+#| code-fold: true
+#| code-summary: "Plot code"
+#| fig-alt: "Log-log source spectra normalized by their plateau against frequency over corner frequency: Brune, Boatwright with a sharper corner and the same slope, and an n = 3 shape falling faster above the corner."
+fig, ax = plt.subplots(figsize=(6, 3.5), layout="constrained")
+f = np.geomspace(0.01, 100, 400)
+for label, n, gamma in [("Brune", 2.0, 1.0), ("Boatwright, gamma=2", 2.0, 2.0), ("n=3", 3.0, 1.0)]:
+    mw = asrc.source_spectrum(f, 0.0, 1.0, 0.0, n=n, gamma=gamma)
+    ax.loglog(f, 10 ** (1.5 * mw), label=label)
+ax.set_xlabel("f / fc")
+ax.set_ylabel("Ω / Ω0")
+ax.legend()
+plt.show()
+```
+
+To choose a shape, fit the candidates and compare their misfits. The example's records are Brune pulses, so the default fits best; the others also move fc and t*, and put some fits at an fc bound (`FitFailedWarning`):
+
+```{python}
+rows = []
+for label, kw in [("Brune", {}), ("Boatwright", {"gamma": 2.0}), ("n=3", {"n": 3.0})]:
+    shaped = asrc.fit_spectra(data.catalog, data.inventory, data.model, spec, **kw)
+    good = shaped[shaped.status == 0]
+    rows.append({"shape": label, "fits": len(good), "misfit": good.misfit.median()})
+pd.DataFrame(rows).round(4)
+```
+
+**When to use which:** keep the default (Brune, as SourceSpec) unless the misfits say otherwise; use `gamma=2` (Boatwright) for spectra with a sharper corner, and another `n` for a fall-off steeper or shallower than f⁻². Compare corner frequencies and stress drops only between fits of one shape: the radius constants turn a corner frequency into a radius the same way whatever the shape. With `n` at or below 1.5 the radiated energy is NaN (`energy_status` 5).
 
 ## Peak ground motion
 
