@@ -113,7 +113,7 @@ os.chdir("../..")
 
 ## Configuration
 
-`None` takes the value in `aseis.hypoinverse.DEFAULTS`, which matches Hypoinverse (`HYPOINVERSE_DEFAULTS`) except `trial_depth` (7000 m there) and `reading_error` (0.15 s). See also [Results and inplace](basics.qmd#results-and-inplace).
+`None` takes the value in `aseis.hypoinverse.DEFAULTS`, which matches Hypoinverse's own (`hypo.HYPOINVERSE_DEFAULTS`) except `trial_depth` (7000 m there) and `reading_error` (0.15 s). For Hypoinverse's, pass them as keywords, merged with any overrides: `hypo.locate(cat, inv, model, **(hypo.HYPOINVERSE_DEFAULTS | {"fix_depth": True}))`. See also [Results and inplace](basics.qmd#results-and-inplace).
 
 | Option | Default | Original | Meaning |
 |---|---|---|---|

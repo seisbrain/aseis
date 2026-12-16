@@ -398,6 +398,11 @@ def test_settings():
     assert out["status"][0] == 0
     out = _hyp.locate(**data, p_model=model, hypoinverse_defaults=True)
     assert out["trial_depth"][0] == 7000.0
+    # The public preset, passed as keywords, is the binding's switch.
+    own = locate_arrays(**data, p_model=model, **hp.HYPOINVERSE_DEFAULTS)
+    assert set(own) == set(out)
+    for key in out:
+        np.testing.assert_array_equal(np.asarray(own[key]), np.asarray(out[key]))
     for settings_, match in (
         ({"damping": 3}, "unexpected keyword argument 'damping'"),
         ({"config": {}}, "unexpected keyword argument 'config'"),
