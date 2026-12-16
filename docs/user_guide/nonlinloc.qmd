@@ -169,7 +169,7 @@ The control file is read as NLLoc reads it:
 |---|---|
 | `#` | Starts a comment, as a line or a trailing word (`LOCSIG` and `LOCCOM` keep theirs). Other text after a statement's values is an error. |
 | `INCLUDE <file>` | Replaced by the file's statements; a relative path is relative to `root=` (default: the current directory). Text input with a relative `INCLUDE` needs `root=`. |
-| `LOCMETH` Vp/Vs ratio | A positive ratio becomes `control["locate"]["vp_vs_ratio"]`: S times are the P times times the ratio, so P grids suffice. |
+| `LOCMETH` Vp/Vs ratio | A positive ratio becomes `control["locate"]["vp_vs_ratio"]`: S times are the P times times the ratio, so P grids suffice; with S grids too, an S pick without a used P pick takes the S grid ([details](about/nonlinloc.qmd#s-picks-with-a-vpvs-ratio)). |
 
 Dropped picks give one `PickSkippedWarning` per call; `out["dropped_pick"]` and `out["dropped_reason"]` list them.
 
@@ -272,7 +272,7 @@ Every reader and writer: [NonLinLoc files](../reference/index.qmd#nonlinloc-file
 | `method` | `"EDT_OT_WT"` | `"EDT"`, `"EDT_OT_WT"`, `"EDT_OT_WT_ML"` or `"GAU_ANALYTIC"`. |
 | `sigma_time` | 0.2 | Model error added to pick errors (s). |
 | `pick_uncertainty` | 0.05 | Error of picks without one (s). |
-| `vp_vs_ratio` | None | S times from the P grids times this ratio; None uses S grids. |
+| `vp_vs_ratio` | None | S times from the P grids times this ratio; None uses S grids ([with both](about/nonlinloc.qmd#s-picks-with-a-vpvs-ratio)). |
 | `solver` | `"plfd"` | `"plfd"` or `"fmm"` for grids computed from `velocity_model`. |
 | `seed` | 0 | Seed of the pdf samples. |
 

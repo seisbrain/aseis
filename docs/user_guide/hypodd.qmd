@@ -90,7 +90,7 @@ len(dt)
 | `phases` | `"PS"` | `"P"`, `"S"` or `"PS"`. |
 | `max_distance` | 150000 | Largest station distance (m) from the cluster centroid. |
 | `min_obs_ct`, `min_obs_cc` | 8, 0 | Catalog and cross-correlation observations linking a pair into a cluster. |
-| `solver` | SVD up to 50 events, else LSQR | `"svd"` (errors; ≤ 200 events per cluster) or `"lsqr"`. |
+| `solver` | SVD up to 50 events, else LSQR | `"svd"` (errors; ≤ 200 events per call) or `"lsqr"`. |
 | `iterations` | for the data given | (n, 10) array ([below](#iteration-sets)). |
 
 All options: [`aseis.hypodd.relocate`](../reference/hypodd.relocate.qmd). Depths are from the model top; stations below it are moved onto it.

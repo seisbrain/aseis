@@ -133,7 +133,7 @@ os.chdir("../..")
 
 : `ssprings.inp` (GrowClust's EXAMPLE) in aseis {tbl-colwidths="[40,60]"}
 
-- **Travel-time grid:** without the `tt_*` keywords aseis chooses one from the events and stations (`aseis.growclust.table_grid`); `table.attrs["travel_time_grid"]` gives the grid used. The depth spacing is also the model's sampling step, so another grid can change merges. An event deeper than the last table depth, or a station farther than the last distance, is an error.
+- **Travel-time grid:** without the `tt_*` keywords aseis chooses one from the events and stations (`aseis.growclust.table_grid`); `table.attrs["travel_time_grid"]` gives the grid used. The depth spacing is also the model's sampling step, so another grid can change merges. An event deeper than the last table depth, or a station farther than the last distance, is an error; when the spacing does not divide the range, the last node falls short of `tt_dep1` or `tt_del1` (0 to 10500 m by 2000 m ends at 10000 m).
 - **Model datum:** the file's depths are below GrowClust's datum (mean station elevation with station format 2, else sea level); pass it as `datum=` (m) and get depths below sea level.
 - **Ids:** event ids are the file's numbers, as text.
 - **The original's output:** `grow.io.read_catalog` and `grow.io.read_clusters` read its catalog and cluster files with the result table's columns, to compare.
@@ -207,7 +207,6 @@ A merge's `rms` covers only the pairs linking the two clusters, at that moment's
 | Depths below the datum, km | Depths below sea level, m; the datum is the mean elevation of the stations used |
 | `rmin`, `nboot`, ... in a control file | Keywords (`min_cc`, `n_bootstrap`); the old names raise `TypeError` naming the new one |
 | Single precision, rounded fine model | Double precision: results agree statistically, not digit for digit ([validation](about/growclust.qmd#validation)) |
-| Nonzero `iseed` broken (gfortran) | Bootstrap fixed, one random stream per resample |
 | `tdifmax` | Also drops large negative times, with a warning |
 | Stops on bad input | `ValueError` |
 

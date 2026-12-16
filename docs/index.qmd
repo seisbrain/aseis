@@ -2,7 +2,7 @@
 description: "Process waveforms, pick and associate phases, locate and relocate earthquakes and find focal mechanisms in Python, on ObsPy streams and catalogs, pandas tables or numpy arrays."
 ---
 
-Hypoinverse, NonLinLoc, GrowClust, HypoDD, HASH, PyOcto, FilterPicker, source parameters and ObsPy's waveform processing, rewritten in Rust and called from Python on ObsPy objects, pandas tables or numpy arrays. One `pip install`, nothing to compile.
+Process waveforms, pick and associate phases, locate and relocate earthquakes, find focal mechanisms and measure magnitudes, on ObsPy objects, pandas tables or numpy arrays. aseis runs established programs (Hypoinverse, NonLinLoc, GrowClust, HypoDD, HASH, PyOcto, FilterPicker, ObsPy's processing) rewritten in Rust: one `pip install`, nothing to compile.
 
 ## Install
 
@@ -39,9 +39,9 @@ print(f"depth {depth:.0f} m (true {ex.truth.depth[0]:.0f} m)")
 ## Programs
 
 ::: {.gd-cta-grid .aseis-programs}
-[[Process · Waveforms]{.gd-cta-title} [ObsPy Trace and Stream in Rust]{.gd-cta-desc}](user-guide/waveform.qmd){.gd-cta-card}
+[[Process · Waveforms]{.gd-cta-title} [Filter, trim, merge, cross-correlate]{.gd-cta-desc}](user-guide/waveform.qmd){.gd-cta-card}
 
-[[Process · Responses]{.gd-cta-title} [StationXML and remove_response in Rust]{.gd-cta-desc}](user-guide/inventory.qmd){.gd-cta-card}
+[[Process · Responses]{.gd-cta-title} [Read StationXML, remove responses]{.gd-cta-desc}](user-guide/inventory.qmd){.gd-cta-card}
 
 [[Pick · aseis.pick]{.gd-cta-title} [STA/LTA, FilterPicker, Baer, AR-AIC]{.gd-cta-desc}](user-guide/pick.qmd){.gd-cta-card}
 
@@ -56,6 +56,8 @@ print(f"depth {depth:.0f} m (true {ex.truth.depth[0]:.0f} m)")
 [[Relocate · HypoDD]{.gd-cta-title} [Double difference]{.gd-cta-desc}](user-guide/hypodd.qmd){.gd-cta-card}
 
 [[Mechanisms · HASH]{.gd-cta-title} [P polarities, S/P ratios]{.gd-cta-desc}](user-guide/hash.qmd){.gd-cta-card}
+
+[[Measure · Source]{.gd-cta-title} [Mw, stress drop, ML, peak motion]{.gd-cta-desc}](user-guide/source.qmd){.gd-cta-card}
 :::
 
 ## Quick tour

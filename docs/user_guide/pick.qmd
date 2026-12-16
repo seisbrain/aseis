@@ -58,7 +58,7 @@ apick.refine(st, picks, window=(1.0, 0.5))         # AIC onsets
 apick.characteristic(st, "classic", sta=0.5, lta=10.0)  # a Stream of functions
 ```
 
-Each function has an `*_arrays` form on numpy arrays that returns sample indices ([API reference](../reference/index.qmd)).
+Each function has an `*_arrays` form on numpy arrays that returns a dict of arrays: sample indices, no times (`characteristic_arrays` returns the functions themselves, `refine_arrays` one sample per pick; [API reference](../reference/index.qmd#phase-picking)).
 
 ::: {.callout-warning}
 ## Picks for association
@@ -93,7 +93,7 @@ Options left `None` take `aseis.pick.DEFAULTS[method]`. Windows are in seconds.
 | `ar_aic` | `low`, `high` (1, 20 Hz), `sta_p`, `lta_p`, `sta_s`, `lta_s`, `s_pick` (True) |
 | `refine` | `window` ((1.0, 0.5): before, after) |
 
-Every option is documented in the [API reference](../reference/pick.filterpicker.qmd).
+Every option is documented in the [API reference](../reference/index.qmd#phase-picking).
 
 ## Filter before picking {#filtering-before-picking}
 
@@ -170,7 +170,8 @@ Pick times lie on the sample grid, so rounding recovers the indices:
 ```{python}
 tr = st[0]
 start = pd.Timestamp(tr.stats.starttime.ns)  # nanoseconds since 1970
-rows = generic[generic["channel"] == tr.stats.channel]
+nslc = ["network", "station", "location", "channel"]
+rows = generic[(generic[nslc] == [tr.stats[k] for k in nslc]).all(axis=1)]
 seconds = (rows["time"] - start).dt.total_seconds()
 (seconds * tr.stats.sampling_rate).round().astype(int).tolist()
 ```

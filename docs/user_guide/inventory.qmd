@@ -42,7 +42,7 @@ print(type(lazy).__name__, len(lazy), lazy.get_contents()["channels"][:2])
 print("equal to ObsPy's:", lazy == obspy.read_inventory(io.BytesIO(xml.getvalue())))
 ```
 
-The inventory is lazy: ObsPy's `Network`, `Station` and `Channel` objects are built the first time the networks are used (iterating, indexing, `write`, `plot`, comparing, `+=`). `len`, `str`, `get_contents`, `select`, `get_response`, `get_coordinates`, `copy`{.gd-no-link}, pickling and `remove_response` work without building them, so a large file is quick to read and use. Other formats, URLs and compressed files are read by ObsPy.
+The inventory is lazy, so a large file is quick to read: `len`, `get_contents`, `select`, `get_response`, `get_coordinates` and `remove_response` work without building ObsPy's network objects ([details](about/inventory.qmd#the-lazy-inventory)). Other formats, URLs and compressed files are read by ObsPy.
 
 ## Evaluate a response spectrum
 

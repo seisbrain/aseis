@@ -53,7 +53,7 @@ print(len(events.events), "events")
 
 ## Search above sea level
 
-A negative `zlim[0]` searches above sea level. A table built from a 1D model starts at the model's top, so start the first layer at or above `zlim[0]` (for stations about 2000 m up, at −2000 m). `associate` raises a `ValueError` when `zlim[0]` is above the table's top, or reaches above a station lying below the top: then start the model at or below the lowest station, or [use one table per station](#one-table-per-station).
+A negative `zlim[0]` searches above sea level. A table built from a 1D model starts at the model's top, or at sea level if the model starts below it, and the stations are moved to that depth. To search above sea level, start the first layer at or above `zlim[0]` (for stations about 2000 m up, at −2000 m). `associate` raises a `ValueError` when `zlim[0]` is above the table's top, or when the search reaches above a station lying below the top: start the model at or below the lowest station and keep `zlim[0]` at or below it, or [use one table per station](#one-table-per-station).
 
 ## Use one table per station {#one-table-per-station}
 
@@ -117,7 +117,7 @@ Scripts written for PyOcto run with `import aseis.pyocto as pyocto` in place of 
 | PyOcto 0.2.2 | aseis |
 |---|---|
 | km and km/s | `associate`, `associate_tables`, `associate_arrays`: m, m/s and s; the PyOcto classes keep km |
-| tables by pyrocko | tables by aseis's eikonal solvers, exact in a half-space where pyrocko's is up to 2.4% slow |
+| tables by pyrocko | tables by aseis's eikonal solvers: travel times differ slightly ([details](about/pyocto.qmd#differences-from-the-original)) |
 | a search above a station's table runs with no travel times there | `associate` raises; `OctoAssociator` keeps PyOcto's behaviour |
 | a rare cache bug regroups a few events | fixed; `legacy_pyocto=True` reproduces PyOcto exactly |
 

@@ -29,7 +29,7 @@ print(f"RMS residual {o.quality.standard_error:.4f} s")
 
 | Option | Default | Meaning |
 |---|---|---|
-| `trial_depth` | 5000.0 | Trial depth (m below the model top); a list tries each and keeps the best. |
+| `trial_depth` | 5000.0 | Trial depth (m below the model top; below sea level for gradient models); a list tries each and keeps the best. An event with a catalog depth starts there instead, unless `use_catalog_trial=False`. |
 | `fix_depth` | False | Hold the depth at the trial depth. |
 | `use_catalog_trial` | True | Start at each event's origin, else below the station with the earliest weighted P. |
 | `min_stations` | 4 | Fewest weighted readings to locate. |
@@ -124,7 +124,7 @@ print(f"largest spread {spread.max():.0f} m")
 
 ## Locate sources near or above the stations {#depth-datum}
 
-Hypoinverse's model has no absolute elevation: its top is hung at each event's depth datum, the mean elevation of the closest stations (at or above `min_datum_elevation`), and the stations sit on it (station delays stand in for elevation corrections). So shifting every layer of the model changes nothing, and no source can be shallower than `-depth_datum` m below sea level:
+A layered or table model (not a gradient model, CRL or CRV, whose depths are below sea level) has no absolute elevation: its top is hung at each event's depth datum, the mean elevation of the closest stations (at or above `min_datum_elevation`), and the stations sit on it (station delays stand in for elevation corrections). So shifting every layer of the model changes nothing, and no source can be shallower than `-depth_datum` m below sea level:
 
 ```{python}
 from aseis.core import velocity

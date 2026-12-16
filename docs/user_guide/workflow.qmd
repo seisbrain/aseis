@@ -74,7 +74,7 @@ The programs take the picks as given. Check four things first:
 - **Status:** no program reads `evaluation_status` or `evaluation_mode`, so rejected picks are used. Drop them yourself; whether to keep unreviewed (automatic or preliminary) picks is your call.
 - **Phases:** `P`, `S` and their first-arrival aliases (`Pg`, `Pn`, `Pb`, `P*` ...) are used; other hints (`?`, `pP`, `PKP`) are left out. In a catalog, a pick without a hint takes the phase of its arrival; in a pick table it is left out.
 - **Stations:** a pick takes its channel's coordinates, else those of its station's first channel. Picks at unknown stations are left out with a `MissingStationWarning`.
-- **Repeated readings:** programs treat two P picks of one event at one station differently (Hypoinverse uses both, NonLinLoc and the differential times the first). Keep one per station and phase yourself; for picks without events, check `tables.picks` after association the same way.
+- **Repeated readings:** two P picks of one event at one station on different channels are treated differently: Hypoinverse uses both, NonLinLoc the first of each station, location and phase, and the differential times the first of each station and phase. Keep one per station and phase yourself. This needs picks grouped by `event_id` (as in the example); for picks without events, check `tables.picks` after association the same way.
 
 ```{python}
 #| code-fold: true
