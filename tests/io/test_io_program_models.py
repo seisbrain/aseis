@@ -256,19 +256,23 @@ def test_pyocto(files, tmp_path):
     picks = to_tables(ds.catalog).picks.drop(columns="event_id")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        want = octo.associate(picks, ds.inventory, ds.model, zlim=(0, 30))
+        want = octo.associate(picks, ds.inventory, ds.model, zlim=(0, 30000.0))
         got = octo.associate(
-            picks, ds.inventory, files["csv"], location_model=files["nc"], zlim=(0, 30)
+            picks,
+            ds.inventory,
+            files["csv"],
+            location_model=files["nc"],
+            zlim=(0, 30000.0),
         )
     same_tables(got, want)
     assert len(want.events)
     with pytest.raises(ValueError, match="PyOcto supports 1D velocity models only"):
-        octo.associate(picks, ds.inventory, files["3d"], zlim=(0, 30))
-    a = octo.travel_time_table(files["csv"], xdist=50.0, zdist=20.0)
-    b = octo.travel_time_table(ds.model, xdist=50.0, zdist=20.0)
+        octo.associate(picks, ds.inventory, files["3d"], zlim=(0, 30000.0))
+    a = octo.travel_time_table(files["csv"], xdist=50000.0, zdist=20000.0)
+    b = octo.travel_time_table(ds.model, xdist=50000.0, zdist=20000.0)
     np.testing.assert_array_equal(a.p_times, b.p_times)
     # a file that is neither a model nor a table
     for size in (20, 10):  # (shorter than a table's header, or not)
         (tmp_path / "junk").write_bytes(b"\x00" * size)
         with pytest.raises(aio.FormatError, match="nor is it a PyOcto travel-time"):
-            octo.associate(picks, ds.inventory, tmp_path / "junk", zlim=(0, 30))
+            octo.associate(picks, ds.inventory, tmp_path / "junk", zlim=(0, 30000.0))

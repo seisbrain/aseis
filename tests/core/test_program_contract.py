@@ -182,7 +182,7 @@ PROGRAMS = {
         package="aseis.pyocto",
         verb="associate",
         data=_pyocto_data,
-        call=lambda f, x, d, **kw: f(x, d.inventory, d.model, zlim=(0, 30), **kw),
+        call=lambda f, x, d, **kw: f(x, d.inventory, d.model, zlim=(0, 30000.0), **kw),
         bad=(dict(tolerance=-1.0), "tolerance"),
         summary=origins,
         skip={
