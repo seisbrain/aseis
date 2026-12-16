@@ -2,7 +2,7 @@
 description: "Process waveforms, pick and associate phases, locate and relocate earthquakes and find focal mechanisms in Python, on ObsPy streams and catalogs, pandas tables or numpy arrays."
 ---
 
-Process waveforms, pick and associate phases, locate and relocate earthquakes, find focal mechanisms and measure magnitudes, on ObsPy objects, pandas tables or numpy arrays. aseis runs established programs (Hypoinverse, NonLinLoc, GrowClust, HypoDD, HASH, PyOcto, FilterPicker, ObsPy's processing) rewritten in Rust: one `pip install`, nothing to compile.
+Every step from waveforms and picks to locations, mechanisms and magnitudes, on ObsPy objects, pandas tables or numpy arrays. aseis runs established programs (Hypoinverse, NonLinLoc, GrowClust, HypoDD, HASH, PyOcto, FilterPicker, ObsPy's processing) rewritten in Rust: one `pip install`, nothing to compile.
 
 ## Install
 
