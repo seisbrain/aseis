@@ -6,7 +6,7 @@ import warnings
 from functools import cache
 
 import aseis.source as asrc
-from aseis.testing import make_source_dataset
+from aseis.examples import make_source
 
 #: True parameters of the default dataset's two events.
 MW = (2.5, 3.5)
@@ -17,7 +17,7 @@ T_STAR = 0.02
 @cache
 def dataset():
     """Two events at eight stations, Brune pulses of known Mw, fc and t*."""
-    return make_source_dataset(n_events=2, n_stations=8, mw=MW, fc=FC, t_star=T_STAR)
+    return make_source(n_events=2, n_stations=8, mw=MW, fc=FC, t_star=T_STAR)
 
 
 @cache

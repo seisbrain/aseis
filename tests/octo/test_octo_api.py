@@ -38,7 +38,7 @@ from aseis.core import tables as T
 from aseis.core import velocity
 from aseis.core.proj import Projection
 from aseis.core.velocity import layered_model
-from aseis.testing import make_synthetic_dataset
+from aseis.examples import make_synthetic
 
 
 @pytest.fixture(scope="module")
@@ -589,7 +589,7 @@ class TestArraysAndFrames:
 
 @pytest.fixture(scope="module")
 def dataset():
-    return make_synthetic_dataset(n_events=6, n_stations=16, pick_noise=0.02)
+    return make_synthetic(n_events=6, n_stations=16, pick_noise=0.02)
 
 
 def _unassociated(ds, n_false: int = 30, seed: int = 0) -> pd.DataFrame:

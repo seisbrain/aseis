@@ -32,9 +32,9 @@ from aseis.core import warnings as aw
 from aseis.core._params import Defaults
 from aseis.core.proj import Projection, as_projection
 from aseis.core.velocity import layered_model
+from aseis.examples import make_synthetic
 from aseis.locate import nonlinloc as nll
 from aseis.locate.nonlinloc.core import _search_grid
-from aseis.testing import make_synthetic_dataset
 
 
 @pytest.fixture(scope="module")
@@ -205,7 +205,7 @@ def test_default_grids_ignore_which_stations_are_picked():
     """The default grids' top and reach come from all stations: an event
     picked only at sea-level stations gets the same origin whether or not
     another event of the call has picks at an elevated station."""
-    ds = make_synthetic_dataset(n_events=2, n_stations=8, station_radius=5.0, seed=5)
+    ds = make_synthetic(n_events=2, n_stations=8, station_radius=5.0, seed=5)
     high = ds.inventory[0][0]
     high.elevation = 300.0
     for cha in high.channels:
@@ -781,7 +781,7 @@ def test_correlated_errors(synthetic):
     A correlation length correlates the errors of nearby stations: the
     weights and the misfit change, the locations stay near the truth.
     """
-    noisy = make_synthetic_dataset(pick_noise=0.05, seed=3)
+    noisy = make_synthetic(pick_noise=0.05, seed=3)
     _, plain = with_arrays(nll.locate, noisy.catalog, noisy.inventory, noisy.model)
     _, corr = with_arrays(
         nll.locate,
@@ -951,7 +951,7 @@ def test_invalid_arguments(synthetic):
         nll.locate(ds.catalog, ds.inventory, ds.model, solver="podvin")
     with pytest.raises(TypeError):
         nll.locate(ds.catalog, ds.inventory, ds.model, nonsense=1)
-    # keywords of aseis.reference.nonlinloc.locate, some former, name their
+    # keywords of aseis.testing.reference.nonlinloc.locate, some former, name their
     # replacement
     for old, new in [
         ("margin_km", "margin"),
@@ -976,7 +976,7 @@ def test_legacy_flag_changes_only_the_documented_values(synthetic):
     """``legacy_nonlinloc`` reproduces the original's Vp/Vs estimate (pair 0
     left out, ``B`` not squared); the location is unchanged."""
     ds = synthetic
-    noisy = make_synthetic_dataset(pick_noise=0.05, seed=3)
+    noisy = make_synthetic(pick_noise=0.05, seed=3)
     _, new = with_arrays(nll.locate, noisy.catalog, noisy.inventory, noisy.model)
     _, old = with_arrays(
         nll.locate, noisy.catalog, noisy.inventory, noisy.model, legacy_nonlinloc=True
@@ -1080,7 +1080,7 @@ def test_networks_across_the_antimeridian():
     )
     assert abs(abs(centre.longitude) - 180.0) < 1e-9
     # a dataset at longitude 0 turned by 179.95 degrees (picks unchanged)
-    ds = make_synthetic_dataset(n_events=2, center=(-17.0, 0.0), seed=4)
+    ds = make_synthetic(n_events=2, center=(-17.0, 0.0), seed=4)
 
     def turn(lon):
         return (lon + 179.95 + 180.0) % 360.0 - 180.0

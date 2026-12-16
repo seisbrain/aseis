@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import shared
 
-from aseis.reference import _programs as programs
+from aseis.testing.reference import _programs as programs
 
 TESTS = Path(__file__).resolve().parents[1]
 

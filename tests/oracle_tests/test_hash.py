@@ -1,4 +1,4 @@
-"""The rewrite against the original HASH (``aseis.reference.hash``)."""
+"""The rewrite against the original HASH (``aseis.testing.reference.hash``)."""
 
 from __future__ import annotations
 
@@ -15,10 +15,10 @@ from obspy.core.event import OriginUncertainty
 from shared import requires_reference
 
 from aseis.core._params import Defaults
+from aseis.examples import make_synthetic
 from aseis.io import hash as hio
-from aseis.reference.hash import focal_mechanisms as reference
 from aseis.source.hash import DEFAULTS, focal_mechanisms, focal_mechanisms_arrays
-from aseis.testing import make_synthetic_dataset
+from aseis.testing.reference.hash import focal_mechanisms as reference
 
 pytestmark = requires_reference("hash_aseis")
 
@@ -27,7 +27,7 @@ MECHANISM = (120.0, 50.0, -60.0)
 
 @pytest.fixture(scope="module")
 def dataset():
-    ds = make_synthetic_dataset(
+    ds = make_synthetic(
         n_events=24,
         n_stations=24,
         mechanism=MECHANISM,
@@ -84,7 +84,7 @@ def test_defaults_come_from_the_port(dataset, monkeypatch):
     assert {"n_trials", "azimuth_uncertainty", "takeoff_uncertainty"} <= shared
     assert all(ref[name].default == port[name].default for name in shared)
     # Changed defaults reach hash_aseis.
-    mod = importlib.import_module("aseis.reference.hash.core")
+    mod = importlib.import_module("aseis.testing.reference.hash.core")
     changed = dict(
         min_observations=7,
         max_azimuthal_gap=80.0,

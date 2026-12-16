@@ -18,8 +18,9 @@ from hypothesis import strategies as st
 from shared import run_with_threads
 
 from aseis.core.velocity import layer_nodes
+from aseis.examples import DEFAULT_MODEL
 from aseis.locate.growclust import TravelTimeTables, relocate_arrays
-from aseis.testing import DEFAULT_MODEL, assert_runs_on_aseis_pool
+from aseis.testing import assert_runs_on_aseis_pool
 
 EVENT_COLUMNS = {
     "event_index",
@@ -671,7 +672,7 @@ POOL_CALLS = {
     "relocate model": (
         "from aseis._aseis import growclust as g\n"
         "from aseis.core.velocity import layer_nodes\n"
-        "from aseis.testing import DEFAULT_MODEL\n"
+        "from aseis.examples import DEFAULT_MODEL\n"
         "a, _ = cluster_arrays(n_events=10, seed=3)\n"
         "depth, vp = layer_nodes(DEFAULT_MODEL, 60000.0, 'P')\n"
         "_, vs = layer_nodes(DEFAULT_MODEL, 60000.0, 'S')\n"

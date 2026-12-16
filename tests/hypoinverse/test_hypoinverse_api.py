@@ -21,6 +21,7 @@ from aseis.core import tables as T
 from aseis.core import velocity
 from aseis.core.geo import metres_to_degrees
 from aseis.core.traveltime import first_arrival
+from aseis.examples import make_synthetic
 from aseis.locate.hypoinverse import (
     DEFAULTS,
     HYPOINVERSE_DEFAULTS,
@@ -38,12 +39,11 @@ from aseis.locate.hypoinverse import (
     weight_code,
     write_crh,
 )
-from aseis.testing import make_synthetic_dataset
 
 
 @pytest.fixture(scope="module")
 def dataset():
-    return make_synthetic_dataset(n_events=6, seed=5)
+    return make_synthetic(n_events=6, seed=5)
 
 
 def horizontal(origin, row):

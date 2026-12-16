@@ -11,9 +11,9 @@ from hypothesis import strategies as st
 
 import aseis.io as aio
 from aseis.core import EventTables, to_tables
+from aseis.examples import make_synthetic
 from aseis.io._ids import event_numbers, integer_ids
 from aseis.locate.hypodd import io as hio
-from aseis.testing import make_synthetic_dataset
 
 
 def test_integer_ids_keep_their_number():
@@ -47,7 +47,7 @@ def test_numbers_are_unique_and_keep_integers(ids):
 
 
 def _tables() -> EventTables:
-    ds = make_synthetic_dataset(n_events=3, n_stations=4)
+    ds = make_synthetic(n_events=3, n_stations=4)
     tables = to_tables(ds.catalog)
     ids = tables.events["event_id"].tolist()
     new = dict(zip(ids, ["smi:local/a", "12", "007"], strict=True))
@@ -82,7 +82,7 @@ def test_number_events_numbers_every_table():
 
 
 def test_number_events_takes_catalogs():
-    ds = make_synthetic_dataset(n_events=2, n_stations=4)
+    ds = make_synthetic(n_events=2, n_stations=4)
     numbered, mapping = aio.number_events(ds.catalog)
     assert sorted(mapping.values()) == [1, 2]
     assert set(numbered.events["event_id"]) == {"1", "2"}

@@ -1,4 +1,5 @@
-"""The rewrite against the original Hypoinverse (``aseis.reference.hypoinverse``).
+"""The rewrite against the original Hypoinverse
+(``aseis.testing.reference.hypoinverse``).
 
 Both run on the same catalogs through their ObsPy-level APIs. The
 reference wrapper writes picks rounded to 0.01 s and reads results from
@@ -21,9 +22,9 @@ import pytest
 from obspy.geodetics import gps2dist_azimuth
 from shared import requires_reference
 
+from aseis.examples import make_synthetic
 from aseis.locate.hypoinverse import locate, origin_table
-from aseis.reference.hypoinverse import locate as reference
-from aseis.testing import make_synthetic_dataset
+from aseis.testing.reference.hypoinverse import locate as reference
 
 pytestmark = requires_reference("hyp2000")
 
@@ -44,7 +45,7 @@ TOLERANCE = dict(
 
 @pytest.fixture(scope="module", params=[0.0, 0.05], ids=["exact", "noisy"])
 def dataset(request):
-    return make_synthetic_dataset(
+    return make_synthetic(
         n_events=12,
         n_stations=20,
         station_radius=60000.0,
@@ -247,7 +248,7 @@ def printed_letters(path) -> dict[int, tuple[str, str]]:
 def test_remark_and_quality_match_the_printed_ones(dataset, case, legacy, tmp_path):
     data, both, port, commands, qualities, remarks = LETTER_CASES[case]
     if data is not None:
-        dataset = make_synthetic_dataset(n_events=12, seed=1, **data)
+        dataset = make_synthetic(n_events=12, seed=1, **data)
     # The wrapper's H71 terminator format: 1 with trials on the terminators.
     on_terminator = both.get("fix_depth", False) or not both.get(
         "use_catalog_trial", True
@@ -302,7 +303,7 @@ def test_remark_and_quality_match_the_printed_ones(dataset, case, legacy, tmp_pa
 
 @pytest.fixture(scope="module")
 def one_event():
-    return make_synthetic_dataset(n_events=1, seed=5, pick_noise=0.03)
+    return make_synthetic(n_events=1, seed=5, pick_noise=0.03)
 
 
 def solution(cat):

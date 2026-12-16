@@ -570,8 +570,8 @@ def spectra(
     Examples
     --------
     >>> import aseis.source as asrc
-    >>> from aseis import testing
-    >>> data = testing.make_source_dataset(n_events=1, n_stations=4)
+    >>> from aseis import examples
+    >>> data = examples.make_source(n_events=1, n_stations=4)
     >>> spec = asrc.spectra(data.catalog, data.stream)
     >>> int(spec.combined.sum())
     4
@@ -921,8 +921,8 @@ def fit_spectra(
     Examples
     --------
     >>> import aseis.source as asrc
-    >>> from aseis import testing
-    >>> data = testing.make_source_dataset(n_events=1, n_stations=4, mw=3.0)
+    >>> from aseis import examples
+    >>> data = examples.make_source(n_events=1, n_stations=4, mw=3.0)
     >>> spec = asrc.spectra(data.catalog, data.stream)
     >>> fits = asrc.fit_spectra(data.catalog, data.inventory, data.model, spec)
     >>> bool(abs(fits.mw.median() - 3.0) < 0.05)
@@ -1534,8 +1534,8 @@ def local_magnitudes(
     Examples
     --------
     >>> import aseis.source as asrc
-    >>> from aseis import testing
-    >>> data = testing.make_source_dataset(n_events=1, n_stations=4)
+    >>> from aseis import examples
+    >>> data = examples.make_source(n_events=1, n_stations=4)
     >>> wa = asrc.wood_anderson(data.stream)
     >>> cat = asrc.local_magnitudes(data.catalog, data.inventory, wa)
     >>> cat[0].preferred_magnitude().magnitude_type

@@ -4,7 +4,7 @@ every parser (valid text with at most one aspect perturbed: never a crash,
 only ``ValueError``; on a seeded sample the success path is reached often).
 
 The files in ``data/`` were written by the original programs (Vel2Grid,
-Grid2Time and NLLoc v7.1.07) for ``aseis.testing.make_synthetic_dataset``
+Grid2Time and NLLoc v7.1.07) for ``aseis.examples.make_synthetic``
 and cut to a few lines.
 """
 

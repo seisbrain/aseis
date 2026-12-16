@@ -1,7 +1,13 @@
 """
-Example datasets for trying out the programs.
+Example datasets with known truth, for trying out and testing the programs.
 
-Every program page of the documentation starts from one of these:
+- `load()` returns one of the named datasets (`names()`) as an `Example`:
+  every guide of the documentation starts from one.
+- `make_synthetic()` and `make_source()` make new datasets with your own
+  sizes, geometry, noise and seed (`SyntheticExample`, `SourceExample`),
+  and `make_dvv_pair()` waveforms of known velocity changes.
+- `double_couple_tensor()` and `radiation()` give the polarities and
+  amplitudes of a mechanism, as the datasets use them.
 
 ```python
 import aseis.locate.hypoinverse as hypo
@@ -26,13 +32,30 @@ from aseis.core._relative import catalog_differential_times
 from aseis.core.grid import station_label, travel_time_and_angles
 from aseis.core.proj import Projection
 from aseis.core.velocity import layered_to_grid
-from aseis.testing import (
+from aseis.examples._synthetic import (
+    DEFAULT_MODEL,
+    SourceExample,
+    SyntheticExample,
     double_couple_tensor,
-    make_synthetic_dataset,
+    make_dvv_pair,
+    make_source,
+    make_synthetic,
     radiation,
 )
 
-__all__ = ["Example", "load", "names"]
+__all__ = [
+    "DEFAULT_MODEL",
+    "Example",
+    "SourceExample",
+    "SyntheticExample",
+    "double_couple_tensor",
+    "load",
+    "make_dvv_pair",
+    "make_source",
+    "make_synthetic",
+    "names",
+    "radiation",
+]
 
 
 @dataclass
@@ -69,7 +92,7 @@ class Example:
 
 
 def _synthetic() -> Example:
-    data = make_synthetic_dataset(n_events=12, n_stations=16, seed=3)
+    data = make_synthetic(n_events=12, n_stations=16, seed=3)
     return Example(
         catalog=data.catalog,
         inventory=data.inventory,
@@ -90,7 +113,7 @@ _DEPTH = np.arange(-1000.0, 25500.0, _SPACING)
 def _synthetic3d() -> Example:
     import aseis.locate.nonlinloc as nll
 
-    data = make_synthetic_dataset(n_events=12, n_stations=16, seed=3)
+    data = make_synthetic(n_events=12, n_stations=16, seed=3)
     projection = Projection.from_trans(_FRAME)
     model = layered_to_grid(data.model, _X, _X, _DEPTH, projection, spacing=_SPACING)
     # 10% faster toward the east, varying over about 30 km

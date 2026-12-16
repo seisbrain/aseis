@@ -19,6 +19,7 @@ from obspy.core.event import Origin, ResourceIdentifier
 
 from aseis.core import warnings as aw
 from aseis.core.tables import to_tables
+from aseis.examples import make_synthetic
 from aseis.locate import catalog_differential_times
 from aseis.locate.growclust import (
     GrowClustWarning,
@@ -28,14 +29,13 @@ from aseis.locate.growclust import (
     relocate,
     relocate_tables,
 )
-from aseis.testing import make_synthetic_dataset
 
 SHIFTS = {"hshiftmax": 10000.0, "vshiftmax": 10000.0}
 
 
 @pytest.fixture(scope="module")
 def dataset():
-    return make_synthetic_dataset(
+    return make_synthetic(
         n_events=12, event_radius=2000.0, depth_range=(8000.0, 10000.0), seed=5
     )
 
@@ -624,7 +624,7 @@ def test_reference_inputs_are_built_independently(dataset):
     from obspy.core.inventory import Station
 
     from aseis.core.stations import station_table
-    from aseis.reference.growclust.core import _reference_origin, _station_rows
+    from aseis.testing.reference.growclust.core import _reference_origin, _station_rows
 
     cat = dataset.catalog.copy()
     cat[1].preferred_origin_id = cat[2].origins[0].resource_id
@@ -650,7 +650,7 @@ def test_reference_station_reader_reads_missing_values(dataset, tmp_path, monkey
     elevation); the largest distance skips NaN coordinates and is computed
     in blocks of events."""
     from aseis.core.stations import station_table
-    from aseis.reference.growclust import core as ref
+    from aseis.testing.reference.growclust import core as ref
 
     table = station_table(dataset.inventory)
     odd = table.astype({"network": object, "elevation": object})

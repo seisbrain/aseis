@@ -1,6 +1,6 @@
 # Porting notes: PyOcto 0.2.2 to Rust
 
-The original is PyOcto 0.2.2 by Jannes Münchmeyer (MIT; Münchmeyer, 2024, Seismica 3(1)), the PyPI package `pyocto==0.2.2`: a C++ core (`src/OctoAssociator.cpp`, `src/VelocityModel.cpp`, `src/types.cpp`) behind pybind11, and a Python layer (`src/pyocto/associator.py`). It is not vendored. The differential oracle is the package itself, installed into the test environment (`pip install pyocto==0.2.2`, which compiles the C++ core; `ASEIS_PYOCTO=1 scripts/build_reference.sh`) and wrapped by `aseis.reference.pyocto`. The MIT notice is kept in `LICENSE-PYOCTO` and in the header of `src/lib.rs`.
+The original is PyOcto 0.2.2 by Jannes Münchmeyer (MIT; Münchmeyer, 2024, Seismica 3(1)), the PyPI package `pyocto==0.2.2`: a C++ core (`src/OctoAssociator.cpp`, `src/VelocityModel.cpp`, `src/types.cpp`) behind pybind11, and a Python layer (`src/pyocto/associator.py`). It is not vendored. The differential oracle is the package itself, installed into the test environment (`pip install pyocto==0.2.2`, which compiles the C++ core; `ASEIS_PYOCTO=1 scripts/build_reference.sh`) and wrapped by `aseis.testing.reference.pyocto`. The MIT notice is kept in `LICENSE-PYOCTO` and in the header of `src/lib.rs`.
 
 ## What is ported
 

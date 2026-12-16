@@ -6,7 +6,7 @@ import numpy as np
 import obspy
 from obspy import UTCDateTime
 
-from aseis import testing
+from aseis import examples
 
 DTYPES = ("float64", "float32", "int64", "int32", "int16")
 LENGTHS = (1, 2, 3, 5, 17, 256, 1001)
@@ -145,16 +145,14 @@ def dataset_with_waveforms(
     *, n_events=5, n_stations=8, pick_noise=0.03, noise=0.05, seed=3
 ):
     """
-    A synthetic catalog (`aseis.testing.make_synthetic_dataset`) and event
+    A synthetic catalog (`aseis.examples.make_synthetic`) and event
     waveforms in which every arrival is a wavelet at its exact time (a P
     wavelet on HHZ, an S wavelet on HHN and HHE), with picks that are the
     exact arrivals plus Gaussian noise of ``pick_noise`` s (data noise
     ``noise`` times the wavelet peak). Returns the
     noisy catalog, the stream, the exact catalog and the inventory.
     """
-    data = testing.make_synthetic_dataset(
-        n_events=n_events, n_stations=n_stations, seed=seed
-    )
+    data = examples.make_synthetic(n_events=n_events, n_stations=n_stations, seed=seed)
     exact = data.catalog
     noisy = exact.copy()
     rng = np.random.default_rng(seed)

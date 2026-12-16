@@ -1,5 +1,5 @@
 """The rewrite against the original HypoDD and ph2dt (black-box binaries
-run by :mod:`aseis.reference.hypodd`) on synthetic catalogs.
+run by :mod:`aseis.testing.reference.hypodd`) on synthetic catalogs.
 
 Tolerances: hypoDD.reloc prints latitudes and longitudes to 1e-6 degrees
 (0.1 m) and depths to 1 m. Each test states what it measured; its caps
@@ -47,10 +47,10 @@ import aseis.locate.hypodd as hypodd
 from aseis.core._relative import DT_COLUMNS, catalog_differential_times
 from aseis.core.stations import station_table
 from aseis.core.velocity import layered_model
+from aseis.examples import make_synthetic
 from aseis.locate.hypodd import io
-from aseis.reference import hypodd as reference
-from aseis.reference._programs import run_program
-from aseis.testing import make_synthetic_dataset
+from aseis.testing.reference import hypodd as reference
+from aseis.testing.reference._programs import run_program
 
 pytestmark = requires_reference("ph2dt", "hypoDD")
 
@@ -220,7 +220,7 @@ def test_tiny_negative_weights_keep_their_flag(tmp_path):
     keep every flagged pair."""
     from obspy.core.event import Arrival
 
-    data = make_synthetic_dataset(n_events=12, seed=3)
+    data = make_synthetic(n_events=12, seed=3)
     first = data.catalog[0]
     origin = first.preferred_origin()
     for pick in first.picks:
@@ -248,7 +248,7 @@ def test_reference_keeps_the_first_of_repeated_pick_ids(tmp_path):
     real pick at that station."""
     from copy import deepcopy
 
-    data = make_synthetic_dataset(n_events=12, seed=3)
+    data = make_synthetic(n_events=12, seed=3)
     event = data.catalog[0]
     picks = event.picks
     first = picks[0]
@@ -360,7 +360,7 @@ def test_defaults_match_the_reference(tmp_path):
     in depth, 4.32 ms in origin time beyond the print resolution and
     errors within 0.74%."""
     dataset = rounded(
-        make_synthetic_dataset(
+        make_synthetic(
             n_events=12, n_stations=32, seed=3, station_radius=160000.0, pick_noise=0.01
         )
     )
@@ -386,7 +386,7 @@ def test_borehole_stations_under_a_velocity_inversion(tmp_path):
     lid's base: the port does the same, and the residuals of one
     iteration agree."""
     model = layered_model([0.0, 5000.0], [8000.0, 4000.0], [4600.0, 2300.0])
-    dataset = make_synthetic_dataset(
+    dataset = make_synthetic(
         n_events=10,
         n_stations=12,
         model=model,
@@ -472,8 +472,8 @@ def test_borehole_stations_under_a_velocity_inversion(tmp_path):
 def test_reference_argument_errors(noisy, monkeypatch, tmp_path):
     from types import SimpleNamespace
 
-    from aseis.reference._programs import ProgramError
-    from aseis.reference.hypodd import core as reference_core
+    from aseis.testing.reference._programs import ProgramError
+    from aseis.testing.reference.hypodd import core as reference_core
 
     args = (noisy.catalog, noisy.inventory, noisy.model)
     with pytest.raises(ValueError, match="give cross_dt"):
@@ -559,7 +559,7 @@ def test_500_events_match_the_reference(tmp_path):
     0.82 m and 1.61 m, and the change of input alone moves some depths by
     more than 5 m: the differences come from the differential times."""
     n = 500
-    ds = make_synthetic_dataset(
+    ds = make_synthetic(
         n_events=n,
         n_stations=30,
         pick_noise=0.01,
@@ -681,7 +681,7 @@ def test_read_inputs_matches_the_compiled_hypodd(tmp_path, data, top_shift):
     data counts within 3: reweighting in single precision moves a few
     observations across the residual cutoffs.
     """
-    from aseis.reference._programs import run_program
+    from aseis.testing.reference._programs import run_program
 
     kinds = {"both": ("cc", "ct"), "ct": ("ct",), "cc": ("cc",)}[data]
     write_hypodd_files(

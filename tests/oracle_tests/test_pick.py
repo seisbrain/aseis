@@ -1,6 +1,6 @@
 """
 Differential tests against FilterPicker 1.1.0 (PyPI ``filterpicker``, see
-:mod:`aseis.reference.pick`); the ObsPy pickers are compared in
+:mod:`aseis.testing.reference.pick`); the ObsPy pickers are compared in
 ``tests/pick/test_pick_reference.py``. Legacy mode
 (``legacy_filterpicker110=True``) reproduces the original's picks and
 characteristic function to 1e-12 relative.
@@ -17,7 +17,7 @@ from pick_helpers import RATE, wavelet
 from shared import requires_reference
 
 import aseis.pick as ap
-import aseis.reference.pick as ref
+import aseis.testing.reference.pick as ref
 
 pytestmark = requires_reference("filterpicker")
 

@@ -1,6 +1,6 @@
 """
 Event collection and focal mechanism rows shared by `aseis.source.hash` and
-the reference wrapper `aseis.reference.hash`, so both read a catalog
+the reference wrapper `aseis.testing.reference.hash`, so both read a catalog
 the same way. Both work on the shared event tables
 (`aseis.core.tables`), so ObsPy and obsplus pydantic catalogs and
 event tables are all accepted.

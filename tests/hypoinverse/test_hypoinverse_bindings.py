@@ -1303,7 +1303,7 @@ sys.path.insert(0, {here!r})
 from hypoinverse_helpers import EVENTS, exact_picks, layered
 from aseis._aseis import hypoinverse as _hyp
 import aseis.locate.hypoinverse as hp
-from aseis.testing import make_synthetic_dataset
+from aseis.examples import make_synthetic
 model = layered()
 data = exact_picks(model, EVENTS)
 out = _hyp.locate(**data, p_model=model)
@@ -1312,7 +1312,7 @@ _hyp.trial_datums(**data, p_model=model, **trials)
 model.ray(np.linspace(0, 50, 100), np.full(100, 5.0), np.zeros(100))
 x = np.full(100, 38.0)
 _hyp.distance_azimuth(x, x, x, x)
-d = make_synthetic_dataset()
+d = make_synthetic()
 hp.locate(d.catalog, d.inventory, d.model)
 """
 

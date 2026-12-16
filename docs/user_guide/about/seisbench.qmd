@@ -20,7 +20,7 @@ SeisBench filters, resamples and merges the stream it is given with ObsPy's meth
 
 ## Validation
 
-With `pytest --oracle` and `seisbench==0.13.0` on CPU PyTorch, PhaseNet's `original` weights on synthetic records of four events at ten stations (`aseis.testing.make_source_dataset()` with 3% noise):
+With `pytest --oracle` and `seisbench==0.13.0` on CPU PyTorch, PhaseNet's `original` weights on synthetic records of four events at ten stations (`aseis.examples.make_source()` with 3% noise):
 
 - `pick()` equals `picks_table(model.classify(...).picks)` and `characteristic()` equals `model.annotate()` sample for sample, for ObsPy and aseis streams.
 - At thresholds of 0.1 PhaseNet picks 39 of the 40 P and 39 of the 40 S arrivals, all within 0.2 s of the true times (about 0.08 s early on these pulses); Octo associates them into the four events.

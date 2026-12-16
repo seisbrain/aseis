@@ -138,7 +138,7 @@ _CATALOG_KEYWORDS = tuple(
     if k not in ("projection", "use_prior_weights", "keep_scatter", "keep_pdf")
 )
 
-#: Keywords of `aseis.reference.nonlinloc.locate()`, some former, and their
+#: Keywords of `aseis.testing.reference.nonlinloc.locate()`, some former, and their
 #: names here.
 _REPLACED = {
     "margin_km": "margin (m)",

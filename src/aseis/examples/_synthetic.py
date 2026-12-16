@@ -1,16 +1,9 @@
-"""Synthetic datasets for testing and trying out the program interfaces."""
+"""Synthetic example datasets with known truth."""
 
 from __future__ import annotations
 
-import json
 import math
-import os
-import re
-import subprocess
-import sys
-from collections import Counter
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -25,7 +18,7 @@ from obspy.core.event import (
     WaveformStreamID,
 )
 from obspy.core.inventory import Channel, Network, Station
-from obspy.geodetics import gps2dist_azimuth, kilometers2degrees
+from obspy.geodetics import gps2dist_azimuth
 
 from aseis.core._keys import id_string
 from aseis.core.geo import wrap_longitude
@@ -43,8 +36,24 @@ DEFAULT_MODEL = layered_model(
 
 
 @dataclass
-class SyntheticDataset:
-    """A synthetic catalog with exact picks and the true event parameters."""
+class SyntheticExample:
+    """
+    A synthetic catalog with exact picks and the true event parameters
+    (`make_synthetic()`).
+
+    Parameters
+    ----------
+    catalog : obspy.Catalog
+        Events with P and S picks (P with polarities) and starting origins
+        a few kilometres from the true locations.
+    inventory : obspy.Inventory
+        The stations (network ``XX``).
+    model : xarray.Dataset
+        The 1D velocity model the picks were computed in.
+    truth : pandas.DataFrame
+        The true origins, one row per event: ``event_id``, ``time``,
+        ``latitude``, ``longitude`` and ``depth`` (m below sea level).
+    """
 
     catalog: Catalog
     inventory: Inventory
@@ -53,7 +62,19 @@ class SyntheticDataset:
 
 
 def double_couple_tensor(strike: float, dip: float, rake: float) -> np.ndarray:
-    """Moment tensor (north, east, down) of a unit double couple (Aki & Richards)."""
+    """
+    Moment tensor of a unit double couple (Aki & Richards).
+
+    Parameters
+    ----------
+    strike, dip, rake : float
+        The fault plane (degrees).
+
+    Returns
+    -------
+    numpy.ndarray
+        The 3 x 3 tensor in north, east, down coordinates.
+    """
     s, d, r = (math.radians(x) for x in (strike, dip, rake))
     mxx = -(
         math.sin(d) * math.cos(r) * math.sin(2 * s)
@@ -82,9 +103,23 @@ def radiation(
     tensor: np.ndarray, azimuth: float, takeoff: float
 ) -> tuple[float, float]:
     """
-    Return the P amplitude (signed, positive is compression) and S amplitude
-    of a moment tensor for a ray with the given azimuth and QuakeML takeoff
-    angle (degrees from the downward vertical).
+    P and S radiation amplitudes of a moment tensor along a ray.
+
+    Parameters
+    ----------
+    tensor : numpy.ndarray
+        3 x 3 moment tensor in north, east, down coordinates
+        (`double_couple_tensor()`).
+    azimuth : float
+        Ray azimuth (degrees clockwise from north).
+    takeoff : float
+        QuakeML takeoff angle (degrees from the downward vertical).
+
+    Returns
+    -------
+    tuple of float
+        The P amplitude (signed, positive is compression) and the S
+        amplitude.
     """
     i, a = math.radians(takeoff), math.radians(azimuth)
     ray = np.array([math.sin(i) * math.cos(a), math.sin(i) * math.sin(a), math.cos(i)])
@@ -94,7 +129,7 @@ def radiation(
     return p_amp, s_amp
 
 
-def make_synthetic_dataset(
+def make_synthetic(
     n_events: int = 6,
     n_stations: int = 16,
     model: xr.Dataset | None = None,
@@ -106,7 +141,7 @@ def make_synthetic_dataset(
     pick_noise: float = 0.0,
     seed: int = 42,
     start: UTCDateTime | None = None,
-) -> SyntheticDataset:
+) -> SyntheticExample:
     """
     Make events, stations and exact first-arrival picks in a layered model.
 
@@ -148,7 +183,7 @@ def make_synthetic_dataset(
 
     Returns
     -------
-    SyntheticDataset
+    SyntheticExample
         The ``catalog``, ``inventory``, ``model`` and ``truth`` (one row per
         event: ``event_id``, ``time``, ``latitude``, ``longitude`` and
         ``depth`` (m below sea level)).
@@ -236,19 +271,34 @@ def make_synthetic_dataset(
                 depth=depth,
             )
         )
-    return SyntheticDataset(catalog, inventory, model, pd.DataFrame(truth))
+    return SyntheticExample(catalog, inventory, model, pd.DataFrame(truth))
 
 
 @dataclass
-class SourceDataset:
-    """Synthetic events with velocity records of Brune sources and the
-    true source parameters (`make_source_dataset()`)."""
+class SourceExample:
+    """
+    Synthetic events with velocity records of Brune sources and the true
+    source parameters (`make_source()`).
+
+    Parameters
+    ----------
+    catalog : obspy.Catalog
+        The events, with P and S picks, as `make_synthetic()` makes them.
+    inventory : obspy.Inventory
+        The stations, with HHZ, HHN and HHE channels.
+    model : xarray.Dataset
+        The 1D velocity model.
+    stream : obspy.Stream
+        Velocity records (m/s) of every event at every station.
+    truth : pandas.DataFrame
+        One row per event: ``event_id``, ``mw``, ``m0`` (N·m), ``fc`` (Hz)
+        and ``t_star`` (s).
+    """
 
     catalog: Catalog
     inventory: Inventory
     model: xr.Dataset
     stream: Stream
-    #: One row per event: event_id, mw, m0 (N·m), fc (Hz), t_star (s).
     truth: pd.DataFrame
 
 
@@ -262,7 +312,7 @@ def _pulse(n, rate, t0, omega0, fc, t_star):
     return np.fft.irfft(vel * rate, n)
 
 
-def make_source_dataset(
+def make_source(
     n_events: int = 2,
     n_stations: int = 8,
     *,
@@ -273,12 +323,12 @@ def make_source_dataset(
     noise: float = 1e-3,
     sampling_rate: float = 100.0,
     seed: int = 7,
-) -> SourceDataset:
+) -> SourceExample:
     """
     Make events with velocity records of Brune P and S pulses of known
     moment, corner frequency and t*.
 
-    The catalog, stations and model are `make_synthetic_dataset()`'s.
+    The catalog, stations and model are `make_synthetic()`'s.
     Every station has HHZ, HHN and HHE traces (m/s) from 20 s before to
     60 s after each origin: a P pulse on HHZ at the P pick and an S pulse
     split equally between HHN and HHE at the S pick, scaled for 1/r
@@ -310,15 +360,15 @@ def make_source_dataset(
 
     Returns
     -------
-    SourceDataset
+    SourceExample
         The ``catalog``, ``inventory``, ``model``, ``stream`` and
         ``truth`` (one row per event: ``event_id``, ``mw``, ``m0`` in N·m,
         ``fc`` in Hz and ``t_star`` in s).
 
     Examples
     --------
-    >>> from aseis import testing
-    >>> data = testing.make_source_dataset(n_events=1, n_stations=4, mw=2.5)
+    >>> from aseis import examples
+    >>> data = examples.make_source(n_events=1, n_stations=4, mw=2.5)
     >>> len(data.stream), float(data.truth.mw[0])
     (12, 2.5)
     """
@@ -326,7 +376,7 @@ def make_source_dataset(
     from aseis.core import tables as T
     from aseis.source import _catalog as C
 
-    ds = make_synthetic_dataset(n_events=n_events, n_stations=n_stations, seed=seed)
+    ds = make_synthetic(n_events=n_events, n_stations=n_stations, seed=seed)
     tables = T.to_tables(ds.catalog)
     refs = C.origins(tables)
     picks = C.station_picks(tables)
@@ -372,7 +422,7 @@ def make_source_dataset(
                 starttime=start,
             )
             traces.append(Trace(x + scale * rng.standard_normal(n), header=header))
-    return SourceDataset(ds.catalog, ds.inventory, ds.model, Stream(traces), truth)
+    return SourceExample(ds.catalog, ds.inventory, ds.model, Stream(traces), truth)
 
 
 def _coda(t, freqs, amplitudes, phases, decay):
@@ -476,152 +526,13 @@ def make_dvv_pair(
     return ref_trace, AseisStream(current)
 
 
-def epicentral_distance(lat1, lon1, lat2, lon2) -> float:
-    """WGS84 distance in m between two points."""
-    return gps2dist_azimuth(lat1, lon1, lat2, lon2)[0]
-
-
-def assert_strings_moved(func, *args, **kwargs):
-    """
-    Call ``func(*args, **kwargs)`` (a binding returning a dict of columns,
-    or one column) and assert that every text column of its result was
-    moved, not copied: it is a pyarrow ``large_string`` array whose buffers
-    were allocated by Rust (pyarrow's memory pool did not grow during the
-    call, so pyarrow copied nothing), and ``pd.array(col, dtype="str")``
-    wraps the same buffers. Numeric columns are checked as numpy moves
-    (``owndata`` False, with a base). Returns the result.
-    """
-    import pyarrow as pa
-
-    before = pa.total_allocated_bytes()
-    result = func(*args, **kwargs)
-    grown = pa.total_allocated_bytes() - before
-    columns = result if isinstance(result, dict) else {"result": result}
-    texts = 0
-    for name, col in columns.items():
-        if isinstance(col, pa.Array):
-            assert col.type == pa.large_string(), f"{name}: {col.type}"
-            # ArrowStringArray's private _pa_array; the stubs know only ExtensionArray
-            wrapped = pd.array(col, dtype="str")._pa_array.chunk(0)  # ty: ignore[missing-attribute]
-            same = [b.address for b in wrapped.buffers()[1:]]
-            assert same == [b.address for b in col.buffers()[1:]], name
-            texts += 1
-        elif isinstance(col, np.ndarray):
-            assert col.flags.owndata is False and col.base is not None, name
-    assert texts, "the result has no text column"
-    assert grown == 0, f"pyarrow allocated {grown} bytes: a text column was copied"
-    return result
-
-
-#: The names of the threads of aseis's rayon pool (``aseis-<i>``).
-POOL_THREAD = re.compile(r"aseis-[0-9]+")
-
-
-def thread_census() -> dict[str, int]:
-    """
-    Linux only: the threads of this process by kind, from
-    ``/proc/self/task/*/comm``, the main thread not counted. ``"aseis"``:
-    workers of aseis's rayon pool (``aseis-<i>``); ``"unnamed"``: threads
-    with the process's own name, as rayon's global pool workers (which
-    have no name) and threads of C libraries have; ``"named"``: the rest.
-    """
-    tasks = Path("/proc/self/task")
-    if not tasks.is_dir():
-        raise RuntimeError("thread_census needs Linux (/proc/self/task)")
-    main = (tasks / str(os.getpid()) / "comm").read_text().strip()
-    census = Counter({"aseis": 0, "unnamed": 0, "named": 0})
-    for task in tasks.iterdir():
-        if task.name == str(os.getpid()):
-            continue
-        try:
-            name = (task / "comm").read_text().strip()
-        except FileNotFoundError:  # (the thread ended meanwhile)
-            continue
-        if POOL_THREAD.fullmatch(name):
-            census["aseis"] += 1
-        else:
-            census["unnamed" if name == main else "named"] += 1
-    return dict(census)
-
-
-_POOL_CHECK = """
-import json, sys
-from aseis.testing import thread_census
-before = thread_census()
-exec(compile(sys.argv[1], "<pool check>", "exec"), {"__name__": "__pool_check__"})
-print(json.dumps([before, thread_census()]))
-"""
-
-
-def assert_runs_on_aseis_pool(
-    code: str, *, threads: int = 2, env: dict | None = None, timeout: float = 300
-) -> dict[str, int]:
-    r"""
-    Linux only: run ``code`` (Python source calling aseis) in a new Python
-    process with ``RAYON_NUM_THREADS=threads`` and assert that its parallel
-    work ran on aseis's pool, not rayon's global one: afterwards the
-    process has ``threads`` ``aseis-<i>`` threads and no unnamed thread
-    that was not there before ``code`` ran (rayon's global pool, built on
-    first use in a new process, leaves its unnamed workers running).
-    Returns the census after the call (`thread_census()`).
-
-    A program test passes the calls of its entry points::
-
-        from aseis import testing
-
-        testing.assert_runs_on_aseis_pool(
-            "import aseis.source.hash as ahash\n"
-            "from aseis import testing\n"
-            "d = testing.make_synthetic_dataset()\n"
-            "ahash.focal_mechanisms(d.catalog, d.inventory, d.model)\n",
-            threads=3,
-        )
-
-    ``_pool_threads()`` alone cannot show this: it builds aseis's pool
-    itself, whatever the program's binding used.
-    """
-    env = {
-        **os.environ,
-        "OPENBLAS_NUM_THREADS": "1",  # (no library threads to confuse)
-        "OMP_NUM_THREADS": "1",
-        "MKL_NUM_THREADS": "1",
-        **(env or {}),
-        "RAYON_NUM_THREADS": str(threads),
-    }
-    proc = subprocess.run(
-        [sys.executable, "-c", _POOL_CHECK, code],
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=timeout,
-    )
-    assert proc.returncode == 0, proc.stderr[-3000:]
-    before, after = json.loads(proc.stdout.strip().splitlines()[-1])
-    new = after["unnamed"] - before["unnamed"]
-    assert new == 0, (
-        f"{new} unnamed thread(s) appeared: parallel work ran outside aseis's pool "
-        "(use common::detach, not py.detach)"
-    )
-    assert after["aseis"] == threads, (
-        f"{after['aseis']} aseis pool threads, not {threads}: the code ran no "
-        "parallel work on aseis's pool"
-    )
-    return after
-
-
 __all__ = [
     "DEFAULT_MODEL",
-    "POOL_THREAD",
-    "SourceDataset",
-    "SyntheticDataset",
-    "assert_runs_on_aseis_pool",
-    "assert_strings_moved",
+    "SourceExample",
+    "SyntheticExample",
     "double_couple_tensor",
-    "epicentral_distance",
-    "kilometers2degrees",
     "make_dvv_pair",
-    "make_source_dataset",
-    "make_synthetic_dataset",
+    "make_source",
+    "make_synthetic",
     "radiation",
-    "thread_census",
 ]

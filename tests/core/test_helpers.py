@@ -616,24 +616,24 @@ class TestGeo:
         )
 
     def test_synthetic_datasets_have_their_own_models(self):
-        from aseis import testing
+        from aseis import examples
 
-        first = testing.make_synthetic_dataset(n_events=1, n_stations=2)
-        second = testing.make_synthetic_dataset(n_events=1, n_stations=2)
-        default_vp = testing.DEFAULT_MODEL.vp.copy()
-        assert first.model is not testing.DEFAULT_MODEL
+        first = examples.make_synthetic(n_events=1, n_stations=2)
+        second = examples.make_synthetic(n_events=1, n_stations=2)
+        default_vp = examples.DEFAULT_MODEL.vp.copy()
+        assert first.model is not examples.DEFAULT_MODEL
         for name in ("depth", "vp", "vs"):
             assert not np.shares_memory(
-                first.model[name].values, testing.DEFAULT_MODEL[name].values
+                first.model[name].values, examples.DEFAULT_MODEL[name].values
             )
         first.model.vp[0] = 5500.0
         first.model.vs[0] = 3000.0
         assert second.model.vp[0] == default_vp[0] != 5500.0
-        np.testing.assert_array_equal(testing.DEFAULT_MODEL.vp, default_vp)
-        third = testing.make_synthetic_dataset(n_events=1, n_stations=2)
+        np.testing.assert_array_equal(examples.DEFAULT_MODEL.vp, default_vp)
+        third = examples.make_synthetic(n_events=1, n_stations=2)
         assert third.model.vp[0] == default_vp[0]
         # A given model is copied too.
-        given = testing.make_synthetic_dataset(1, 2, model=second.model)
+        given = examples.make_synthetic(1, 2, model=second.model)
         given.model.vp[0] = 7000.0
         assert second.model.vp[0] == default_vp[0]
 
@@ -668,9 +668,9 @@ class TestGeo:
             testing.thread_census()
 
     def test_synthetic_dataset_across_antimeridian(self):
-        from aseis.testing import make_synthetic_dataset
+        from aseis.examples import make_synthetic
 
-        data = make_synthetic_dataset(n_events=2, n_stations=6, center=(35.0, 179.95))
+        data = make_synthetic(n_events=2, n_stations=6, center=(35.0, 179.95))
         lons = [s.longitude for s in data.inventory[0]]
         assert all(-180 <= lon < 180 for lon in lons)
         assert min(lons) < -179 and max(lons) > 179

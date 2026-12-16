@@ -9,9 +9,9 @@ Octo groups the P and S picks of a continuous pick stream into events. It is bas
 ```{python}
 import aseis.locate.hypoinverse as hypo
 import aseis.associate.octo as octo
-from aseis import core, testing
+from aseis import core, examples
 
-ds = testing.make_synthetic_dataset()
+ds = examples.make_synthetic()
 picks = core.to_tables(ds.catalog).picks.drop(columns="event_id")  # unassociated
 events = octo.associate(picks, ds.inventory, ds.model, zlim=(0, 30000.0),
                         n_p_picks=4, n_s_picks=4, n_p_and_s_picks=4)

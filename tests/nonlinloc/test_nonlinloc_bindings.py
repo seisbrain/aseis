@@ -18,8 +18,9 @@ from shared import SAMPLE_SEED, run_with_threads
 
 from aseis.core import grid as G
 from aseis.core.proj import Projection
+from aseis.examples import make_synthetic
 from aseis.locate import nonlinloc as nll
-from aseis.testing import assert_runs_on_aseis_pool, make_synthetic_dataset
+from aseis.testing import assert_runs_on_aseis_pool
 
 SPECIAL = [np.nan, np.inf, -np.inf, 1e300, -1e300, 0.0, -1.0]
 #: Vel2Grid layers: top (m), vp, its gradient, vs, its gradient (m/s, 1/s),
@@ -859,9 +860,9 @@ def test_model_grid_inputs_are_borrowed():
 
 
 DATASET = (
-    "from aseis.testing import make_synthetic_dataset\n"
+    "from aseis.examples import make_synthetic\n"
     "from aseis.locate import nonlinloc as nll\n"
-    "d = make_synthetic_dataset(n_events=2, n_stations=6, seed=3)\n"
+    "d = make_synthetic(n_events=2, n_stations=6, seed=3)\n"
 )
 
 
@@ -880,7 +881,7 @@ def test_grid2time_runs_on_the_aseis_pool():
 def test_locate_runs_on_the_aseis_pool(tmp_path):
     """Locations on grids read from files (so no grid is computed in the
     checked process) run on aseis's pool."""
-    ds = make_synthetic_dataset(n_events=2, n_stations=6, seed=3)
+    ds = make_synthetic(n_events=2, n_stations=6, seed=3)
     grids = nll.travel_time_angle_grids(
         ds.inventory, ds.model, grid_spacing=1000.0, directory=tmp_path
     )

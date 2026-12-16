@@ -17,6 +17,7 @@ from shared import Unreadable
 from aseis.core import warnings as aw
 from aseis.core.stations import channel_table
 from aseis.core.velocity import layered_model
+from aseis.examples import make_synthetic
 from aseis.locate import catalog_differential_times
 from aseis.locate.growclust import (
     GrowClustWarning,
@@ -29,7 +30,6 @@ from aseis.locate.growclust import (
     table_grid,
     travel_time_tables,
 )
-from aseis.testing import make_synthetic_dataset
 
 #: Metres per degree of latitude (a 6371 km sphere).
 DEG = 111194.92664455873
@@ -40,7 +40,7 @@ SHIFTS = {"hshiftmax": 10000.0, "vshiftmax": 10000.0}
 
 @pytest.fixture(scope="module")
 def dataset():
-    return make_synthetic_dataset(
+    return make_synthetic(
         n_events=12, event_radius=2000.0, depth_range=(8000.0, 10000.0), seed=5
     )
 
@@ -396,7 +396,7 @@ def test_lower_level_functions():
     ):
         with pytest.raises(TypeError, match=match):
             relocate_arrays(**arrays, tables=small_tables(), **kw)
-    from aseis.testing import DEFAULT_MODEL
+    from aseis.examples import DEFAULT_MODEL
 
     t = travel_time_tables(DEFAULT_MODEL, 10000.0, 50000.0, tt_ddel=5000.0)
     assert t.p.shape == (15, 51)
@@ -761,7 +761,7 @@ def test_defaults_are_the_defaults(dataset, dts):
 
     from aseis.core._params import Defaults
     from aseis.locate.growclust import DEFAULTS, events_table, relocate_tables
-    from aseis.reference.growclust.core import DEFAULTS as REFERENCE_DEFAULTS
+    from aseis.testing.reference.growclust.core import DEFAULTS as REFERENCE_DEFAULTS
 
     assert isinstance(DEFAULTS, Defaults)
     with pytest.raises(TypeError):

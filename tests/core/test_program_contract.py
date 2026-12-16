@@ -28,7 +28,7 @@ from shared import Unreadable, as_kind, doc_sections, parameter_entries
 from aseis.core import tables as T
 from aseis.core._params import Defaults
 from aseis.core.select import preferred_origins
-from aseis.testing import make_synthetic_dataset
+from aseis.examples import make_synthetic
 
 
 class Program(NamedTuple):
@@ -80,7 +80,7 @@ def mechanisms(result) -> tuple[np.ndarray, np.ndarray]:
 
 @cache
 def _synthetic(**kw):
-    return make_synthetic_dataset(**kw)
+    return make_synthetic(**kw)
 
 
 def _catalog_data(**kw):
@@ -113,9 +113,9 @@ def _hypodd_data():
 @cache
 def _source_data():
     import aseis.source as asrc
-    from aseis.testing import make_source_dataset
+    from aseis.examples import make_source
 
-    ds = make_source_dataset(n_events=2, n_stations=6)
+    ds = make_source(n_events=2, n_stations=6)
     return SimpleNamespace(
         input=ds.catalog, inventory=ds.inventory, wa=asrc.wood_anderson(ds.stream)
     )

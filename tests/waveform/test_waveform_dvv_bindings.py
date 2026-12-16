@@ -14,11 +14,11 @@ from hypothesis import strategies as st
 from shared import run_with_threads
 
 import aseis.waveform as wf
-from aseis import testing
+from aseis import examples
 from aseis.testing import assert_runs_on_aseis_pool
 
 FS = 20.0
-REF, CUR = testing.make_dvv_pair(dvv=[0.004, -0.002], noise=0.1)
+REF, CUR = examples.make_dvv_pair(dvv=[0.004, -0.002], noise=0.1)
 R = np.ascontiguousarray(REF.data)
 C = np.array([tr.data for tr in CUR])
 
@@ -223,8 +223,8 @@ SCRIPT = """
 import pickle, sys
 import numpy as np
 import aseis.waveform as wf
-from aseis import testing
-ref, cur = testing.make_dvv_pair(dvv=np.linspace(-0.006, 0.006, 24), noise=0.3,
+from aseis import examples, testing
+ref, cur = examples.make_dvv_pair(dvv=np.linspace(-0.006, 0.006, 24), noise=0.3,
                                  correlation=True, seed=5)
 r = ref.data
 c = np.array([t.data for t in cur])
@@ -250,8 +250,8 @@ def test_runs_on_the_aseis_pool():
     assert_runs_on_aseis_pool(
         "import numpy as np\n"
         "import aseis.waveform as wf\n"
-        "from aseis import testing\n"
-        "ref, cur = testing.make_dvv_pair(dvv=[0.001] * 8)\n"
+        "from aseis import examples\n"
+        "ref, cur = examples.make_dvv_pair(dvv=[0.001] * 8)\n"
         "c = np.array([t.data for t in cur])\n"
         "wf.dtw_arrays(ref.data, c, 20.0, lag_window=(10.0, 60.0))\n",
         threads=3,

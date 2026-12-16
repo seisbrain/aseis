@@ -364,9 +364,15 @@ reference:
         - core.grid.station_label
         - core.grid.projection_of
     - title: Examples
-      desc: Example datasets for trying out the programs.
+      desc: Example datasets with known truth for trying out the programs, and makers of new ones.
       contents:
         - examples.load
+        - examples.names
         - examples.Example
-        - testing.make_synthetic_dataset
-        - testing.make_source_dataset
+        - examples.make_synthetic
+        - examples.SyntheticExample
+        - examples.make_source
+        - examples.SourceExample
+        - examples.make_dvv_pair
+        - examples.double_couple_tensor
+        - examples.radiation

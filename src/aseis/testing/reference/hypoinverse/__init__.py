@@ -6,7 +6,7 @@ helpers in `aseis.locate.hypoinverse.formats` read and write the station,
 crust model and Y2000 archive files.
 """
 
-from aseis.reference.hypoinverse.core import locate
-from aseis.reference.hypoinverse.formats import read_archive
+from aseis.testing.reference.hypoinverse.core import locate
+from aseis.testing.reference.hypoinverse.formats import read_archive
 
 __all__ = ["locate", "read_archive"]

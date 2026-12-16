@@ -378,7 +378,7 @@ def measured():
 
 
 def test_growclust_and_hypodd_take_the_table(measured):
-    from aseis.testing import DEFAULT_MODEL
+    from aseis.examples import DEFAULT_MODEL
 
     catalog, inv, dt = measured
     events = grow.events_table(catalog)

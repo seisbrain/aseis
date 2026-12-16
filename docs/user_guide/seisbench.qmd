@@ -24,10 +24,10 @@ import seisbench.models as sbm
 import aseis.locate.hypoinverse as hypo
 import aseis.associate.octo as octo
 import aseis.pick.seisbench as asb
-from aseis import testing
+from aseis import examples
 
 # Synthetic 3-component records of 4 events at 10 stations, with known arrivals.
-data = testing.make_source_dataset(n_events=4, n_stations=10, noise=0.03, fc=3.0, t_star=0.08)
+data = examples.make_source(n_events=4, n_stations=10, noise=0.03, fc=3.0, t_star=0.08)
 st = data.stream
 
 model = sbm.PhaseNet.from_pretrained("original")  # downloaded once

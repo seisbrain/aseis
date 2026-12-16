@@ -1,7 +1,7 @@
 """
 Event collection, weight codes and result rows shared by
 `aseis.locate.hypoinverse` and the reference wrapper
-`aseis.reference.hypoinverse`, so that both read a catalog and write
+`aseis.testing.reference.hypoinverse`, so that both read a catalog and write
 their results the same way. Both work on the shared event tables
 (`aseis.core.tables`), so ObsPy and obsplus pydantic catalogs and
 event tables are all accepted.

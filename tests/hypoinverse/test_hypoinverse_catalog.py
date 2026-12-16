@@ -28,6 +28,7 @@ from shared import Unreadable
 from aseis.core import tables as T
 from aseis.core import warnings as aw
 from aseis.core.select import preferred_origins
+from aseis.examples import make_synthetic
 from aseis.locate.hypoinverse import (
     DEFAULTS,
     DuplicatePickWarning,
@@ -41,14 +42,13 @@ from aseis.locate.hypoinverse import (
     weight_codes,
 )
 from aseis.locate.hypoinverse._catalog import pick_uncertainty
-from aseis.reference import hypoinverse as reference
-from aseis.reference.hypoinverse.formats import PhaseLine
-from aseis.testing import make_synthetic_dataset
+from aseis.testing.reference import hypoinverse as reference
+from aseis.testing.reference.hypoinverse.formats import PhaseLine
 
 
 @pytest.fixture(scope="module")
 def dataset():
-    ds = make_synthetic_dataset(n_events=3, seed=5, pick_noise=0.03)
+    ds = make_synthetic(n_events=3, seed=5, pick_noise=0.03)
     for e, ev in enumerate(ds.catalog):
         for k, pick in enumerate(ev.picks):
             pick.resource_id = ResourceIdentifier(f"smi:local/pick/{e}/{k}")

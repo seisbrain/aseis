@@ -767,9 +767,9 @@ SCRIPT = """
 import pickle, sys
 import numpy as np
 from aseis.locate.hypodd._catalog import catalog_picks, collect
-from aseis.testing import make_synthetic_dataset
+from aseis.examples import make_synthetic
 import aseis.locate.hypodd as hypodd
-d = make_synthetic_dataset(n_events=16, pick_noise=0.01, seed=5)
+d = make_synthetic(n_events=16, pick_noise=0.01, seed=5)
 inputs = collect(d.catalog, d.inventory, d.model)
 picks, _ = catalog_picks(inputs)
 p = hypodd.catalog_differential_times_arrays(
@@ -797,10 +797,10 @@ _POOL_SETUP = (
     "import warnings\n"
     "warnings.simplefilter('ignore')\n"
     "import numpy as np\n"
-    "from aseis.testing import make_synthetic_dataset\n"
+    "from aseis.examples import make_synthetic\n"
     "import aseis.locate.hypodd as h\n"
     "from aseis.locate.hypodd._catalog import catalog_picks, collect\n"
-    "d = make_synthetic_dataset(n_events=12, pick_noise=0.01, seed=3)\n"
+    "d = make_synthetic(n_events=12, pick_noise=0.01, seed=3)\n"
     "i = collect(d.catalog, d.inventory, d.model)\n"
     "p, _ = catalog_picks(i)\n"
 )

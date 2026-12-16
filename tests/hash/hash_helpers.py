@@ -12,7 +12,7 @@ from obspy.geodetics import gps2dist_azimuth, kilometers2degrees
 from aseis.core._events import reference_origin
 from aseis.core.traveltime import first_arrival
 from aseis.core.velocity import layered_model
-from aseis.testing import radiation
+from aseis.examples import radiation
 
 
 def rotation(a, b) -> float:

@@ -200,7 +200,7 @@ Cross-correlation lags agree with an ObsPy loop over the same windows (`correlat
 
 Clustering by similarity: the dendrogram equals SciPy's `linkage` on the same distances for all four methods (merges and counts exactly, heights to 1e-12), and `fcluster` at `1 - min_cc` gives the same clusters; pair lags and coefficients equal ObsPy's `correlate_template` with the same cosine refinement to 1e-9, and `correlate` with `xcorr_max` gives the same whole-sample lag. Shifted noisy copies are lined up within 2 ms at 100 Hz, picks off by up to 50 ms are refined to under 2 ms, `stack_cc` equals a stack computed independently with numpy to 1e-9, and the clustering and shifts equal, bit for bit, those of the single function they replaced. Windows cut by `trim_to` hold exactly the input's samples, at their true times.
 
-The dv/v methods are compared with SeisDvv.jl, run through Julia, on synthetic codas and correlation functions of known dv/v (`testing.make_dvv_pair`, with noise):
+The dv/v methods are compared with SeisDvv.jl, run through Julia, on synthetic codas and correlation functions of known dv/v (`examples.make_dvv_pair`, with noise):
 
 | Method | Agreement with SeisDvv.jl |
 |---|---|

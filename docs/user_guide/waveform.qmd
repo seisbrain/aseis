@@ -380,12 +380,12 @@ All options: [`aseis.waveform.trim_to`](../reference/waveform.trim_to.qmd), [`as
 ```{python}
 #| code-fold: true
 #| code-summary: "Setup: a reference and current correlation functions"
-from aseis import testing
+from aseis import examples
 
 # Synthetic correlation functions stand in for your own: lags -80 to 80 s at
 # 20 Hz, 0.5 to 2 Hz, and four current ones of known dv/v with noise.
 truth = [0.004, -0.002, 0.0, 0.006]
-reference, current = testing.make_dvv_pair(dvv=truth, noise=0.2, correlation=True)
+reference, current = examples.make_dvv_pair(dvv=truth, noise=0.2, correlation=True)
 ```
 
 ```{python}

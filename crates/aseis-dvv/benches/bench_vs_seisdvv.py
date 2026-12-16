@@ -3,7 +3,7 @@ Wall time of the dv/v measurements of aseis against SeisDvv.jl, on 1000
 current traces of 4000 samples (a coda of 200 s at 20 Hz, measured from 20
 to 180 s).
 
-SeisDvv.jl runs through `aseis.reference.dvv` (set ``ASEIS_SEISDVV_PROJECT``
+SeisDvv.jl runs through `aseis.testing.reference.dvv` (set ``ASEIS_SEISDVV_PROJECT``
 and ``ASEIS_JULIA``) on one Julia thread, its loop over current traces
 being serial: each job first runs on one current trace, which compiles it,
 and the time is the mean of full runs after that, so compilation and Julia's
@@ -23,8 +23,8 @@ import sys
 
 import numpy as np
 
-import aseis.reference.dvv as ref
-from aseis import testing
+import aseis.testing.reference.dvv as ref
+from aseis import examples, testing
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
 FS = 20.0
@@ -48,10 +48,10 @@ TIMER = """
 import json, sys, time
 import numpy as np
 import aseis.waveform as wf
-from aseis import testing
+from aseis import examples, testing
 n, method, params = int(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3])
 params = {k: (np.inf if v == "inf" else v) for k, v in params.items()}
-ref, cur = testing.make_dvv_pair(dvv=np.linspace(-0.01, 0.01, n), noise=0.2,
+ref, cur = examples.make_dvv_pair(dvv=np.linspace(-0.01, 0.01, n), noise=0.2,
                                  duration=199.95, seed=1)
 r, c = ref.data, np.array([t.data for t in cur])
 f = getattr(wf, method + "_arrays")
@@ -81,7 +81,7 @@ def aseis_time(method, params, threads):
 
 
 def main():
-    reference, current = testing.make_dvv_pair(
+    reference, current = examples.make_dvv_pair(
         dvv=np.linspace(-0.01, 0.01, N), noise=0.2, duration=199.95, seed=1
     )
     r = reference.data

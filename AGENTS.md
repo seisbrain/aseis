@@ -21,14 +21,14 @@ aseis rewrites established seismology programs in Rust, exposes them to Python t
 - `crates/aseis-py/src/<prog>.rs`: pyo3 bindings for one program, registered as `aseis._aseis.<prog>`. `common.rs` is the reference example of the binding pattern.
 - `src/aseis/<prog>/`: the ObsPy-level Python API (ObsPy or pydantic catalogs, event tables or arrays in; the same kind out) calling `aseis._aseis.<prog>`.
 - `src/aseis/core/`: shared Python helpers (pick tables, station lookup, velocity models, differential times).
-- `src/aseis/testing.py`: synthetic datasets with known truth (`make_synthetic_dataset`).
-- `src/aseis/reference/<prog>/`: wrappers that run the original compiled programs as subprocesses. They are the oracles for differential tests and stay working.
+- `src/aseis/testing.py`: synthetic datasets with known truth (`make_synthetic`).
+- `src/aseis/testing/reference/<prog>/`: wrappers that run the original compiled programs as subprocesses. They are the oracles for differential tests and stay working.
 - `tests/<prog>/`: Python tests. `tests/oracle_tests/test_<prog>.py`: the Python tests that compare with an original (see Testing). `fuzz/<prog>/`: a cargo-fuzz crate per program.
 - `vendor/`: original sources, built only for testing by `scripts/build_reference.sh` into `build/reference/aseis/bin`. Never shipped in wheels.
 
 ## Rules for program work
 
-- Stay inside your program's paths: `crates/aseis-<prog>/`, `crates/aseis-py/src/<prog>.rs`, `src/aseis/<prog>/`, `tests/<prog>/`, `tests/oracle_tests/test_<prog>.py`, `fuzz/<prog>/`. You may add dependencies to your own crate's `Cargo.toml`. Do not edit shared files (root `Cargo.toml`, `crates/aseis-core`, `crates/aseis-py/src/lib.rs`, `crates/aseis-py/Cargo.toml`, `pyproject.toml`, `src/aseis/core/`, `src/aseis/testing.py`, `src/aseis/reference/`, `AGENTS.md`); describe needed shared changes in your report instead.
+- Stay inside your program's paths: `crates/aseis-<prog>/`, `crates/aseis-py/src/<prog>.rs`, `src/aseis/<prog>/`, `tests/<prog>/`, `tests/oracle_tests/test_<prog>.py`, `fuzz/<prog>/`. You may add dependencies to your own crate's `Cargo.toml`. Do not edit shared files (root `Cargo.toml`, `crates/aseis-core`, `crates/aseis-py/src/lib.rs`, `crates/aseis-py/Cargo.toml`, `pyproject.toml`, `src/aseis/core/`, `src/aseis/testing.py`, `src/aseis/testing/reference/`, `AGENTS.md`); describe needed shared changes in your report instead.
 - Do not commit, push, or add AI attribution anywhere.
 - Port the algorithm, not the accidents. Use f64 throughout. Where the rewrite deliberately differs from the original (bug fixes, NaN guards, removed fixed array limits, different RNG), record each difference in `crates/aseis-<prog>/PORTING.md` with the original location (file and routine), the reason, and the test that demonstrates it. Everything else must match the original within stated tolerances.
 - Remove fixed array limits; validate inputs and return typed errors (`thiserror`) instead of panicking. Never panic across the FFI boundary on user input.

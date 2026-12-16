@@ -13,8 +13,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from aseis.core.velocity import layer_nodes
+from aseis.examples import make_synthetic
 from aseis.locate.growclust import io
-from aseis.testing import make_synthetic_dataset
 
 EVLIST = """\
 2012 10 13 5 53 3.920 39.66333 -119.68800 7.500 0.01 0.000 0.000 0.000 956586
@@ -128,7 +128,7 @@ def test_layered_velocity_model_reads_back_exactly(tmp_path):
     as the same layers, to the last bit but for the file's km: a value
     divided by 1000 and multiplied back may differ by one unit in the last
     place (rtol 1e-15)."""
-    model = make_synthetic_dataset(n_events=2, n_stations=3).model
+    model = make_synthetic(n_events=2, n_stations=3).model
     depth, vp = layer_nodes(model, 60000.0, "P")
     _, vs = layer_nodes(model, 60000.0, "S")
     lines = [

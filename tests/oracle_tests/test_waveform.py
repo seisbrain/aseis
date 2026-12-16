@@ -1,12 +1,12 @@
 """
 Differential tests of the dv/v measurements of `aseis.waveform` against
-SeisDvv.jl (`aseis.reference.dvv`, run through Julia), on synthetic codas
-and correlation functions of known dv/v (`aseis.testing.make_dvv_pair`).
+SeisDvv.jl (`aseis.testing.reference.dvv`, run through Julia), on synthetic codas
+and correlation functions of known dv/v (`aseis.examples.make_dvv_pair`).
 
 The oracle needs Julia 1.10 and a Julia project with SeisDvv.jl and
 SeisNoise.jl at the pinned commits: make it once with
 
-    julia src/aseis/reference/dvv/setup.jl <directory>
+    julia src/aseis/testing/reference/dvv/setup.jl <directory>
 
 and set ``ASEIS_SEISDVV_PROJECT=<directory>`` (and ``ASEIS_JULIA`` to the
 Julia executable unless ``julia`` is on the PATH). All cases run in one
@@ -51,9 +51,9 @@ import numpy as np
 import pytest
 from shared import SEISDVV, requires_reference
 
-import aseis.reference.dvv as ref
+import aseis.testing.reference.dvv as ref
 import aseis.waveform as wf
-from aseis import testing
+from aseis import examples
 
 pytestmark = requires_reference(SEISDVV)
 
@@ -112,7 +112,7 @@ COMMON = {
 
 
 def _arrays(label):
-    reference, current = testing.make_dvv_pair(sampling_rate=FS, **DATA[label])
+    reference, current = examples.make_dvv_pair(sampling_rate=FS, **DATA[label])
     start = -80.0 if DATA[label].get("correlation") else 0.0
     return reference.data, np.array([tr.data for tr in current]), start
 

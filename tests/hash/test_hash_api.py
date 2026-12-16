@@ -29,6 +29,7 @@ from aseis.core.stations import channel_table
 from aseis.core.tables import EventTables, stream_id, to_tables
 from aseis.core.traveltime import first_arrival
 from aseis.core.velocity import layered_model, layered_to_grid
+from aseis.examples import double_couple_tensor, make_synthetic, radiation
 from aseis.source.hash import (
     DEFAULTS,
     STATUS,
@@ -45,7 +46,6 @@ from aseis.source.hash import (
     takeoff_table,
 )
 from aseis.source.hash._catalog import collect
-from aseis.testing import double_couple_tensor, make_synthetic_dataset, radiation
 
 MECHANISM = (30.0, 60.0, 90.0)
 #: Largest rotation (degrees) of a recovered mechanism from the truth: the
@@ -58,7 +58,7 @@ MAX_ROTATION = 15.0
 def synthetic(**kw):
     """Events at their true hypocenters, so that rays are exact."""
     kw = dict(n_events=4, n_stations=32, mechanism=MECHANISM) | kw
-    return true_origins(make_synthetic_dataset(**kw))
+    return true_origins(make_synthetic(**kw))
 
 
 @pytest.fixture(scope="module")

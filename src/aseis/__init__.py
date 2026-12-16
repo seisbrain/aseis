@@ -17,7 +17,7 @@ pydantic catalog.
 conversions, station tables, velocity models (`aseis.core.velocity`:
 xarray Datasets, 1D and 3D), times, warnings and parameter defaults.
 `aseis.testing` makes synthetic datasets with known truth. The
-original programs are not shipped; `aseis.reference` runs them,
+original programs are not shipped; `aseis.testing.reference` runs them,
 when built locally, as oracles for testing the rewrites.
 
 `aseis.waveform` runs ObsPy's trace processing in Rust; its

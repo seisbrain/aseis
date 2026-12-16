@@ -17,7 +17,7 @@ from hypothesis import strategies as st
 import aseis.locate.nonlinloc as nll
 from aseis.core import grid as G
 from aseis.core.proj import Projection
-from aseis.testing import DEFAULT_MODEL
+from aseis.examples import DEFAULT_MODEL
 
 FRAME = "AZIMUTHAL_EQUIDIST WGS-84 40 -120 0"
 ORIGIN, SPACING = (-1.0, 2.0, 0.5), (0.5, 1.0, 0.25)

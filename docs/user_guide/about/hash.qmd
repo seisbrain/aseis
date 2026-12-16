@@ -14,12 +14,12 @@ HASH v1.2 by Jeanne Hardebeck and Peter Shearer (U.S. Geological Survey and Scri
 
 ## Validation
 
-The reference is `hash_aseis`, a driver built from the unmodified HASH subroutines; `aseis.reference.hash` runs it on the same catalog. The tests compare:
+The reference is `hash_aseis`, a driver built from the unmodified HASH subroutines; `aseis.testing.reference.hash` runs it on the same catalog. The tests compare:
 
 - **Takeoff tables** of HASH's five velocity models at 201 depths and 310 distances: 99 % within 0.002°; the few larger differences are where two ray branches arrive within single-precision rounding of each other.
 - **One-trial searches** (deterministic) on 40 synthetic events and the 24 events of `north1.phase`, with and without S/P ratios: the same observations and rays, and with `legacy_hash_v12` the same gaps and quality codes.
 - **Monte-Carlo runs**, whose random numbers differ: the rewrite's difference from the original is held to the original's own run-to-run noise (the original run twice with other random numbers).
-- **The catalog API** against `aseis.reference.hash` on 24 synthetic events: with one trial and `legacy_hash_v12`, identical grades, polarity counts and gaps and probabilities within 0.01; with 30 trials, a mean rotation from the true mechanism within 3° of the original's.
+- **The catalog API** against `aseis.testing.reference.hash` on 24 synthetic events: with one trial and `legacy_hash_v12`, identical grades, polarity counts and gaps and probabilities within 0.01; with 30 trials, a mean rotation from the true mechanism within 3° of the original's.
 
 Details and measured values: [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-hash/PORTING.md).
 

@@ -140,9 +140,9 @@ print(back.attrs["grid_type"], back.shape, aio.detect_format(folder / "layer.P.m
 `read_events` returns event tables, which every program takes; events without an origin are kept. `aseis.core.to_obspy` and `aseis.core.to_pydantic` convert them to catalogs.
 
 ```{python}
-from aseis import testing
+from aseis import examples
 
-catalog = testing.make_synthetic_dataset(n_events=3).catalog
+catalog = examples.make_synthetic(n_events=3).catalog
 aio.write_events(catalog, folder / "catalog.xml")
 tables = aio.read_events(folder / "catalog.xml")
 print(tables)

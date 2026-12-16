@@ -26,8 +26,8 @@ from obspy import UTCDateTime
 from obspy.core import event as ev
 from obspy.core.event import Catalog
 
-from aseis.reference._programs import PROGRAMS, available_programs
-from aseis.reference.pyocto import VERSION as PYOCTO_VERSION
+from aseis.testing.reference._programs import PROGRAMS, available_programs
+from aseis.testing.reference.pyocto import VERSION as PYOCTO_VERSION
 
 # --------------------------------------------------------------------------
 # environment switches, oracles and markers
@@ -76,7 +76,7 @@ ORACLE_REQUIREMENTS = {"sourcespec": ("six",)}
 #: The HypoDD example data (``hypodd_examples``) is an oracle too.
 HYPODD_EXAMPLES = "hypodd_examples"
 
-#: SeisDvv.jl, run through Julia (`aseis.reference.dvv`), is the oracle of
+#: SeisDvv.jl, run through Julia (`aseis.testing.reference.dvv`), is the oracle of
 #: the dv/v measurements: ``ASEIS_SEISDVV_PROJECT`` names its pinned Julia
 #: project and ``ASEIS_JULIA`` the Julia executable (else ``julia`` on PATH).
 SEISDVV = "seisdvv"
@@ -84,7 +84,7 @@ SEISDVV = "seisdvv"
 
 def requires_reference(*names: str):
     """Mark a test that compares with the named oracles: reference programs
-    (:data:`aseis.reference._programs.PROGRAMS`, built by
+    (:data:`aseis.testing.reference._programs.PROGRAMS`, built by
     ``scripts/build_reference.sh`` and found through ``ASEIS_BIN_DIR``),
     :data:`ORACLE_PACKAGES`, :data:`HYPODD_EXAMPLES` or :data:`SEISDVV`.
 
@@ -151,7 +151,7 @@ def missing_oracles(names) -> list[str]:
             "scripts/build_reference.sh and set ASEIS_BIN_DIR"
         )
     if SEISDVV in names:
-        from aseis.reference import dvv
+        from aseis.testing.reference import dvv
 
         if not dvv.have_seisdvv():
             problems.append(

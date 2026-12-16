@@ -1,5 +1,5 @@
 """
-The rewrite against the original NonLinLoc (``aseis.reference.nonlinloc``):
+The rewrite against the original NonLinLoc (``aseis.testing.reference.nonlinloc``):
 locations, travel-time grids and every file the original programs write
 (grids, control file, observations, hyp and scatter files), read and
 written back by :mod:`aseis.locate.nonlinloc`.
@@ -23,9 +23,9 @@ from nll_helpers import epicentral_m, is_mapped
 from shared import requires_reference
 
 from aseis.core import grid as G
+from aseis.examples import make_synthetic
 from aseis.locate import nonlinloc as nll
-from aseis.reference.nonlinloc import locate as reference_locate
-from aseis.testing import make_synthetic_dataset
+from aseis.testing.reference.nonlinloc import locate as reference_locate
 
 pytestmark = requires_reference("Vel2Grid", "Grid2Time", "NLLoc")
 
@@ -33,7 +33,7 @@ pytestmark = requires_reference("Vel2Grid", "Grid2Time", "NLLoc")
 @pytest.fixture(scope="module")
 def run(tmp_path_factory):
     """The original programs on a synthetic dataset; their files are kept."""
-    ds = make_synthetic_dataset()
+    ds = make_synthetic()
     wd = tmp_path_factory.mktemp("nll")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -525,7 +525,7 @@ def test_both_apply_the_same_uncertainty_rule(tmp_path):
     from aseis.core import tables as T
     from aseis.locate.nonlinloc._catalog import collect
 
-    ds = make_synthetic_dataset(n_events=2, seed=11)
+    ds = make_synthetic(n_events=2, seed=11)
     cat = ds.catalog.copy()
     rules = [
         QuantityError(lower_uncertainty=0.1),
@@ -581,7 +581,7 @@ def test_both_locate_an_event_with_an_unreadable_origin(tmp_path):
     from aseis.core import tables as T
     from aseis.locate.nonlinloc._catalog import collect
 
-    ds = make_synthetic_dataset(n_events=2, seed=11)
+    ds = make_synthetic(n_events=2, seed=11)
     cat = ds.catalog.copy()
     given = cat[0].preferred_origin()
     # where the event is, so the oracle's grid keeps its size
@@ -621,8 +621,8 @@ def test_nlloc_on_3d_grids(tmp_path):
     from aseis.core._events import pick_table
     from aseis.core.stations import StationLookup
     from aseis.examples import load
-    from aseis.reference._programs import run_program
-    from aseis.reference.nonlinloc.core import write_observations
+    from aseis.testing.reference._programs import run_program
+    from aseis.testing.reference.nonlinloc.core import write_observations
 
     ex = load("synthetic3d")
     frame = G.projection_of(ex.model["vp"])
@@ -713,7 +713,7 @@ def test_vp_vs_ratio_matches_nlloc(run, tmp_path, phases):
     grids too, an S pick with a used P pick of its station still takes the
     P grid times the ratio, and S000's S picks (no P pick) take their S
     grids."""
-    from aseis.reference._programs import run_program
+    from aseis.testing.reference._programs import run_program
 
     _, _, wd = run
     ratio = 1.70

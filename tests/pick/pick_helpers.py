@@ -70,7 +70,7 @@ def mechanism_waveforms(snr: float, seed: int = 0, freq: float = 6.0):
     from aseis import examples
     from aseis.core.geo import gps2dist_azimuth
     from aseis.core.traveltime import first_arrival
-    from aseis.testing import double_couple_tensor, radiation
+    from aseis.examples import double_couple_tensor, radiation
 
     ex = examples.load()
     tensor = double_couple_tensor(30.0, 60.0, 90.0)

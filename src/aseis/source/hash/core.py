@@ -451,8 +451,8 @@ def focal_mechanism_inputs(
     Examples
     --------
     >>> import aseis.source.hash as ahash
-    >>> from aseis import testing
-    >>> ds = testing.make_synthetic_dataset(n_events=2, seed=1)
+    >>> from aseis import examples
+    >>> ds = examples.make_synthetic(n_events=2, seed=1)
     >>> inputs = ahash.focal_mechanism_inputs(ds.catalog, ds.inventory, ds.model)
     >>> out = ahash.focal_mechanisms_arrays(**inputs)
     >>> len(out["event_id"]), len(out["quality"])

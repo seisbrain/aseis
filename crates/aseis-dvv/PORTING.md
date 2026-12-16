@@ -1,6 +1,6 @@
 # Porting notes: aseis-dvv
 
-The methods are written from the papers (stretching: Lobkis and Weaver, 2003, Sens-Schönfelder and Wegler, 2006, with the error of Weaver et al., 2011; MWCS: Poupinet et al., 1984, Clarke et al., 2011; WCC: Snieder et al., 2002; DTW: Hale, 2013, Mikesell et al., 2015). SeisDvv.jl (Tim Clements, MIT licence, commit `0f8fa8fb79e4c82f81de94305fa327bc79470a97`, with SeisNoise.jl `a8c5aa1b8d86f738fd13c0591ef15e660e23bdb0`) is the reference implementation: its conventions fix what the papers leave open, and it is the oracle of `tests/oracle_tests/test_waveform.py` (run through Julia by `aseis.reference.dvv`; tolerances in that module's docstring). The code is not a translation of SeisDvv.jl.
+The methods are written from the papers (stretching: Lobkis and Weaver, 2003, Sens-Schönfelder and Wegler, 2006, with the error of Weaver et al., 2011; MWCS: Poupinet et al., 1984, Clarke et al., 2011; WCC: Snieder et al., 2002; DTW: Hale, 2013, Mikesell et al., 2015). SeisDvv.jl (Tim Clements, MIT licence, commit `0f8fa8fb79e4c82f81de94305fa327bc79470a97`, with SeisNoise.jl `a8c5aa1b8d86f738fd13c0591ef15e660e23bdb0`) is the reference implementation: its conventions fix what the papers leave open, and it is the oracle of `tests/oracle_tests/test_waveform.py` (run through Julia by `aseis.testing.reference.dvv`; tolerances in that module's docstring). The code is not a translation of SeisDvv.jl.
 
 Units: aseis returns dv/v and its error as fractions; SeisDvv.jl returns percent (stretching, WCC, DTW) or dt/t (MWCS).
 

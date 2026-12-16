@@ -18,11 +18,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
-from aseis.testing import (
-    assert_runs_on_aseis_pool,
-    assert_strings_moved,
-    thread_census,
-)
+from aseis.testing import assert_runs_on_aseis_pool, assert_strings_moved, thread_census
 
 
 def test_inputs_are_not_copied():

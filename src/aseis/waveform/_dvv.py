@@ -305,9 +305,9 @@ def stretching(
 
     ```python
     import aseis.waveform as wf
-    from aseis import testing
+    from aseis import examples
 
-    reference, current = testing.make_dvv_pair(dvv=0.004)
+    reference, current = examples.make_dvv_pair(dvv=0.004)
     table = wf.stretching(reference, current, lag_window=(10.0, 60.0),
                           freqmin=0.5, freqmax=2.0)
     print(table["dvv"].round(4).tolist())  # [0.004]
@@ -480,9 +480,9 @@ def mwcs(
     --------
     ```python
     import aseis.waveform as wf
-    from aseis import testing
+    from aseis import examples
 
-    reference, current = testing.make_dvv_pair(dvv=0.004)
+    reference, current = examples.make_dvv_pair(dvv=0.004)
     table = wf.mwcs(reference, current, lag_window=(10.0, 60.0),
                     window_length=10.0, freqmin=0.5, freqmax=2.0)
     print(table["dvv"].round(3).tolist())  # [0.004]
@@ -620,9 +620,9 @@ def wcc(
     --------
     ```python
     import aseis.waveform as wf
-    from aseis import testing
+    from aseis import examples
 
-    reference, current = testing.make_dvv_pair(dvv=0.004)
+    reference, current = examples.make_dvv_pair(dvv=0.004)
     table = wf.wcc(reference, current, lag_window=(10.0, 60.0), window_length=10.0)
     print(table["dvv"].round(3).tolist())  # [0.004]
     ```
@@ -769,9 +769,9 @@ def dtw(
     --------
     ```python
     import aseis.waveform as wf
-    from aseis import testing
+    from aseis import examples
 
-    reference, current = testing.make_dvv_pair(dvv=0.004)
+    reference, current = examples.make_dvv_pair(dvv=0.004)
     table = wf.dtw(reference, current, lag_window=(10.0, 60.0), max_dvv=0.02)
     print(table["dvv"].round(3).tolist())  # [0.004]
     ```

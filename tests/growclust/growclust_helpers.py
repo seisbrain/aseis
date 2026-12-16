@@ -17,8 +17,8 @@ import aseis.io as aio
 from aseis.core.grid import make_grid, station_label
 from aseis.core.proj import Projection
 from aseis.core.velocity import layer_nodes
+from aseis.examples import DEFAULT_MODEL
 from aseis.locate.growclust import TravelTimeTables
-from aseis.testing import DEFAULT_MODEL
 
 COMMENT = re.compile(
     r"GrowClust cluster (\d+) with (\d+) events; (\d+) pairs, (\d+) P and (\d+) S "

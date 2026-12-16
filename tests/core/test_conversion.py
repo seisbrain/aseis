@@ -465,7 +465,7 @@ class TestIdStrings:
         """Ids become text through ``id_string`` or ``id_strings``."""
         hits = [
             hit
-            for path in [*CORE.glob("*.py"), CORE.parent / "testing.py"]
+            for path in [*CORE.glob("*.py"), CORE.parent / "examples" / "_synthetic.py"]
             for hit in _id_text_hits(path)
         ]
         assert hits == []

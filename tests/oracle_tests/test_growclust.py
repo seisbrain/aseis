@@ -1,4 +1,4 @@
-"""The rewrite against the original GrowClust (``aseis.reference.growclust``).
+"""The rewrite against the original GrowClust (``aseis.testing.reference.growclust``).
 
 Both run on the same catalog, stations, differential times and model. The
 reference writes its inputs as text (latitudes to 1e-6 degrees, depths to
@@ -34,14 +34,14 @@ from obspy import UTCDateTime
 from shared import requires_reference
 
 from aseis.core.velocity import layered_model
+from aseis.examples import make_synthetic
 from aseis.locate import catalog_differential_times
 from aseis.locate.growclust import io, relocate, relocate_tables
-from aseis.reference._programs import run_program
-from aseis.reference.growclust import read_catalog
-from aseis.reference.growclust import relocate as reference
-from aseis.reference.growclust.core import DEFAULTS as CONTROL
-from aseis.reference.growclust.core import control_file, write_inputs
-from aseis.testing import make_synthetic_dataset
+from aseis.testing.reference._programs import run_program
+from aseis.testing.reference.growclust import read_catalog
+from aseis.testing.reference.growclust import relocate as reference
+from aseis.testing.reference.growclust.core import DEFAULTS as CONTROL
+from aseis.testing.reference.growclust.core import control_file, write_inputs
 
 pytestmark = requires_reference("growclust")
 
@@ -85,7 +85,7 @@ def dataset():
     A synthetic dataset whose coordinates and times are rounded as the
     reference writes them, so that both programs see the same numbers.
     """
-    ds = make_synthetic_dataset(
+    ds = make_synthetic(
         n_events=16,
         n_stations=20,
         event_radius=2500.0,
@@ -316,7 +316,7 @@ def test_reference_files_relocate_as_the_original(tmp_path):
     tolerances are those of the ``TIGHT`` cases above, one printed digit
     (1.5e-5 degrees, 2 m, 2 ms; observed below 0.5 m and 0.5 ms).
     """
-    ds = make_synthetic_dataset(
+    ds = make_synthetic(
         n_events=16,
         n_stations=20,
         event_radius=2500.0,
@@ -388,7 +388,7 @@ def test_grid_keywords_give_the_original_grid(tmp_path):
     1.5e-5 degrees, 2 m, 2 ms), while the automatic grid gives other
     locations. The original's catalog is read with ``io.read_catalog``.
     """
-    ds = make_synthetic_dataset(
+    ds = make_synthetic(
         n_events=16,
         n_stations=20,
         event_radius=2500.0,

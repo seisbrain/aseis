@@ -18,12 +18,9 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from shared import SAMPLE_SEED, Draws, run_with_threads, slow
 
+from aseis.examples import double_couple_tensor, radiation
 from aseis.source.hash import LIMITS, TakeoffTable, focal_mechanisms_arrays
-from aseis.testing import (
-    assert_runs_on_aseis_pool,
-    double_couple_tensor,
-    radiation,
-)
+from aseis.testing import assert_runs_on_aseis_pool
 
 # Depths (m) and velocities (m/s) of a profile, and a small table grid (m).
 LAYERS = (
@@ -537,9 +534,9 @@ POOL_CODE = {
     "focal_mechanisms": (
         "import warnings\n"
         "warnings.simplefilter('ignore')\n"
-        "from aseis.testing import make_synthetic_dataset\n"
+        "from aseis.examples import make_synthetic\n"
         "import aseis.source.hash as h\n"
-        "d = make_synthetic_dataset(n_events=3, n_stations=16)\n"
+        "d = make_synthetic(n_events=3, n_stations=16)\n"
         "h.focal_mechanisms(d.catalog, d.inventory, d.model, n_trials=4)\n"
     ),
     "TakeoffTable": (

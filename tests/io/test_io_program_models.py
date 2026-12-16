@@ -23,9 +23,9 @@ import aseis.locate.nonlinloc as nll
 import aseis.source.hash as ahash
 from aseis.core import to_tables, velocity
 from aseis.core._relative import catalog_differential_times
+from aseis.examples import make_synthetic
 from aseis.io import grid as agrid
 from aseis.locate.hypoinverse import formats as hpf
-from aseis.testing import make_synthetic_dataset
 
 #: A Hypoinverse CRH file of P layers (tops from 0, two decimals).
 CRH = "model\n 5.00 0.00\n 6.00 4.00\n 6.60 15.0\n 8.00 30.0\n"
@@ -34,7 +34,7 @@ S_CRH = "model S\n 2.90 0.00\n 3.40 4.00\n 3.80 15.0\n 4.60 30.0\n"
 
 @cache
 def dataset():
-    return make_synthetic_dataset(n_events=4, n_stations=10, seed=2)
+    return make_synthetic(n_events=4, n_stations=10, seed=2)
 
 
 @pytest.fixture(scope="module")

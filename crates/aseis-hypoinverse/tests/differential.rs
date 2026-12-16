@@ -217,7 +217,7 @@ fn wrapper_layered_sal() {
 }
 
 /// The data of `aseis.testing` as the aseis wrapper locates them (the
-/// setup of `aseis.reference.hypoinverse.locate`): SAL with the testing
+/// setup of `aseis.testing.reference.hypoinverse.locate`): SAL with the testing
 /// model, P and S picks at stations at sea level, events at 6-14 km, and
 /// header trials from a catalog a few km from the truth.
 fn catalog_trial_case(name: &str, n_events: usize) -> Case {

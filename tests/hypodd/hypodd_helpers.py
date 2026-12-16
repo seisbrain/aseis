@@ -10,8 +10,8 @@ import numpy as np
 from obspy.core.event import Arrival, Origin
 
 from aseis.core.velocity import layered_model
+from aseis.examples import make_synthetic
 from aseis.locate.hypodd._catalog import catalog_picks, collect
-from aseis.testing import make_synthetic_dataset
 
 #: ph2dt parameters for the small synthetic catalogs.
 PH = dict(min_links=2, min_observations=4, max_distance=200000.0)
@@ -44,13 +44,13 @@ def relative(catalog, truth):
 @cache
 def exact_dataset():
     """Twelve events with exact picks."""
-    return make_synthetic_dataset(n_events=12, seed=3)
+    return make_synthetic(n_events=12, seed=3)
 
 
 @cache
 def noisy_dataset():
     """Twelve events with 10 ms pick noise."""
-    return make_synthetic_dataset(n_events=12, pick_noise=0.01, seed=3)
+    return make_synthetic(n_events=12, pick_noise=0.01, seed=3)
 
 
 @cache

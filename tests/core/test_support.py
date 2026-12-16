@@ -240,9 +240,9 @@ class TestRelative:
         assert list(one.columns) == relative.DT_ALL_COLUMNS and len(one) == 0
 
     def test_catalog_differential_times_brute_force(self):
-        from aseis.testing import make_synthetic_dataset
+        from aseis.examples import make_synthetic
 
-        cat = make_synthetic_dataset(n_events=8, n_stations=5, seed=7).catalog
+        cat = make_synthetic(n_events=8, n_stations=5, seed=7).catalog
         e = cat.events
         # Arrival weights, a repeated pick (the first one counts) and an
         # event without a reference origin.
@@ -681,7 +681,7 @@ class TestGrowClustInputs:
             relative.check_differential_times(self._table().iloc[:0], reads_cc=True)
 
     def test_growclust_reference_warns(self, small_synthetic, tmp_path):
-        from aseis.reference.growclust.core import write_inputs
+        from aseis.testing.reference.growclust.core import write_inputs
 
         dt = relative.catalog_differential_times(small_synthetic.catalog).drop(
             columns="cc"
