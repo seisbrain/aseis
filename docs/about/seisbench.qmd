@@ -2,7 +2,7 @@
 title: "About SeisBench"
 ---
 
-Background on `aseis.pick.seisbench`; to use it, see [Deep-learning pickers](../seisbench.qmd).
+Background on `aseis.pick.seisbench`; to use it, see [Deep-learning pickers](../user-guide/seisbench.qmd).
 
 ## Based on
 

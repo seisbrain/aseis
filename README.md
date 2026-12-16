@@ -16,7 +16,7 @@ Process waveforms, pick and associate phases, locate and relocate earthquakes an
 **Documentation: https://seisbrain.github.io/aseis/**
 
 > [!WARNING]
-> **Warning: Highly experimental software.** Validate before serious use. See [Validation and limits](https://seisbrain.github.io/aseis/user-guide/about/aseis.html#validation-and-limits).
+> **Warning: Highly experimental software.** Validate before serious use. See [Validation and limits](https://seisbrain.github.io/aseis/about/aseis.html#validation-and-limits).
 
 `Aseis` is the (A)gentic (S)eismic (E)nvironment (I)ncluding (S)kills.
 

@@ -2,7 +2,7 @@
 title: "Deep-learning pickers (SeisBench)"
 ---
 
-`aseis.pick.seisbench` turns the picks, detections and probability traces of SeisBench's pretrained models [@woollam2022seisbench], such as PhaseNet [@zhu2019phasenet] and EQTransformer, into aseis tables and streams: picks ready for association. SeisBench runs the models; aseis only converts. Background and licences: [About SeisBench](about/seisbench.qmd).
+`aseis.pick.seisbench` turns the picks, detections and probability traces of SeisBench's pretrained models [@woollam2022seisbench], such as PhaseNet [@zhu2019phasenet] and EQTransformer, into aseis tables and streams: picks ready for association. SeisBench runs the models; aseis only converts. Background and licences: [About SeisBench](../about/seisbench.qmd).
 
 ## Install
 

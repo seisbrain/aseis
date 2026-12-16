@@ -3,7 +3,7 @@ title: "About NonLinLoc"
 tbl-colwidths: [40, 60]
 ---
 
-Background on `aseis.locate.nonlinloc`: where it comes from, how it was made and checked, and its licence. To use it, see [NonLinLoc](../nonlinloc.qmd).
+Background on `aseis.locate.nonlinloc`: where it comes from, how it was made and checked, and its licence. To use it, see [NonLinLoc](../user-guide/nonlinloc.qmd).
 
 ## Based on
 

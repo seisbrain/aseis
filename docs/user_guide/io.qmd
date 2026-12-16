@@ -2,7 +2,7 @@
 title: "Files and formats"
 ---
 
-`aseis.io` reads and writes stations, events, differential times, velocity models and grids, whatever the file format, so any program takes what any reader returns. How formats are detected, decoded and written: [About file handling](about/io.qmd).
+`aseis.io` reads and writes stations, events, differential times, velocity models and grids, whatever the file format, so any program takes what any reader returns. How formats are detected, decoded and written: [About file handling](../about/io.qmd).
 
 | Kind | Reader | Returns | Writer |
 |---|---|---|---|

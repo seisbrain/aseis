@@ -3,7 +3,7 @@ title: "About Hypoinverse"
 tbl-colwidths: [30, 25, 45]
 ---
 
-Background on `aseis.locate.hypoinverse`; to use it, see [Hypoinverse](../hypoinverse.qmd).
+Background on `aseis.locate.hypoinverse`; to use it, see [Hypoinverse](../user-guide/hypoinverse.qmd).
 
 ## Based on
 
@@ -35,7 +35,7 @@ A few events per case take another branch of a discrete decision (a ray branch a
 
 ### The test event
 
-`testone` located as in the [guide](../hypoinverse.qmd#from-hypoinverse-files):
+`testone` located as in the [guide](../user-guide/hypoinverse.qmd#from-hypoinverse-files):
 
 ```{python}
 #| code-fold: true
@@ -47,7 +47,7 @@ import numpy as np
 
 import aseis.locate.hypoinverse as hypo
 
-os.chdir("../data/hypoinverse")
+os.chdir("../user-guide/data/hypoinverse")
 read = lambda name: Path(name).read_text()
 data, lines = hypo.read_dataset(
     read("testone.sta"), read("testone.phs"), delays=read("testone.del")
@@ -62,7 +62,7 @@ out = hypo.locate_arrays(
     initial_distance_weighting=(1, 50000, 3, 6),
     code_weights=(1, 0.5, 0.2, 0.1),
 )
-os.chdir("../../about")
+os.chdir("../../../about")
 ```
 
 ```{python}
@@ -128,6 +128,6 @@ Hypoinverse is a work of the U.S. Government and in the public domain. aseis is 
 
 ## Limits
 
-Not included: magnitudes (duration, amplitude, coda), the command language and `.hyp` files, multiple crust models and model regions (one model per call), model types other than CRH, CRT, CRL and CRV, alternate station lists, first-motion handling, station history and calibration files, and the output writers (archive with results, print and summary files). Hypoinverse's model is hung at the station datum, so sources above the stations cannot be located ([Depth datum](../hypoinverse.qmd#depth-datum)).
+Not included: magnitudes (duration, amplitude, coda), the command language and `.hyp` files, multiple crust models and model regions (one model per call), model types other than CRH, CRT, CRL and CRV, alternate station lists, first-motion handling, station history and calibration files, and the output writers (archive with results, print and summary files). Hypoinverse's model is hung at the station datum, so sources above the stations cannot be located ([Depth datum](../user-guide/hypoinverse.qmd#depth-datum)).
 
 ## References

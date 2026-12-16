@@ -4,7 +4,7 @@ title: "GrowClust"
 
 `aseis.locate.growclust.relocate` relocates located earthquakes relative to each other from differential times, merging clusters from the best-correlated pairs down [@trugman2017]; with a `projection` or travel-time `grids` of a 3D model it runs GrowClust3D [@trugman2023].
 
-Background, validation and licence: [About GrowClust](about/growclust.qmd).
+Background, validation and licence: [About GrowClust](../about/growclust.qmd).
 
 ## Relocate a catalog {#example}
 
@@ -206,10 +206,10 @@ A merge's `rms` covers only the pairs linking the two clusters, at that moment's
 |---|---|
 | Depths below the datum, km | Depths below sea level, m; the datum is the mean elevation of the stations used |
 | `rmin`, `nboot`, ... in a control file | Keywords (`min_cc`, `n_bootstrap`); the old names raise `TypeError` naming the new one |
-| Single precision, rounded fine model | Double precision: results agree statistically, not digit for digit ([validation](about/growclust.qmd#validation)) |
+| Single precision, rounded fine model | Double precision: results agree statistically, not digit for digit ([validation](../about/growclust.qmd#validation)) |
 | `tdifmax` | Also drops large negative times, with a warning |
 | Stops on bad input | `ValueError` |
 
-All differences: [About GrowClust](about/growclust.qmd#differences-from-the-original).
+All differences: [About GrowClust](../about/growclust.qmd#differences-from-the-original).
 
 ## References

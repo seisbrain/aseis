@@ -1259,7 +1259,7 @@ def polarity(
     them) and that holds the pick's time (of overlapping traces, the one
     in which the pick is farthest from the ends), as in
     `aseis.waveform.correlation_differential_times()`. The method and its
-    validation are in the [About the pickers](../user-guide/about/pick.qmd)
+    validation are in the [About the pickers](../about/pick.qmd)
     note. Picks run in parallel in Rust; the results do not depend on the
     number of threads.
 

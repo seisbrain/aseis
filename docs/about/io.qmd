@@ -2,7 +2,7 @@
 title: "About file handling"
 ---
 
-How `aseis.io` detects, decodes and writes files. To read and write files, see [Files and formats](../io.qmd).
+How `aseis.io` detects, decodes and writes files. To read and write files, see [Files and formats](../user-guide/io.qmd).
 
 ## Design
 

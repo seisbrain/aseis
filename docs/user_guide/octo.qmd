@@ -2,7 +2,7 @@
 title: "Octo"
 ---
 
-Octo groups the P and S picks of a continuous pick stream into events. It is based on PyOcto [@munchmeyer2024pyocto]. Background, validation and licence: [About Octo](about/octo.qmd).
+Octo groups the P and S picks of a continuous pick stream into events. It is based on PyOcto [@munchmeyer2024pyocto]. Background, validation and licence: [About Octo](../about/octo.qmd).
 
 ## Associate a pick table
 
@@ -117,10 +117,10 @@ Scripts written for PyOcto run with `import aseis.associate.octo as pyocto` in p
 | PyOcto 0.2.2 | Octo |
 |---|---|
 | km and km/s | `associate`, `associate_tables`, `associate_arrays`: m, m/s and s; the PyOcto classes keep km |
-| tables by pyrocko | tables by aseis's eikonal solvers: travel times differ slightly ([details](about/octo.qmd#differences-from-the-original)) |
+| tables by pyrocko | tables by aseis's eikonal solvers: travel times differ slightly ([details](../about/octo.qmd#differences-from-the-original)) |
 | a search above a station's table runs with no travel times there | `associate` raises; `OctoAssociator` keeps PyOcto's behaviour |
 | a rare cache bug regroups a few events | fixed; `legacy_pyocto=True` reproduces PyOcto exactly |
 
-Details: [About Octo](about/octo.qmd).
+Details: [About Octo](../about/octo.qmd).
 
 ## References

@@ -2,7 +2,7 @@
 title: "About GrowClust"
 ---
 
-Background on `aseis.locate.growclust`: where it comes from, how it was made and checked, and its licence. To use it, see [GrowClust](../growclust.qmd).
+Background on `aseis.locate.growclust`: where it comes from, how it was made and checked, and its licence. To use it, see [GrowClust](../user-guide/growclust.qmd).
 
 ## Based on
 
@@ -15,7 +15,7 @@ Background on `aseis.locate.growclust`: where it comes from, how it was made and
 
 ## Validation
 
-GrowClust's EXAMPLE (Spanish Springs, 1616 events), read from its files with the control file's settings, grid included (the call in [Relocate from GrowClust files](../growclust.qmd#from-growclust-files)), against its published output, which the original reproduces byte for byte:
+GrowClust's EXAMPLE (Spanish Springs, 1616 events), read from its files with the control file's settings, grid included (the call in [Relocate from GrowClust files](../user-guide/growclust.qmd#from-growclust-files)), against its published output, which the original reproduces byte for byte:
 
 - **Clusters:** the same cluster and counts for every event.
 - **Locations:** the 90th percentiles of the differences, rounded to the metre, are 16 m horizontally and 33 m vertically over all 1616 events (the 882 events no cluster takes keep their input location in both), and 20 m and 94 m over the 734 relocated events; a cutoff at a rounded figure can keep slightly fewer than 90 %.
@@ -26,7 +26,7 @@ The test `tests/oracle_tests/test_growclust.py::test_example_from_files` reprodu
 
 ### 3D versus a layered model
 
-The `synthetic3d` example's differential times come from a laterally varying model (5% slower in the west, 5% faster in the east). Relocated with that model's travel-time grids ([as in the guide](../growclust.qmd#3d-velocity-models)) and with the layered example model, the clustered events come closer to the truth with the 3D grids:
+The `synthetic3d` example's differential times come from a laterally varying model (5% slower in the west, 5% faster in the east). Relocated with that model's travel-time grids ([as in the guide](../user-guide/growclust.qmd#3d-velocity-models)) and with the layered example model, the clustered events come closer to the truth with the 3D grids:
 
 ```{python}
 #| code-fold: true

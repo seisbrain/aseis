@@ -2,7 +2,7 @@
 title: "About instrument responses"
 ---
 
-Background on `aseis.read_inventory`, `aseis.inventory` and `remove_response`; to use them, see [Inventories and instrument responses](../inventory.qmd).
+Background on `aseis.read_inventory`, `aseis.inventory` and `remove_response`; to use them, see [Inventories and instrument responses](../user-guide/inventory.qmd).
 
 ## Based on
 

@@ -2,7 +2,7 @@
 title: "About waveform processing"
 ---
 
-Background on `aseis.Trace`, `aseis.Stream` and `aseis.waveform`; to use them, see [Waveforms](../waveform.qmd).
+Background on `aseis.Trace`, `aseis.Stream` and `aseis.waveform`; to use them, see [Waveforms](../user-guide/waveform.qmd).
 
 ## Based on
 

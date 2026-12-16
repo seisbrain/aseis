@@ -4,7 +4,7 @@ title: "HypoDD"
 
 `aseis.locate.hypodd.relocate` sharpens a cluster by fitting the arrival-time differences of event pairs, which cancel most of the model's error [@waldhauser2000]. Two steps: `aseis.locate.hypodd.catalog_differential_times` selects the pairs (ph2dt), then `aseis.locate.hypodd.relocate` relocates them (hypoDD, SVD or damped LSQR [@paige1982]).
 
-Background, validation and licence: [About HypoDD](about/hypodd.qmd).
+Background, validation and licence: [About HypoDD](../about/hypodd.qmd).
 
 ## Relocate a catalog {#example}
 
@@ -171,6 +171,6 @@ os.chdir("../..")
 | Distances and separations in km (MAXSEP, DIST, WDCT, ...) | m: hypoDD's -9 is -9000 |
 | LSQR errors | NaN unless `lsqr_errors=True`, and not comparable with the original's |
 
-All differences: [About HypoDD](about/hypodd.qmd#differences-from-the-original).
+All differences: [About HypoDD](../about/hypodd.qmd#differences-from-the-original).
 
 ## References

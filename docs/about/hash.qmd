@@ -2,7 +2,7 @@
 title: "About HASH"
 ---
 
-Background on `aseis.source.hash`; to use it, see [HASH](../hash.qmd).
+Background on `aseis.source.hash`; to use it, see [HASH](../user-guide/hash.qmd).
 
 ## Based on
 
@@ -25,7 +25,7 @@ Details and measured values: [PORTING.md](https://github.com/seisbrain/aseis/blo
 
 ### HASH's example 1
 
-HASH's example 1 (hash_driver1 with `example1.inp`) from the files of the [guide](../hash.qmd#hashs-example-files), with `legacy_hash_v12=True`, compared with HASH's [example1.out](../data/hash/example1.out):
+HASH's example 1 (hash_driver1 with `example1.inp`) from the files of the [guide](../user-guide/hash.qmd#hashs-example-files), with `legacy_hash_v12=True`, compared with HASH's [example1.out](../user-guide/data/hash/example1.out):
 
 ```{python}
 #| code-fold: true
@@ -39,7 +39,7 @@ from obspy.imaging.beachball import aux_plane
 import aseis.source.hash as ahash
 import aseis.io as aio
 
-os.chdir("../data/hash")
+os.chdir("../user-guide/data/hash")
 events, picks = aio.hash.read_fpfit_phase("north1.phase")
 reversals = aio.hash.read_reversals("scsn.reverse")
 fixed = aio.hash.apply_reversals(picks, events, reversals)
@@ -61,7 +61,7 @@ out = ahash.focal_mechanisms_arrays(
     legacy_hash_v12=True,
 )
 hash_out = Path("example1.out").read_text().splitlines()[0].split()
-os.chdir("../../about")
+os.chdir("../../../about")
 ```
 
 ```{python}
@@ -121,7 +121,7 @@ The controls of the three example drivers:
 | `delmax` | 120 | 120 | 120 (unused) | `max_distance` in m, e.g. 120000 (ex. 3: beyond every distance) |
 | `cangle` | 45 | 45 | 45 | `cutoff_angle` |
 | `prob_max` | 0.25 | 0.25 | 0.25 | `min_multiple_probability` |
-| `ratmin` | | | 3 | none: applied when [preparing S/P ratios](../hash.qmd#sp-ratios) |
+| `ratmin` | | | 3 | none: applied when [preparing S/P ratios](../user-guide/hash.qmd#sp-ratios) |
 | S/P ratios | | | yes | `use_sp_ratios=True` (arrays), `sp_ratios` (catalogs) |
 
 `maxout` is not `max_mechanisms`: the drivers search with `nmax0` (500) mechanisms and write only `maxout` of them to the `.out2` file. Driver 3 reads `npolmin` and `delmax` but never applies them, and has no gap test; to reproduce `example3.out`, use `min_observations=0`, a `max_distance` beyond every station and gap limits of 360 and 180.

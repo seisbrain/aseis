@@ -129,4 +129,4 @@ pd.DataFrame(
 )
 ```
 
-Next: the [Tutorial](user-guide/workflow.qmd) runs these steps on your own picks. aseis is experimental: see [Validation and limits](user-guide/about/aseis.qmd#validation-and-limits).
+Next: the [Tutorial](user-guide/workflow.qmd) runs these steps on your own picks. aseis is experimental: see [Validation and limits](about/aseis.qmd#validation-and-limits).

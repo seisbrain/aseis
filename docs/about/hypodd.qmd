@@ -2,7 +2,7 @@
 title: "About HypoDD"
 ---
 
-Background on `aseis.locate.hypodd`: where it comes from, how it was made and checked, and its licence. To use it, see [HypoDD](../hypodd.qmd).
+Background on `aseis.locate.hypodd`: where it comes from, how it was made and checked, and its licence. To use it, see [HypoDD](../user-guide/hypodd.qmd).
 
 ## Based on
 
@@ -26,7 +26,7 @@ HypoDD's source code carries no licence, and its author asks that modified code 
 
 : From [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-hypodd/PORTING.md), which states the test bounds of each case.
 
-The first iterations agree to under a metre; over long LSQR runs the two programs part through path dependence across iterations (in example 3, starting from an event near a layer top). The files in [Relocate from HypoDD files](../hypodd.qmd#from-hypodd-files) give 40.0041 -120.0019, 8705 m with the compiled hypoDD for the first event.
+The first iterations agree to under a metre; over long LSQR runs the two programs part through path dependence across iterations (in example 3, starting from an event near a layer top). The files in [Relocate from HypoDD files](../user-guide/hypodd.qmd#from-hypodd-files) give 40.0041 -120.0019, 8705 m with the compiled hypoDD for the first event.
 
 ## Differences from the original
 
@@ -59,6 +59,6 @@ HypoDD has no licence. `aseis.locate.hypodd` contains none of its code: it is a 
 ## Limits
 
 - **Not included:** 3D velocity models and station corrections.
-- **Selections in hypoDD.inp:** a cluster (CID k) or event (ID lines) selection raises `ValueError` in `relocate_tables`; `relocate_arrays` takes both ([how](../hypodd.qmd#from-hypodd-files)).
+- **Selections in hypoDD.inp:** a cluster (CID k) or event (ID lines) selection raises `ValueError` in `relocate_tables`; `relocate_arrays` takes both ([how](../user-guide/hypodd.qmd#from-hypodd-files)).
 
 ## References

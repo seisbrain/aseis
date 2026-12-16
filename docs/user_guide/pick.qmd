@@ -2,7 +2,7 @@
 title: "Phase picking"
 ---
 
-`aseis.pick` computes characteristic functions, triggers and phase picks on ObsPy streams: STA/LTA triggers, FilterPicker [@lomax2012], the Baer–Kradolfer [@baer1987] and AR-AIC [@leonard1999; @akazawa2004] pickers, and an AIC onset refinement [@maeda1985]. It also finds the first-motion polarities of picks you already have [@pugh2016]. Background, validation and licences: [About the pickers](about/pick.qmd).
+`aseis.pick` computes characteristic functions, triggers and phase picks on ObsPy streams: STA/LTA triggers, FilterPicker [@lomax2012], the Baer–Kradolfer [@baer1987] and AR-AIC [@leonard1999; @akazawa2004] pickers, and an AIC onset refinement [@maeda1985]. It also finds the first-motion polarities of picks you already have [@pugh2016]. Background, validation and licences: [About the pickers](../about/pick.qmd).
 
 For deep-learning pickers (PhaseNet, EQTransformer and others), see [SeisBench](seisbench.qmd).
 
@@ -60,7 +60,7 @@ apick.refine(st, picks, window=(1.0, 0.5))         # AIC onsets
 apick.characteristic(st, "classic", sta=0.5, lta=10.0)  # a Stream of functions
 ```
 
-Each function has an `*_arrays` form on numpy arrays that returns a dict of arrays: sample indices, no times (`characteristic_arrays` returns the functions themselves, `refine_arrays` one sample per pick; [API reference](../reference/index.qmd#phase-picking)).
+Each function has an `*_arrays` form on numpy arrays that returns a dict of arrays: sample indices, no times (`characteristic_arrays` returns the functions themselves, `refine_arrays` one sample per pick; [API reference](../reference/index.qmd#picking)).
 
 ::: {.callout-warning}
 ## Picks for association
@@ -95,7 +95,7 @@ Options left `None` take `aseis.pick.DEFAULTS[method]`. Windows are in seconds.
 | `ar_aic` | `low`, `high` (1, 20 Hz), `sta_p`, `lta_p`, `sta_s`, `lta_s`, `s_pick` (True) |
 | `refine` | `window` ((1.0, 0.5): before, after) |
 
-Every option is documented in the [API reference](../reference/index.qmd#phase-picking).
+Every option is documented in the [API reference](../reference/index.qmd#picking).
 
 ## Filter before picking {#filtering-before-picking}
 
@@ -175,7 +175,7 @@ Only P picks are measured, on the vertical trace of their station; other picks a
 | `pick_uncertainty` | 0.01 s | for picks without a time uncertainty of their own |
 | `pick_offset` | 1 | where the first motion is expected after the pick, in pick uncertainties; 0 for picks on the first peak |
 
-The rest is in the [API reference](../reference/index.qmd#phase-picking).
+The rest is in the [API reference](../reference/index.qmd#picking).
 
 ### From a located catalog to focal mechanisms
 
@@ -257,6 +257,6 @@ seconds = (rows["time"] - start).dt.total_seconds()
 | `ar_pick` | fixed prediction and acceptance; `legacy_obspy=True` restores ObsPy's |
 | filterpicker 1.1.0 | follows the paper; `legacy_filterpicker110=True` restores 1.1.0's picks |
 
-Details and the option names of the originals: [About the pickers](about/pick.qmd).
+Details and the option names of the originals: [About the pickers](../about/pick.qmd).
 
 ## References

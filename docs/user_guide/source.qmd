@@ -4,7 +4,7 @@ title: "Source parameters and magnitudes"
 
 `aseis.source` measures earthquake sources from response-removed records: displacement spectra, source-spectrum fits (Brune's by default; Mw, corner frequency, t*, moment, radius, stress drop, radiated energy, Me, apparent stress) and their event averages, peak ground motion, and local magnitudes. Everything is in SI units: m, s, Hz, m/s, kg/m³, N·m, J, Pa.
 
-Background, method, validation and licence: [About source parameters](about/source.qmd).
+Background, method, validation and licence: [About source parameters](../about/source.qmd).
 
 ## Which function
 
@@ -178,7 +178,7 @@ for label, kw in [("Brune", {}), ("Boatwright", {"gamma": 2.0}), ("n=3", {"n": 3
 pd.DataFrame(rows).round(4)
 ```
 
-**When to use which:** keep the default unless another shape's misfit is clearly lower; try `gamma=2` for spectra with a sharp corner and another `n` for a fall-off steeper or shallower than f⁻². Compare corner frequencies and stress drops only between fits of one shape ([why](about/source.qmd#spectral-shapes)).
+**When to use which:** keep the default unless another shape's misfit is clearly lower; try `gamma=2` for spectra with a sharp corner and another `n` for a fall-off steeper or shallower than f⁻². Compare corner frequencies and stress drops only between fits of one shape ([why](../about/source.qmd#spectral-shapes)).
 
 ## Local magnitude
 
@@ -200,7 +200,7 @@ for event in cat:
 
 Each channel's amplitude is in the catalog as an `AML` amplitude (zero-to-peak, m) with its pick and window, and its `ML` as a station magnitude that refers to it; the magnitude's contributions give each station an equal share of the average (0 for an outlier), split between its channels. No station corrections are applied.
 
-Amplitudes are simulated at a static magnification of 2080, not the nominal 2800. To compare with another agency's ML, see [why ML differs between agencies](about/source.qmd#ml-between-agencies).
+Amplitudes are simulated at a static magnification of 2080, not the nominal 2800. To compare with another agency's ML, see [why ML differs between agencies](../about/source.qmd#ml-between-agencies).
 
 ## Real data
 
@@ -271,7 +271,7 @@ For PGA, convert first, e.g. `st.remove_response(inventory, output="ACC")` or `s
 | a P window can end before P when S follows closely | a P window ends at the S pick |
 | ML window from an envelope trigger, Bakun & Joyner by default | from the S pick (else P), Hutton & Boore by default |
 
-The full list, the formulas and the comparisons are in [About source parameters](about/source.qmd).
+The full list, the formulas and the comparisons are in [About source parameters](../about/source.qmd).
 
 ## References
 

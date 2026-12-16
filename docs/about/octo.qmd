@@ -2,7 +2,7 @@
 title: "About Octo"
 ---
 
-Background on `aseis.associate.octo`; to use it, see [Octo](../octo.qmd).
+Background on `aseis.associate.octo`; to use it, see [Octo](../user-guide/octo.qmd).
 
 ## Based on
 

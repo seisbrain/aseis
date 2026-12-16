@@ -70,7 +70,7 @@ The programs without 3D support raise `ValueError` for a 3D model, naming the al
 
 ## Configuration
 
-Keyword arguments, no control files. The API reference documents every option; each program's about page maps them to the original's parameters (for example [About Hypoinverse](about/hypoinverse.qmd#controls-of-the-original)).
+Keyword arguments, no control files. The API reference documents every option; each program's about page maps them to the original's parameters (for example [About Hypoinverse](../about/hypoinverse.qmd#controls-of-the-original)).
 
 ```python
 import aseis.locate.hypoinverse as hypo

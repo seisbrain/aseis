@@ -5,7 +5,7 @@ tbl-colwidths: [30, 20, 50]
 
 `aseis.locate.hypoinverse.locate` locates earthquakes from P and S arrival times in a 1D velocity model by damped least squares, the USGS Hypoinverse method [@klein2002].
 
-Background, validation and licence: [About Hypoinverse](about/hypoinverse.qmd).
+Background, validation and licence: [About Hypoinverse](../about/hypoinverse.qmd).
 
 ## Locate a catalog
 
@@ -208,10 +208,10 @@ To compare with an output archive, which orders its cards differently, match on 
 
 | In Hypoinverse | In aseis |
 |---|---|
-| Commands (`DIS 4 50 1 3`) | Keywords in SI units: `distance_weighting=(4, 50000, 1, 3)`; `commands=` raises `TypeError`. Mapping: [About Hypoinverse](about/hypoinverse.qmd#controls-of-the-original). |
+| Commands (`DIS 4 50 1 3`) | Keywords in SI units: `distance_weighting=(4, 50000, 1, 3)`; `commands=` raises `TypeError`. Mapping: [About Hypoinverse](../about/hypoinverse.qmd#controls-of-the-original). |
 | `ZTR` 7 km, `ERR` 0.15 s | `DEFAULTS` has `trial_depth` 5000 m and `reading_error` 0.10 s; `**hypo.HYPOINVERSE_DEFAULTS` restores Hypoinverse's. |
 | Depths in km below the model top | `depth` in m below sea level; the model depth is `model_depth`. |
-| Truncated times, integer azimuths, three travel-time bugs | Fixed; `legacy_hypoinverse141=True` restores them ([differences](about/hypoinverse.qmd#differences-from-the-original)). |
+| Truncated times, integer azimuths, three travel-time bugs | Fixed; `legacy_hypoinverse141=True` restores them ([differences](../about/hypoinverse.qmd#differences-from-the-original)). |
 | `max_iterations` (`CON`) a cap | Not a cap: no stop before both weighting start iterations; a guard stops 100 iterations later with remark `#`. |
 
 ## References

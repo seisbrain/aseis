@@ -5,7 +5,7 @@ tbl-colwidths: [30, 20, 50]
 
 `aseis.source.hash.focal_mechanisms` finds double-couple focal mechanisms from P polarities and optional S/P ratios, with uncertainties and quality grades [@hardebeck2002; @hardebeck2003].
 
-Background, validation and licence: [About HASH](about/hash.qmd).
+Background, validation and licence: [About HASH](../about/hash.qmd).
 
 ## Find mechanisms for a catalog
 
@@ -177,7 +177,7 @@ print(out["event_id"][0], sdr, "quality", out["quality"][0])
 os.chdir("../..")
 ```
 
-Weights 2 to 4 are skipped, as HASH does. The other readers: `read_scedc_phase` (`north2.phase`), `read_amplitudes`, `read_corrections`, `read_stations`, `read_stations_5char` and `read_velocity`; the phase, station and velocity files are also kinds of [`aseis.io`](io.qmd). HASH's controls as keywords: [About HASH](about/hash.qmd#controls-of-the-original).
+Weights 2 to 4 are skipped, as HASH does. The other readers: `read_scedc_phase` (`north2.phase`), `read_amplitudes`, `read_corrections`, `read_stations`, `read_stations_5char` and `read_velocity`; the phase, station and velocity files are also kinds of [`aseis.io`](io.qmd). HASH's controls as keywords: [About HASH](../about/hash.qmd#controls-of-the-original).
 
 ## Coming from HASH
 
@@ -186,6 +186,6 @@ Weights 2 to 4 are skipped, as HASH does. The other readers: `read_scedc_phase` 
 | Takeoff angles from the upward vertical | From the downward vertical (QuakeML); depths and distances in m. |
 | `maxout` | `max_output` (arrays layer only); `nmax0` is `max_mechanisms`. |
 | One random stream for the run | One per event, from `seed` and its resource id: results do not depend on the other events or threads. |
-| Wrong-plane misfits, whole-degree gaps, a truncated rotation (v1.2 bugs) | Fixed, so grades are better on average; `legacy_hash_v12=True` restores them ([differences](about/hash.qmd#differences-from-the-original)). |
+| Wrong-plane misfits, whole-degree gaps, a truncated rotation (v1.2 bugs) | Fixed, so grades are better on average; `legacy_hash_v12=True` restores them ([differences](../about/hash.qmd#differences-from-the-original)). |
 
 ## References

@@ -2,7 +2,7 @@
 title: "Waveforms"
 ---
 
-`aseis.Trace` and `aseis.Stream` are ObsPy's `Trace` and `Stream` [@beyreuther2010; @krischer2015] with fast processing methods; a stream's traces are processed in parallel. Background, validation and licence: [About waveform processing](about/waveform.qmd).
+`aseis.Trace` and `aseis.Stream` are ObsPy's `Trace` and `Stream` [@beyreuther2010; @krischer2015] with fast processing methods; a stream's traces are processed in parallel. Background, validation and licence: [About waveform processing](../about/waveform.qmd).
 
 ::: {.callout-important}
 ## Methods return new objects
@@ -181,7 +181,7 @@ cc[["event_id_2", "station", "phase", "dt", "cc", "weight", "lag"]].head(3)
 
 : Measurement choices {tbl-colwidths="[16,60,24]"}
 
-A trace belongs to a pick if it matches its network, station and component letter and holds the pick time (and its location and band, when the pick has them). How the delay is refined to a fraction of a sample: [About waveform processing](about/waveform.qmd#cross-correlation).
+A trace belongs to a pick if it matches its network, station and component letter and holds the pick time (and its location and band, when the pick has them). How the delay is refined to a fraction of a sample: [About waveform processing](../about/waveform.qmd#cross-correlation).
 
 ### Find the pairs left out
 
@@ -371,7 +371,7 @@ Windows hold whole samples: each starts at the sample nearest the reference time
 
 : `wf.trim_to` and `wf.cluster` keywords {tbl-colwidths="[16,16,68]"}
 
-All options: [`aseis.waveform.trim_to`](../reference/waveform.trim_to.qmd), [`aseis.waveform.cluster`](../reference/waveform.cluster.qmd). How the clustering walks the dendrogram, after Detex: [About waveform processing](about/waveform.qmd#clustering-by-similarity).
+All options: [`aseis.waveform.trim_to`](../reference/waveform.trim_to.qmd), [`aseis.waveform.cluster`](../reference/waveform.cluster.qmd). How the clustering walks the dendrogram, after Detex: [About waveform processing](../about/waveform.qmd#clustering-by-similarity).
 
 ## Measure velocity changes (dv/v)
 
@@ -431,7 +431,7 @@ The reference and the current traces must have the same sampling rate and number
 
 : Which method when {tbl-colwidths="[18,82]"}
 
-How each method works: [About waveform processing](about/waveform.qmd#velocity-changes-dvv).
+How each method works: [About waveform processing](../about/waveform.qmd#velocity-changes-dvv).
 
 ### Look at the per-window delays
 
@@ -456,6 +456,6 @@ pd.DataFrame({"lag": out["window_lag"], "delay": out["delay"][0],
 | a stream method fails part way | checks every trace before changing any |
 | bad `filter` frequencies, sampling rate 0, bad `merge` method | `ValueError` before any work |
 
-`legacy_obspy=True` runs ObsPy's own code. All differences: [About waveform processing](about/waveform.qmd#differences-from-obspy).
+`legacy_obspy=True` runs ObsPy's own code. All differences: [About waveform processing](../about/waveform.qmd#differences-from-obspy).
 
 ## References

@@ -2,7 +2,7 @@
 title: "Inventories and instrument responses"
 ---
 
-`aseis.read_inventory` reads FDSN StationXML fast into an ObsPy `Inventory`. `remove_response` and `remove_sensitivity` on `aseis.Trace` and `aseis.Stream`, and `aseis.inventory.response_spectrum`, evaluate ObsPy `Response` objects [@krischer2015] fast, in parallel over a stream's traces. Background, validation and licence: [About instrument responses](about/inventory.qmd).
+`aseis.read_inventory` reads FDSN StationXML fast into an ObsPy `Inventory`. `remove_response` and `remove_sensitivity` on `aseis.Trace` and `aseis.Stream`, and `aseis.inventory.response_spectrum`, evaluate ObsPy `Response` objects [@krischer2015] fast, in parallel over a stream's traces. Background, validation and licence: [About instrument responses](../about/inventory.qmd).
 
 ## Remove the instrument response
 
@@ -42,7 +42,7 @@ print(type(lazy).__name__, len(lazy), lazy.get_contents()["channels"][:2])
 print("equal to ObsPy's:", lazy == obspy.read_inventory(io.BytesIO(xml.getvalue())))
 ```
 
-The inventory is lazy, so a large file is quick to read: `len`, `get_contents`, `select`, `get_response`, `get_coordinates` and `remove_response` work without building ObsPy's network objects ([details](about/inventory.qmd#the-lazy-inventory)). Other formats, URLs and compressed files are read by ObsPy.
+The inventory is lazy, so a large file is quick to read: `len`, `get_contents`, `select`, `get_response`, `get_coordinates` and `remove_response` work without building ObsPy's network objects ([details](../about/inventory.qmd#the-lazy-inventory)). Other formats, URLs and compressed files are read by ObsPy.
 
 ## Evaluate a response spectrum
 
@@ -72,6 +72,6 @@ print(h.shape, f"{abs(h[100]):.4g} counts per m/s at {f[100]:.3g} Hz")
 | a warning per trace | one `aseis.inventory.ResponseWarning` per kind and call |
 | changing a station's `site`, comments or equipment in a `select` result changes the inventory it came from | it does not (channels and responses are shared, as in ObsPy) |
 
-`legacy_obspy=True` runs ObsPy's own code. All differences: [About instrument responses](about/inventory.qmd#differences-from-obspy).
+`legacy_obspy=True` runs ObsPy's own code. All differences: [About instrument responses](../about/inventory.qmd#differences-from-obspy).
 
 ## References
