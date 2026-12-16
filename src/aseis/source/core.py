@@ -229,11 +229,10 @@ def source_spectrum(frequency, mw, fc, t_star, *, n=None, gamma=None):
     ``Mw - (2/3) (1/γ) log10(1 + (f / fc)^(γ n)) - (2/3) π f t* log10(e)``.
 
     The moment spectrum is ``M0 / (1 + (f / fc)^(γ n))^(1/γ) · exp(-π f
-    t*)`` (Prieto et al., 2004, eq. 5); this is its `moment_magnitude()`.
-    The default, ``n = 2`` and ``γ = 1``, is Brune (1970); ``n = 2`` and
-    ``γ = 2`` is Boatwright (1980), with a sharper corner. Without
-    attenuation (``t_star=0``) the moment falls as ``f^-n`` above the
-    corner and is ``M0 / 2^(1/γ)`` at it.
+    t*)``; this is its `moment_magnitude()`. The default, ``n = 2`` and
+    ``γ = 1``, is Brune's; ``n = 2`` and ``γ = 2`` is Boatwright's, with a
+    sharper corner. Without attenuation (``t_star=0``) the moment falls as
+    ``f^-n`` above the corner and is ``M0 / 2^(1/γ)`` at it.
 
     Parameters
     ----------
@@ -254,6 +253,11 @@ def source_spectrum(frequency, mw, fc, t_star, *, n=None, gamma=None):
     -------
     float or numpy.ndarray
         The spectrum in magnitude units, of the broadcast shape.
+
+    Notes
+    -----
+    The general shape is eq. 5 of Prieto et al. (2004); ``γ = 1`` is
+    Brune (1970) and ``γ = 2`` Boatwright (1980).
 
     Examples
     --------
@@ -876,7 +880,7 @@ def fit_spectra(
     n, gamma : float, optional
         Shape of the source spectrum, fixed in the fit (`source_spectrum()`):
         the high-frequency fall-off n (default 2) and the corner sharpness
-        γ (default 1), Brune (1970); ``gamma=2`` is Boatwright (1980). The
+        γ (default 1), Brune's; ``gamma=2`` is Boatwright's. The
         radius constants are those of circular-source models with an ω²
         fall-off, so fc of another shape gives a radius and stress drop not
         directly comparable with Brune's; compare shapes by ``misfit``. With
