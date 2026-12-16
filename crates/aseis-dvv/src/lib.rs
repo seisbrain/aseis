@@ -45,11 +45,13 @@ pub mod fit;
 pub mod input;
 pub mod mwcs;
 pub mod stretching;
+pub mod wcc;
 
 pub use error::{DvvError, Result};
 pub use input::{Input, MAX_SPECTRUM_VALUES, STATUS, Segment, Side, Status};
 pub use mwcs::mwcs;
 pub use stretching::{MAX_STRETCH, stretching};
+pub use wcc::wcc;
 
 #[cfg(test)]
 pub(crate) mod testdata {
