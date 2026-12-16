@@ -26,8 +26,9 @@ use aseis_hypoinverse::formats::{
 };
 use aseis_hypoinverse::{
     CARD_CENTISECONDS, Config, CrustModel, DistanceWeighting, GradientOverHalfspace, LayeredModel,
-    LinearGradient, Locations, MAX_EVENTS, MAX_PICKS, MAX_STATIONS, MAX_TRIAL_DEPTHS, Picks,
-    ResidualWeighting, SModel, Stations, TableGrid, TravelTimeTable, Trials, VelocityModel,
+    LinearGradient, Locations, MAX_EVENTS, MAX_PICKS, MAX_STATIONS, MAX_TABLE_POINTS,
+    MAX_TRIAL_DEPTHS, Picks, ResidualWeighting, SModel, Stations, TableGrid, TravelTimeTable,
+    Trials, VelocityModel,
 };
 use numpy::ndarray::{Array2, ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
@@ -36,7 +37,7 @@ use pyo3::types::PyDict;
 use rayon::prelude::*;
 
 use crate::common::settings::{Setting, apply, dump};
-use crate::common::units::{Metres, km, km_array, m, to_m};
+use crate::common::units::{Metres, km, km_bounded, m, to_m};
 use crate::common::{
     Addresses, Columns, MAX_ROWS, Strings, Table, columns, detach, functions, limit, rows_checked,
     same_len, settings, value_error, view, view_opt,
@@ -73,8 +74,12 @@ impl PyCrustModel {
         top: PyReadonlyArray1<'_, f64>,
     ) -> PyResult<Self> {
         let (velocity, top) = (
-            km_array(view(&velocity, "velocity")?),
-            km_array(view(&top, "top")?),
+            km_bounded(
+                "the number of layers",
+                view(&velocity, "velocity")?,
+                MAX_TABLE_POINTS,
+            )?,
+            km_bounded("the number of layers", view(&top, "top")?, MAX_TABLE_POINTS)?,
         );
         let layers = LayeredModel::new(velocity.view(), top.view()).map_err(value_error)?;
         wrap(VelocityModel::Layered(layers))
@@ -160,9 +165,10 @@ impl PyCrustModel {
             dz2: km(dz2),
             nz2,
         };
+        let points = "the number of CRT model points";
         let (depths, velocities) = (
-            km_array(view(&depths, "depths")?),
-            km_array(view(&velocities, "velocities")?),
+            km_bounded(points, view(&depths, "depths")?, MAX_TABLE_POINTS)?,
+            km_bounded(points, view(&velocities, "velocities")?, MAX_TABLE_POINTS)?,
         );
         let t = TravelTimeTable::new(
             name,
@@ -594,7 +600,8 @@ fn locate<'py>(
     // the trial depths (one per event) in km
     let trial_depth = a
         .view_opt(&trial_model_depth, "trial_model_depth")?
-        .map(km_array);
+        .map(|v| km_bounded("the length of trial_model_depth", v, MAX_EVENTS))
+        .transpose()?;
     let trials = match (
         a.view_opt(&trial_latitude, "trial_latitude")?,
         a.view_opt(&trial_longitude, "trial_longitude")?,

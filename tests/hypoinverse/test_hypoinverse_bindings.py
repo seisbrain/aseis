@@ -160,6 +160,22 @@ def test_misaligned_and_odd_strides_are_rejected():
         _hyp.locate(**dict(data, event_offsets=offsets), p_model=model)
     with pytest.raises(ValueError, match="limit"):
         _hyp.write_delays(["A"], ["B"], huge)
+    # The km copies of metre inputs are bounded before they are made.
+    points = np.broadcast_to(np.float64(1000.0), (100_001,))
+    with pytest.raises(ValueError, match="number of layers is 100001, more than"):
+        CrustModel.layered(points, points)
+    with pytest.raises(ValueError, match="CRT model points is 100001, more than"):
+        CrustModel.table(
+            "T",
+            0.0,
+            points,
+            points,
+            (1000.0, 1, 1000.0, 1, 1000.0, 1, 1000.0, 1),
+            np.zeros(1, np.int64),
+            np.zeros((1, 1), np.int64),
+        )
+    with pytest.raises(ValueError, match=r"length of trial_model_depth.*more than"):
+        _hyp.locate(**dict(data, trial_model_depth=huge), p_model=model)
 
 
 def test_real_arrays_are_not_limited():
@@ -626,9 +642,12 @@ def test_read_archive_known_values():
         header_erh=90.0,
         header_erz=130.0,
     )
+    # the lengths converted from the file's km (1e-9 km is 1e-6 m)
+    lengths = {"header_depth", "header_geoid_depth", "header_min_distance"}
+    lengths |= {"header_erh", "header_erz"}
     for key, value in expected.items():
-        # 1e-9 of the file's km values
-        assert arc[key][0] == pytest.approx(value, abs=1e-6), key
+        atol = 1e-6 if key in lengths else 1e-9
+        assert arc[key][0] == pytest.approx(value, abs=atol), key
     assert arc["header_n_weighted"][0] == 78
     assert arc["header_event_id"][0] == arc["terminator_event_id"][0] == 71329580
     assert arc["header_crust_model"][0] == "GEY"
