@@ -134,7 +134,8 @@ def control_inputs(path=None, *, text: str | None = None, root=None) -> dict:
     -------
     dict
         ``layers`` (``(n, 7)``: depth (m), vp (m/s), vp gradient (1/s), vs
-        (m/s), vs gradient (1/s), density, density gradient),
+        (m/s), vs gradient (1/s), density (kg/m³; g/cm³ in the file),
+        density gradient (kg/m³ per m)),
         ``model_grid`` (shape, origin and spacing (m), grid type; or None),
         ``mode`` and ``angles`` (``GTMODE``), ``station`` and
         ``station_xyz`` (``GTSRCE``, m), ``projection``
@@ -383,7 +384,9 @@ def parse_hyp(path=None, *, text: str | None = None) -> list[dict]:
         ``file_root``, ``values`` (``"TAG.key"`` -> number, with the keys
         as written in the file, e.g. ``"HYPOCENTER.x"``, ``"QUALITY.RMS"``,
         ``"STATISTICS.ExpectX"``; lengths in m, covariances in m², volumes
-        in m³, NonLinLoc's -1 for an unknown length kept), ``text`` (tag
+        in m³, a grid search's ``QUALITY.Pmax`` per m³ (an oct-tree's is a
+        likelihood, as written), NonLinLoc's -1 for an unknown length
+        kept), ``text`` (tag
         -> rest of the line: ``SIGNATURE``, ``TRANSFORM``...),
         ``origin_time`` (s since 1970) and ``phases``: the columns of
         `parse_obs()` plus

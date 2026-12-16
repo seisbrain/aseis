@@ -10,6 +10,7 @@ and cut to a few lines.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -62,6 +63,13 @@ def test_hyp():
     assert v["QML_OriginUncertainty.horUnc"] == -1  # NonLinLoc's unknown
     assert v["QML_OriginUncertainty.maxHorUnc"] == pytest.approx(329.268)
     assert v["SEARCH.scatter_volume"] == pytest.approx(2.027179e8)
+    # an oct-tree's Pmax is a likelihood, as written; a grid search's a
+    # density per km^3 in the file, per m^3 here
+    assert v["QUALITY.Pmax"] == 8.96637e107
+    grid = re.sub(r"(?m)^SEARCH OCTREE.*$", "SEARCH GRID nPts 9261", HYP)
+    (g,) = nll.parse_hyp(text=grid)
+    assert g["values"]["QUALITY.Pmax"] == pytest.approx(8.96637e98, rel=1e-15)
+    assert g["values"]["HYPOCENTER.x"] == v["HYPOCENTER.x"]
     assert h["text"]["PUBLIC_ID"] == "1"
     assert h["origin_time"] == pytest.approx(1714564853.574124, abs=1e-6)
     ph = h["phases"]
@@ -162,7 +170,7 @@ def test_control():
     )
     # the file's km and km/s in m and m/s; the parsed statements as written
     np.testing.assert_allclose(
-        inputs["layers"][0], [-1000.0, 5000.0, 0.0, 2857.1, 0.0, 2.7, 0.0]
+        inputs["layers"][0], [-1000.0, 5000.0, 0.0, 2857.1, 0.0, 2700.0, 0.0]
     )
     assert inputs["model_grid"][1:3] == ([0.0, 0.0, -1000.0], [500.0] * 3)
     assert inputs["locate"]["octree"][3] == 10.0
@@ -429,6 +437,14 @@ def test_scatter(tmp_path):
     (tmp_path / "d.scat").write_bytes(b"\x05\0\0\0" + b"\0" * 12)
     with pytest.raises(ValueError):
         nll.read_scatter(tmp_path / "d.scat")
+    # checked before the km copy: broadcast samples of any shape or count
+    # take no memory, the copy would
+    wide = np.broadcast_to(np.zeros(1), (2**31, 3))
+    with pytest.raises(ValueError, match="4 columns"):
+        _nll.format_scatter(1.0, wide)
+    many = np.broadcast_to(np.zeros(1), (2**31, 4))
+    with pytest.raises(ValueError, match=r"number of scatter samples.*more than"):
+        _nll.format_scatter(1.0, many)
 
 
 def test_paths_and_text_are_explicit(tmp_path):

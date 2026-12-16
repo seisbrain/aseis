@@ -538,6 +538,18 @@ def test_scatter_count_and_prob_max():
     legacy = nll.locate_arrays(**arrays, legacy_nonlinloc=True, **kw)
     np.testing.assert_array_equal(legacy["hypocenter"], oct_["hypocenter"])
     assert np.all(legacy["prob_max"] > 1e6 * oct_["prob_max"])
+    # a legacy grid search's Pmax is a density, per m^3 as the others
+    # (GAU_ANALYTIC: NLLoc re-evaluates the pdf at the searched node)
+    for search in ("grid", "octree"):
+        gau = dict(kw, method="GAU_ANALYTIC", search=search)
+        normal = nll.locate_arrays(**arrays, **gau)
+        legacy = nll.locate_arrays(**arrays, legacy_nonlinloc=True, **gau)
+        if search == "grid":
+            np.testing.assert_allclose(
+                legacy["prob_max"], normal["prob_max"], rtol=1e-9
+            )
+        else:
+            assert np.all(legacy["prob_max"] > 1e6 * normal["prob_max"])
 
 
 def test_search_grid_above_the_travel_time_grids():
@@ -927,7 +939,8 @@ def test_invalid_arguments(synthetic):
         nll.locate(ds.catalog, ds.inventory, ds.model, solver="podvin")
     with pytest.raises(TypeError):
         nll.locate(ds.catalog, ds.inventory, ds.model, nonsense=1)
-    # keywords of aseis.reference.nonlinloc.locate name their replacement
+    # keywords of aseis.reference.nonlinloc.locate, some former, name their
+    # replacement
     for old, new in [
         ("margin_km", "margin"),
         ("max_depth_km", "max_depth"),

@@ -26,8 +26,8 @@ SPECIAL = [np.nan, np.inf, -np.inf, 1e300, -1e300, 0.0, -1.0]
 #: density and its gradient.
 LAYERS = np.array(
     [
-        [-1000.0, 5000.0, 0.0, 2900.0, 0.0, 2.7, 0.0],
-        [5000.0, 6000.0, 0.0, 3400.0, 0.0, 2.7, 0.0],
+        [-1000.0, 5000.0, 0.0, 2900.0, 0.0, 2700.0, 0.0],
+        [5000.0, 6000.0, 0.0, 3400.0, 0.0, 2700.0, 0.0],
     ]
 )
 
@@ -654,7 +654,15 @@ def build_grid_inputs(d: Draws):
     depth = np.sort(np.concatenate([[-1.0], [d.real(0, 8) for _ in range(n - 1)]]))
     vp = np.array([d.real(2.0, 8.0) for _ in range(n)])
     layers = np.column_stack(
-        [depth, vp, np.zeros(n), vp / 1.75, np.zeros(n), np.full(n, 2.7), np.zeros(n)]
+        [
+            depth,
+            vp,
+            np.zeros(n),
+            vp / 1.75,
+            np.zeros(n),
+            np.full(n, 2700.0),
+            np.zeros(n),
+        ]
     )
     shape = [2, d.integer(3, 25), d.integer(3, 20)]
     spacing = d.choice([0.25, 0.5, 1.0])

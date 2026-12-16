@@ -138,7 +138,8 @@ _CATALOG_KEYWORDS = tuple(
     if k not in ("projection", "use_prior_weights", "keep_scatter", "keep_pdf")
 )
 
-#: Keywords of :func:`aseis.reference.nonlinloc.locate` and their names here.
+#: Keywords of :func:`aseis.reference.nonlinloc.locate`, some former, and their
+#: names here.
 _REPLACED = {
     "margin_km": "margin (m)",
     "max_depth_km": "max_depth (m)",
@@ -188,7 +189,7 @@ def _layers(model: xr.Dataset, z_top: float) -> np.ndarray:
             np.zeros(n),
             model["vs"].values,
             np.zeros(n),
-            np.full(n, 2.7),
+            np.full(n, 2700.0),  # density (kg/m³)
             np.zeros(n),
         ]
     )
@@ -1065,8 +1066,9 @@ def locate_arrays(
 
     ``prob_max`` is the maximum of the pdf normalized to unit integral
     (m^-3), that of ``keep_pdf``; with ``legacy_nonlinloc`` it is NLLoc's
-    ``Pmax``, the pdf re-evaluated at the hypocenter, unnormalized by the
-    oct-tree (a likelihood without a volume unit, so as NLLoc writes it).
+    ``Pmax``, the pdf re-evaluated at the hypocenter: unnormalized by the
+    oct-tree (a likelihood without a volume unit, so as NLLoc writes it),
+    normalized by the grid search (m^-3).
 
     Text columns are pyarrow string arrays, as in every aseis result:
     ``pd.array(a, dtype="str")`` gives pandas strings, ``a.to_pylist()`` a

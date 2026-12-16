@@ -196,10 +196,9 @@ def check_locations(ref, new, solver: str) -> None:
         assert abs(qb.standard_error - qa.standard_error) <= cap(solver, "rms")
         ea = oa.origin_uncertainty.confidence_ellipsoid
         eb = ob.origin_uncertainty.confidence_ellipsoid
-        # obspy's hyp reader (used by the reference wrapper) leaves the
-        # ellipsoid in km; QuakeML and the rewrite use m.
+        # (the reference wrapper converts ObsPy's km axes to m)
         for axis in ("semi_major_axis_length", "semi_minor_axis_length"):
-            ratio = getattr(eb, axis) / (1000 * getattr(ea, axis))
+            ratio = getattr(eb, axis) / getattr(ea, axis)
             assert abs(ratio - 1) <= cap(solver, "axes"), axis
         depth_error = ob.depth_errors.uncertainty / oa.depth_errors.uncertainty
         assert abs(depth_error - 1) <= cap(solver, "depth_error")

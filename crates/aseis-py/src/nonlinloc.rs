@@ -43,13 +43,19 @@ use crate::common::grid::{Grid3, geometry, shape3};
 use crate::common::proj::PyProjection;
 use crate::common::settings::{Setting, Settings, apply, choice, choice_name, dump, expected};
 use crate::common::units::{Metres, km, m, to_m};
-use crate::common::{Addresses, columns, detach, functions, same_len, settings, value_error, view};
+use crate::common::{
+    Addresses, columns, detach, functions, limit, same_len, settings, value_error, view,
+};
 
 // ---------------------------------------------------------------- grids
 
+/// kg/m³ per g/cm³, NonLinLoc's density unit (a density gradient, per km
+/// in NonLinLoc, is the same number in kg/m³ per m).
+const KG_M3_PER_G_CM3: f64 = 1000.0;
+
 /// Model grid of a 1D layered model (Vel2Grid). ``layers`` is ``(n, 7)``:
-/// top depth (m), vp, vp gradient, vs, vs gradient (m/s, 1/s), density,
-/// density gradient; ``origin`` and ``spacing`` are m; ``wave`` is ``"P"``
+/// top depth (m), vp, vp gradient, vs, vs gradient (m/s, 1/s), density
+/// (kg/m³), density gradient (kg/m³ per m); ``origin`` and ``spacing`` are m; ``wave`` is ``"P"``
 /// or ``"S"``; ``grid_type`` a NonLinLoc model grid type (``SLOW_LEN``, s,
 /// for Grid2Time), whose values are in NonLinLoc's units for the type.
 #[pyfunction]
@@ -76,7 +82,7 @@ fn vel2grid<'py>(
             vp_grad: r[2],
             vs: km(r[3]),
             vs_grad: r[4],
-            density: r[5],
+            density: r[5] / KG_M3_PER_G_CM3,
             density_grad: r[6],
         })
         .collect();
@@ -813,12 +819,14 @@ fn locate<'py>(
         }
     }
     let legacy = c.legacy_nonlinloc;
+    // NLLoc's oct-tree Pmax is a likelihood; its grid search's a density
+    let likelihood = legacy && matches!(c.search, Search::OctTree(_));
     let result = detach(py, || {
         aseis_nonlinloc::locate_events(&picks, &events, &grids, &c)
     })?
     .map_err(value_error)?;
     // serial: the GIL is released without aseis's pool
-    let out = py.detach(|| to_metres(Locations::from_events(&result, legacy), legacy));
+    let out = py.detach(|| to_metres(Locations::from_events(&result, legacy), likelihood));
     let d = columns(py, out)?;
     addresses.attach(&d)?;
     Ok(d)
@@ -839,10 +847,11 @@ fn columns_to_m(a: &mut Array2<f64>, c: std::ops::Range<usize>) {
 /// The crate's results (km) in metres: coordinates, distances and axis
 /// lengths in m, covariances in m², and the pdf normalized to unit integral
 /// over m³ (``prob_max``, the ``ln pdf`` of ``pdf`` and of the scatter
-/// samples, which a grid search normalizes as ``pdf``). With ``legacy``,
-/// ``prob_max`` is NLLoc's unnormalized ``Pmax`` (a likelihood without a
-/// volume) and stays as it is.
-fn to_metres(mut o: Locations, legacy: bool) -> Locations {
+/// samples, which a grid search normalizes as ``pdf``). With
+/// ``likelihood`` (a legacy oct-tree search), ``prob_max`` is NLLoc's
+/// unnormalized ``Pmax`` (a likelihood without a volume) and stays as it
+/// is; a legacy grid search's is a density, converted as the others.
+fn to_metres(mut o: Locations, likelihood: bool) -> Locations {
     o.hypocenter.mapv_inplace(m);
     o.expectation.mapv_inplace(m);
     o.covariance.mapv_inplace(|v| m(m(v)));
@@ -860,7 +869,7 @@ fn to_metres(mut o: Locations, legacy: bool) -> Locations {
     for mut row in o.pdf.rows_mut() {
         row[6] -= LN_M3_PER_KM3;
     }
-    if !legacy {
+    if !likelihood {
         for p in &mut o.prob_max {
             *p /= m(m(m(1.0)));
         }
@@ -921,12 +930,20 @@ fn format_scatter<'py>(
     prob_max: f64,
     samples: PyReadonlyArray2<'py, f64>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let mut s = view(&samples, "samples")?.to_owned();
-    if s.ncols() >= 3 {
-        for mut row in s.rows_mut() {
-            for j in 0..3 {
-                row[j] = km(row[j]);
-            }
+    // checked before the km copy (a broadcast array may hold billions)
+    let v = view(&samples, "samples")?;
+    if v.ncols() != 4 {
+        return Err(value_error("scatter samples need 4 columns"));
+    }
+    limit(
+        "the number of scatter samples",
+        v.nrows(),
+        i32::MAX as usize,
+    )?;
+    let mut s = v.to_owned();
+    for mut row in s.rows_mut() {
+        for j in 0..3 {
+            row[j] = km(row[j]);
         }
     }
     let b = py
@@ -1158,8 +1175,9 @@ fn format_obs(
 /// ``text`` (tag -> text of ``PUBLIC_ID``, ``SIGNATURE``, ``COMMENT``,
 /// ``GRID``, ``SEARCH``, ``TRANSFORM``...), ``values`` ("TAG.key" -> number,
 /// e.g. ``"HYPOCENTER.x"``, ``"QUALITY.RMS"``; lengths in m, covariances
-/// in m², volumes in m³ (`HYP_UNITS`), NonLinLoc's -1 for an unknown
-/// length kept), ``origin_time`` (s since 1970, NaN if absent) and
+/// in m², volumes in m³ (`HYP_UNITS`), a grid search's ``QUALITY.Pmax``
+/// per m³ (an oct-tree's is a likelihood, as written), NonLinLoc's -1 for
+/// an unknown length kept), ``origin_time`` (s since 1970, NaN if absent) and
 /// ``phases`` (pick columns as ``parse_obs`` plus ``travel_time``,
 /// ``residual``, ``weight`` (posterior), ``station_x``, ``station_y``,
 /// ``station_z``, ``distance`` (m), ``azimuth``, ``ray_azimuth``,
@@ -1227,10 +1245,21 @@ fn parse_hyp<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyList>> {
             t.set_item(k, v)?;
         }
         d.set_item("text", t)?;
+        // a grid search's Pmax is a density (per km^3 in the file), an
+        // oct-tree's a likelihood without a volume
+        let grid_search = e
+            .text
+            .iter()
+            .any(|(k, t)| k == "SEARCH" && t.split_whitespace().next() == Some("GRID"));
         let v = PyDict::new(py);
         for (k, x) in &e.values {
             if !v.contains(k)? {
-                v.set_item(k, hyp_value(k, *x))?;
+                let x = if grid_search && k == "QUALITY.Pmax" {
+                    *x / m(m(m(1.0)))
+                } else {
+                    hyp_value(k, *x)
+                };
+                v.set_item(k, x)?;
             }
         }
         d.set_item("values", v)?;
@@ -1392,7 +1421,7 @@ fn control_inputs<'py>(
                 l.vp_grad,
                 m(l.vs),
                 l.vs_grad,
-                l.density,
+                l.density * KG_M3_PER_G_CM3,
                 l.density_grad,
             ]
         })
