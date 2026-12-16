@@ -30,7 +30,7 @@ from obspy.geodetics import gps2dist_azimuth, kilometers2degrees
 from aseis.core._keys import id_string
 from aseis.core.geo import wrap_longitude
 from aseis.core.traveltime import first_arrival
-from aseis.core.velocity import check_layered_model, layered_model
+from aseis.core.velocity import check_layered_model, layered_model, velocity_at
 
 #: A simple crustal model used by default (each dataset gets its own copy):
 #: layer tops in m, velocities in m/s, Vp/Vs 1.75.
@@ -354,8 +354,8 @@ def make_source_dataset(
         comps = {c: np.zeros(n) for c in "ZNE"}
         for phase, radiation, chans in (("P", 0.52, "Z"), ("S", 0.62, "NE")):
             when = pk["p_time"] if phase == "P" else pk["s_time"]
-            v_src = C.velocity_si(ds.model, depth, phase)[0]
-            v_sta = C.velocity_si(ds.model, elev, phase)[0]
+            v_src = velocity_at(ds.model, depth, phase)[0]
+            v_sta = velocity_at(ds.model, elev, phase)[0]
             coeff = 4 * np.pi * density * v_src**2.5 * v_sta**0.5 / (2.0 * radiation)
             omega0 = truth.m0[e] / (coeff * geo.distance[k])
             t0 = (pd.Timestamp(when).value - start.ns) / C.NS
