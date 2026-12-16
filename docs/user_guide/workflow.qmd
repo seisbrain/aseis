@@ -6,7 +6,7 @@ This tutorial takes a set of picks through association, location, relocation and
 
 | Step | Program | Call |
 |---|---|---|
-| 1. Associate | [PyOcto](pyocto.qmd) | `associate(picks, stations, model)` |
+| 1. Associate | [Octo](octo.qmd) | `associate(picks, stations, model)` |
 | 2. Locate | [Hypoinverse](hypoinverse.qmd) or [NonLinLoc](nonlinloc.qmd) | `locate(tables, stations, model)` |
 | 3. Relocate | [GrowClust](growclust.qmd) or [HypoDD](hypodd.qmd) | `relocate(located, stations, ...)` |
 | 4. Mechanisms | [HASH](hash.qmd) | `focal_mechanisms(relocated, stations, model)` |
@@ -119,17 +119,17 @@ print(len(raw), "picks,", len(picks), "kept")
 
 ## 1. Associate {#associate}
 
-Picks without events: [PyOcto](pyocto.qmd) groups them into events, each with a first origin.
+Picks without events: [Octo](octo.qmd) groups them into events, each with a first origin.
 
 ```{python}
-import aseis.pyocto as octo
+import aseis.associate.octo as octo
 
 tables = octo.associate(picks, stations, model)  # ignores any event_id
-assert len(tables.events) > 0, "no events: check PyOcto's pick minima"
+assert len(tables.events) > 0, "no events: check Octo's pick minima"
 len(tables.events)
 ```
 
-PyOcto's defaults need S picks; for P picks only, see [P picks only](pyocto.qmd#p-picks-only).
+Octo's defaults need S picks; for P picks only, see [P picks only](octo.qmd#p-picks-only).
 
 Picks already grouped by `event_id`: skip association and give an events table instead. Hypoinverse then starts each event below the station with the earliest P.
 

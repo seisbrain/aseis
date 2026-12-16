@@ -9,7 +9,7 @@ members = [
   "crates/aseis-hypoinverse",
   "crates/aseis-nonlinloc",
   "crates/aseis-pick",
-  "crates/aseis-pyocto",
+  "crates/aseis-octo",
   "crates/aseis-py",
   "crates/aseis-response",
   "crates/aseis-source",

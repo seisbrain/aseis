@@ -11,7 +11,7 @@
 
 **A complete earthquake seismology environment.**
 
-Process waveforms, pick and associate phases, locate and relocate earthquakes and find focal mechanisms in Python, on ObsPy streams and catalogs, pandas tables or numpy arrays. The programs (Hypoinverse, NonLinLoc, GrowClust, HypoDD, HASH, PyOcto, FilterPicker and ObsPy's waveform processing) are rewritten in Rust.
+Process waveforms, pick and associate phases, locate and relocate earthquakes and find focal mechanisms in Python, on ObsPy streams and catalogs, pandas tables or numpy arrays. The programs (Hypoinverse, NonLinLoc, GrowClust, HypoDD, HASH, PyOcto as Octo, FilterPicker and ObsPy's waveform processing) are rewritten in Rust.
 
 **Documentation: https://seisbrain.github.io/aseis/**
 
@@ -47,7 +47,7 @@ print(f"depth {depth:.0f} m (true {ex.truth.depth[0]:.0f} m)")
 | Process | `Trace` and `Stream`: ObsPy's, with filter, detrend, taper, trim and merge in Rust | [aseis.waveform](https://seisbrain.github.io/aseis/user-guide/waveform.html) |
 | Process | Inventories and instrument responses: `read_inventory` (StationXML), `remove_response`, `remove_sensitivity` and response spectra in Rust | [aseis.inventory](https://seisbrain.github.io/aseis/user-guide/inventory.html) |
 | Pick | STA/LTA triggers, FilterPicker, Baer and AR-AIC | [aseis.pick](https://seisbrain.github.io/aseis/user-guide/pick.html) |
-| Associate | PyOcto: octree search | [aseis.pyocto](https://seisbrain.github.io/aseis/user-guide/pyocto.html) |
+| Associate | Octo (based on PyOcto): octree search | [aseis.associate.octo](https://seisbrain.github.io/aseis/user-guide/octo.html) |
 | Locate | Hypoinverse: damped least squares in 1D models | [aseis.locate.hypoinverse](https://seisbrain.github.io/aseis/user-guide/hypoinverse.html) |
 | Locate | NonLinLoc: probabilistic, full uncertainty | [aseis.locate.nonlinloc](https://seisbrain.github.io/aseis/user-guide/nonlinloc.html) |
 | Relocate | GrowClust: hierarchical clustering | [aseis.locate.growclust](https://seisbrain.github.io/aseis/user-guide/growclust.html) |

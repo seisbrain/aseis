@@ -14,12 +14,12 @@ import pandas as pd
 import pytest
 import xarray as xr
 
+import aseis.associate.octo as octo
 import aseis.io as aio
 import aseis.locate.growclust as grow
 import aseis.locate.hypodd as hdd
 import aseis.locate.hypoinverse as hypo
 import aseis.locate.nonlinloc as nll
-import aseis.pyocto as octo
 import aseis.source.hash as ahash
 from aseis.core import to_tables, velocity
 from aseis.core._relative import catalog_differential_times
@@ -255,7 +255,7 @@ def test_growclust(files, tmp_path):
 # ------------------------------------------------------------------- PyOcto
 
 
-def test_pyocto(files, tmp_path):
+def test_octo(files, tmp_path):
     ds = dataset()
     picks = to_tables(ds.catalog).picks.drop(columns="event_id")
     with warnings.catch_warnings():
@@ -270,7 +270,7 @@ def test_pyocto(files, tmp_path):
         )
     same_tables(got, want)
     assert len(want.events)
-    with pytest.raises(ValueError, match="PyOcto supports 1D velocity models only"):
+    with pytest.raises(ValueError, match="Octo supports 1D velocity models only"):
         octo.associate(picks, ds.inventory, files["3d"], zlim=(0, 30000.0))
     a = octo.travel_time_table(files["csv"], xdist=50000.0, zdist=20000.0)
     b = octo.travel_time_table(ds.model, xdist=50000.0, zdist=20000.0)

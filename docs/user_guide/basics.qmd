@@ -15,7 +15,7 @@ What every program takes and returns, in which units. The location, relocation a
 ## Events and picks
 
 - **In:** an ObsPy `Catalog` or `Event` [@beyreuther2010], an [obsplus](https://niosh-mining.github.io/obsplus/) pydantic catalog, or [event tables](#event-tables).
-- **Out:** the same kind (event tables for PyOcto's pick-table input); `core.to_obspy`, `core.to_pydantic` and `core.to_tables` convert between kinds. Convert the input rather than the result to get tables of a pydantic catalog: obsplus pydantic times hold microseconds, so `hypo.locate(core.to_tables(cat), ...)` keeps nanosecond times that `core.to_tables(hypo.locate(cat, ...))` rounds.
+- **Out:** the same kind (event tables for Octo's pick-table input); `core.to_obspy`, `core.to_pydantic` and `core.to_tables` convert between kinds. Convert the input rather than the result to get tables of a pydantic catalog: obsplus pydantic times hold microseconds, so `hypo.locate(core.to_tables(cat), ...)` keeps nanosecond times that `core.to_tables(hypo.locate(cat, ...))` rounds.
 - **Tables:** the catalog functions take event tables directly. A few programs also have a `_tables` form for a standalone DataFrame interface: `grow.relocate_tables` and `hdd.relocate_tables` return one row per event, `octo.associate_tables` takes and returns PyOcto's DataFrames.
 - **Arrays:** each program also has an `_arrays` form on numpy arrays, for pipelines that skip catalogs (`locate_arrays`, `relocate_arrays`, `focal_mechanisms_arrays`, `associate_arrays`). It also returns what a catalog cannot hold, such as NonLinLoc's pdf samples and GrowClust's bootstrap samples.
 - **Read:** picks, each event's preferred origin (else its last) and its arrivals. Pick evaluation status is not read, so rejected picks are used: drop them first ([Check the picks](workflow.qmd#check-the-picks)).
@@ -57,7 +57,7 @@ Evenly sampled grids are xarray objects in a map projection (`aseis.core.proj.Pr
 
 | Program | 1D model | 3D model | Travel-time grids |
 |---|---|---|---|
-| PyOcto | yes | no | no |
+| Octo | yes | no | no |
 | Hypoinverse | yes | no | no |
 | NonLinLoc | yes | yes | yes (`grids=`) |
 | GrowClust | yes | as its grids (`nll.travel_time_grids`) | yes (`grids=`, GrowClust3D) |

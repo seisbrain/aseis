@@ -32,7 +32,7 @@ aseis is licensed under the [GNU General Public License v3.0](https://github.com
 | Waveform processing | ObsPy 1.5.2 and the SciPy filters it calls | LGPL-3.0; BSD-3-Clause | [About waveform processing](waveform.qmd) |
 | Instrument responses | ObsPy 1.5.2 | LGPL-3.0 | [About instrument responses](inventory.qmd) |
 | Pickers | FilterPicker (PyPI `filterpicker` 1.1.0), `obspy.signal.trigger` | MIT; LGPL-3.0 | [About the pickers](pick.qmd) |
-| PyOcto | PyOcto 0.2.2 | MIT | [About PyOcto](pyocto.qmd) |
+| Octo | PyOcto 0.2.2 | MIT | [About Octo](octo.qmd) |
 | Hypoinverse | Hypoinverse-2000 1.41 (USGS) | public domain | [About Hypoinverse](hypoinverse.qmd) |
 | NonLinLoc | NonLinLoc 7.1.07 | GPL-3 | [About NonLinLoc](nonlinloc.qmd) |
 | GrowClust | GrowClust 1.x and GrowClust3D.jl | GPL-3 | [About GrowClust](growclust.qmd) |

@@ -154,7 +154,7 @@ def picks_table(picks) -> pd.DataFrame:
         ``phase``; ``strength`` is the ``peak_value``; ``polarity`` is
         positive, negative or undecidable for SeisBench's ``U``, ``D``
         and ``N``. The picks are automatic and preliminary, with method
-        ``smi:local/aseis/method/seisbench``. `aseis.pyocto.associate()`
+        ``smi:local/aseis/method/seisbench``. `aseis.associate.octo.associate()`
         takes the table as it is.
 
     Raises

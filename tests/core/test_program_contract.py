@@ -128,7 +128,7 @@ def magnitudes(result) -> tuple[np.ndarray, np.ndarray]:
 
 
 @cache
-def _pyocto_data():
+def _octo_data():
     ds = _synthetic(n_events=6, n_stations=16, pick_noise=0.02)
     picks = T.to_tables(ds.catalog).picks.drop(columns="event_id")
     return SimpleNamespace(input=picks, inventory=ds.inventory, model=ds.model)
@@ -192,10 +192,10 @@ PROGRAMS = {
         bad=(dict(norm=7), "norm"),
         summary=origins,
     ),
-    "pyocto": Program(
-        package="aseis.pyocto",
+    "octo": Program(
+        package="aseis.associate.octo",
         verb="associate",
-        data=_pyocto_data,
+        data=_octo_data,
         call=lambda f, x, d, **kw: f(x, d.inventory, d.model, zlim=(0, 30000.0), **kw),
         bad=(dict(tolerance=-1.0), "tolerance"),
         summary=origins,

@@ -14,7 +14,7 @@ The extra installs SeisBench and PyTorch. For a CPU-only PyTorch, install it fir
 
 ## Pick, associate and locate
 
-`pick(model, st)` runs `model.classify(st)` and returns a pick table, which goes straight to PyOcto and a locator. Pass the raw stream: each model filters and resamples it itself. Keywords go to SeisBench unchanged (here its pick thresholds).
+`pick(model, st)` runs `model.classify(st)` and returns a pick table, which goes straight to Octo and a locator. Pass the raw stream: each model filters and resamples it itself. Keywords go to SeisBench unchanged (here its pick thresholds).
 
 The examples on this page need SeisBench and a model download, so the docs show the output of a run rather than run them.
 
@@ -22,7 +22,7 @@ The examples on this page need SeisBench and a model download, so the docs show 
 import seisbench.models as sbm
 
 import aseis.locate.hypoinverse as hypo
-import aseis.pyocto as octo
+import aseis.associate.octo as octo
 import aseis.seisbench as asb
 from aseis import testing
 

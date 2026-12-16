@@ -14,7 +14,7 @@ import pytest
 from obspy import UTCDateTime
 
 import aseis
-import aseis.pyocto as octo
+import aseis.associate.octo as octo
 import aseis.seisbench as asb
 from aseis import core, examples
 from aseis.core import tables as T
@@ -244,7 +244,7 @@ def test_missing_seisbench(monkeypatch, stream, module):
 
 def test_no_torch_on_import():
     code = (
-        "import sys, aseis.seisbench, aseis.pyocto; "
+        "import sys, aseis.seisbench, aseis.associate.octo; "
         "print('torch' in sys.modules, 'seisbench' in sys.modules)"
     )
     out = subprocess.run(

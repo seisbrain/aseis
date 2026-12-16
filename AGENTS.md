@@ -10,7 +10,7 @@ aseis rewrites established seismology programs in Rust, exposes them to Python t
 | NonLinLoc | `crates/aseis-nonlinloc` | `aseis.locate.nonlinloc` | `vendor/nonlinloc` (C, GPL-3) |
 | HypoDD | `crates/aseis-hypodd` | `aseis.locate.hypodd` | not vendored; black-box binary only (see Licensing) |
 | Pickers (FilterPicker, ObsPy triggers) | `crates/aseis-pick` | `aseis.pick` | not vendored: PyPI `filterpicker==1.1.0` (MIT, optional, installed locally) and `obspy.signal.trigger` (LGPL-3.0) |
-| PyOcto 0.2.2 | `crates/aseis-pyocto` | `aseis.pyocto` | not vendored; the PyPI package `pyocto==0.2.2` (MIT), installed locally for tests |
+| PyOcto 0.2.2 | `crates/aseis-octo` | `aseis.associate.octo` | not vendored; the PyPI package `pyocto==0.2.2` (MIT), installed locally for tests |
 | Waveform processing (ObsPy `Trace`/`Stream` methods) | `crates/aseis-waveform` | `aseis.waveform` | not vendored: ObsPy 1.5.2 (LGPL-3.0) and SciPy (BSD-3-Clause), run from Python as the oracle |
 | Source parameters and magnitudes (SourceSpec method, Wood-Anderson ML, peak ground motion) | `crates/aseis-source` | `aseis.source` | not vendored: SourceSpec 1.8 (reference; CeCILL-2.1), PyPI `sourcespec==1.8` installed locally for tests; ObsPy 1.5.2 (LGPL-3.0) for Wood-Anderson and ML |
 
@@ -87,7 +87,7 @@ Setup that a reader needs to run the next visible block (example data, files) go
 | `aseis.locate.growclust` | `import aseis.locate.growclust as grow` |
 | `aseis.locate.hypodd` | `import aseis.locate.hypodd as hdd` |
 | `aseis.source.hash` | `import aseis.source.hash as ahash` |
-| `aseis.pyocto` | `import aseis.pyocto as octo` |
+| `aseis.associate.octo` | `import aseis.associate.octo as octo` |
 | `aseis.pick` | `import aseis.pick as apick` |
 | `aseis.waveform` | `import aseis.waveform as wf` |
 | `aseis.inventory` | `import aseis.inventory as ainv` |
@@ -100,7 +100,7 @@ Setup that a reader needs to run the next visible block (example data, files) go
 | ObsPy | `import obspy`, then `obspy.UTCDateTime(...)`; import directly only what has no top-level name (`from obspy.imaging.beachball import beach`) |
 | numpy, pandas, xarray, matplotlib.pyplot | `np`, `pd`, `xr`, `plt` |
 
-An alias is the module name or the community's short name; where that name is taken (the builtin `hash`, the stdlib `io`, the variables `pick` and `inv`), it gets an `a` prefix, as `aw` is `aseis.core.warnings`. Do not name variables after these aliases or the imported core submodules. A new module adds its alias here first. (Existing PyOcto scripts may still `import aseis.pyocto as pyocto` to run unchanged; aseis's own docs use `octo`.)
+An alias is the module name or the community's short name; where that name is taken (the builtin `hash`, the stdlib `io`, the variables `pick` and `inv`), it gets an `a` prefix, as `aw` is `aseis.core.warnings`. Do not name variables after these aliases or the imported core submodules. A new module adds its alias here first. (Existing PyOcto scripts may still `import aseis.associate.octo as pyocto` to run unchanged; aseis's own docs use `octo`.)
 
 ## Bindings and zero copy
 

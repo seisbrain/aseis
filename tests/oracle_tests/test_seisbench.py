@@ -20,7 +20,7 @@ import pandas as pd
 import pytest
 from shared import requires_reference
 
-import aseis.pyocto as octo
+import aseis.associate.octo as octo
 import aseis.seisbench as asb
 import aseis.waveform as wf
 from aseis import core, testing

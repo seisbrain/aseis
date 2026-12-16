@@ -113,7 +113,7 @@ class EventTables:
     tables are empty, missing columns take their missing value, dtypes are
     set, enumerations checked, links verified, bad events left out). The
     location, relocation and focal-mechanism programs take it and return
-    it, and `aseis.pyocto.associate()` returns it; `to_obspy()` and
+    it, and `aseis.associate.octo.associate()` returns it; `to_obspy()` and
     `to_pydantic()` convert it to a catalog.
 
     The tables and their main columns (units):

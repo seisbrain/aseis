@@ -65,7 +65,7 @@ Each function has an `*_arrays` form on numpy arrays that returns a dict of arra
 ::: {.callout-warning}
 ## Picks for association
 
-The triggers, FilterPicker and Baer pick only vertical components and label their picks P ([Phases](#phases)); `ar_aic` gives P and S. PyOcto's defaults need S picks, so for P picks alone set its pick minima ([P picks only](pyocto.qmd#p-picks-only)).
+The triggers, FilterPicker and Baer pick only vertical components and label their picks P ([Phases](#phases)); `ar_aic` gives P and S. Octo's defaults need S picks, so for P picks alone set its pick minima ([P picks only](octo.qmd#p-picks-only)).
 :::
 
 ## Choose a method

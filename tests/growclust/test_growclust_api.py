@@ -559,7 +559,9 @@ def test_relocate_tables_matches_the_catalog_api(dataset, dts):
         assert o.time.ns == table["time"][k].value
         assert o.quality.standard_error == table["standard_error"][k]
     # A plain events table goes to relocate_tables, not relocate.
-    with pytest.raises(TypeError, match=r"use aseis\.locate\.growclust\.relocate_tables"):
+    with pytest.raises(
+        TypeError, match=r"use aseis\.locate\.growclust\.relocate_tables"
+    ):
         relocate(
             events, dataset.inventory, dataset.model, differential_times=dts, **SHIFTS
         )

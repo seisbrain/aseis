@@ -72,7 +72,7 @@ user_guide:
       - inventory.qmd
       - pick.qmd
       - seisbench.qmd
-      - pyocto.qmd
+      - octo.qmd
       - hypoinverse.qmd
       - nonlinloc.qmd
       - growclust.qmd
@@ -90,7 +90,7 @@ user_guide:
       - about/inventory.qmd
       - about/pick.qmd
       - about/seisbench.qmd
-      - about/pyocto.qmd
+      - about/octo.qmd
       - about/hypoinverse.qmd
       - about/nonlinloc.qmd
       - about/growclust.qmd
@@ -166,18 +166,18 @@ reference:
         - seisbench.picks_table
         - seisbench.detections_table
         - seisbench.annotations
-    - title: PyOcto
+    - title: Octo
       desc: Phase association by octree space-time partitioning.
       contents:
-        - pyocto.associate
-        - pyocto.associate_tables
-        - pyocto.associate_arrays
-        - pyocto.resolve_model
-        - pyocto.travel_time_table
-        - pyocto.OctoAssociator
-        - pyocto.VelocityModel0D
-        - pyocto.VelocityModel1D
-        - pyocto.StationSpecificVelocityModel1D
+        - associate.octo.associate
+        - associate.octo.associate_tables
+        - associate.octo.associate_arrays
+        - associate.octo.resolve_model
+        - associate.octo.travel_time_table
+        - associate.octo.OctoAssociator
+        - associate.octo.VelocityModel0D
+        - associate.octo.VelocityModel1D
+        - associate.octo.StationSpecificVelocityModel1D
     - title: Hypoinverse
       desc: Absolute earthquake location in layered velocity models.
       contents:

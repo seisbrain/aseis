@@ -2,7 +2,7 @@
 description: "Process waveforms, pick and associate phases, locate and relocate earthquakes and find focal mechanisms in Python, on ObsPy streams and catalogs, pandas tables or numpy arrays."
 ---
 
-Every step from waveforms and picks to locations, mechanisms and magnitudes, on ObsPy objects, pandas tables or numpy arrays. aseis runs established programs (Hypoinverse, NonLinLoc, GrowClust, HypoDD, HASH, PyOcto, FilterPicker, ObsPy's processing) rewritten in Rust: one `pip install`, nothing to compile.
+Every step from waveforms and picks to locations, mechanisms and magnitudes, on ObsPy objects, pandas tables or numpy arrays. aseis runs established programs (Hypoinverse, NonLinLoc, GrowClust, HypoDD, HASH, PyOcto as Octo, FilterPicker, ObsPy's processing) rewritten in Rust: one `pip install`, nothing to compile.
 
 ## Install
 
@@ -31,7 +31,7 @@ print(f"depth {depth:.0f} m (true {ex.truth.depth[0]:.0f} m)")
 ## Where to start
 
 - **I have continuous waveforms:** process them with [Waveforms](user-guide/waveform.qmd) and [Instrument responses](user-guide/inventory.qmd), then [pick phases](user-guide/pick.qmd).
-- **I have picks without event ids:** [associate them](user-guide/workflow.qmd#associate) with PyOcto, then locate.
+- **I have picks without event ids:** [associate them](user-guide/workflow.qmd#associate) with Octo, then locate.
 - **I have a catalog to locate or relocate:** the [Tutorial](user-guide/workflow.qmd), and [Which program?](user-guide/workflow.qmd#which-program) to choose.
 - **I want magnitudes or stress drops:** [Source parameters](user-guide/source.qmd).
 - **I have files from an original program:** each program page reads them (for example [From Hypoinverse files](user-guide/hypoinverse.qmd#from-hypoinverse-files)); shared formats are in [Files and formats](user-guide/io.qmd).
@@ -45,7 +45,7 @@ print(f"depth {depth:.0f} m (true {ex.truth.depth[0]:.0f} m)")
 
 [[Pick · aseis.pick]{.gd-cta-title} [STA/LTA, FilterPicker, Baer, AR-AIC]{.gd-cta-desc}](user-guide/pick.qmd){.gd-cta-card}
 
-[[Associate · PyOcto]{.gd-cta-title} [Octree search]{.gd-cta-desc}](user-guide/pyocto.qmd){.gd-cta-card}
+[[Associate · Octo]{.gd-cta-title} [Octree search]{.gd-cta-desc}](user-guide/octo.qmd){.gd-cta-card}
 
 [[Locate · Hypoinverse]{.gd-cta-title} [Damped least squares]{.gd-cta-desc}](user-guide/hypoinverse.qmd){.gd-cta-card}
 
