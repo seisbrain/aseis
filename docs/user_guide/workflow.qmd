@@ -167,7 +167,7 @@ check(located)
 
 ## 3. Relocate
 
-GrowClust needs differential times: make them from the located picks, and add cross-correlation times measured on your waveforms ([Cross-correlation differential times](waveform.qmd#cross-correlation-differential-times)) or your own ([columns](growclust.qmd#example)).
+GrowClust needs differential times: make them from the located picks, and add cross-correlation times measured on your waveforms ([Cross-correlation differential times](waveform.qmd#cross-correlation-differential-times)) or your own ([columns](growclust.qmd#prepare-differential-times)).
 
 ```{python}
 import aseis.growclust as grow
