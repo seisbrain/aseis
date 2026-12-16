@@ -1,6 +1,26 @@
 # aseis agent guide
 
-aseis rewrites established seismology programs in Rust, exposes them to Python through pyo3 with zero-copy numpy arrays, and wraps them in an ObsPy-level API. The programs:
+aseis is a complete earthquake seismology environment in Python: waveform processing, picking, association, location and relocation, focal mechanisms and magnitudes, on ObsPy objects, pandas tables or numpy arrays. Established programs are rewritten in Rust, exposed to Python through pyo3 with zero-copy numpy arrays, and wrapped in an ObsPy-level API.
+
+The public namespaces, by task:
+
+| Namespace | What it holds |
+|---|---|
+| `aseis.read`, `aseis.Stream`, `aseis.Trace`, `aseis.read_inventory`, `aseis.Inventory` | ObsPy's entry points, backed by Rust |
+| `aseis.waveform` | processing, cross-correlation, alignment, dv/v |
+| `aseis.inventory` | StationXML and instrument responses |
+| `aseis.io` | one reader and writer per kind of data |
+| `aseis.pick` | pickers, triggers, polarities; `aseis.pick.seisbench` runs SeisBench's models |
+| `aseis.associate` | phase association: `aseis.associate.octo` |
+| `aseis.locate` | location and relocation: `aseis.locate.hypoinverse`, `.nonlinloc`, `.growclust`, `.hypodd`, and the differential times they share |
+| `aseis.source` | source parameters and magnitudes; `aseis.source.hash` for focal mechanisms |
+| `aseis.core` | the tables, models, grids and projections users share between tasks; plumbing is private (`_name`) |
+| `aseis.examples` | every example and synthetic dataset |
+| `aseis.test` | test helpers; `aseis.test.reference` runs the original programs as oracles |
+
+A task namespace holds its program subpackages and the code they share (such as `aseis.locate.catalog_differential_times`), never a dispatch function (`locate(method=...)`).
+
+The programs:
 
 | Program | Rust crate | Python package | Original (reference oracle) |
 |---|---|---|---|
@@ -10,7 +30,8 @@ aseis rewrites established seismology programs in Rust, exposes them to Python t
 | NonLinLoc | `crates/aseis-nonlinloc` | `aseis.locate.nonlinloc` | `vendor/nonlinloc` (C, GPL-3) |
 | HypoDD | `crates/aseis-hypodd` | `aseis.locate.hypodd` | not vendored; black-box binary only (see Licensing) |
 | Pickers (FilterPicker, ObsPy triggers) | `crates/aseis-pick` | `aseis.pick` | not vendored: PyPI `filterpicker==1.1.0` (MIT, optional, installed locally) and `obspy.signal.trigger` (LGPL-3.0) |
-| PyOcto 0.2.2 | `crates/aseis-octo` | `aseis.associate.octo` | not vendored; the PyPI package `pyocto==0.2.2` (MIT), installed locally for tests |
+| SeisBench pickers | none (Python) | `aseis.pick.seisbench` | not vendored: PyPI `seisbench==0.13.0` (GPL-3.0) with torch, installed locally for tests |
+| Octo (port of PyOcto 0.2.2) | `crates/aseis-octo` | `aseis.associate.octo` | not vendored; the PyPI package `pyocto==0.2.2` (MIT), installed locally for tests |
 | Waveform processing (ObsPy `Trace`/`Stream` methods) | `crates/aseis-waveform` | `aseis.waveform` | not vendored: ObsPy 1.5.2 (LGPL-3.0) and SciPy (BSD-3-Clause), run from Python as the oracle |
 | Source parameters and magnitudes (SourceSpec method, Wood-Anderson ML, peak ground motion) | `crates/aseis-source` | `aseis.source` | not vendored: SourceSpec 1.8 (reference; CeCILL-2.1), PyPI `sourcespec==1.8` installed locally for tests; ObsPy 1.5.2 (LGPL-3.0) for Wood-Anderson and ML |
 
@@ -19,16 +40,17 @@ aseis rewrites established seismology programs in Rust, exposes them to Python t
 - `crates/aseis-core`: shared Rust code (geometry, deterministic RNG).
 - `crates/aseis-<prog>`: the pure-Rust rewrite of one program. No Python types here.
 - `crates/aseis-py/src/<prog>.rs`: pyo3 bindings for one program, registered as `aseis._aseis.<prog>`. `common.rs` is the reference example of the binding pattern.
-- `src/aseis/<prog>/`: the ObsPy-level Python API (ObsPy or pydantic catalogs, event tables or arrays in; the same kind out) calling `aseis._aseis.<prog>`.
-- `src/aseis/core/`: shared Python helpers (pick tables, station lookup, velocity models, differential times).
-- `src/aseis/test.py`: synthetic datasets with known truth (`make_synthetic`).
+- `src/aseis/<task>/<prog>/` (`<task>` is `pick`, `associate`, `locate` or `source`): the ObsPy-level Python API of one program (ObsPy or pydantic catalogs, event tables or arrays in; the same kind out) calling `aseis._aseis.<prog>`. `src/aseis/<task>/__init__.py` holds the code its programs share.
+- `src/aseis/core/`: shared Python: public modules users import (`tables`, `stations`, `select`, `velocity`, `traveltime`, `grid`, `proj`, `geo`, `times`, `warnings`) and private plumbing (`_params`, `_checks`, `_schema`, `_events`, `_relative`, ...).
+- `src/aseis/examples/`: every example dataset: `load(name)` for the named ones, `make_synthetic`, `make_source` and `make_dvv_pair` for new ones.
+- `src/aseis/test/`: test helpers (`assert_strings_moved`, `assert_runs_on_aseis_pool`); no datasets.
 - `src/aseis/test/reference/<prog>/`: wrappers that run the original compiled programs as subprocesses. They are the oracles for differential tests and stay working.
 - `tests/<prog>/`: Python tests. `tests/oracle_tests/test_<prog>.py`: the Python tests that compare with an original (see Testing). `fuzz/<prog>/`: a cargo-fuzz crate per program.
 - `vendor/`: original sources, built only for testing by `scripts/build_reference.sh` into `build/reference/aseis/bin`. Never shipped in wheels.
 
 ## Rules for program work
 
-- Stay inside your program's paths: `crates/aseis-<prog>/`, `crates/aseis-py/src/<prog>.rs`, `src/aseis/<prog>/`, `tests/<prog>/`, `tests/oracle_tests/test_<prog>.py`, `fuzz/<prog>/`. You may add dependencies to your own crate's `Cargo.toml`. Do not edit shared files (root `Cargo.toml`, `crates/aseis-core`, `crates/aseis-py/src/lib.rs`, `crates/aseis-py/Cargo.toml`, `pyproject.toml`, `src/aseis/core/`, `src/aseis/test.py`, `src/aseis/test/reference/`, `AGENTS.md`); describe needed shared changes in your report instead.
+- Stay inside your program's paths: `crates/aseis-<prog>/`, `crates/aseis-py/src/<prog>.rs`, `src/aseis/<task>/<prog>/`, `tests/<prog>/`, `tests/oracle_tests/test_<prog>.py`, `fuzz/<prog>/`. You may add dependencies to your own crate's `Cargo.toml`. Do not edit shared files (root `Cargo.toml`, `crates/aseis-core`, `crates/aseis-py/src/lib.rs`, `crates/aseis-py/Cargo.toml`, `pyproject.toml`, `src/aseis/core/`, `src/aseis/<task>/__init__.py`, `src/aseis/examples/`, `src/aseis/test/`, `AGENTS.md`); describe needed shared changes in your report instead.
 - Do not commit, push, or add AI attribution anywhere.
 - Port the algorithm, not the accidents. Use f64 throughout. Where the rewrite deliberately differs from the original (bug fixes, NaN guards, removed fixed array limits, different RNG), record each difference in `crates/aseis-<prog>/PORTING.md` with the original location (file and routine), the reason, and the test that demonstrates it. Everything else must match the original within stated tolerances.
 - Remove fixed array limits; validate inputs and return typed errors (`thiserror`) instead of panicking. Never panic across the FFI boundary on user input.
@@ -94,7 +116,7 @@ Setup that a reader needs to run the next visible block (example data, files) go
 | `aseis.io` | `import aseis.io as aio` |
 | `aseis.source` | `import aseis.source as asrc` |
 | `aseis.pick.seisbench` | `import aseis.pick.seisbench as asb` |
-| `aseis.core`, `aseis.examples`, `aseis.test` | `from aseis import core, examples, test`, then `core.to_tables(...)`, `examples.load()` |
+| `aseis.core`, `aseis.examples`, `aseis.locate`, `aseis.test` | `from aseis import core, examples, locate, test`, then `core.to_tables(...)`, `examples.load()`, `locate.catalog_differential_times(...)` |
 | `aseis.core` submodules | by module name: `from aseis.core import grid, proj, velocity`, then `proj.Projection(...)` |
 | a program's file readers | through the alias: `grow.io.read_events(...)`, `hdd.io.read_inputs(...)` |
 | ObsPy | `import obspy`, then `obspy.UTCDateTime(...)`; import directly only what has no top-level name (`from obspy.imaging.beachball import beach`) |
@@ -115,7 +137,7 @@ An alias is the module name or the community's short name; where that name is ta
 Every program needs:
 
 1. Rust unit tests and proptest properties in its crate.
-2. Differential tests against the original program on the same inputs: the bundled example datasets in `vendor/<prog>` plus synthetic data from `aseis.test`. State tolerances explicitly and justify them (e.g. single versus double precision). Python tests that need an original (a reference binary, the HypoDD examples, or the PyPI `pyocto` or `filterpicker` packages) live in `tests/oracle_tests/test_<prog>.py`, one file per program, marked with `shared.requires_reference(...)`; helpers stay in `tests/<prog>/`. Comparisons with ObsPy are not oracle tests: ObsPy is always installed, so they stay in `tests/<prog>/`.
+2. Differential tests against the original program on the same inputs: the bundled example datasets in `vendor/<prog>` plus synthetic data from `aseis.examples`. State tolerances explicitly and justify them (e.g. single versus double precision). Python tests that need an original (a reference binary, the HypoDD examples, or the PyPI `pyocto` or `filterpicker` packages) live in `tests/oracle_tests/test_<prog>.py`, one file per program, marked with `shared.requires_reference(...)`; helpers stay in `tests/<prog>/`. Comparisons with ObsPy are not oracle tests: ObsPy is always installed, so they stay in `tests/<prog>/`.
 3. Python tests in `tests/<prog>/`: the ObsPy API against synthetic truth, hypothesis-based fuzzing of the bindings (random shapes, NaN/inf, empty inputs; must raise `ValueError` or succeed, never crash), zero-copy checks, and thread-count determinism.
 4. A cargo-fuzz crate in `fuzz/<prog>/` with targets for every parser and numeric entry point. Run each target for at least 5 minutes without a crash, and report the commands and the results.
 5. Coverage: at least 90% line coverage for `crates/aseis-<prog>` (`cargo llvm-cov -p aseis-<prog>`) and for `src/aseis/<prog>` (`pytest --cov=src/aseis/<prog>`). Report the numbers.

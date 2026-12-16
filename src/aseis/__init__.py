@@ -1,31 +1,32 @@
 """
-aseis: established seismology programs rewritten in Rust, used from Python.
+aseis: a complete earthquake seismology environment.
 
-HASH, Hypoinverse, NonLinLoc, GrowClust and HypoDD are reimplemented in Rust
-(``crates/aseis-<program>``), compiled into the extension module
-``aseis._aseis`` with zero-copy numpy (and Arrow) inputs, and wrapped by the
-subpackages ``aseis.source.hash``, ``aseis.locate.hypoinverse``,
-``aseis.locate.nonlinloc``, ``aseis.locate.growclust`` and
-``aseis.locate.hypodd``. Each takes an ObsPy or obsplus
-pydantic catalog, or event tables (`aseis.core.tables`), and returns
-the same kind; `aseis.core.to_obspy()`, `aseis.core.to_pydantic()`
-and `aseis.core.to_tables()` convert between them. Use
-``catalog.events`` for the length, indexing and iteration of an obsplus
-pydantic catalog.
+Process waveforms, pick and associate phases, locate and relocate
+earthquakes, and compute focal mechanisms, source parameters and
+magnitudes, on ObsPy objects, pandas tables or numpy arrays. The
+namespaces, by task (with the alias the documentation imports them as):
 
-`aseis.core` holds what the programs share: event tables and their
-conversions, station tables, velocity models (`aseis.core.velocity`:
-xarray Datasets, 1D and 3D), times, warnings and parameter defaults.
-`aseis.test` makes synthetic datasets with known truth. The
-original programs are not shipped; `aseis.test.reference` runs them,
-when built locally, as oracles for testing the rewrites.
-
-`aseis.waveform` runs ObsPy's trace processing in Rust; its
-`~~aseis.waveform.Trace`, `~~aseis.waveform.Stream` and
-`~~aseis.waveform.read()` are also ``aseis.Trace``, ``aseis.Stream`` and
-``aseis.read``; `aseis.inventory`'s `~~aseis.inventory.Inventory`
-and `~~aseis.inventory.read_inventory()` are ``aseis.Inventory`` and
-``aseis.read_inventory`` (imported on first use).
+- ``aseis.read``, ``aseis.Stream``, ``aseis.Trace``, ``aseis.read_inventory``
+  and ``aseis.Inventory``: ObsPy's entry points.
+- `aseis.waveform` (``wf``): processing, cross-correlation, alignment and
+  velocity changes (dv/v).
+- `aseis.inventory` (``ainv``): StationXML and instrument responses.
+- `aseis.io` (``aio``): one reader and writer per kind of data.
+- `aseis.pick` (``apick``): pickers, triggers and polarities;
+  `aseis.pick.seisbench` (``asb``) runs SeisBench's models.
+- `aseis.associate`: phase association with `aseis.associate.octo`
+  (``octo``).
+- `aseis.locate`: location and relocation with
+  `aseis.locate.hypoinverse` (``hypo``), `aseis.locate.nonlinloc`
+  (``nll``), `aseis.locate.growclust` (``grow``) and `aseis.locate.hypodd`
+  (``hdd``), and the differential times they share.
+- `aseis.source` (``asrc``): source parameters and magnitudes;
+  `aseis.source.hash` (``ahash``) for focal mechanisms.
+- `aseis.core`: event and station tables, velocity models, grids and
+  projections shared by every task.
+- `aseis.examples`: example datasets with known truth.
+- `aseis.test`: test helpers, and `aseis.test.reference` to run the
+  original programs as oracles.
 """
 
 from importlib.metadata import version as _version
