@@ -40,6 +40,7 @@
 //! MWCS formulation. Deliberate differences from SeisDvv.jl are listed in
 //! this crate's `PORTING.md`.
 
+pub mod dtw;
 pub mod error;
 pub mod fit;
 pub mod input;
@@ -47,6 +48,7 @@ pub mod mwcs;
 pub mod stretching;
 pub mod wcc;
 
+pub use dtw::{MAX_DTW_CELLS, dtw};
 pub use error::{DvvError, Result};
 pub use input::{Input, MAX_SPECTRUM_VALUES, STATUS, Segment, Side, Status};
 pub use mwcs::mwcs;
