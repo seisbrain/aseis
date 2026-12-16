@@ -324,9 +324,10 @@ def test_read_inputs_by_data_selection(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         ct = io.read_inputs(tmp_path / "hypoDD.inp")
-    assert ct["use_catalog"] and "cross_dt" not in ct and ct["solver"] == "svd"
+    assert ct["solver"] == "svd"
     assert set(ct["stations"]["network"]) == {""}
-    catalog_dt = ct["catalog_dt"]
+    catalog_dt = ct["differential_times"]
+    assert set(catalog_dt["kind"]) == {"ct"} and catalog_dt["cc"].isna().all()
     np.testing.assert_allclose(
         catalog_dt["dt"],
         catalog_dt["travel_time_1"] - catalog_dt["travel_time_2"],
@@ -334,7 +335,8 @@ def test_read_inputs_by_data_selection(tmp_path):
     write_hypodd_files(tmp_path, data="cc", **INP)
     with pytest.warns(hypodd.DataDroppedWarning, match="time\\(s\\) of"):
         cc = io.read_inputs(tmp_path / "hypoDD.inp")
-    assert not cc["use_catalog"] and "catalog_dt" not in cc
+    assert set(cc["differential_times"]["kind"]) == {"cc"}
+    assert "travel_time_1" not in cc["differential_times"]
     events, stations = (
         io.read_events(tmp_path / "event.dat"),
         io.read_stations(tmp_path / "station.dat"),
@@ -343,7 +345,7 @@ def test_read_inputs_by_data_selection(tmp_path):
     known = raw["origin_time_correction"].notna().to_numpy()
     assert 0 < known.sum() < len(raw) and np.isnan(OTC).any()
     np.testing.assert_allclose(
-        cc["cross_dt"]["dt"],
+        cc["differential_times"]["dt"],
         (raw["dt"] - raw["origin_time_correction"])[known],
     )
     # The same as relocate_arrays on the files, unknown OTCs included.

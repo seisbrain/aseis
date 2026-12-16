@@ -8,7 +8,7 @@ The location, relocation and focal-mechanism programs take events, then stations
 |---|---|
 | Associate | `octo.associate(picks, stations, model)`: a pick table, not a catalog |
 | Locate | `hypo.locate(catalog, stations, model)`, `nll.locate(catalog, stations, model)` |
-| Relocate | `grow.relocate(catalog, stations, dt, model)`: differential times third; `hdd.relocate(catalog, stations, model)` makes its own unless given `catalog_dt` |
+| Relocate | `grow.relocate(catalog, stations, dt, model)`: differential times third; `hdd.relocate(catalog, stations, model, differential_times=dt)`, with `dt` from `hdd.catalog_differential_times` |
 | Mechanisms | `ahash.focal_mechanisms(catalog, stations, velocity_models)`: one model or several |
 | Pick | `apick.filterpicker(st)` and the other pickers: a stream only |
 

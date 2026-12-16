@@ -524,9 +524,11 @@ def read_inputs(path: PathLike) -> dict:
         ``catalog`` (``{"events": table}``: event_id, time (s since 1970),
         latitude, longitude, depth (m)), ``stations`` (network, empty;
         station, latitude, longitude, elevation (m)),
-        ``velocity_model``, ``use_catalog``, ``catalog_dt`` and
-        ``cross_dt`` (tables of `aseis.core.relative`, for the data
-        that IDAT selects) and the parameters of `INPUT_PARAMETERS`.
+        ``velocity_model``, ``differential_times`` (a table of
+        `aseis.core.relative` with the data that IDAT selects: dt.ct as rows
+        of ``kind`` "ct", with their travel_time_1 and travel_time_2, and
+        dt.cc as rows of ``kind`` "cc") and the parameters of
+        `INPUT_PARAMETERS`.
 
     Raises
     ------
@@ -595,14 +597,16 @@ def read_inputs(path: PathLike) -> dict:
             }
         ),
         "velocity_model": model,
-        "use_catalog": inp["data"] != "cc",
         **{k: inp[k] for k in INPUT_PARAMETERS},
     }
+    tables = []
     if inp["data"] != "cc":
         ct = read_dt_ct(file("dt_ct"), events, stations)
         dt = ct["travel_time_1"] - ct["travel_time_2"]
-        out["catalog_dt"] = _relative_table(ct, dt).assign(
-            travel_time_1=ct["travel_time_1"], travel_time_2=ct["travel_time_2"]
+        tables.append(
+            _relative_table(ct, dt, "ct").assign(
+                travel_time_1=ct["travel_time_1"], travel_time_2=ct["travel_time_2"]
+            )
         )
     if inp["data"] != "ct":
         cc = read_dt_cc(file("dt_cc"), events, stations)
@@ -617,13 +621,15 @@ def read_inputs(path: PathLike) -> dict:
                 "correction (OTC -999) dropped, as hypoDD drops them",
             )
             cc, otc = cc[~unknown], otc[~unknown]
-        out["cross_dt"] = _relative_table(cc, cc["dt"] - otc)
+        tables.append(_relative_table(cc, cc["dt"] - otc, "cc"))
+    out["differential_times"] = pd.concat(tables, ignore_index=True)
     return out
 
 
-def _relative_table(dt: pd.DataFrame, values: pd.Series) -> pd.DataFrame:
+def _relative_table(dt: pd.DataFrame, values: pd.Series, kind: str) -> pd.DataFrame:
     """A differential time table of `aseis.core.relative` (no
-    network) from a table of `read_dt_ct()` or `read_dt_cc()`."""
+    network, no correlation) of ``kind`` from a table of `read_dt_ct()`
+    or `read_dt_cc()`."""
     return pd.DataFrame(
         {
             "event_id_1": dt["id_1"].to_numpy(),
@@ -633,6 +639,8 @@ def _relative_table(dt: pd.DataFrame, values: pd.Series) -> pd.DataFrame:
             "phase": dt["phase"].to_numpy(),
             "dt": values.to_numpy(np.float64),
             "weight": dt["weight"].to_numpy(np.float64),
+            "cc": np.nan,
+            "kind": pd.array([kind] * len(dt), dtype="str"),
         }
     )
 

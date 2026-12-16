@@ -51,7 +51,7 @@ def test_every_program_runs_on_the_synthetic_example():
         located, ex.inventory, ex.differential_times, ex.model
     )
     assert aseis.hypodd.relocate(
-        located, ex.inventory, ex.model, catalog_dt=ex.differential_times
+        located, ex.inventory, ex.model, differential_times=ex.differential_times
     )
 
 

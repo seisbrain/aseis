@@ -387,9 +387,7 @@ def test_growclust_and_hypodd_take_the_table(measured):
         assert len(out) == len(catalog)
         both = pd.concat([catalog_differential_times(catalog), dt], ignore_index=True)
         grow.relocate(catalog, inv, both, DEFAULT_MODEL, n_bootstrap=0)
-        relocated = hdd.relocate(
-            catalog, inv, DEFAULT_MODEL, cross_dt=dt, use_catalog=False
-        )
+        relocated = hdd.relocate(catalog, inv, DEFAULT_MODEL, differential_times=dt)
     assert len(relocated) == len(catalog)
 
 
