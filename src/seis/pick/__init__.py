@@ -5,7 +5,7 @@ carl, Z-detector) with its trigger logic, the Baer-Kradolfer and AR-AIC
 pickers, AIC onset refinement, and FilterPicker (Lomax et al., 2012).
 
 Every picker takes an ObsPy Stream and returns a pick table: the columns of
-the pick schema (`seis.core._schema`) without ``event_id``, plus
+the pick schema (`seis.core.tables.SCHEMAS`) without ``event_id``, plus
 `EXTRA_COLUMNS`, ready for association into events. Each has an
 ``*_arrays`` form, numpy arrays in and a dict of arrays out
 (`characteristic_arrays` returns the functions as arrays and

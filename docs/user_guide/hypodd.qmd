@@ -86,7 +86,7 @@ len(dt)
 
 | Option | Default | Meaning |
 |---|---|---|
-| `differential_times` | required | Catalog and cross-correlation differential times (`seis.core._relative` table, dt in s). |
+| `differential_times` | required | Catalog and cross-correlation differential times (the table `seis.locate.check_differential_times` checks, dt in s). |
 | `phases` | `"PS"` | `"P"`, `"S"` or `"PS"`. |
 | `max_distance` | 150000 | Largest station distance (m) from the cluster centroid. |
 | `min_obs_ct`, `min_obs_cc` | 8, 0 | Catalog and cross-correlation observations linking a pair into a cluster. |

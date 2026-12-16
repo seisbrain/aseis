@@ -145,7 +145,7 @@ class EventTables:
     distances in degrees, as in QuakeML (uncertainties of a position, such
     as ``horizontal_uncertainty``, in m); missing text is ``""``, a missing number NaN.
     Names follow obsplus (``picks_to_df``, ``arrivals_to_df``,
-    ``events_to_df``), and ``seis.core._schema.SCHEMAS`` lists every column
+    ``events_to_df``), and ``seis.core.tables.SCHEMAS`` lists every column
     of every table.
 
     ``unread`` names the tables that were not read (``to_tables(...,
@@ -1791,9 +1791,15 @@ _CONTENT_KEY = re.compile(
 )
 
 
+#: The key the stream of a content id is derived from: the id's prefix from
+#: before the package was renamed (aseis to seis), fixed so that the seeded
+#: results of events without a resource id did not change with the name.
+_STREAM_KEY_PREFIX = "smi:local/aseis/event/"
+
+
 def _stream_key(event_id: str) -> str:
     m = _CONTENT_KEY.fullmatch(event_id)
-    return event_id if m is None else _objects.CONTENT_KEY_PREFIX + m[1]
+    return event_id if m is None else _STREAM_KEY_PREFIX + m[1]
 
 
 def stream_ids(events) -> np.ndarray:

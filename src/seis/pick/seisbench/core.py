@@ -145,7 +145,7 @@ def picks_table(picks) -> pd.DataFrame:
     -------
     pandas.DataFrame
         One row per pick, sorted by time: the columns of the pick schema
-        (`seis.core._schema`) without ``event_id``, as in the tables of
+        (`seis.core.tables.SCHEMAS`) without ``event_id``, as in the tables of
         `seis.pick`, plus `EXTRA_COLUMNS`. ``time`` is the
         ``peak_time`` (the ``start_time`` of a pick without one);
         ``network``, ``station`` and ``location`` come from the

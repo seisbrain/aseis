@@ -1,4 +1,4 @@
-# Makes the pinned Julia project of SeisDvv.jl that seis.reference.dvv
+# Makes the pinned Julia project of SeisDvv.jl that seis.test.reference.dvv
 # runs: SeisDvv.jl and SeisNoise.jl at the commits seis was tested with,
 # their dependencies, and NPZ.jl.
 #

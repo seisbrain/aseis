@@ -1,4 +1,4 @@
-# Runs SeisDvv.jl on the jobs that seis.reference.dvv writes: one
+# Runs SeisDvv.jl on the jobs that seis.test.reference.dvv writes: one
 # directory per job holding method.txt, params.txt ("name value" lines),
 # input_reference.npy, input_current.npy (rows: current traces),
 # input_lag.npy (the lag of each sample) and input_segments.npy (rows:

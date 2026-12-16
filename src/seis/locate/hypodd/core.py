@@ -545,9 +545,9 @@ def catalog_differential_times(
     Returns
     -------
     pandas.DataFrame
-        The differential time table of `seis.core._relative`
-        (`seis.core._relative.DT_ALL_COLUMNS`: ``event_id_1``, ``event_id_2`` (the
-        event ids of `seis.core.tables.to_tables()`), ``network``, ``station``,
+        The differential time table of `seis.locate.check_differential_times()`
+        (``event_id_1``, ``event_id_2`` (the event ids of
+        `seis.core.tables.to_tables()`), ``network``, ``station``,
         ``phase``, ``dt`` (travel time at event 1 minus at event 2, s), ``weight``
         (ph2dt's (|w1| + |w2|) / 2 of the two picks, as in
         `seis.locate.catalog_differential_times()`; never negative), ``cc``
@@ -896,7 +896,7 @@ def relocate_tables(
         sea level, or the path of a 1D model file
         (`seis.io.as_velocity_model()`); its top is HypoDD's surface.
     differential_times : DataFrame
-        The differential times, an `seis.core._relative` table: catalog rows
+        The differential times (`seis.locate.check_differential_times()`): catalog rows
         (``kind`` "ct", dt.ct; `catalog_differential_times()`), cross-correlation
         rows (``kind`` "cc", dt.cc; `seis.waveform.correlation_differential_times()`)
         or both (see Notes).
@@ -1007,7 +1007,7 @@ def relocate_tables(
     first channel. Events relocated above the top of ``velocity_model`` are air quakes,
     and stations below it are put on it.
 
-    ``differential_times`` is a table of `seis.core._relative` (event_id_1,
+    ``differential_times`` is a differential time table (event_id_1,
     event_id_2, network, station, phase, dt, weight, and optionally cc and kind):
     `catalog_differential_times()` selects catalog pairs as HypoDD's ph2dt does,
     `seis.locate.catalog_differential_times()` takes every pair within a
@@ -1078,7 +1078,7 @@ def relocate(
         sea level, or the path of a 1D model file
         (`seis.io.as_velocity_model()`); its top is HypoDD's surface.
     differential_times : DataFrame
-        The differential times, an `seis.core._relative` table: catalog rows
+        The differential times (`seis.locate.check_differential_times()`): catalog rows
         (``kind`` "ct", dt.ct; `catalog_differential_times()`), cross-correlation
         rows (``kind`` "cc", dt.cc; `seis.waveform.correlation_differential_times()`)
         or both (see Notes).
@@ -1179,7 +1179,7 @@ def relocate(
     first channel. Events relocated above the top of ``velocity_model`` are air quakes,
     and stations below it are put on it.
 
-    ``differential_times`` is a table of `seis.core._relative` (event_id_1,
+    ``differential_times`` is a differential time table (event_id_1,
     event_id_2, network, station, phase, dt, weight, and optionally cc and kind):
     `catalog_differential_times()` selects catalog pairs as HypoDD's ph2dt does,
     `seis.locate.catalog_differential_times()` takes every pair within a

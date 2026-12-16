@@ -2379,15 +2379,14 @@ class TestEventStreams:
         assert T.stream_ids(T.to_tables(pyd).events)[0] == first[0]
 
     def test_content_digest_golden(self):
-        # The rule is fixed: changing it changes seeded results. (The pin
-        # changed once, when the package's id prefix became smi:local/seis/.)
+        # The rule is fixed: changing it changes seeded results.
         key = T.to_tables(self._anonymous(0)).events["event_id"].iloc[0]
         assert key == "smi:local/seis/event/" + _objects.content_digest(
             self._anonymous(0)
         )
         assert _objects.content_digest(self._anonymous(0)) == "1920a3af841f9cb7"
         t = T.to_tables(ev.Catalog(events=[self._anonymous(0)]))
-        assert T.stream_ids(t.events).tolist() == [2375567168934715151]
+        assert T.stream_ids(t.events).tolist() == [465652030417972177]
 
 
 def _idless(obj):

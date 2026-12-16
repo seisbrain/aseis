@@ -104,7 +104,8 @@ def check_differential_times(
     dt : pandas.DataFrame
         Differential times with the columns ``event_id_1``, ``event_id_2``,
         ``network``, ``station``, ``phase``, ``dt`` (s, travel time at event
-        1 minus travel time at event 2) and ``weight`` (0 to 1), and
+        1 minus travel time at event 2) and ``weight`` (not checked here; each
+        program reads it as its own weight), and
         optionally ``cc`` (correlation coefficient in [-1, 1]) and ``kind``
         ("ct" catalog, "cc" cross-correlation).
     reads_cc : bool, default False

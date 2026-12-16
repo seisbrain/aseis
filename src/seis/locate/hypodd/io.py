@@ -539,10 +539,10 @@ def read_inputs(path: PathLike) -> dict:
         latitude, longitude, depth (m)), ``stations`` (network, empty;
         station, latitude, longitude, elevation (m)),
         ``velocity_model``, ``differential_times`` (a table of
-        `seis.core._relative` with the data that IDAT selects: dt.ct as rows
-        of ``kind`` "ct", with their travel_time_1 and travel_time_2, and
-        dt.cc as rows of ``kind`` "cc") and the parameters of
-        `INPUT_PARAMETERS`.
+        `seis.locate.check_differential_times()` with the data that IDAT
+        selects: dt.ct as rows of ``kind`` "ct", with their travel_time_1 and
+        travel_time_2, and dt.cc as rows of ``kind`` "cc") and the parameters
+        of `INPUT_PARAMETERS`.
 
     Raises
     ------
