@@ -789,13 +789,15 @@ def _run(
         )
     data, dropped = differential_time_columns(table, inputs)
     dropped.warn()
+    hypodd_options: dict[str, Any] = {k: opt[k] for k in _HYPODD_KEYWORDS}
+    hypodd_options["solver"] = solver
     result = relocate_arrays(
         inputs.events,
         inputs.stations,
         velocity_model,
         catalog_dt=data.get("ct"),
         cross_dt=data.get("cc"),
-        **{k: opt[k] for k in _HYPODD_KEYWORDS} | {"solver": solver},
+        **hypodd_options,
     )
     frame = _origin_frame(inputs, result)
     frame.attrs["selection"] = {k: int(v) for k, v in result["selection"].items()}
