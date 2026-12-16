@@ -543,8 +543,9 @@ def relocate_arrays(
         resampled locations of shape ``(n_bootstrap, n_events)``),
         ``datum``, ``warnings`` and ``settings`` (every parameter as the
         relocation resolved it, by the keywords' names; ``tt_dep0`` ...
-        ``tt_ddel`` and ``min_ray_parameter`` are those of the tables
-        used, the grid None with ``grids``). Missing values are NaN.
+        ``tt_ddel`` are the grid of the tables used, None with ``grids``;
+        ``vpvs_factor`` is the relocation's, which converts a station's
+        only grid, not the tables'). Missing values are NaN.
 
     Raises
     ------
@@ -652,12 +653,13 @@ def relocate_arrays(
 
 def _named_settings(results: dict) -> dict:
     """``results`` with its ``settings`` named as the keywords of
-    `relocate_arrays()` (and the tables' grid and ray-parameter cut), without
-    the original's output and input-format settings."""
+    `relocate_arrays()` (and the tables' grid), without the original's
+    output and input-format settings and the ray-parameter cut, which the
+    tables hold and the binding does not see."""
     results["settings"] = {
         _SETTING_NAMES.get(k, k): v
         for k, v in results["settings"].items()
-        if k not in ("nbranch_min", "tdif_fmt", "vzmodel_type")
+        if k not in ("nbranch_min", "tdif_fmt", "vzmodel_type", "rayparam_min")
     }
     return results
 
@@ -1192,8 +1194,9 @@ def _mean_elevation(arrays: dict) -> float:
 THREE_D_ALTERNATIVE = (
     "compute its travel-time grids first, grids = "
     "aseis.nonlinloc.travel_time_grids(stations, velocity_model) (labels= "
-    "limits them to the stations the differential times use), then relocate "
-    "with grids=grids and no velocity_model"
+    "limits them to the stations the differential times use; phases=('P',) "
+    "for a model without vs), then relocate with grids=grids and no "
+    "velocity_model"
 )
 
 
@@ -1391,9 +1394,10 @@ def relocate_tables(
         For ``events`` that is not a DataFrame.
     ValueError
         For invalid parameters (before any work), both or neither of
-        ``velocity_model`` and ``grids``, GrowClust3D-only options without
-        a projection, grids or a 3D model, ``min_ray_parameter`` or a grid
-        keyword with grids or a 3D model, a travel-time table grid with
+        ``velocity_model`` and ``grids``, a 3D ``velocity_model`` (see
+        Notes), GrowClust3D-only options without a projection or grids,
+        ``min_ray_parameter`` or a grid keyword with grids, a travel-time
+        table grid with
         fewer than two nodes or one that ends above the deepest event or
         before the farthest station of a used differential time, grids
         that are not travel-time grids or whose projections differ, sizes

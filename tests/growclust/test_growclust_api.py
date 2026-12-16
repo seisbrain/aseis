@@ -990,11 +990,12 @@ def test_relocate_arrays_reports_the_tables_grid():
     }
     out = relocate_arrays(**data, tables=tables)
     assert {k: out["settings"][k] for k in GRID} == tables.grid
-    assert out["settings"]["min_ray_parameter"] == 0.0
     # The settings by the keywords' names, without the original's output
-    # and input formats.
+    # and input formats or the tables' ray-parameter cut, which the
+    # binding does not see.
     assert {"min_cc", "n_bootstrap", "max_rms", "datum"} <= set(out["settings"])
-    assert not {"rmin", "nboot", "nbranch_min", "tdif_fmt"} & set(out["settings"])
+    removed = {"rmin", "nboot", "nbranch_min", "tdif_fmt", "min_ray_parameter"}
+    assert not removed & set(out["settings"])
     for kw, match in (
         ({"tt_ddep": 500.0}, "'tt_ddep': a setting of the travel-time tables"),
         ({"min_ray_parameter": 0.0}, r"travel_time_tables\(model, ..., min_ray"),

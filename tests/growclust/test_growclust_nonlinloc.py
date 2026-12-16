@@ -212,17 +212,22 @@ def test_a_three_d_velocity_model():
     assert res3["summary"]["rms_p"] < 0.95 * ress["summary"]["rms_p"]
     assert err3 < 0.9 * err1 and h3 < 0.75 * h1, (err3, err1, h3, h1)
     assert res3["summary"]["rms_p"] < 0.85 * res1["summary"]["rms_p"]
-    # The same with grids of the stations used only (labels=) and with
-    # Datasets of time and angles, whose times are used.
-    used = {s for s in dts["station"]}
-    labels = [k[0] for k in grids if k[0].split("_")[1] in used]
-    for again in (
-        model_grids(ex.inventory, ex.model, labels=sorted(set(labels))),
-        travel_time_angle_grids(ex.inventory, ex.model),
-    ):
-        _, res = with_arrays(relocate, *args, differential_times=dts, grids=again)
-        for name in ("latitude", "longitude", "depth"):
-            np.testing.assert_array_equal(res["events"][name], res3["events"][name])
+    # The same with Datasets of time and angles, whose times are used.
+    again = travel_time_angle_grids(ex.inventory, ex.model)
+    _, res = with_arrays(relocate, *args, differential_times=dts, grids=again)
+    for name in ("latitude", "longitude", "depth"):
+        np.testing.assert_array_equal(res["events"][name], res3["events"][name])
+    # Without one station's data, the grids of the stations used only
+    # (labels=) give what all grids give.
+    fewer = dts[dts["station"] != dts["station"].iloc[0]]
+    used = set(fewer["station"])
+    labels = sorted({k[0] for k in grids if k[0].split("_")[1] in used})
+    assert len(labels) < len({k[0] for k in grids})
+    subset = model_grids(ex.inventory, ex.model, labels=labels)
+    _, want = with_arrays(relocate, *args, differential_times=fewer, grids=grids)
+    _, got = with_arrays(relocate, *args, differential_times=fewer, grids=subset)
+    for name in ("latitude", "longitude", "depth"):
+        np.testing.assert_array_equal(got["events"][name], want["events"][name])
     # The grids fix the frame; another projection is refused, as are the
     # options of 1D tables.
     other = Projection.from_trans("AZIMUTHAL_EQUIDIST WGS-84 40 -120 10")
@@ -292,10 +297,12 @@ def test_a_three_d_velocity_model_is_refused(tmp_path):
                             differential_times=dts)  # fmt: skip
     legacy = Projection.from_string(ex.model.attrs["projection"]).with_proj_ellipsoid()
     grids = model_grids(ex.inventory, ex.model, phases=("P",))
-    relocate(
+    _, res = with_arrays(
+        relocate,
         *args,
-        differential_times=dts.iloc[:0],
+        differential_times=dts,
         grids=grids,
         projection=legacy,
         legacy_growclust=True,
     )
+    assert (res["events"]["cluster_size"] > 1).any()
