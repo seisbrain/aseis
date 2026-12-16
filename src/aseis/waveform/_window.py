@@ -7,7 +7,9 @@ time of each trace: a pick or a clustering (`trim_to()`).
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Mapping
+from fractions import Fraction
 from types import MappingProxyType
 
 import numpy as np
@@ -198,16 +200,18 @@ def cluster(
         ``"weighted"``, as `scipy.cluster.hierarchy.linkage`.
     min_cc : float, default 0.5
         Clusters join, and are lined up with each other, only at a
-        distance ``1 - cc`` up to ``1 - min_cc``; above it they stay
-        apart. Above -1 and at most 1.
+        distance ``1 - cc`` up to ``1 - min_cc`` (a correlation of at
+        least ``min_cc``); above it they stay apart. Above -1 and at
+        most 1.
 
     Returns
     -------
     xarray.Dataset
         Dimensions ``trace`` (the traces, in input order), ``other`` (the
-        same traces, the second of a pair), ``merge`` (the ``n - 1``
-        dendrogram merges) and ``entry`` (the 4 columns of a linkage
-        matrix).
+        same traces, the second of a pair), ``step`` (the ``n - 1``
+        dendrogram merges, in order) and ``entry`` (the 4 columns of a
+        linkage matrix). (No name is that of a `xarray.Dataset` method, so
+        ``ds.<name>`` reaches each.)
 
         - Coordinates: ``trace`` and ``other`` (positions 0 to ``n - 1``,
           which keep duplicate traces apart), ``seed_id`` and
@@ -218,7 +222,7 @@ def cluster(
           trace ``other`` to line it up with trace ``trace``; ``lag`` is
           antisymmetric) and its status (`CLUSTER_STATUS`; ``cc`` and
           ``lag`` are NaN where it is not 0). The diagonal is 1, 0 and 0.
-        - ``linkage`` (``merge``, ``entry``): the dendrogram, a SciPy
+        - ``linkage`` (``step``, ``entry``): the dendrogram, a SciPy
           linkage matrix on the distance ``1 - cc`` (2 for a pair not
           measured): ``scipy.cluster.hierarchy.dendrogram(ds.linkage.values)``.
         - ``cluster`` (``trace``): the subtrees joined at a distance up to
@@ -227,8 +231,7 @@ def cluster(
         - ``time_shift`` (``trace``, s): the time to add to the trace's
           times to line it up with the others of its cluster, from the
           dendrogram walk, between samples; the shifts of a cluster
-          average zero, a trace alone has 0. (Not ``shift``: that is a
-          method of `xarray.Dataset`.)
+          average zero, a trace alone has 0.
         - ``stack_cc`` (``trace``): the correlation of the lined-up trace
           with the mean of the other traces of its cluster, each scaled to
           unit root mean square and at its nearest whole sample; NaN for a
@@ -238,6 +241,9 @@ def cluster(
           same moment of the waveform in every trace of a cluster.
         - Attributes: ``max_lag``, ``linkage`` (the method's name),
           ``min_cc`` and ``sampling_rate``.
+
+        It saves to netCDF 4 (``ds.to_netcdf(path, engine="h5netcdf")``,
+        with ``aseis[io]``); netCDF 3 cannot hold nanosecond times.
 
     Raises
     ------
@@ -319,7 +325,7 @@ def cluster(
             "cc": (pair, _square(out["cc"], n, 1.0)),
             "lag": (pair, _square(out["lag"], n, 0.0, sign=-1)),
             "status": (pair, _square(out["status"], n, 0)),
-            "linkage": (("merge", "entry"), out["linkage"]),
+            "linkage": (("step", "entry"), out["linkage"]),
             "cluster": ("trace", out["cluster"]),
             "time_shift": ("trace", out["shift"]),
             "stack_cc": ("trace", out["stack_cc"]),
@@ -330,7 +336,7 @@ def cluster(
             "other": np.arange(n),
             "seed_id": ("trace", np.array([tr.id for tr in traces], dtype=object)),
             "starttime": ("trace", starts.astype("datetime64[ns]")),
-            "merge": np.arange(len(out["linkage"])),
+            "step": np.arange(len(out["linkage"])),
             "entry": list(_LINKAGE_COLUMNS),
         },
         attrs={
@@ -398,21 +404,30 @@ def _match(traces: list[obspy.Trace], picks: pd.DataFrame):
 
 
 def _check_clustering(traces: list[obspy.Trace], ds: xr.Dataset) -> None:
-    """``ValueError`` unless ``traces`` are the clustered ones: as many,
-    with the same ids and start times, in the same order."""
+    """``ValueError`` unless ``ds`` is a clustering of ``traces``: its
+    per-trace variables on ``trace``, as many traces, with the same ids,
+    start times and sampling rate, in the same order, and valid reference
+    times and shifts."""
     needed = ("reference_time", "time_shift", "cluster", "seed_id", "starttime")
     missing = [name for name in needed if name not in ds.variables]
     if missing:
         raise ValueError(
             f"references is not a wf.cluster Dataset: no {', '.join(missing)}"
         )
-    if len(traces) != ds.sizes.get("trace", 0):
+    wrong = [name for name in needed if ds[name].dims != ("trace",)]
+    if wrong:
+        raise ValueError(
+            f"references is not a wf.cluster Dataset: {', '.join(wrong)} not on "
+            "the dimension trace alone"
+        )
+    if len(traces) != ds.sizes["trace"]:
         raise ValueError(
             f"the stream has {len(traces)} traces but the clustering "
-            f"{ds.sizes.get('trace', 0)}: pass the stream that was clustered"
+            f"{ds.sizes['trace']}: pass the stream that was clustered"
         )
     ids = ds["seed_id"].values
     starts = ds["starttime"].values.astype("datetime64[ns]").astype(np.int64)
+    rate = ds.attrs.get("sampling_rate")
     for k, tr in enumerate(traces):
         if tr.id != ids[k] or tr.stats.starttime.ns != starts[k]:
             raise ValueError(
@@ -421,34 +436,45 @@ def _check_clustering(traces: list[obspy.Trace], ds: xr.Dataset) -> None:
                 f"{UTCDateTime(ns=int(starts[k]))}: pass the stream that was "
                 "clustered"
             )
+        if tr.stats.sampling_rate != rate:
+            raise ValueError(
+                f"trace {k} ({tr.id}) has {tr.stats.sampling_rate} Hz but the "
+                f"clustering {rate} Hz: pass the stream that was clustered"
+            )
+    if np.isnat(ds["reference_time"].values).any():
+        raise ValueError("the clustering has reference times that are not times")
+    if not np.isfinite(ds["time_shift"].values).all():
+        raise ValueError("the clustering has time shifts that are not finite")
 
 
 def _window(
-    tr: obspy.Trace, ref_ns: int, pre: float, post: float, info: dict
+    tr: obspy.Trace, ref_ns: int, pre_ns: int, post_ns: int, info: dict
 ) -> obspy.Trace | None:
-    """``tr`` cut to the samples nearest ``ref - pre`` to ``ref + post``
-    (the count fixed by ``pre + post``), or None when they are not all in
-    the trace."""
+    """``tr`` cut to the samples from the one nearest ``ref - pre`` (a tie
+    to the later), as many as ``(pre + post) * rate`` rounded half up, plus
+    one; None when they are not all in the trace. Exact: times in
+    nanoseconds, positions as fractions."""
     import aseis
 
-    rate = tr.stats.sampling_rate
+    rate = Fraction(tr.stats.sampling_rate)
     start_ns = tr.stats.starttime.ns
-    count = math.floor((pre + post) * rate + 0.5) + 1
-    x = ((ref_ns - start_ns) / _NS - pre) * rate
-    first = math.floor(x + 0.5)
+    count = math.floor(Fraction(pre_ns + post_ns, _NS) * rate + Fraction(1, 2)) + 1
+    x = Fraction(ref_ns - pre_ns - start_ns, _NS) * rate
+    first = math.floor(x + Fraction(1, 2))
     if first < 0 or first + count > len(tr.data):
         return None
-    begin = UTCDateTime(ns=start_ns + round(first * _NS / rate))
-    end = UTCDateTime(ns=start_ns + round((first + count - 1) * _NS / rate))
-    out = _derive(tr, tr.data).trim(starttime=begin, endtime=end)
-    assert len(out.data) == count  # the bounds are sample times
+    begin = UTCDateTime(
+        ns=start_ns + round(first * _NS / rate), precision=tr.stats.starttime.precision
+    )
+    out = _derive(tr, tr.data[first : first + count].copy(), starttime=begin)
     reference = UTCDateTime(ns=ref_ns)
+    pre, post = pre_ns / _NS, post_ns / _NS
     out.stats.window = AttribDict(
         {
             "reference_time": reference,
             "pre": pre,
             "post": post,
-            "offset": (first - x) / rate,
+            "offset": float((first - x) / rate),
             **info,
         }
     )
@@ -516,8 +542,8 @@ def trim_to(
     Returns
     -------
     Stream
-        The windows, in input order, each of ``round((pre + post) *
-        sampling_rate) + 1`` samples (copies). Each trace has
+        The windows, in input order, each of ``floor((pre + post) *
+        sampling_rate + 0.5) + 1`` samples (copies). Each trace has
         ``stats.window``: ``reference_time``, ``pre``, ``post`` and
         ``offset`` (s, the window's start minus ``reference - pre``: the
         rounding to the sample grid, within half a sample), with
@@ -530,8 +556,9 @@ def trim_to(
         ``phase`` with a clustering.
     ValueError
         A phase other than P or S, a pick table without the columns, a
-        clustering of other traces, or ``pre``/``post`` not finite or
-        summing to less than 0.
+        clustering of other traces (or not a clustering), a sampling rate
+        that is not positive, or ``pre``/``post`` not finite or summing to
+        less than 0.
 
     Warns
     -----
@@ -543,10 +570,13 @@ def trim_to(
     Notes
     -----
     The window starts at the sample nearest ``reference - pre`` (a tie
-    goes to the later one), so its times are within half a sample of the
-    times asked for; ``stats.window.offset`` is the difference. Windows
-    are not padded: a trace whose window would reach beyond its data is
-    left out (and counted in the warning).
+    goes to the later one), so its start is within half a sample of the
+    time asked for (``stats.window.offset`` is the difference) and its end
+    within a sample of ``reference + post``; every window of a call at one
+    sampling rate has the same number of samples. Times are taken to the
+    nanosecond (``pre`` and ``post`` too), so the rounding is exact.
+    Windows are not padded: a trace whose window would reach beyond its
+    data is left out (and counted in the warning).
 
     A trace takes the picks of its network and station whose time lies
     within the trace (first to last sample), with the pick's location and
@@ -585,12 +615,22 @@ def trim_to(
     ```
     """
     for name, value in (("pre", pre), ("post", post)):
-        if not (isinstance(value, int | float) and math.isfinite(value)):
+        real = isinstance(value, numbers.Real) and not isinstance(value, bool)
+        if not (real and math.isfinite(value)):
             raise ValueError(f"{name} must be a finite number (s), not {value!r}")
     if pre + post < 0:
         raise ValueError(f"pre + post must not be negative, not {pre + post}")
-    pre, post = float(pre), float(post)
+    pre_ns, post_ns = round(float(pre) * _NS), round(float(post) * _NS)
     traces = _trace_list(stream)
+    bad = [
+        tr.id
+        for tr in traces
+        if not (math.isfinite(tr.stats.sampling_rate) and tr.stats.sampling_rate > 0)
+    ]
+    if bad:
+        raise ValueError(
+            f"sampling rates must be positive and finite: not in {_listed(bad)}"
+        )
     reasons: list[str] = []
     windows: list[obspy.Trace | None] = [None] * len(traces)
     if isinstance(references, xr.Dataset):
@@ -604,7 +644,8 @@ def trim_to(
         labels = references["cluster"].values
         for k, tr in enumerate(traces):
             info = {"cluster": int(labels[k]), "shift": float(shift[k])}
-            windows[k] = _window(tr, int(ref[k].astype(np.int64)), pre, post, info)
+            ref_ns = int(ref[k].astype(np.int64))
+            windows[k] = _window(tr, ref_ns, pre_ns, post_ns, info)
         unreferenced: set[int] = set()
     else:
         phase = "P" if phase is None else phase
@@ -616,7 +657,8 @@ def trim_to(
         for k in np.flatnonzero(chosen >= 0):
             row = table.iloc[chosen[k]]
             info = {"pick_id": row["resource_id"], "event_id": row["event_id"]}
-            windows[k] = _window(traces[k], int(times[chosen[k]]), pre, post, info)
+            ref_ns = int(times[chosen[k]])
+            windows[k] = _window(traces[k], ref_ns, pre_ns, post_ns, info)
         missing = int(np.sum(chosen < 0)) - len(ambiguous)
         reasons += [
             f"{missing} without a {phase} pick in their time span",

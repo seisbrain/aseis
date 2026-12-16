@@ -1,8 +1,9 @@
 //! Clustering and alignment by similarity over random traces (NaN,
 //! infinities, empty and one-sample traces, any start times) and
 //! parameters: an error or a result of the right shape, finite shifts and
-//! coefficients in (0, 1]; `pairs` agrees with the pairs of `cluster`;
-//! `align` along the clustering labels the clusters alike, and along a
+//! coefficients in (0, 1]; `pairs` agrees bit for bit with the pairs of
+//! `cluster`; `align` along the clustering gives finite shifts and labels
+//! the clusters alike (or fails on a rate too small), and along a
 //! clustering with random edits (lags, statuses, dendrogram rows, lengths)
 //! gives a result or an error, never a panic.
 
@@ -46,10 +47,18 @@ fuzz_target!(|data: &[u8]| {
     }
     let p = pairs(&traces, &rates, &starts, params.max_lag).unwrap();
     assert_eq!(p.status, c.pairs.status);
-    if let Ok(a) = align(&traces, &rates, &starts, &c.pairs, &c.linkage, &params) {
-        assert_eq!(a.shift.len(), n);
-        assert_eq!(a.cluster, c.cluster);
-        assert!(a.shift.iter().all(|s| s.is_finite()));
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&p.cc), bits(&c.pairs.cc));
+    assert_eq!(bits(&p.lag), bits(&c.pairs.lag));
+    // Along its own clustering, only a rate so small that a lag in seconds
+    // overflows fails.
+    match align(&traces, &rates, &starts, &c.pairs, &c.linkage, &params) {
+        Ok(a) => {
+            assert_eq!(a.shift.len(), n);
+            assert_eq!(a.cluster, c.cluster);
+            assert!(a.shift.iter().all(|s| s.is_finite()));
+        }
+        Err(e) => assert!(e.to_string().contains("rate is too small"), "{e}"),
     }
     // Random edits of the clustering.
     let mut edited = c.clone();

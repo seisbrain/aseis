@@ -162,7 +162,16 @@ def test_fuzz_streams(offsets, rate):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", wf.MissingWindowWarning)  # empty traces
         out = wf.trim_to(aseis.Stream(traces), ds, pre=0.0, post=0.0)
-    assert len(out) <= len(traces)
+    # A trace not moved keeps its first sample; one moved, the sample
+    # nearest its reference time, if inside.
+    kept = iter(out)
+    for tr, shift in zip(traces, ds.time_shift.values, strict=True):
+        k = int(np.floor(-shift * tr.stats.sampling_rate + 0.5))
+        if 0 <= k < len(tr.data):
+            w = next(kept)
+            assert w.data.tolist() == [tr.data[k]]
+            assert w.stats.starttime == tr.stats.starttime + k / tr.stats.sampling_rate
+    assert next(kept, None) is None
 
 
 SCRIPT = """

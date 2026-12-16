@@ -124,7 +124,8 @@ pub fn linkage(distances: &[f64], n: usize, method: Method) -> Result<Vec<Merge>
 /// Checks that `merges` is a dendrogram of `n` items, as [`linkage`]
 /// makes: `n - 1` merges (none for fewer than two items), merge `k` of two
 /// different clusters below `n + k` not merged before, with its count the
-/// sum of theirs and a distance that is not NaN.
+/// sum of theirs, at a distance not negative (nor NaN) and not below the
+/// previous merge's.
 ///
 /// # Errors
 ///
@@ -140,10 +141,13 @@ pub fn check(merges: &[Merge], n: usize) -> Result<()> {
     let mut size = vec![1usize; n];
     size.reserve(expected);
     let mut used = vec![false; n + expected];
+    let mut previous = 0.0;
     for (k, m) in merges.iter().enumerate() {
         let next = n + k;
         let valid = m.a < next && m.b < next && m.a != m.b && !used[m.a] && !used[m.b];
-        if !valid || m.count != size[m.a] + size[m.b] || m.distance.is_nan() {
+        // (Not `<`: NaN fails too.)
+        let ordered = m.distance >= previous;
+        if !valid || m.count != size[m.a] + size[m.b] || !ordered {
             return Err(XcorrError::invalid(format!(
                 "linkage row {k} ({}, {}, {}, {}) is not a merge of a dendrogram of {n} traces",
                 m.a, m.b, m.distance, m.count
@@ -152,6 +156,7 @@ pub fn check(merges: &[Merge], n: usize) -> Result<()> {
         used[m.a] = true;
         used[m.b] = true;
         size.push(m.count);
+        previous = m.distance;
     }
     Ok(())
 }
@@ -400,6 +405,11 @@ mod tests {
         // A cluster merged twice.
         let e = check(&[row(0, 1, 1.0, 2), row(0, 2, 1.0, 2)], 3).unwrap_err();
         assert!(e.to_string().contains("linkage row 1"), "{e}");
+        // Merges out of order; infinite distances are in order (SciPy's
+        // averages may overflow to them).
+        let e = check(&[row(0, 1, 1.0, 2), row(2, 3, 0.5, 3)], 3).unwrap_err();
+        assert!(e.to_string().contains("linkage row 1"), "{e}");
+        check(&[row(0, 1, 1.0, 2), row(2, 3, f64::INFINITY, 3)], 3).unwrap();
     }
 
     #[test]

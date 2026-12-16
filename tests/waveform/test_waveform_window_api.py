@@ -4,6 +4,8 @@ matching, windows, warnings, the results of the former
 
 from __future__ import annotations
 
+import platform
+import sys
 import warnings
 
 import numpy as np
@@ -15,6 +17,7 @@ from obspy.core.event import Arrival, Catalog, Event, Origin, Pick, WaveformStre
 from obspy.signal.cross_correlation import correlate, correlate_template, xcorr_max
 from scipy.cluster.hierarchy import dendrogram, fcluster
 from scipy.cluster.hierarchy import linkage as scipy_linkage
+from shared import env_flag
 
 import aseis
 import aseis.waveform as wf
@@ -123,11 +126,41 @@ def test_s_phase_and_rounding_ties():
     for tr in out:
         assert tr.stats.window.reference_time == truth[tr.stats.window.event_id] + 1.5
         assert len(tr.data) == 101
-    # A window bound half way between samples: the later sample.
-    tr = trace(np.arange(100.0), T0)
-    pick = pd.DataFrame([pick_row(T0 + 0.505)])
-    [w] = wf.trim_to(tr, pick, pre=0.0, post=0.1)
-    assert w.data[0] == 51.0 and w.stats.window.offset == pytest.approx(0.005)
+
+
+@pytest.mark.parametrize(
+    ("pick", "pre", "post", "first", "count"),
+    [
+        (0.505, 0.0, 0.1, 51, 11),  # a tie: the later sample
+        (0.995, 1.0, 0.1, 0, 111),  # half a sample before the trace: sample 0
+        (1.005, 1.0, 0.1, 1, 111),  # half a sample after its start: sample 1
+        (0.5, 0.0, 0.025, 50, 4),  # 2.5 samples long: rounded half up
+        (0.5, 0.1, 0.0, 40, 11),  # pre = 0.1 s taken to the nanosecond
+        (0.5051, 0.0, 0.0, 51, 1),
+    ],
+)
+def test_windows_start_at_the_nearest_sample(pick, pre, post, first, count):
+    tr = trace(np.arange(200.0), T0)
+    picks = pd.DataFrame([pick_row(UTCDateTime(ns=T0.ns + round(pick * 1e9)))])
+    [w] = wf.trim_to(tr, picks, pre=pre, post=post)
+    assert w.data[0] == first and len(w.data) == count
+    expected = (first / RATE) - (pick - pre)
+    assert w.stats.window.offset == pytest.approx(expected, abs=1e-12)
+    assert abs(w.stats.window.offset) <= 0.5 / RATE
+
+
+def test_windows_at_high_rates_are_exact():
+    """2 MHz: sample times finer than a microsecond."""
+    rate = 2e6
+    tr = trace(np.arange(5000.0), T0)
+    tr.stats.sampling_rate = rate
+    picks = pd.DataFrame([pick_row(UTCDateTime(ns=T0.ns + 1_000_250))])  # sample 2000.5
+    [w] = wf.trim_to(tr, picks, pre=0.0005, post=0.0005)
+    assert w.data[0] == 1001.0 and len(w.data) == 2001
+    assert w.stats.starttime.ns == T0.ns + 500_500
+    tr.stats.sampling_rate = 0.0
+    with pytest.raises(ValueError, match="sampling rates must be positive"):
+        wf.trim_to(tr, picks, pre=0.1, post=0.1)
 
 
 def test_catalog_input_and_arrival_phases():
@@ -263,11 +296,12 @@ def test_trim_to_errors():
         wf.trim_to(st, picks, phase="Pn", pre=1, post=1)
     with pytest.raises(ValueError, match=r"missing columns \['phase_hint'\]"):
         wf.trim_to(st, picks.drop(columns="phase_hint"), pre=1, post=1)
-    for pre, post in [(np.nan, 1.0), (1.0, np.inf), ("1", 1.0), (1.0, -2.0)]:
+    for pre, post in [(np.nan, 1.0), (1.0, np.inf), ("1", 1.0), (True, 1), (1.0, -2.0)]:
         with pytest.raises(ValueError, match=r"pre|post"):
             wf.trim_to(st, picks, pre=pre, post=post)
     with pytest.raises(TypeError):
         wf.trim_to(st, picks)  # pre and post are required
+    assert len(wf.trim_to(st, picks, pre=np.int64(1), post=np.float32(1))) == 3
     # No picks at all: every trace warned about and dropped.
     with pytest.warns(wf.MissingWindowWarning, match="3 trace"):
         assert len(wf.trim_to(st, picks.iloc[:0], pre=1, post=1)) == 0
@@ -289,6 +323,28 @@ def test_trim_to_errors():
         ValueError, match=r"not a wf\.cluster Dataset: no reference_time"
     ):
         wf.trim_to(z, xr.Dataset(), pre=1, post=1)
+    flipped = ds.assign(reference_time=ds.reference_time.rename(trace="other"))
+    with pytest.raises(ValueError, match="reference_time not on the dimension trace"):
+        wf.trim_to(z, flipped, pre=1, post=1)
+    nat = ds.copy(deep=True)
+    nat["reference_time"].values[0] = np.datetime64("NaT", "ns")
+    with pytest.raises(ValueError, match="reference times that are not times"):
+        wf.trim_to(z, nat, pre=1, post=1)
+    inf = ds.copy(deep=True)
+    inf["time_shift"].values[0] = np.inf
+    with pytest.raises(ValueError, match="time shifts that are not finite"):
+        wf.trim_to(z, inf, pre=1, post=1)
+    resampled = z.copy()
+    resampled[0].stats.sampling_rate = 50.0
+    with pytest.raises(ValueError, match=r"has 50\.0 Hz but the clustering 100\.0"):
+        wf.trim_to(resampled, ds, pre=1, post=1)
+    # Duplicate ids: the start times keep the traces apart, in order.
+    two = aseis.Stream([z[0], z[0].copy()])
+    two[1].stats.starttime += 1
+    pair = wf.cluster(two)
+    with pytest.raises(ValueError, match=r"trace 0 is XX\.A\.\.HHZ starting"):
+        wf.trim_to(aseis.Stream([two[1], two[0]]), pair, pre=1, post=1)
+    assert len(wf.trim_to(two, pair, pre=-1, post=2)) == 2
 
 
 # ------------------------------------------------------------- clustering
@@ -314,7 +370,7 @@ def test_the_dataset():
     st = shifted_stream([5.0, 5.13, 4.91, 5.05])
     st += trace(st[0].data, T0, station="S00")  # a duplicate, kept apart
     ds = wf.cluster(st, max_lag=0.5, linkage="average", min_cc=0.6)
-    assert dict(ds.sizes) == {"trace": 5, "other": 5, "merge": 4, "entry": 4}
+    assert dict(ds.sizes) == {"trace": 5, "other": 5, "step": 4, "entry": 4}
     assert list(ds.seed_id.values) == [tr.id for tr in st]
     assert (ds.starttime.values == np.datetime64(T0.ns, "ns")).all()
     assert list(ds.entry.values) == ["cluster_1", "cluster_2", "distance", "count"]
@@ -343,8 +399,24 @@ def test_the_dataset():
     # start time less the shift.
     expected = T0.ns - np.round(ds.time_shift.values * 1e9).astype(np.int64)
     np.testing.assert_array_equal(ds.reference_time.values.astype(np.int64), expected)
-    # A deep copy is identical (plain numpy values throughout).
-    assert ds.copy(deep=True).identical(ds)
+
+
+def test_the_dataset_saves_to_netcdf(tmp_path):
+    """Events hours apart, nanosecond reference times: read back, the
+    Dataset cuts the same windows."""
+    pytest.importorskip("h5netcdf")
+    st, picks, _ = events_stream(n=4)
+    windows = wf.trim_to(st.select(channel="HHZ"), picks, pre=1.0, post=3.0)
+    ds = wf.cluster(windows, max_lag=0.2)
+    path = tmp_path / "clusters.nc"
+    ds.to_netcdf(path, engine="h5netcdf")
+    back = xr.load_dataset(path, engine="h5netcdf")
+    np.testing.assert_array_equal(back.reference_time.values, ds.reference_time.values)
+    np.testing.assert_array_equal(back.linkage.values, ds.linkage.values)
+    a = wf.trim_to(windows, ds, pre=0.5, post=1.0)
+    b = wf.trim_to(windows, back, pre=0.5, post=1.0)
+    assert [tr.stats.starttime for tr in a] == [tr.stats.starttime for tr in b]
+    assert [tr.stats.window.offset for tr in a] == [tr.stats.window.offset for tr in b]
 
 
 @pytest.mark.parametrize("linkage", ["single", "complete", "average", "weighted"])
@@ -478,6 +550,15 @@ GOLDEN_STACK_CC = [
 ]  # fmt: skip
 
 
+#: Bit for bit only where the goldens were recorded (numpy's exp and cos
+#: differ in the last bits elsewhere), as for every exact golden.
+EXACT = (
+    env_flag("ASEIS_GOLDEN_EXACT")
+    and sys.platform == "linux"
+    and platform.machine() == "x86_64"
+)
+
+
 @pytest.mark.parametrize("linkage", ["single", "average"])
 def test_same_bits_as_align_similarity(linkage):
     """The clustering and its shifts equal those of ``align_similarity``,
@@ -512,8 +593,13 @@ def test_same_bits_as_align_similarity(linkage):
         tr.stats.starttime.ns + round(float(s) * 10**9)
         for tr, s in zip(st, out["shift"], strict=True)
     ]
-    assert moved == GOLDEN_STARTS
-    assert [float(c).hex() for c in out["stack_cc"]] == GOLDEN_STACK_CC
+    golden = [float.fromhex(c) for c in GOLDEN_STACK_CC]
+    if EXACT:
+        assert moved == GOLDEN_STARTS
+        assert [float(c).hex() for c in out["stack_cc"]] == GOLDEN_STACK_CC
+    # Elsewhere other math libraries change the data's last bits.
+    np.testing.assert_allclose(moved, GOLDEN_STARTS, rtol=0, atol=1000)
+    np.testing.assert_allclose(out["stack_cc"], golden, rtol=0, atol=1e-9)
     assert list(out["cluster"]) == [0, 1, 1, 1, 0, 1, 1, 1, 0, 1]
 
 
@@ -523,7 +609,8 @@ def test_cluster_edge_cases():
     assert np.isnan(empty.attrs["sampling_rate"])
     one = wf.cluster(trace(np.arange(10.0)))
     assert one.time_shift.values[0] == 0.0 and one.cluster.values[0] == 0
-    # Traces that never overlap within the search: apart, not moved.
+    # Traces count from their start times, wherever those are: these, a
+    # minute apart, are compared.
     st = aseis.Stream(
         [
             trace(
@@ -532,10 +619,19 @@ def test_cluster_edge_cases():
             for k in range(3)
         ]
     )
-    ds = wf.cluster(st)
+    assert (wf.cluster(st, max_lag=0.1).status.values == 0).all()
+    # Windows count from their reference times: these, a minute apart from
+    # their starts, never overlap within the search, so stay apart, not moved.
+    for k, tr in enumerate(st):
+        tr.stats.window = {"reference_time": tr.stats.starttime - 60 * k}
+    ds = wf.cluster(st, max_lag=0.1)
     assert list(ds.cluster.values) == [0, 1, 2]
     assert (ds.time_shift.values == 0).all()
     assert (ds.status.values[np.triu_indices(3, 1)] == 1).all()
+    np.testing.assert_array_equal(
+        ds.reference_time.values.astype(np.int64),
+        [tr.stats.starttime.ns - 60 * k * 10**9 for k, tr in enumerate(st)],
+    )
 
 
 def test_cluster_errors_name_the_traces():

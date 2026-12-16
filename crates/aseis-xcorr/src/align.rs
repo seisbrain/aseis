@@ -507,8 +507,9 @@ struct OnGrid {
 /// The correlation of each member (aligned by `shift`) with the stack of
 /// the others, on a grid of the rate starting at the earliest aligned
 /// start; none (NaN) when the members span more samples than their
-/// lengths and lags (`lag` samples) allow, which only rounding of extreme
-/// start times or rates can cause.
+/// lengths and lags (`lag` samples, at most twice the longest trace) allow,
+/// which only rounding of extreme start times or rates, or lags that no
+/// clustering measured, can cause.
 fn stack_correlations<T: AsRef<[f64]>>(
     traces: &[T],
     rate: f64,
@@ -524,6 +525,14 @@ fn stack_correlations<T: AsRef<[f64]>>(
         .iter()
         .map(|&k| aligned(k))
         .fold(f64::INFINITY, f64::min);
+    // A measured lag is under twice the longest trace (the traces overlap),
+    // which bounds the span (and the memory) whatever `max_lag` is.
+    let longest = members
+        .iter()
+        .map(|&k| traces[k].as_ref().len())
+        .max()
+        .unwrap_or(0);
+    let lag = lag.min(2 * longest as i128 + 1);
     let span: f64 = members
         .iter()
         .map(|&k| traces[k].as_ref().len() as f64 + 2.0 * lag as f64 + 2.0)
@@ -928,7 +937,11 @@ mod tests {
                 fnv(&mut acc, m.distance.to_bits());
                 fnv(&mut acc, m.count as u64);
             }
-            assert_eq!(acc, digest, "{name} {min_cc}");
+            // Bit for bit where the digests were recorded (other math
+            // libraries change the wavelets' last bits).
+            if aseis_testsupport::exact_golden() {
+                assert_eq!(acc, digest, "{name} {min_cc}");
+            }
             assert_eq!(a.cluster.iter().max().unwrap() + 1, clusters);
         }
     }
@@ -966,6 +979,23 @@ mod tests {
             edit(&mut bad);
             assert!(along(&w, &rates, &starts, &bad, &params()).is_err());
         }
+        // Huge finite lags, with a huge max_lag: no stack (NaN), not a huge
+        // allocation.
+        let mut far = c.clone();
+        far.pairs.lag.iter_mut().for_each(|l| *l = 1e12);
+        let wide = Params {
+            max_lag: 1e12,
+            ..params()
+        };
+        let a = along(&w, &rates, &starts, &far, &wide).unwrap();
+        assert!(a.stack_cc.iter().all(|c| c.is_nan()), "{:?}", a.stack_cc);
+        // Merge heights out of order or negative.
+        let mut bad = c.clone();
+        bad.linkage[0].distance = 0.9;
+        bad.linkage[1].distance = 0.1;
+        assert!(along(&w, &rates, &starts, &bad, &params()).is_err());
+        bad.linkage[0].distance = -0.1;
+        assert!(along(&w, &rates, &starts, &bad, &params()).is_err());
         // A lag that is not finite gives a shift that is not.
         let mut bad = c.clone();
         bad.pairs.lag.iter_mut().for_each(|l| *l = f64::INFINITY);

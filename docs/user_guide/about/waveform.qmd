@@ -107,7 +107,7 @@ print(f"median error: catalog {(both.dt_ct - both.dt).abs().median() * 1e3:.1f} 
 | Walk | from the leaves, each merge within a cluster moves the cluster not holding the pair's first trace by the lag of the most correlated measured pair across the two, corrected for the shifts already made (Detex's `_updateLags`, after @harris2006, appendix B); the first pair in trace order on ties. It reads the stored pair lags: nothing is correlated twice |
 | Shifts | `time_shift`, between samples; each cluster's shifts average zero. `reference_time` is the origin less the shift |
 | `stack_cc` | each trace's correlation with the mean of the other traces of its cluster, lined up, each demeaned, at unit root mean square and at its nearest whole sample |
-| Windows | `trim_to` cuts the samples nearest the reference time less `pre` to it plus `post` (a fixed count), keeping the true times; within half a sample of the times asked for (`stats.window.offset`) |
+| Windows | `trim_to` cuts from the sample nearest the reference time less `pre` (a tie to the later; `stats.window.offset` is the difference, within half a sample), `floor((pre + post) * rate + 0.5) + 1` samples, keeping the true times; times are exact to the nanosecond |
 
 Detex rounds its lags to whole samples, breaks ties between equal coefficients at random, pads whole traces with zeros, aligns a station's channels together and trims the aligned waveforms to a common length; the full list of differences, with tests, is in [PORTING.md](https://github.com/seisbrain/aseis/blob/main/crates/aseis-xcorr/PORTING.md). Detex itself was read, not run (it is Python 2-era code); the dendrogram is checked against SciPy and the pair lags against ObsPy (see Validation).
 

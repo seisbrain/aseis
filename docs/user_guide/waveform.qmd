@@ -336,7 +336,7 @@ plt.show()
 
 ### Cut lined-up windows
 
-With a clustering, each trace's reference time is its pick moved by its shift (`clusters.reference_time`), so a cluster's windows hold the same part of the waveform. The clustering may be of filtered traces and the windows cut from unfiltered ones, as long as they are the same traces, with the same start times:
+With a clustering, each trace's reference time is its pick less its shift (`clusters.reference_time = origin - time_shift`, the origin being the pick the window was cut at, or the start time of a trace not cut by `trim_to`), so a cluster's windows hold the same part of the waveform. The clustering may be of filtered traces and the windows cut from unfiltered ones, as long as they are the same traces, with the same start times:
 
 ```{python}
 lined_up = wf.trim_to(windows, clusters, pre=0.5, post=1.5)
@@ -358,14 +358,14 @@ axes[0].set_yticks([])
 plt.show()
 ```
 
-Windows hold whole samples. For the lags between samples, use `clusters.time_shift` (and each pair's `lag`), or `wf.correlation_differential_times` for the differential times of pick pairs.
+Windows hold whole samples: each starts at the sample nearest the reference time less `pre` (within half a sample; `stats.window.offset` is the difference), with `floor((pre + post) * sampling_rate + 0.5) + 1` samples. For the lags between samples, use `clusters.time_shift` (and each pair's `lag`), or `wf.correlation_differential_times` for the differential times of pick pairs.
 
 | Keyword | Default | Use |
 |---|---|---|
-| `pre`, `post` | required | Seconds before and after the reference time (`trim_to`) |
+| `pre`, `post` | required | Seconds before and after the reference time, to the nanosecond (`trim_to`) |
 | `phase` | `"P"` | The picks to cut at, `"P"` or `"S"` (`trim_to` with picks only) |
 | `max_lag` | 1.0 s | Largest lag searched between two traces (`cluster`). Traces must overlap by more than twice it |
-| `min_cc` | 0.5 | Groups join, and are lined up, only above this correlation (`cluster`) |
+| `min_cc` | 0.5 | Groups join, and are lined up, only at a correlation of at least this (`cluster`) |
 | `linkage` | `"single"` | How groups join: by their most similar pair; `"average"`, `"complete"` or `"weighted"` as in SciPy (`cluster`) |
 
 : `wf.trim_to` and `wf.cluster` keywords {tbl-colwidths="[16,16,68]"}
