@@ -14,6 +14,7 @@ import pandas as pd
 
 from aseis._aseis import xcorr as _xcorr
 from aseis.core import warnings as aw
+from aseis.core._traces import array_rows, rates, split_traces
 from aseis.core.params import Defaults
 from aseis.core.relative import dt_table, pick_pairs
 from aseis.waveform._warnings import MissingWaveformWarning
@@ -49,17 +50,11 @@ def _array_traces(data) -> list[np.ndarray]:
     """A 1-D array, the rows of a 2-D array, or a sequence of 1-D arrays, as
     float64 arrays (not copied when already float64 and not masked; masked
     samples become NaN)."""
-    if isinstance(data, np.ndarray) and data.ndim in (1, 2):
-        rows = [data] if data.ndim == 1 else list(data)
-    elif isinstance(data, np.ndarray):
-        raise ValueError(f"data must be 1-D or 2-D, not {data.ndim}-D")
-    else:
-        rows = list(data)
     return [
         np.ma.filled(r.astype(np.float64), np.nan)
         if np.ma.isMaskedArray(r)
         else np.asarray(r, dtype=np.float64)
-        for r in rows
+        for r in array_rows(data)
     ]
 
 
@@ -132,14 +127,43 @@ def correlation_differential_times_arrays(
     ValueError
         Invalid parameters, shapes, trace positions or sampling rates. Bad
         data fails its row only (``status``).
+
+    Examples
+    --------
+    One pair: a 5 Hz wavelet in each event's trace, event 2's picked 30
+    ms early. Pass the pick arrays by keyword; their positional order is
+    ``trace_1, index_1, trace_2, index_2``:
+
+    ```python
+    import numpy as np
+
+    import aseis.waveform as wf
+
+    t = np.arange(1000) / 100.0  # 10 s at 100 Hz
+
+
+    def wavelet(arrival):
+        x = t - arrival
+        return np.exp(-((5 * x) ** 2)) * np.cos(2 * np.pi * 5 * x)
+
+
+    data = np.vstack([wavelet(4.0), wavelet(5.03)])  # one trace per event
+    out = wf.correlation_differential_times_arrays(
+        data,
+        100.0,
+        trace_1=[0], index_1=[400.0],  # event 1: trace 0, sample 400 (4 s)
+        trace_2=[1], index_2=[500.0],  # event 2: trace 1, 5 s, 30 ms early
+        travel_time_1=[2.0], travel_time_2=[3.0],
+    )
+    print(out["status"][0], round(out["lag"][0], 3))  # 0 0.03
+    print(round(out["dt"][0], 3))  # -1.03: 2.0 - 3.0 - lag
+    ```
     """
     params = DEFAULTS.collect(locals(), _KEYWORDS)
     arrays = _array_traces(data)
-    rate = np.asarray(sampling_rate, dtype=np.float64)
-    rate = np.full(len(arrays), float(rate)) if rate.ndim == 0 else rate
     return _xcorr.measure(
         arrays,
-        np.ascontiguousarray(rate),
+        rates(sampling_rate, len(arrays)),
         np.asarray(trace_1, dtype=np.int64),
         np.asarray(index_1, dtype=np.float64),
         np.asarray(trace_2, dtype=np.int64),
@@ -169,17 +193,6 @@ def _channels(channels: Mapping[str, str] | None) -> dict[str, str]:
             )
         rule[phase] = letters
     return {phase: letters.upper() for phase, letters in rule.items()}
-
-
-def _traces(stream) -> list[obspy.Trace]:
-    """The traces of a Stream, Trace or sequence of traces, split at gaps
-    (masked samples)."""
-    if isinstance(stream, obspy.Trace):
-        stream = [stream]
-    st = obspy.Stream(list(stream))
-    if any(np.ma.is_masked(tr.data) for tr in st):
-        st = st.split()
-    return list(st)
 
 
 def _text(values) -> list[str]:
@@ -389,7 +402,7 @@ def correlation_differential_times(
     used = np.unique(np.concatenate([links.pick_1, links.pick_2]))
     letters = [rule[str(picks["phase"].iat[p])] for p in used]
     width = max((len(w) for w in letters), default=1) or 1
-    traces = _traces(stream)
+    traces = split_traces(stream)
     lookup = _Lookup(traces)
     nslc = zip(
         *(_text(picks[c].to_numpy()[used]) for c in ("network", "station")),
