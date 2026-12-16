@@ -92,6 +92,49 @@ EVENT_SCHEMA = MappingProxyType(
     }
 )
 
+# The fields of an origin's OriginQuality (the counts, ints in the
+# objects, first), OriginUncertainty and its ConfidenceEllipsoid, in column
+# order.
+_QUALITY_COUNTS = (
+    "associated_phase_count",
+    "used_phase_count",
+    "associated_station_count",
+    "used_station_count",
+    "depth_phase_count",
+)
+_QUALITY_OTHER = (
+    "standard_error",
+    "azimuthal_gap",
+    "secondary_azimuthal_gap",
+    "ground_truth_level",
+    "minimum_distance",
+    "maximum_distance",
+    "median_distance",
+)
+_UNCERTAINTY = (
+    "horizontal_uncertainty",
+    "min_horizontal_uncertainty",
+    "max_horizontal_uncertainty",
+    "azimuth_max_horizontal_uncertainty",
+    "preferred_description",
+    "confidence_level",
+)
+_ELLIPSOID = (
+    "semi_major_axis_length",
+    "semi_minor_axis_length",
+    "semi_intermediate_axis_length",
+    "major_axis_plunge",
+    "major_axis_azimuth",
+    "major_axis_rotation",
+)
+
+
+def _nested(names) -> dict:
+    """The columns of nested origin fields: text or float."""
+    text = ("ground_truth_level", "preferred_description")
+    return {n: "str" if n in text else "float" for n in names}
+
+
 #: One row per origin. Errors come from the QuantityErrors (``<x>_uncertainty``,
 #: ``<x>_lower_uncertainty``, ``<x>_upper_uncertainty``,
 #: ``<x>_confidence_level``), OriginQuality, OriginUncertainty and its
@@ -119,30 +162,7 @@ ORIGIN_SCHEMA = MappingProxyType(
         "region": "str",
         "evaluation_mode": "str",
         "evaluation_status": "str",
-        "associated_phase_count": "float",
-        "used_phase_count": "float",
-        "associated_station_count": "float",
-        "used_station_count": "float",
-        "depth_phase_count": "float",
-        "standard_error": "float",
-        "azimuthal_gap": "float",
-        "secondary_azimuthal_gap": "float",
-        "ground_truth_level": "str",
-        "minimum_distance": "float",
-        "maximum_distance": "float",
-        "median_distance": "float",
-        "horizontal_uncertainty": "float",
-        "min_horizontal_uncertainty": "float",
-        "max_horizontal_uncertainty": "float",
-        "azimuth_max_horizontal_uncertainty": "float",
-        "preferred_description": "str",
-        "confidence_level": "float",
-        "semi_major_axis_length": "float",
-        "semi_minor_axis_length": "float",
-        "semi_intermediate_axis_length": "float",
-        "major_axis_plunge": "float",
-        "major_axis_azimuth": "float",
-        "major_axis_rotation": "float",
+        **_nested(_QUALITY_COUNTS + _QUALITY_OTHER + _UNCERTAINTY + _ELLIPSOID),
         "composite_times": "objects",
         **_CREATION,
     }
