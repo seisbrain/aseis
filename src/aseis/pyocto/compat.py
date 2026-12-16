@@ -49,6 +49,7 @@ from aseis.pyocto.core import (
     table_extent,
 )
 from aseis.pyocto.models import _M_PER_KM
+from aseis.seisbench.core import _pick_frame
 
 #: Constructor arguments of `OctoAssociator` that set association
 #: settings, with PyOcto 0.2.2's defaults.
@@ -660,17 +661,14 @@ class OctoAssociator:
         events, assignments : pandas.DataFrame
             As `associate()` returns them.
         """
+        frame = _pick_frame(picks)
         df = pd.DataFrame(
-            [
-                {
-                    "station": p.trace_id,
-                    "time": p.peak_time.timestamp,
-                    "probability": p.peak_value,
-                    "phase": p.phase,
-                }
-                for p in picks
-            ],
-            columns=["station", "time", "probability", "phase"],
+            {
+                "station": frame["trace_id"],
+                "time": frame["time"].to_numpy().view(np.int64) / 1e9,
+                "probability": frame["peak_value"],
+                "phase": frame["phase"],
+            }
         )
         return self.associate(df, stations)
 
